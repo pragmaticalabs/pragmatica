@@ -205,7 +205,7 @@ class DeploymentFsmKvRecordsCodecTest {
         @Test
         void deploymentApply_roundTripsWithAndWithoutPrevious() {
             var key = DeploymentApplyKey.deploymentApplyKey(BLUEPRINT);
-            var previous = AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(BLUEPRINT, List.of()));
+            var previous = AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(BLUEPRINT, List.of()), 1L);
 
             roundTrip(key, new DeploymentApplyValue("attempt-17", Option.some(previous), 1_760_000_333_000L));
             roundTrip(key, new DeploymentApplyValue("attempt-18", Option.none(), 1_760_000_444_000L));

@@ -169,7 +169,7 @@ class BlueprintOutcomeStartFenceTest {
             if (i == 0) {
                 var published = (AppBlueprintValue) store.get(BLUEPRINT).unwrap();
                 attemptA[0] = published.attemptId();
-                put(BLUEPRINT, AppBlueprintValue.appBlueprintValue(published.blueprint(), false, "attempt-B"));
+                put(BLUEPRINT, AppBlueprintValue.appBlueprintValue(published.blueprint(), false, "attempt-B", 1L));
             }
         };
         var wrapped = node;

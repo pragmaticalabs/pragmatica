@@ -63,7 +63,7 @@ class EarlyDeployAudienceWarningTest {
     private static AppBlueprintValue blueprint() {
         var expanded = ExpandedBlueprint.expandedBlueprint(APP_ID, List.of(slice(ORDERS, 3, 1, Set.of())));
 
-        return AppBlueprintValue.appBlueprintValue(expanded, false, "attempt-1", Map.of(ORDERS, List.of(LIST, GET_ONE)));
+        return AppBlueprintValue.appBlueprintValue(expanded, false, "attempt-1", Map.of(ORDERS, List.of(LIST, GET_ONE)), 1L);
     }
 
     private static Seams seamsOf(Set<NodeId> ready) {

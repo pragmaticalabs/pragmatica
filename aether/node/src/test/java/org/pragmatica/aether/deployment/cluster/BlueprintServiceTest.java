@@ -374,7 +374,7 @@ class BlueprintServiceTest {
                                                               );
 
             var key = AppBlueprintKey.appBlueprintKey(blueprintId);
-            var value = new AppBlueprintValue(expanded);
+            var value = AppBlueprintValue.appBlueprintValue(expanded, 1L);
             store.processCommand(new KVCommand.Put<>(key, value));
 
             var result = service.get(blueprintId);
@@ -410,8 +410,8 @@ class BlueprintServiceTest {
                     List.of(ResolvedSlice.resolvedSlice(artifact, 2, false).unwrap())
                                                                );
 
-            store.processCommand(new KVCommand.Put<>(AppBlueprintKey.appBlueprintKey(id1), new AppBlueprintValue(expanded1)));
-            store.processCommand(new KVCommand.Put<>(AppBlueprintKey.appBlueprintKey(id2), new AppBlueprintValue(expanded2)));
+            store.processCommand(new KVCommand.Put<>(AppBlueprintKey.appBlueprintKey(id1), AppBlueprintValue.appBlueprintValue(expanded1, 1L)));
+            store.processCommand(new KVCommand.Put<>(AppBlueprintKey.appBlueprintKey(id2), AppBlueprintValue.appBlueprintValue(expanded2, 1L)));
 
             var result = service.list();
 
@@ -432,7 +432,7 @@ class BlueprintServiceTest {
                                                               );
 
             var key = AppBlueprintKey.appBlueprintKey(blueprintId);
-            store.processCommand(new KVCommand.Put<>(key, new AppBlueprintValue(expanded)));
+            store.processCommand(new KVCommand.Put<>(key, AppBlueprintValue.appBlueprintValue(expanded, 1L)));
 
             service.delete(blueprintId)
                    .await()
@@ -852,7 +852,7 @@ class BlueprintServiceTest {
                             liveStore.processCommand(new KVCommand.Put<>(blueprintKey,
                                                                          AetherValue.AppBlueprintValue.appBlueprintValue(published.blueprint(),
                                                                                                                          false,
-                                                                                                                         "a-newer-attempt")));
+                                                                                                                         "a-newer-attempt", 1L)));
                         }
                         liveStore.processCommand(new KVCommand.Put<>(outcomeKey, terminalFor.apply(published.attemptId())));
                     }

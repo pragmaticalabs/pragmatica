@@ -38,7 +38,7 @@ public final class RolloutFixture {
 
         DeploymentManagerImplStatusTest.commit(store,
                                                List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
-                                                                                                 AppBlueprintValue.appBlueprintValue(blueprint)),
+                                                                                                 AppBlueprintValue.appBlueprintValue(blueprint, 1L)),
                                                        new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(running.base()),
                                                                                                  SliceTargetValue.sliceTargetValue(running.version(),
                                                                                                                                    1))));

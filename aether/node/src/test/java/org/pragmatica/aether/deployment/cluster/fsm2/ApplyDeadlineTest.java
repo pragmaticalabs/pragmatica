@@ -443,7 +443,7 @@ class ApplyDeadlineTest {
                                                            false);
         var h = harness(DeploymentAtomicity.ALL_OR_NOTHING, UnaryOperator.identity());
 
-        publish(h, AppBlueprintValue.appBlueprintValue(optedOut, false, ATTEMPT), Option.none());
+        publish(h, AppBlueprintValue.appBlueprintValue(optedOut, false, ATTEMPT, 1L), Option.none());
         h.seed(new SchemaVersionKey("ds"), schema(SchemaStatus.PENDING));
         h.advanceBySeconds(16 * 60);
         assertThat(status(h)).isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));

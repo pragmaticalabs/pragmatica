@@ -209,7 +209,7 @@ class ChurnGrowthTest {
                                                                    slice(orders, 1, 1, Set.of(billing))));
         var routes = Map.of(orders, List.of(DeclaredRoute.declaredRoute("GET", "/orders")));
 
-        SlFixtures.publish(h, AppBlueprintValue.appBlueprintValue(expanded, false, attempt, routes), Option.none());
+        SlFixtures.publish(h, AppBlueprintValue.appBlueprintValue(expanded, false, attempt, routes, 1L), Option.none());
     }
 
     private void schema(SchemaStatus status) {

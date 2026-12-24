@@ -84,7 +84,7 @@ class RoutesGateTest {
         var expanded = ExpandedBlueprint.expandedBlueprint(APP_ID,
                                                            List.of(slice(ORDERS, 1, 1, Set.of()), slice(BILLING, 1, 1, Set.of())));
 
-        return AppBlueprintValue.appBlueprintValue(expanded, false, attempt, Map.of(ORDERS, List.of(LIST), BILLING, List.of(billingRoute())));
+        return AppBlueprintValue.appBlueprintValue(expanded, false, attempt, Map.of(ORDERS, List.of(LIST), BILLING, List.of(billingRoute())), 1L);
     }
 
     private static void releaseHeld(FsmHarness h) {
@@ -303,7 +303,7 @@ class RoutesGateTest {
         var h = leaderWithOneCore();
         var expanded = ExpandedBlueprint.expandedBlueprint(APP_ID, List.of(slice(ORDERS, 1, 1, Set.of())));
 
-        h.seed(new AppBlueprintKey(APP_ID), AppBlueprintValue.appBlueprintValue(expanded, true, "attempt-2", Map.of(ORDERS, List.of(LIST))));
+        h.seed(new AppBlueprintKey(APP_ID), AppBlueprintValue.appBlueprintValue(expanded, true, "attempt-2", Map.of(ORDERS, List.of(LIST)), 1L));
         h.seed(key(LIST), failed("attempt-1", "boom"));
         h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, Option.some(APP_ID)));
         h.drain();
@@ -428,7 +428,7 @@ class RoutesGateTest {
         return AppBlueprintValue.appBlueprintValue(expanded,
                                                    false,
                                                    attempt,
-                                                   Map.of(ORDERS, List.of(LIST), BILLING, List.of(billingRoute()), INVENTORY, List.of(DeclaredRoute.declaredRoute("GET", "/stock"))));
+                                                   Map.of(ORDERS, List.of(LIST), BILLING, List.of(billingRoute()), INVENTORY, List.of(DeclaredRoute.declaredRoute("GET", "/stock"))), 1L);
     }
 
     /// Red when: the pairs that stay after a refusal each bring the blueprint they share: ORDERS' row changes, BILLING and INVENTORY are resubmitted

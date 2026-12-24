@@ -26,7 +26,7 @@ class AppBlueprintValueTest {
     @Test
     void appBlueprintValue_factoryDefaultsRegisterOnlyToFalse() {
         var bp = sampleBlueprint();
-        var value = AppBlueprintValue.appBlueprintValue(bp);
+        var value = AppBlueprintValue.appBlueprintValue(bp, 1L);
 
         assertThat(value.blueprint()).isEqualTo(bp);
         assertThat(value.registerOnly()).isFalse();
@@ -35,7 +35,7 @@ class AppBlueprintValueTest {
     @Test
     void appBlueprintValue_factoryWithExplicitRegisterOnlyTrue() {
         var bp = sampleBlueprint();
-        var value = AppBlueprintValue.appBlueprintValue(bp, true);
+        var value = AppBlueprintValue.appBlueprintValue(bp, true, 1L);
 
         assertThat(value.blueprint()).isEqualTo(bp);
         assertThat(value.registerOnly()).isTrue();
@@ -44,7 +44,7 @@ class AppBlueprintValueTest {
     @Test
     void appBlueprintValue_factoryWithExplicitRegisterOnlyFalse() {
         var bp = sampleBlueprint();
-        var value = AppBlueprintValue.appBlueprintValue(bp, false);
+        var value = AppBlueprintValue.appBlueprintValue(bp, false, 1L);
 
         assertThat(value.blueprint()).isEqualTo(bp);
         assertThat(value.registerOnly()).isFalse();
@@ -53,7 +53,7 @@ class AppBlueprintValueTest {
     @Test
     void appBlueprintValue_backwardCompatConstructorDefaultsRegisterOnlyToFalse() {
         var bp = sampleBlueprint();
-        var value = new AppBlueprintValue(bp);
+        var value = AppBlueprintValue.appBlueprintValue(bp, 1L);
 
         assertThat(value.blueprint()).isEqualTo(bp);
         assertThat(value.registerOnly()).isFalse();
@@ -62,8 +62,8 @@ class AppBlueprintValueTest {
     @Test
     void appBlueprintValue_canonicalConstructorPreservesRegisterOnly() {
         var bp = sampleBlueprint();
-        var registerOnlyValue = new AppBlueprintValue(bp, true);
-        var activeValue = new AppBlueprintValue(bp, false);
+        var registerOnlyValue = AppBlueprintValue.appBlueprintValue(bp, true, 1L);
+        var activeValue = AppBlueprintValue.appBlueprintValue(bp, false, 1L);
 
         assertThat(registerOnlyValue.registerOnly()).isTrue();
         assertThat(activeValue.registerOnly()).isFalse();

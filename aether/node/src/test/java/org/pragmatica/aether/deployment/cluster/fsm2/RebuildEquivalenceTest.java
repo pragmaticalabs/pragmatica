@@ -26,6 +26,7 @@ import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
+import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaMigrationLockValue;
@@ -44,6 +45,8 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.AdmissionEpochKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.CommunityKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.CommunityPlacementOperationKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodePlacementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey;
@@ -55,6 +58,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.TopicSubscriptionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Generation;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodePlacementValue;
@@ -84,6 +88,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
 import static org.pragmatica.aether.deployment.cluster.fsm2.LcSupport.node;
@@ -438,10 +443,9 @@ class RebuildEquivalenceTest {
                       .isPresent();
     }
 
-    /// F2: `Blueprints.redrive` walks the open applies by blueprint id, not by the time they were published, and the order of the two publishes
-    /// is in no committed row. This pins today's behaviour; it is a finding, not the wanted answer.
+    /// F2: the re-drive of a new leader walks the open applies by blueprint id; the later publish wins all the same (C-4049-REDRIVE).
     @Test
-    void f2_takeoverBeforeTheFirstTargetOfTwoDeploys_runsTheLowerBlueprintId() {
+    void f2_takeoverBeforeTheFirstTargetOfTwoDeploys_runsTheLaterPublish() {
         var lived = State.NEWER_LAST_IN_FLIGHT.lived();
         var rebuilt = changeLeader(State.NEWER_LAST_IN_FLIGHT.lived(), Order.SORTED);
 
@@ -449,9 +453,8 @@ class RebuildEquivalenceTest {
         var livedTargets = targetsWhilePlaying(lived);
         var rebuiltTargets = targetsWhilePlaying(rebuilt);
 
-        assertThat(livedTargets.getLast()).as("old leader: %s; new leader: %s", livedTargets, rebuiltTargets)
-                  .startsWith("2.0.0");
-        assertThat(rebuiltTargets.getLast()).as("new leader: %s", rebuiltTargets).startsWith("1.0.0");
+        assertThat(livedTargets.getLast()).as("old leader: %s", livedTargets).startsWith(ORDERS_V2.version() + "x");
+        assertThat(rebuiltTargets.getLast()).as("new leader: %s", rebuiltTargets).startsWith(ORDERS_V2.version() + "x");
     }
 
     /// The committed target of `orders` after each round, one entry a change.
@@ -1032,7 +1035,7 @@ class RebuildEquivalenceTest {
     }
 
     private static void deploy(FsmHarness h, String version, Artifact orders) {
-        publish(h, blueprintOf(version, false, orders));
+        publish(h, publishedNow(h, blueprintOf(version, false, orders)));
     }
 
     private static void register(FsmHarness h, String version, Artifact orders) {
@@ -1183,8 +1186,12 @@ class RebuildEquivalenceTest {
 
     /// The counted nodes follow their goals and drop the row of an instance they unloaded, one tick a round.
     private static void play(FsmHarness h, int rounds) {
+        play(h, rounds, SLICES);
+    }
+
+    private static void play(FsmHarness h, int rounds, List<Artifact> followed) {
         for (var round = 0; round < rounds; round++) {
-            nodes(h).forEach(node -> SLICES.forEach(node::follows));
+            nodes(h).forEach(node -> followed.forEach(node::follows));
             h.drain();
             dropUnloadedRows(h);
             tick(h);
@@ -1203,5 +1210,209 @@ class RebuildEquivalenceTest {
         }
 
         h.drain();
+    }
+
+    // -- C-4049-REDRIVE: an overtaken version does not come back ------------------------------------------------------
+    @Test
+    void redrive_newerVersionAlreadyDeployed_keepsIt() {
+        var h = world();
+
+        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS);
+        publishNext(h, "2.0.0", "a2", Option.none(), ORDERS_V2);
+        playWhileOrdersV1DoesNotStart(h);
+        assertThat(outcomeOf(h, "2.0.0").status()).as("control: 2.0.0 is closed").isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
+        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("control: 1.0.0 is open").isTrue();
+        changeLeader(h, Order.SORTED);
+
+        assertThat(targetsWhilePlaying(h)).as("the target never moves").hasSize(1);
+        assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
+    }
+
+    @Test
+    void redrive_olderVersionPublishedAgain_runsIt() {
+        var h = undeclared(held -> {
+            publishNext(held, "1.0.0", "a1", Option.none(), ORDERS);
+            publishNext(held, "2.0.0", "a2", Option.none(), ORDERS_V2);
+            publishNext(held, "1.0.0", "a3", Option.none(), ORDERS);
+        });
+
+        assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS.version()));
+    }
+
+    @Test
+    void redrive_oneBaseOfTwoOvertaken_drivesTheOtherOnce() {
+        var h = undeclared(held -> {
+            publishNext(held, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
+            publishNext(held, "2.0.0", "a2", Option.none(), ORDERS_V2);
+        });
+
+        assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
+        assertThat(versionOf(h, BILLING)).isEqualTo(Option.some(BILLING.version()));
+        h.clearLog();
+        play(h, LONG_ENOUGH);
+        assertThat(h.submits()
+                    .stream()
+                    .flatMap(submit -> submit.transaction().mutations().stream())
+                    .filter(mutation -> mutation.key() instanceof SliceTargetKey)
+                    .toList()).as("no target is written again").isEmpty();
+    }
+
+    @Test
+    void redrive_newerVersionDeleted_runsTheOlder() {
+        var h = undeclared(held -> {
+            publishNext(held, "1.0.0", "a1", Option.none(), ORDERS);
+            publishNext(held, "2.0.0", "a2", Option.none(), ORDERS_V2);
+            held.seedRemove(new DeploymentApplyKey(app("2.0.0")));
+            held.seedRemove(new AppBlueprintKey(app("2.0.0")));
+        });
+
+        assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS.version()));
+    }
+
+    @Test
+    void redrive_newerVersionOnlyRegistered_runsTheOlder() {
+        var h = undeclared(held -> {
+            publishNext(held, "1.0.0", "a1", Option.none(), ORDERS);
+            held.seed(new AppBlueprintKey(app("2.0.0")), publishedNow(held, blueprintOf("2.0.0", true, ORDERS_V2)));
+        });
+
+        assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS.version()));
+    }
+
+    @Test
+    void redrive_equalTimes_runsTheHigherId() {
+        var h = undeclared(held -> {
+            publishNext(held, "2.0.0", "a2", Option.none(), ORDERS_V2);
+            held.wallMs--;
+            publishNext(held, "1.0.0", "a1", Option.none(), ORDERS);
+        });
+
+        assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
+    }
+
+    /// 0.9.0 runs, 1.0.0 is overtaken by 2.0.0 and ends at its deadline: its rollback does not put 0.9.0 over 2.0.0.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollback_overtakenVersion_keepsTheNewer(boolean takeover) {
+        var h = world();
+        var old = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD);
+
+        play(h, SETTLED);
+        overtake(h, old, takeover, ORDERS, BILLING);
+
+        assertOvertakenApplyEnded(h);
+        assertThat(versionOf(h, BILLING)).as("the slice only 1.0.0 had goes with it").isEqualTo(Option.none());
+        assertThat(h.store.get(new AppBlueprintKey(app("0.9.0")))).as("a restore is not a publish").isEqualTo(Option.some((AetherValue) old));
+    }
+
+    /// The restored 0.9.0 does not declare the base 2.0.0 took over: the removal of what 1.0.0 added leaves 2.0.0's target.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollback_restoredVersionLacksTheOvertakenBase_keepsTheNewer(boolean takeover) {
+        var h = world();
+        var old = publishNext(h, "0.9.0", "a0", Option.none(), BILLING);
+
+        play(h, SETTLED);
+        overtake(h, old, takeover, ORDERS, BILLING);
+
+        assertOvertakenApplyEnded(h);
+        assertThat(versionOf(h, BILLING)).as("0.9.0 has its slice back").isEqualTo(Option.some(BILLING.version()));
+    }
+
+    /// 0.9.0 was deleted while 1.0.0 was open: the restore brings its row back, not its target.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollback_restoredVersionWasDeleted_keepsTheNewer(boolean takeover) {
+        var h = world();
+        var old = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD);
+
+        play(h, SETTLED);
+        h.seedRemove(new AppBlueprintKey(app("0.9.0")));
+        overtake(h, old, takeover, ORDERS);
+
+        assertOvertakenApplyEnded(h);
+    }
+
+    private static FsmHarness world() {
+        var world = MbWorld.world(CORE_1, CORE_2, CORE_3);
+
+        world.admit(CORE_1, 11L);
+        world.admit(CORE_2, 12L);
+        world.admit(CORE_3, 13L);
+        world.activate();
+
+        return world.h;
+    }
+
+    /// The publishes commit, the leader is lost before any of their targets does, and the new leader runs for a while.
+    private static FsmHarness undeclared(Consumer<FsmHarness> publishes) {
+        var h = world();
+
+        holding(h, SubmitKind.TARGETS, publishes);
+        changeLeader(h, Order.SORTED);
+        play(h, LONG_ENOUGH);
+
+        return h;
+    }
+
+    /// The nodes report nothing for the slice of 1.0.0: one ACTIVE instance of it would close the apply that the scenario needs open.
+    private static void playWhileOrdersV1DoesNotStart(FsmHarness h) {
+        play(h, SETTLED, SLICES.stream().filter(slice -> !slice.equals(ORDERS)).toList());
+    }
+
+    /// 1.0.0 over `old`, then 2.0.0 over 1.0.0; 2.0.0 is deployed and the deadline of 1.0.0 passes.
+    private static void overtake(FsmHarness h, AppBlueprintValue old, boolean takeover, Artifact... slices) {
+        var first = publishNext(h, "1.0.0", "a1", Option.some(old), slices);
+
+        publishNext(h, "2.0.0", "a2", Option.some(first), ORDERS_V2);
+        playWhileOrdersV1DoesNotStart(h);
+        assertThat(outcomeOf(h, "1.0.0").status()).as("control: 1.0.0 is open").isEqualTo(DeploymentOutcomeStatus.IN_PROGRESS);
+        assertThat(outcomeOf(h, "2.0.0").status()).as("control: 2.0.0 is deployed").isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
+        if (takeover) {
+            changeLeader(h, Order.SORTED);
+        }
+
+        for (var waited = 0L; waited <= h.settings.timing().applyDeadline(); waited += h.settings.timing().tick()) {
+            play(h, 1);
+        }
+
+        play(h, LONG_ENOUGH);
+    }
+
+    private static void assertOvertakenApplyEnded(FsmHarness h) {
+        assertThat(versionOf(h, ORDERS)).as("2.0.0 still runs").isEqualTo(Option.some(ORDERS_V2.version()));
+        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("the apply of 1.0.0 is open").isFalse();
+        assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+        assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo("apply-deadline-exceeded: overtaken by org.example:app:2.0.0");
+    }
+
+    private static AppBlueprintValue publishNext(FsmHarness h,
+                                                 String version,
+                                                 String attempt,
+                                                 Option<AppBlueprintValue> previous,
+                                                 Artifact... artifacts) {
+        var slices = Stream.of(artifacts).map(artifact -> slice(artifact, 1, 1, Set.of())).toArray(ResolvedSlice[]::new);
+        var value = publishedNow(h, blueprint("org.example:app:" + version, false, attempt, slices));
+
+        publish(h, value, previous);
+
+        return value;
+    }
+
+    /// Every publish is a millisecond after the one before it.
+    private static AppBlueprintValue publishedNow(FsmHarness h, AppBlueprintValue value) {
+        return AppBlueprintValue.appBlueprintValue(value.blueprint(),
+                                                   value.registerOnly(),
+                                                   value.attemptId(),
+                                                   value.declaredRoutes(),
+                                                   ++h.wallMs);
+    }
+
+    private static DeploymentOutcomeValue outcomeOf(FsmHarness h, String version) {
+        return (DeploymentOutcomeValue) h.store.get(new DeploymentOutcomeKey(app(version))).unwrap();
+    }
+
+    private static Option<Version> versionOf(FsmHarness h, Artifact artifact) {
+        return h.store.get(new SliceTargetKey(artifact.base())).map(value -> ((SliceTargetValue) value).currentVersion());
     }
 }

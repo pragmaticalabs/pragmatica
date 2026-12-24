@@ -225,7 +225,7 @@ class BlueprintApplyRecordTest {
     /// Otherwise the blueprint of the committed target's prior version.
     @Test
     void aNewVersion_capturesTheBlueprintOfTheCommittedTargetsPriorVersion() {
-        var prior = AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(PRIOR_ID, List.of()));
+        var prior = AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(PRIOR_ID, List.of()), 1L);
 
         store.process(store.createBatch(List.of(new KVCommand.Put<>(AetherKey.AppBlueprintKey.appBlueprintKey(PRIOR_ID), prior))));
         store.process(store.createBatch(List.of(new KVCommand.Put<>(AetherKey.SliceTargetKey.sliceTargetKey(SLICE.base()),
@@ -344,7 +344,7 @@ class BlueprintApplyRecordTest {
             if (index == 0) {
                 var mine = store.get(BLUEPRINT).map(v -> (AppBlueprintValue) v).unwrap();
 
-                store.process(store.createBatch(List.of(new KVCommand.Put<>(BLUEPRINT, AppBlueprintValue.appBlueprintValue(mine.blueprint(), mine.registerOnly(), "a-newer-attempt")))));
+                store.process(store.createBatch(List.of(new KVCommand.Put<>(BLUEPRINT, AppBlueprintValue.appBlueprintValue(mine.blueprint(), mine.registerOnly(), "a-newer-attempt", 1L)))));
             }
         };
 

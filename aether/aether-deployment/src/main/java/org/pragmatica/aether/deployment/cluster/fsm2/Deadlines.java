@@ -14,7 +14,9 @@ import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaStatus;
+import org.pragmatica.lang.Option;
 
 
 /// The apply deadline (R-4.1.7, #970): an open apply whose slices report nothing reaches a terminal instead of staying IN_PROGRESS for
@@ -22,7 +24,8 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaStatus;
 ///
 /// - Clock: this leader's monotonic reading, from the first pass that held the open apply. A fresh `Rebuild` has no clocks, and a resume
 ///   after a suspension drops them ([#rearm]), so a leader never judges time it could not observe; a leader change restarts the clock
-///   (L-21). Wall time (`openedAt`) is never compared.
+///   (L-21). Wall time (`openedAt`) is never compared here. The one place that compares wall time is `Blueprints.overtaker`
+///   (`publishedAt`), for the order of two publishes only, never for a deadline.
 /// - Pause: while a datasource owned by the blueprint is PENDING or MIGRATING the interval does not count, up to
 ///   `applySchemaPauseMax` in total; a FAILED datasource does not pause. The gate state read at a pass is credited to the interval that
 ///   ended at it (error: at most one tick).
@@ -225,10 +228,30 @@ public sealed interface Deadlines {
         return m;
     }
 
+    /// The cause of a deadline terminal; it names the later publish that took a slice of the blueprint over, if one did.
+    static String cause(ClusterModel m, BlueprintId id) {
+        return m.blueprints.get(id)
+                           .flatMap(value -> Option.from(Blueprints.declared(value.blueprint())
+                                                                   .stream()
+                                                                   .flatMap(slice -> Blueprints.overtaker(m,
+                                                                                                          value,
+                                                                                                          slice.artifact()
+                                                                                                               .base())
+                                                                                               .stream())
+                                                                   .findFirst()))
+                           .map(newer -> EXCEEDED + ": overtaken by " + newer.asString())
+                           .or(EXCEEDED);
+    }
+
+    static boolean isDeadlineTerminal(DeploymentOutcomeValue outcome) {
+        return outcome.cause()
+                      .startsWith(EXCEEDED);
+    }
+
     private static boolean standing(ClusterModel m, BlueprintId id, String attempt) {
         return m.outcomes.get(id)
                          .filter(outcome -> outcome.describesAttempt(attempt))
-                         .map(outcome -> outcome.status() == DeploymentOutcomeStatus.IN_PROGRESS || EXCEEDED.equals(outcome.cause()))
+                         .map(outcome -> outcome.status() == DeploymentOutcomeStatus.IN_PROGRESS || isDeadlineTerminal(outcome))
                          .or(false);
     }
 

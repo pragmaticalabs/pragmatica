@@ -1076,7 +1076,11 @@ class BlueprintServiceInstance implements BlueprintService {
                                                                  String attemptId,
                                                                  Map<Artifact, List<DeclaredRoute>> declaredRoutes) {
         return new Put<>(AppBlueprintKey.appBlueprintKey(expanded.id()),
-                         AppBlueprintValue.appBlueprintValue(expanded, registerOnly, attemptId, declaredRoutes));
+                         AppBlueprintValue.appBlueprintValue(expanded,
+                                                             registerOnly,
+                                                             attemptId,
+                                                             declaredRoutes,
+                                                             System.currentTimeMillis()));
     }
 
     private Promise<ExpandedBlueprint> applyResourcesConfig(ExpandedBlueprint expanded,
@@ -1460,7 +1464,11 @@ class BlueprintServiceInstance implements BlueprintService {
                                                              Map<Artifact, List<DeclaredRoute>> declaredRoutes,
                                                              KVCommand<AetherKey> streamBindings) {
         var attemptId = newAttemptId();
-        var value = AppBlueprintValue.appBlueprintValue(expanded, false, attemptId, declaredRoutes);
+        var value = AppBlueprintValue.appBlueprintValue(expanded,
+                                                        false,
+                                                        attemptId,
+                                                        declaredRoutes,
+                                                        System.currentTimeMillis());
         KVCommand<AetherKey> command = new Put<>(key, value);
         // #759 review round 2, BLOCKING 1: `publish(String dsl)` is a live republish path
         // (SliceRoutes.handleBlueprint) that bypasses buildAllCommands, so without this it kept the

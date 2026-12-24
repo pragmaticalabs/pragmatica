@@ -171,7 +171,7 @@ class SliceRoutesScaleFloorTest {
 
         kvStore.process(kvStore.createBatch((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, new LeaderValue(NodeId.nodeId("leader").unwrap(), 1)))));
         kvStore.process(kvStore.createBatch(List.<KVCommand<AetherKey>> of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(BLUEPRINT_ID),
-                                                                                                                      AppBlueprintValue.appBlueprintValue(EXPANDED)))));
+                                                                                                                      AppBlueprintValue.appBlueprintValue(EXPANDED, 1L)))));
 
         return kvStore;
     }

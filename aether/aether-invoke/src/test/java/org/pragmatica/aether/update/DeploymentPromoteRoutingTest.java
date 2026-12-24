@@ -79,7 +79,7 @@ class DeploymentPromoteRoutingTest {
 
         commit(kvStore,
                List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
-                                                                 AppBlueprintValue.appBlueprintValue(blueprint)),
+                                                                 AppBlueprintValue.appBlueprintValue(blueprint, 1L)),
                        new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(FIRST.base()),
                                                                  SliceTargetValue.sliceTargetValue(OLD, 3)),
                        new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(SECOND.base()),
