@@ -50,6 +50,9 @@ Documentation-only pull requests (`*.md`, `docs/`, `.github/`, `LICENSE*`, `.git
 
 ## Release prep
 
+The release notes of a major or minor release carry this line, with the previous minor filled in: "Only the latest
+minor release receives fixes; `<previous minor>` gets none from now on."
+
 ```sh
 scripts/changelog-assemble.sh            # writes CHANGELOG.md, git-removes the fragments
 scripts/changelog-assemble.sh --dry-run  # prints the assembled section, changes nothing

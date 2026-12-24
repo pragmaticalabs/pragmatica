@@ -148,7 +148,7 @@ graph LR
 | type tag | Numeric tag identifying the message record (framework tags in `SystemTags`, slice tags from the codec registries) |
 | fields | The record's fields, written by the compile-time generated `@Codec` codec (no reflection) |
 
-Sender and correlation identifiers are fields of the messages that need them. The `Hello` handshake message carries no version field, so there is no version negotiation; see [Known Limitations](../reference/known-limitations.md).
+Sender and correlation identifiers are fields of the messages that need them. The `Hello` handshake message carries node labels, among them the wire generation. There is no version negotiation: a starting node refuses to join when a handshaken core member advertises a lower generation. The generation is held constant until GA, so mixed builds are not supported; see [Versioning & Compatibility](../reference/versioning-and-compatibility.md#node-version-skew-and-upgrades).
 
 ## Topology Management
 

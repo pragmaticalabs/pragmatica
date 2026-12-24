@@ -6,14 +6,17 @@ version: "3.9"
 # (consensus, KV-Store, HTTP forwarding, DHT) and UDP port 8190 for SWIM failure
 # detection. Host-mapped cluster ports use /udp suffix for explicit protocol binding.
 #
+# Needs the Compose v2 plugin (`docker compose`).
+# --build copies jars built on the host: run ./build.sh in the repository root first.
+#
 # Usage:
 #   export AETHER_CLUSTER_SECRET=<your-secret>    # required, no default is shipped
 #   export AETHER_VERSION=<image-tag>             # required, no default: a shipped default goes stale every release
 #                                                 #   pull path: a PUBLISHED tag; --build path: the checkout's version, e.g.
 #                                                 #   AETHER_VERSION=$(sed -n 's:.*<version>\(.*\)</version>.*:\1:p' ../../pom.xml | head -1)
-#   docker-compose up -d                          # Pull published images, start 3-node cluster
-#   docker-compose up -d --build                  # Build from source instead of pulling
-#   docker-compose --profile forge up --build     # Start with Forge simulator (always built)
+#   docker compose up -d                          # Pull published images, start 3-node cluster
+#   docker compose up -d --build                  # Build from source instead of pulling
+#   docker compose --profile forge up --build     # Start with Forge simulator (always built)
 #
 # NOTE — do NOT add `restart: unless-stopped`/`always` to aether-node services.
 # Aether uses a TERMINAL-REMOVAL membership model: a dead NodeId never returns under
@@ -25,10 +28,12 @@ version: "3.9"
 services:
   # Three-node Aether cluster
   aether-node-1:
-    image: ghcr.io/pragmaticalabs/aether-node:${AETHER_VERSION:?export AETHER_VERSION (image tag) before docker-compose up}
+    image: ghcr.io/pragmaticalabs/aether-node:${AETHER_VERSION:?export AETHER_VERSION (image tag) before docker compose up}
     build:
       context: ..
       dockerfile: docker/aether-node/Dockerfile
+      args:
+        VERSION: ${AETHER_VERSION}
     container_name: aether-node-1
     hostname: aether-node-1
     environment:
@@ -37,7 +42,7 @@ services:
       MANAGEMENT_PORT: "8080"
       PEERS: "node-1:aether-node-1:8090,node-2:aether-node-2:8090,node-3:aether-node-3:8090"
       AETHER_CLUSTER_NAME: "aether-local"
-      AETHER_CLUSTER_SECRET: "${AETHER_CLUSTER_SECRET:?export AETHER_CLUSTER_SECRET before docker-compose up}"
+      AETHER_CLUSTER_SECRET: "${AETHER_CLUSTER_SECRET:?export AETHER_CLUSTER_SECRET before docker compose up}"
       JAVA_OPTS: "-Xmx256m -XX:+UseZGC"
     ports:
       - "8080:8080"       # Management API
@@ -52,10 +57,12 @@ services:
       start_period: 20s
 
   aether-node-2:
-    image: ghcr.io/pragmaticalabs/aether-node:${AETHER_VERSION:?export AETHER_VERSION (image tag) before docker-compose up}
+    image: ghcr.io/pragmaticalabs/aether-node:${AETHER_VERSION:?export AETHER_VERSION (image tag) before docker compose up}
     build:
       context: ..
       dockerfile: docker/aether-node/Dockerfile
+      args:
+        VERSION: ${AETHER_VERSION}
     container_name: aether-node-2
     hostname: aether-node-2
     environment:
@@ -64,7 +71,7 @@ services:
       MANAGEMENT_PORT: "8080"
       PEERS: "node-1:aether-node-1:8090,node-2:aether-node-2:8090,node-3:aether-node-3:8090"
       AETHER_CLUSTER_NAME: "aether-local"
-      AETHER_CLUSTER_SECRET: "${AETHER_CLUSTER_SECRET:?export AETHER_CLUSTER_SECRET before docker-compose up}"
+      AETHER_CLUSTER_SECRET: "${AETHER_CLUSTER_SECRET:?export AETHER_CLUSTER_SECRET before docker compose up}"
       JAVA_OPTS: "-Xmx256m -XX:+UseZGC"
     ports:
       - "8081:8080"
@@ -82,10 +89,12 @@ services:
         condition: service_healthy
 
   aether-node-3:
-    image: ghcr.io/pragmaticalabs/aether-node:${AETHER_VERSION:?export AETHER_VERSION (image tag) before docker-compose up}
+    image: ghcr.io/pragmaticalabs/aether-node:${AETHER_VERSION:?export AETHER_VERSION (image tag) before docker compose up}
     build:
       context: ..
       dockerfile: docker/aether-node/Dockerfile
+      args:
+        VERSION: ${AETHER_VERSION}
     container_name: aether-node-3
     hostname: aether-node-3
     environment:
@@ -94,7 +103,7 @@ services:
       MANAGEMENT_PORT: "8080"
       PEERS: "node-1:aether-node-1:8090,node-2:aether-node-2:8090,node-3:aether-node-3:8090"
       AETHER_CLUSTER_NAME: "aether-local"
-      AETHER_CLUSTER_SECRET: "${AETHER_CLUSTER_SECRET:?export AETHER_CLUSTER_SECRET before docker-compose up}"
+      AETHER_CLUSTER_SECRET: "${AETHER_CLUSTER_SECRET:?export AETHER_CLUSTER_SECRET before docker compose up}"
       JAVA_OPTS: "-Xmx256m -XX:+UseZGC"
     ports:
       - "8082:8080"
@@ -116,6 +125,8 @@ services:
     build:
       context: ..
       dockerfile: docker/aether-forge/Dockerfile
+      args:
+        VERSION: ${AETHER_VERSION}
     container_name: aether-forge
     profiles:
       - forge

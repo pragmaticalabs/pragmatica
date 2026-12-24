@@ -42,9 +42,9 @@ services:
       NODE_ID: "node-1"
       CLUSTER_PORT: "8090"
       MANAGEMENT_PORT: "8080"
-      CLUSTER_PEERS: "node-1:aether-node-1:8090,node-2:aether-node-2:8090,node-3:aether-node-3:8090"
-      AETHER_CLUSTER_NAME: "aether-dev"
-      AETHER_CLUSTER_SECRET: "${AETHER_CLUSTER_SECRET:?export AETHER_CLUSTER_SECRET before docker-compose up}"
+      PEERS: "node-1:aether-node-1:8090,node-2:aether-node-2:8090,node-3:aether-node-3:8090"
+      AETHER_CLUSTER_NAME: "aether-local"
+      AETHER_CLUSTER_SECRET: "${AETHER_CLUSTER_SECRET:?export AETHER_CLUSTER_SECRET before docker compose up}"
       JAVA_OPTS: "-Xmx256m -XX:+UseZGC"
     ports:
       - "8080:8080"   # Management API
@@ -61,16 +61,34 @@ services:
 
 ## Usage
 
+### Prerequisites
+
+- Docker with the Compose v2 plugin. `docker compose version` must work; the v1 `docker-compose` tool is not covered.
+- For `--build` only: the jars. The images copy jars that were built on the host; Docker does not compile them.
+  From the repository root run `./build.sh` (see "Build" in the [root README](../../../README.md)). It produces
+  `aether/node/target/aether-node.jar` and `aether/forge/forge-core/target/aether-forge.jar`.
+
 ### Single machine (three containers)
 
 ```bash
 cd aether/docker                             # from the repository root
 export AETHER_CLUSTER_SECRET=<your-secret>   # required, no default is shipped
-export AETHER_VERSION=<image-tag>            # required, no default; for --build use the checkout's pom version
-docker compose up --build
+export AETHER_VERSION=<image-tag>            # required, no default
+docker compose up -d                         # pulls the published node image
 ```
 
+`AETHER_VERSION` is a published tag when you pull, and the checkout's `pom.xml` version when you build.
+To build the node image from the checkout, make the jars first (see Prerequisites), then:
+
+```bash
+docker compose up -d --build
+```
+
+Compose passes `AETHER_VERSION` to the build, so the image's version label matches the tag.
+
 ### Start with Forge Simulator
+
+The Forge image is always built locally, so it needs the jars from Prerequisites.
 
 ```bash
 cd aether/docker                             # needs AETHER_CLUSTER_SECRET and AETHER_VERSION exported, as above

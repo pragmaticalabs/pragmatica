@@ -1,5 +1,9 @@
 # Rolling Cluster Upgrade
 
+> **Before GA, do not use this to move between different builds.** A rolling upgrade keeps old and new nodes in
+> one cluster, and that is not supported before GA. Stop every node, then start every node: see
+> [How to upgrade before GA](../reference/versioning-and-compatibility.md#how-to-upgrade-before-ga).
+
 This guide covers upgrading an Aether cluster to a new version by **rolling replacement**: the
 leader replaces every node that does not yet run the target version, one node at a time, each under
 a **new NodeId**. No node is ever restarted under its own id. A node id never returns: a stopped,
@@ -173,16 +177,15 @@ are gone from the membership.
 Before loading a slice, a node checks the slice's envelope format version against the set it supports
 (`SliceManifest.SUPPORTED_ENVELOPE_VERSIONS`). That versions the structure of the generated slice code only. It does
 not make the data two nodes exchange compatible: record types are encoded field by field with no field-level schema
-evolution. Nothing refuses a mixed-version cluster (#666, open), and some changes need every node on the same build.
+evolution. The join check refuses only a new node joining members of a lower
+wire generation, and the generation is held constant until GA, so a mix of release candidates is not detected.
 
 > **Flag day for consumer cursors (#1961, PR-5a).** Crossing this release is a flag day for stream consumer cursors: the
 > advance-only cursor-checkpoint arm lives in the consensus applier, so it holds only when every node runs a build that has
 > it. While any node runs an older build, that node's applier can admit a late lower checkpoint that upgraded nodes refuse,
 > so the cursor can regress (the pre-fix #1961 behaviour) and replicas' KV values for it can differ until the next advancing
-> commit. The consequence is at most redelivery (at-least-once). Nothing refuses a mixed cluster yet: #666 (a version field
-> on `Hello` and a join-time mismatch policy) is open and is the tracker. The procedure available today is the
-> replacement-based rolling upgrade (`aether cluster upgrade --wait`); cursor regression stays possible until every node
-> runs the new build. Pre-GA there are no users to migrate.
+> commit. The consequence is at most redelivery (at-least-once). Do not run mixed builds: stop every node, then start
+> every node. Pre-GA there are no users to migrate.
 
 See [`../reference/versioning-and-compatibility.md`](../reference/versioning-and-compatibility.md)
 for what that does and does not cover.
