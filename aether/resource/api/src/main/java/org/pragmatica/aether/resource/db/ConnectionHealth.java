@@ -36,10 +36,12 @@ public sealed interface ConnectionHealth {
 
     /// Reads a finished probe as the health of the resource. Design-out: a dead resource is an answer of the health check
     /// and not a failure of it, so the returned promise never fails, and the cause is kept in the answer.
+    /// That includes a probe that throws while it starts, as when the node is out of file descriptors.
     static Promise<ResourceHealth> health(Fn0<Promise<Unit>> probe) {
-        return probe.apply()
-                    .<ResourceHealth> map(_ -> ResourceHealth.Healthy.healthy())
-                    .recover(ResourceHealth.Unhealthy::unhealthy);
+        return Promise.lift(DatabaseConnectorError::databaseFailure, probe::apply)
+                      .flatMap(started -> started)
+                      .<ResourceHealth> map(_ -> ResourceHealth.Healthy.healthy())
+                      .recover(ResourceHealth.Unhealthy::unhealthy);
     }
 
     /// Opens a connection with `open` and asks the driver whether it is valid. The driver's own check is used and not
@@ -47,7 +49,7 @@ public sealed interface ConnectionHealth {
     ///
     /// The probe runs on a virtual thread of its own. When [#LIMIT] passes, that thread is interrupted: a virtual thread
     /// blocked on a socket then closes the socket, so probes that time out leave no connections behind. This holds for a
-    /// driver that connects on the calling thread; [#properties] makes the PostgreSQL driver do so.
+    /// driver that connects on the calling thread; [#postgresTimeouts] makes the PostgreSQL driver do so.
     ///
     /// @param owner the factory, whose class loader the driver is looked up with
     /// @param open  opens the connection; the factory calls `DriverManager` itself, which only offers a caller the drivers
@@ -77,20 +79,19 @@ public sealed interface ConnectionHealth {
     private static Result<Unit> answer(DatabaseConnectorConfig config,
                                        ThrowingFn2<Connection, String, Properties> open) {
         return Result.lift(ConnectionHealth::connectionFailure,
-                           () -> isValid(open,
-                                         config.effectiveJdbcUrl(),
-                                         properties(config)))
-                     .fold(ConnectionHealth::refusal, ConnectionHealth::validity);
+                           () -> open.apply(probeUrl(config),
+                                            credentials(config)))
+                     .flatMap(ConnectionHealth::validity)
+                     .fold(ConnectionHealth::refusal, Result::success);
     }
 
-    /// The JDBC boundary: what is thrown here is turned into a cause by the one caller.
-    @SuppressWarnings("JBCT-EX-01")
-    private static boolean isValid(ThrowingFn2<Connection, String, Properties> open,
-                                   String url,
-                                   Properties properties) throws Throwable {
-        try (var connection = open.apply(url, properties)) {
-            return connection.isValid(limitSeconds());
-        }
+    /// The outcome is the driver's check. A failed close is dropped: the database has answered by then.
+    private static Result<Unit> validity(Connection connection) {
+        var valid = Result.lift(ConnectionHealth::connectionFailure, () -> connection.isValid(limitSeconds()));
+
+        return Result.lift(ConnectionHealth::connectionFailure, connection::close)
+                     .fold(_ -> valid, _ -> valid)
+                     .flatMap(ConnectionHealth::validity);
     }
 
     private static Result<Unit> validity(boolean valid) {
@@ -116,22 +117,41 @@ public sealed interface ConnectionHealth {
                : DatabaseConnectorError.databaseFailure(failure);
     }
 
-    /// `loginTimeout=0` is what makes the PostgreSQL driver connect on the calling thread. Without the property the driver
-    /// takes `DriverManager`'s global login timeout, which others in the JVM can set, and with any timeout it connects on
-    /// a thread of its own that an interrupt of ours does not reach. The two other timeouts are in seconds here; other
-    /// drivers read the same names in other units, so only the PostgreSQL driver gets them.
-    private static Properties properties(DatabaseConnectorConfig config) {
-        var properties = new Properties();
+    private static Properties credentials(DatabaseConnectorConfig config) {
+        var credentials = new Properties();
 
-        config.effectiveUsername(JDBC).onPresent(username -> properties.setProperty("user", username));
-        config.effectivePassword(JDBC).onPresent(password -> properties.setProperty("password", password));
-        if (usesPostgresDriver(config.effectiveType(JDBC))) {
-            properties.setProperty("loginTimeout", "0");
-            properties.setProperty("connectTimeout", String.valueOf(limitSeconds()));
-            properties.setProperty("socketTimeout", String.valueOf(limitSeconds()));
-        }
+        config.effectiveUsername(JDBC).onPresent(username -> credentials.setProperty("user", username));
+        config.effectivePassword(JDBC).onPresent(password -> credentials.setProperty("password", password));
 
-        return properties;
+        return credentials;
+    }
+
+    private static String probeUrl(DatabaseConnectorConfig config) {
+        var url = config.effectiveJdbcUrl();
+
+        return usesPostgresDriver(config.effectiveType(JDBC))
+               ? url + (url.contains("?")
+                        ? "&"
+                        : "?") + postgresTimeouts(url)
+               : url;
+    }
+
+    /// `loginTimeout=0` is what makes the PostgreSQL driver connect on the calling thread. Without it the driver takes
+    /// `DriverManager`'s global login timeout, which others in the JVM can set, and with any timeout it connects on a thread
+    /// of its own that an interrupt of ours does not reach. The timeouts go at the end of the URL and not into the driver's
+    /// properties, because the URL wins over the properties and its last value wins over the ones before it, so timeouts
+    /// in the configured URL do not undo these. They are in seconds; other drivers read the same names in other units, so
+    /// only the PostgreSQL driver gets them.
+    private static String postgresTimeouts(String url) {
+        return "loginTimeout=0&socketTimeout=" + limitSeconds() + "&connectTimeout=" + connectSeconds(url);
+    }
+
+    /// The driver waits this long for each host of the URL in turn, so the hosts share the limit: a dead first host must
+    /// not use up the time of the live one the pool works with.
+    private static int connectSeconds(String url) {
+        var hosts = url.split("\\?") [0].split(",").length;
+
+        return Math.max(1, limitSeconds() / hosts);
     }
 
     private static boolean usesPostgresDriver(DatabaseType type) {
