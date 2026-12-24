@@ -509,7 +509,7 @@ class SliceInvokerNotSentRerouteTest {
     /// `encode` yields an empty payload so the send arm reaches the transport; `decode` yields [#ANSWER] for any
     /// successful response; `invoke` is never reached because no call is served by this node.
     private static SliceBridge answeringBridge() {
-        return answeringBridge(Promise::promise);
+        return answeringBridge(() -> Promise.promise());
     }
 
     private static SliceBridge answeringBridge(Supplier<Promise<byte[]>> invocation) {
