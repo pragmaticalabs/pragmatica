@@ -16,6 +16,7 @@ import java.util.function.Supplier;
 import org.pragmatica.aether.api.AlertManager;
 import org.pragmatica.aether.api.ClusterEvent;
 import org.pragmatica.aether.api.DynamicConfigManager;
+import org.pragmatica.aether.deployment.DeploymentMap;
 import org.pragmatica.aether.deployment.cluster.PublishedBlueprint;
 import org.pragmatica.aether.invoke.InvocationContext;
 import org.pragmatica.aether.management.route.ManagementRoute;
@@ -24,6 +25,8 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyValue;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
+import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -53,7 +56,6 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 
 /// #2356: every management event names the authenticated principal and the request's correlation id. The request is bound as
@@ -113,13 +115,14 @@ class ManagementEventOriginTest {
     @Test
     void blueprintDelete_namesPrincipalAndRequest() {
         var commit = Promise.promise();
+        var blueprints = node.blueprintService();
 
-        Mockito.doReturn(commit).when(node.blueprintService()).delete(any());
+        Mockito.doReturn(commit).when(blueprints).delete(any());
         asAlice(() -> handle(SliceRoutes.sliceRoutes(() -> node).routes().toList(),
                              ManagementRoute.BLUEPRINT_DELETE,
                              "",
                              "org.example:orders-app:1.0.0"));
-        verify(node.blueprintService(), timeout(2_000)).delete(any());
+        verify(blueprints, timeout(2_000)).delete(any());
         commit.succeed(Unit.unit());
         assertOrigin(emitted());
     }
@@ -127,29 +130,28 @@ class ManagementEventOriginTest {
     @Test
     void blueprintPublish_namesPrincipalAndRequest() {
         var commit = Promise.promise();
+        var blueprints = node.blueprintService();
 
-        Mockito.doReturn(commit).when(node.blueprintService()).publish(anyString());
+        Mockito.doReturn(commit).when(blueprints).publish(anyString());
         asAlice(() -> handle(SliceRoutes.sliceRoutes(() -> node).routes().toList(),
                              ManagementRoute.BLUEPRINT_PUBLISH_BODY,
                              "id = \"org.example:orders-app:1.0.0\""));
-        commit.succeed(Mockito.mock(PublishedBlueprint.class, Mockito.RETURNS_DEEP_STUBS));
+        commit.succeed(published());
         assertOrigin(emitted());
     }
 
     @Test
     void blueprintDeploy_namesPrincipalAndRequest() {
         var commit = Promise.promise();
+        var blueprints = node.blueprintService();
 
-        Mockito.doReturn(commit)
-               .when(node.blueprintService())
-               .publishFromArtifact(anyString(),
-                                    anyBoolean(),
-                                    anyBoolean());
+        Mockito.doReturn(DeploymentMap.deploymentMap()).when(node).deploymentMap();
+        Mockito.doReturn(commit).when(blueprints).publishFromArtifact(anyString(), anyBoolean(), anyBoolean());
         asAlice(() -> handle(SliceRoutes.sliceRoutes(() -> node).routes().toList(),
                              ManagementRoute.BLUEPRINT_DEPLOY,
                              "{\"artifact\":\"org.example:orders-app:1.0.0\"}"));
-        verify(node.blueprintService(), timeout(2_000)).publishFromArtifact(anyString(), anyBoolean(), anyBoolean());
-        commit.succeed(Mockito.mock(PublishedBlueprint.class, Mockito.RETURNS_DEEP_STUBS));
+        verify(blueprints, timeout(2_000)).publishFromArtifact(anyString(), anyBoolean(), anyBoolean());
+        commit.succeed(published());
         assertOrigin(emitted());
     }
 
@@ -159,12 +161,14 @@ class ManagementEventOriginTest {
         var commit = Promise.<List<Object>> promise();
         var submitted = new ArrayList<List<KVCommand<AetherKey>>>();
 
-        when(node.blueprintService()).thenReturn(SliceRoutesScaleFloorTest.listingBlueprintService());
-        when(node.kvStore()).thenReturn(store);
-        when(node.sliceRows()).thenReturn(SliceRowSource.legacy());
-        when(node.<Object> apply(anyList())).thenAnswer(invocation -> recorded(submitted,
-                                                                               invocation.getArgument(0),
-                                                                               commit));
+        Mockito.doReturn(SliceRoutesScaleFloorTest.listingBlueprintService()).when(node).blueprintService();
+        Mockito.doReturn(store).when(node).kvStore();
+        Mockito.doReturn(SliceRowSource.legacy()).when(node).sliceRows();
+        Mockito.doAnswer(invocation -> recorded(submitted,
+                                                invocation.getArgument(0),
+                                                commit))
+               .when(node)
+               .apply(anyList());
         var router = ManagementRouter.managementRouter(SliceRoutes.sliceRoutes(() -> node)).unwrap();
         var recorder = new SliceRoutesScaleFloorTest.RecordingResponseWriter();
         var body = "{\"artifact\":\"" + SliceRoutesScaleFloorTest.SLICE.asString() + "\",\"instances\":4}";
@@ -180,7 +184,7 @@ class ManagementEventOriginTest {
     void apiKeyCreate_emitsEventNamingPrincipalAndRequest() {
         var commit = Promise.<List<Object>> promise();
 
-        when(node.<Object> apply(anyList())).thenReturn(commit);
+        Mockito.doReturn(commit).when(node).apply(anyList());
         asAlice(() -> handle(ApiKeyRoutes.apiKeyRoutes(() -> node, Map::of).routes().toList(),
                              ManagementRoute.CLUSTER_KEYS_CREATE,
                              "{\"keyId\":\"ci\",\"keyHash\":\"hash-of-ci\",\"gracePeriodMs\":0,"
@@ -198,9 +202,9 @@ class ManagementEventOriginTest {
         var store = (KVStore<AetherKey, AetherValue>) Mockito.mock(KVStore.class);
         var commit = Promise.<List<Object>> promise();
 
-        when(node.kvStore()).thenReturn(store);
-        when(store.get(any())).thenReturn(Option.some(ApiKeyValue.apiKeyValue("ci", "hash-of-ci", 0L, "VIEWER")));
-        when(node.<Object> apply(anyList())).thenReturn(commit);
+        Mockito.doReturn(store).when(node).kvStore();
+        Mockito.doReturn(Option.some(ApiKeyValue.apiKeyValue("ci", "hash-of-ci", 0L, "VIEWER"))).when(store).get(any());
+        Mockito.doReturn(commit).when(node).apply(anyList());
         asAlice(() -> handle(ApiKeyRoutes.apiKeyRoutes(() -> node, Map::of).routes().toList(),
                              ManagementRoute.CLUSTER_KEYS_REVOKE,
                              "{\"immediate\":true,\"gracePeriodMs\":0,\"operatorHint\":\"test\"}",
@@ -218,7 +222,8 @@ class ManagementEventOriginTest {
         var port = NodeLifecycleRoutes.DrainPort.registry(_ -> commit, Set::of);
         var floor = NodeLifecycleRoutes.SliceFloor.sliceFloor((_, _) -> List.of(), OperatorWarningSink.logOnly());
 
-        when(node.isLeader()).thenReturn(true);
+        Mockito.doReturn(NodeId.nodeId("observer").unwrap()).when(node).self();
+        Mockito.doReturn(Option.none()).when(node).leader();
         var routes = NodeLifecycleRoutes.withDrainPort(() -> node, port, floor);
 
         asAlice(() -> routes.shutdownNodeForTest("node-1"));
@@ -238,6 +243,14 @@ class ManagementEventOriginTest {
         asAlice(() -> alerts.inject("drill", "INFO", "fire drill", Option.none(), Option.none())).await();
         Awaitility.await().until(() -> !events.isEmpty());
         assertThat(events.getFirst().details()).containsEntry("requestedBy", ACTOR).containsEntry("requestId", REQUEST);
+    }
+
+    private static PublishedBlueprint published() {
+        var id = BlueprintId.blueprintId("org.example:orders-app:1.0.0").unwrap();
+
+        return PublishedBlueprint.publishedBlueprint(ExpandedBlueprint.expandedBlueprint(id, List.of()),
+                                                     List.of(),
+                                                     List.of());
     }
 
     private static Promise<List<Object>> recorded(List<List<KVCommand<AetherKey>>> submitted,
