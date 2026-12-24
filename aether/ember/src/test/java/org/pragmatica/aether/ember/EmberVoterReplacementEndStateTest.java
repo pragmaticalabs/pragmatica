@@ -9,17 +9,22 @@ import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.environment.ComputeProvider;
 import org.pragmatica.aether.environment.InstanceId;
 import org.pragmatica.aether.environment.InstanceInfo;
+import org.pragmatica.aether.environment.InstanceStatus;
+import org.pragmatica.aether.environment.InstanceType;
 import org.pragmatica.aether.environment.ProviderDefaults;
 import org.pragmatica.aether.environment.ProvisionRequest;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
@@ -34,11 +39,12 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 
 /// #2738 on a REAL in-JVM cluster: a voter is declared dead, its replacement is requested, and the reap of the voter is refused
 /// while it is still an installed voter, so for a while the cluster is owed one node more than its target. The extra node is
-/// transient: the run ends with exactly the target number of voters and the target number of nodes, and stays there.
+/// transient: the run ends with exactly the target number of voters and the target number of nodes, the provider holds no machine
+/// beyond those nodes, and it stays there.
 ///
 /// Three cores, the voter floor: there a dead voter keeps its seat until a replacement is ready (O-1219-R), so holding the
-/// replacement's create holds the refusal window open. No reconciler is faked; the provider decorator only delays the create and
-/// records the terminates.
+/// replacement's create holds the refusal window open. No reconciler is faked; the provider decorator delays the create, records
+/// the terminates, and keeps a machine listed until it is terminated, as a cloud does.
 ///   - The verdict was true: the voter stays silent, the replacement takes its seat, and the dead node is reaped.
 ///   - The verdict was false: the voter answers again while its replacement is still being created, and the replacement then
 ///     boots into a cluster that no longer needs it.
@@ -69,6 +75,8 @@ class EmberVoterReplacementEndStateTest {
     private final AtomicInteger createsRequested = new AtomicInteger();
     private final Queue<String> created = new ConcurrentLinkedQueue<>();
     private final Queue<String> reapedWhileVoter = new ConcurrentLinkedQueue<>();
+    /// Seed and created machines that nobody has terminated, whether or not their node still runs.
+    private final Set<String> machines = ConcurrentHashMap.newKeySet();
     private EmberCluster cluster;
 
     @AfterEach
@@ -112,6 +120,7 @@ class EmberVoterReplacementEndStateTest {
         cluster = EmberTestPorts.startedCluster(PORTS, basePort -> gatedCluster(basePort, prefix), START_BOUND);
         PollUntil.pollUntil(this::settledAtTarget, Boolean::booleanValue, VERDICT_BOUND, POLL)
                  .assertMet("three cores, all voters, before the fault");
+        nodeIds().forEach(node -> machines.add(node.id()));
     }
 
     private EmberCluster gatedCluster(int basePort, String prefix) {
@@ -159,6 +168,8 @@ class EmberVoterReplacementEndStateTest {
     private void assertSettlesAtTarget() {
         PollUntil.pollUntil(this::settledAtTarget, Boolean::booleanValue, SETTLE_BOUND, POLL)
                  .assertMet("target voters and target nodes; " + picture());
+        PollUntil.pollUntil(this::machinesMatchNodes, Boolean::booleanValue, SETTLE_BOUND, POLL)
+                 .assertMet("every machine that left the cluster is terminated; machines held: " + machines + "; " + picture());
 
         var left = PollUntil.pollUntil(this::settledAtTarget, settled -> !settled, STABLE_WINDOW, POLL);
 
@@ -174,6 +185,10 @@ class EmberVoterReplacementEndStateTest {
         return nodes.size() == SIZE
                && cluster.allNodes().stream().allMatch(node -> votersOn(node).equals(nodes))
                && cluster.allNodes().stream().filter(AetherNode::isLeader).anyMatch(leader -> leader.membershipFsm().coreMembers().equals(nodes));
+    }
+
+    private boolean machinesMatchNodes() {
+        return machines.equals(nodeIds().stream().map(NodeId::id).collect(Collectors.toSet()));
     }
 
     private String picture() {
@@ -203,7 +218,9 @@ class EmberVoterReplacementEndStateTest {
         return EmberNodeReplacementTest.installedVoters(node);
     }
 
-    /// The Ember provider with its creates held at [#createGate] and every terminate of an installed voter recorded.
+    /// The Ember provider with its creates held at [#createGate] and every terminate of an installed voter recorded. It lists
+    /// [#machines] as a cloud would: the Ember provider lists its seeds without a node-id label and forgets a node that stopped
+    /// itself, so a reap would find no instance to terminate.
     private final class GatedProvider implements ComputeProvider {
         private final ComputeProvider delegate;
 
@@ -221,7 +238,8 @@ class EmberVoterReplacementEndStateTest {
             createsRequested.incrementAndGet();
 
             return createGate.flatMap(_ -> delegate.createFrom(request))
-                             .onSuccess(instance -> created.add(instance.id().value()));
+                             .onSuccess(instance -> created.add(instance.id().value()))
+                             .onSuccess(instance -> machines.add(instance.id().value()));
         }
 
         @Override
@@ -232,17 +250,43 @@ class EmberVoterReplacementEndStateTest {
                    .filter(leader -> votersOn(leader).stream().anyMatch(voter -> voter.id().equals(instanceId.value())))
                    .forEach(leader -> reapedWhileVoter.add(instanceId.value() + " on " + leader.self().id()));
 
-            return delegate.terminate(instanceId);
+            return delegate.terminate(instanceId)
+                           .onSuccess(_ -> machines.remove(instanceId.value()));
         }
 
         @Override
         public Promise<List<InstanceInfo>> listInstances() {
-            return delegate.listInstances();
+            return delegate.listInstances().map(this::asCloudListing);
         }
 
         @Override
         public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
-            return delegate.instanceStatus(instanceId);
+            return machines.contains(instanceId.value())
+                   ? listInstances().map(listed -> machine(listed, instanceId.value()))
+                   : delegate.instanceStatus(instanceId);
+        }
+
+        private List<InstanceInfo> asCloudListing(List<InstanceInfo> listed) {
+            var others = listed.stream().filter(instance -> !machines.contains(instance.id().value()));
+
+            return Stream.concat(others, machines.stream().map(id -> machine(listed, id))).toList();
+        }
+
+        private InstanceInfo machine(List<InstanceInfo> listed, String id) {
+            return listed.stream()
+                         .filter(instance -> instance.id().value().equals(id) && !instance.tags().isEmpty())
+                         .findFirst()
+                         .orElseGet(() -> labelledMachine(id));
+        }
+
+        private InstanceInfo labelledMachine(String id) {
+            return new InstanceInfo(new InstanceId(id),
+                                    InstanceStatus.RUNNING,
+                                    List.of(),
+                                    InstanceType.ON_DEMAND,
+                                    Map.of("aether.node-id", id),
+                                    Option.some(id),
+                                    Option.none());
         }
     }
 }
