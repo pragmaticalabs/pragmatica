@@ -229,7 +229,9 @@ no new bootstrap admin key is created beside it. Each new leader then logs one `
 owns the request.** This is not a wrong key: each node checks the key against its own file. The refusing node logs a
 `WARN` with the sending node and the request id, at most one per sending node per minute, with a count of the rest.
 To find the key id, set the log level of `org.pragmatica.aether.audit` to DEBUG on the sending node (it is WARN by
-default) and look for that request id in its `MGMT_ACCESS` lines.
+default) and look for that request id in its `MGMT_ACCESS` lines. A key that no node knows is refused by the node that
+receives the request, before any forward: this `WARN` appears only for a key that the receiving node accepts and the
+owning node does not.
 
 `[verified: EmberConfigAdminKeyRecoveryTest, both ways on three core nodes; workers from the code only]`
 
