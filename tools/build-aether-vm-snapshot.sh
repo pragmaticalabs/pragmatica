@@ -727,14 +727,15 @@ cmd_build() {
     ip=$(printf '%s\n' "$body" | jq -r '.server.public_net.ipv4.ip')
     log_info "created build VM id=${server_id} ip=${ip}"
 
-    # Cleanup trap: best-effort delete VM on any error past this point.
+    # Cleanup trap: best-effort delete VM on any failure past this point. EXIT, not ERR: the failed waits below
+    # leave through `exit`, which fires no ERR trap.
     cleanup_vm() {
         if [ -n "${server_id:-}" ]; then
             log_warn "cleaning up build VM ${server_id} after error"
             hcloud_delete "/servers/${server_id}" >/dev/null 2>&1 || true
         fi
     }
-    trap cleanup_vm ERR
+    trap cleanup_vm EXIT
 
     if ! wait_server_running "$server_id"; then
         exit 2
@@ -795,7 +796,7 @@ cmd_build() {
     else
         log_ok "build VM ${server_id} deleted"
     fi
-    trap - ERR
+    trap - EXIT
 
     # Final stdout: the snapshot id, for easy capture in scripts.
     printf '%s\n' "$snapshot_id"

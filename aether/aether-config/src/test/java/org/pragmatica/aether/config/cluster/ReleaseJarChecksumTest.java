@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit;
 import org.pragmatica.config.toml.TomlDocument;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -82,6 +83,27 @@ class ReleaseJarChecksumTest {
             count = 3
             runtime = "bare-metal"
             """;
+
+    /// Runs `cmd_build` with the cloud and ssh calls stubbed; the wait for cloud-init fails.
+    private static final String BUILD_HARNESS = """
+        set -euo pipefail
+        eval "$(sed -n '/^cmd_build()/,/^}/p' "$1")"
+        DELETED="$2"
+        AETHER_SSH_KEY=/dev/null RUNTIME=jvm AETHER_VERSION_RESOLVED=1.0.0
+        VM_NAME_PREFIX=snapshot VM_TYPE=type VM_LOCATION=location VM_IMAGE=image
+        log_info() { :; }; log_warn() { :; }; log_err() { :; }; log_step() { :; }; log_ok() { :; }
+        resolve_ssh_pubkey() { echo key; }
+        ensure_ssh_key_uploaded() { echo 1; }
+        resolve_jar_url() { echo url; }
+        build_cloud_init_jvm() { echo cloud-config; }
+        openssl() { echo abc; }
+        jq() { case "$1" in -r) cat >/dev/null ;; esac; echo 42; }
+        hcloud_post_json() { echo '{}'; }
+        hcloud_delete() { printf '%s\\n' "$1" >> "$DELETED"; }
+        wait_server_running() { return 0; }
+        wait_cloud_init_done() { return 2; }
+        cmd_build
+        """;
 
     @TempDir
     Path workDir;
@@ -194,6 +216,22 @@ class ReleaseJarChecksumTest {
         var run = install(place, MIRROR_URL, sha256("another build"));
 
         assertRefused(run, "checksum mismatch for aether-node.jar");
+    }
+
+    /// A refused JAR ends the snapshot build through `exit`, which must not leave the paid build VM running.
+    @Test
+    void snapshotBuild_cloudInitFails_deletesTheBuildVm() {
+        var harness = workDir.resolve("build.sh");
+        var deleted = workDir.resolve("deleted");
+
+        write(harness, BUILD_HARNESS);
+        var run = exec(List.of("bash",
+                               harness.toString(),
+                               RepoPaths.repoFile(SNAPSHOT_SCRIPT).toString(),
+                               deleted.toString()));
+
+        assertThat(run.exitCode()).as(run.output()).isEqualTo(2);
+        assertThat(deleted).as(run.output()).hasContent("/servers/42");
     }
 
     private void assertRefused(Run run, String reason) {
