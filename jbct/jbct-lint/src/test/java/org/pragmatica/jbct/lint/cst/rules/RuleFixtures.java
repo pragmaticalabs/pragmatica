@@ -617,7 +617,7 @@ final class RuleFixtures {
                 """),
 
         // JBCT-IO-01: I/O references only in I/O code.
-        fixture("JBCT-IO-01", 3,
+        fixture("JBCT-IO-01", 4,
                 """
                 package com.example.orders;
                 import java.io.File;
