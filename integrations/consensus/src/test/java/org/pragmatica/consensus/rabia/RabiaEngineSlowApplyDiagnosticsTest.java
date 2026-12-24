@@ -502,7 +502,10 @@ class RabiaEngineSlowApplyDiagnosticsTest {
         return java.util.Arrays.stream(worker.getStackTrace()).anyMatch(frame -> frame.getMethodName().equals("blockedInTheCallUnderTest"));
     }
 
+    /// Twice: a task may enqueue a follow-up on the same worker (a round-2 quorum enqueues the Decision it made),
+    /// and the first settle is already queued ahead of it.
     private void awaitIdle() throws InterruptedException {
+        engine.settleForTesting().await(timeSpan(5).seconds());
         engine.settleForTesting().await(timeSpan(5).seconds());
     }
 
