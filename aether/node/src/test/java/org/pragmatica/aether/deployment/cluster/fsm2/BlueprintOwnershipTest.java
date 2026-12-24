@@ -34,6 +34,8 @@ class BlueprintOwnershipTest {
     private static final String V1 = "org.example:app:1.0.0";
     private static final String V2 = "org.example:app:2.0.0";
     private static final String FOREIGN = "org.example:other:1.0.0";
+    private static final String THIRD = "org.example:third:1.0.0";
+    private static final SliceTargetKey BILLING_TARGET = new SliceTargetKey(BILLING.base());
     private static final SliceTargetKey TARGET = new SliceTargetKey(ORDERS.base());
 
     /// Every deploy is published a millisecond after the one before it, as in production: at equal times the higher id is the later one.
@@ -418,7 +420,7 @@ class BlueprintOwnershipTest {
         assertRefusedAndIndexed(h);
         ticks(h, 10);
         assertOwner(h, V1);
-        assertThat(h.store.get(new SliceTargetKey(BILLING.base()))).as("no slice of a refused blueprint is declared")
+        assertThat(h.store.get(BILLING_TARGET)).as("no slice of a refused blueprint is declared")
                   .isEqualTo(Option.none());
     }
 
@@ -436,6 +438,26 @@ class BlueprintOwnershipTest {
         ticks(h, 10);
         assertOwner(h, V1);
         assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
+    }
+
+    // Red when: a refused blueprint holds its other slices against an application that was accepted for them after the refusal.
+    @Test
+    void refusedBlueprintAfterLeaderChange_holdsNoSliceAgainstALaterApplication() {
+        var h = running();
+
+        deployForeign(h, "attempt-9", Option.none(), one(ORDERS_V2), one(BILLING));
+        h.holdKinds = Set.of(SubmitKind.TARGETS);
+        deploy(h, THIRD, "attempt-3", BILLING);
+        assertRefusedAndIndexed(h);
+        assertThat(applyIsOpen(h, THIRD)).as("control: the apply of the accepted application is open").isTrue();
+        assertThat(h.store.get(BILLING_TARGET)).as("control: its target never committed").isEqualTo(Option.none());
+        h.holdKinds = Set.of();
+        ticks(h, 10);
+        assertThat(h.store.get(BILLING_TARGET)
+                          .filter(SliceTargetValue.class::isInstance)
+                          .map(SliceTargetValue.class::cast)
+                          .flatMap(SliceTargetValue::owningBlueprint)).isEqualTo(Option.some(blueprintId(THIRD)));
+        assertOwner(h, V1);
     }
 
     // Red when: the rollback of a refused republish removes the target of a slice that another application owns. Every declared target is
