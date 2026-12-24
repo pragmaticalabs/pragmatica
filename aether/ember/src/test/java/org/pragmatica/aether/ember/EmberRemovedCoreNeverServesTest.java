@@ -12,8 +12,10 @@ import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.aether.slice.kvstore.NodePhase;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.testing.PollUntil;
 
@@ -81,12 +83,14 @@ class EmberRemovedCoreNeverServesTest {
                   () -> survivors.stream()
                                  .filter(node -> holdsRemoved(node, id))
                                  .count() >= MAJORITY);
+        report("removal committed", id, cutAt, survivors);
         awaitTrue("the gate of " + id + " closed", CLOSED_DEADLINE, () -> refusedByGate(probe(target)));
         assertThat(refusedByGate(probe(target))).as("precondition: the gate of %s is closed", id).isTrue();
         assertThat(gateLog.closedAt(id)).as("precondition: the closing edge of %s was recorded", id).isNotEmpty();
         assertThat(running.getNode(id.id()).isPresent()).as("precondition: %s is alive", id).isTrue();
         assertThat(running.exitCodeOf(id.id())).as("precondition: %s has not exited", id).isEqualTo(none());
         assertThat(holdsRemoved(target, id)).as("precondition: %s has not applied its own removal", id).isFalse();
+        report("heal", id, cutAt, survivors);
         var healed = System.nanoTime();
 
         target.blackhole(false);
@@ -103,6 +107,7 @@ class EmberRemovedCoreNeverServesTest {
                           + ", reopened " + gateLog.reopenedAt(id)
                           + ", removed " + gateLog.removedAt(id)
                           + ", record " + option(records(target).get(id)));
+        report("end", id, cutAt, survivors);
         assertThat(probing.polls()).as("the probe ran after the heal").isPositive();
         assertThat(last.served()).as("%s never executes a slice after the heal", id).isFalse();
         assertThat(last.refusedOtherwise()).as("(b) every refusal before the exit carries QUORUM_UNAVAILABLE").isFalse();
@@ -136,6 +141,26 @@ class EmberRemovedCoreNeverServesTest {
         return edges.stream()
                     .filter(at -> at >= momentMs)
                     .toList();
+    }
+
+    /// Which removal each survivor holds, so a run shows whether the heal came before the DEPARTED record or after it.
+    @Contract
+    private void report(String moment, NodeId subject, long cutAt, List<AetherNode> survivors) {
+        System.out.println("removed core " + subject.id()
+                          + ": " + moment
+                          + " " + (System.currentTimeMillis() - cutAt)
+                          + " ms after the cut, gate closed after " + gateLog.closedAt(subject)
+                                                                             .stream()
+                                                                             .map(at -> at - cutAt)
+                                                                             .toList()
+                          + " ms, survivors " + survivors.stream().map(node -> removalHeldBy(node, subject)).toList());
+    }
+
+    private static String removalHeldBy(AetherNode holder, NodeId subject) {
+        return holder.self()
+                     .id()
+             + " record=" + option(records(holder).get(subject)).map(NodeRecordValue::phase)
+             + " row=" + option(holder.kvStore().snapshot().get(NodeDepartureKey.nodeDepartureKey(subject)));
     }
 
     private static boolean holdsRemoved(AetherNode holder, NodeId subject) {
