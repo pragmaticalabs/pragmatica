@@ -13,5 +13,5 @@
   whose deployment opened first is the owner. It closes the deployment of a refused blueprint as failed with cause `blueprint-rejected`; the refused
   blueprint deploys nothing and declares no route, and removing it changes nothing of the owner's. Before, two blueprints that declared the same slice
   both claimed it after a leader change. [verified: CrossBlueprintDependencyTest]
-- A register-only publish opens no apply. It is refused with 409 while an apply of the same blueprint version is open, and removes the record of an
-  ended one. [verified: CrossBlueprintDependencyTest]
+- A register-only publish opens no apply and records no deployment in progress. It is refused with 409 while an apply of the same blueprint version
+  is open, and removes the apply record and the outcome of an ended one. [verified: CrossBlueprintDependencyTest]

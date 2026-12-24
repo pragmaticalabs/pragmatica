@@ -816,8 +816,11 @@ class BlueprintServiceInstance implements BlueprintService {
         // #963: was a bare Remove. A Put of IN_PROGRESS clears the stale terminal exactly as the
         // Remove did AND records that THIS attempt started, so "no terminal yet" is a positive fact
         // rather than an absence. Absence was what five rounds of #924 condemned deployments on.
-        commands.add(new Put<>(outcomeKey,
-                               startedOutcome(reads.get(outcomeKey, AetherValue.DeploymentOutcomeValue.class), attemptId)));
+        if (!registerOnly) {
+            var committed = reads.get(outcomeKey, AetherValue.DeploymentOutcomeValue.class);
+
+            commands.add(new Put<>(outcomeKey, startedOutcome(committed, attemptId)));
+        }
         // Q8 (FSM2 only): the open apply, and what a rollback restores, ride the same batch.
         applyRecord(expanded, registerOnly, attemptId, reads::get).onPresent(commands::add);
         // Slice META-INF/resources.toml is intentionally NOT published to KV — it is local to
@@ -838,14 +841,14 @@ class BlueprintServiceInstance implements BlueprintService {
         if (!migrations.isEmpty()) {
             commands.addAll(buildSchemaMigrationCommands(migrations, artifactCoords, expanded.id()));
         }
-        // #4395: [#ensureNoOpenApply] refused a register-only publish over an open apply, so a record found here is not open.
-        var endedApply = registerOnly
-                         ? reads.remove(DeploymentApplyKey.deploymentApplyKey(expanded.id()))
-                         : Option.<Mutation<AetherKey, AetherValue>> none();
+        // #4395: a register-only publish starts no attempt, so it removes what an ended one left; [#ensureNoOpenApply] refused it over an open apply.
+        var applyKey = DeploymentApplyKey.deploymentApplyKey(expanded.id());
+        var ended = Stream.of(applyKey, outcomeKey).filter(_ -> registerOnly);
 
         return Stream.concat(commands.stream().map(put -> reads.put(put.key(),
                                                                     put.value())),
-                             endedApply.stream())
+                             ended.flatMap(key -> reads.remove(key)
+                                                       .stream()))
                      .toList();
     }
 

@@ -1401,7 +1401,8 @@ start of a rollout of a blueprint that declares a slice another one owns are ref
 stores nothing. The `detail` names the refused blueprint, the slices and their owners. Deploy these slices from one blueprint, or
 delete the blueprint that owns them.
 
-The check reads the committed targets and is not in the same transaction as the write. Two publishes at the same moment can both
+The check is part of the transaction that stores the blueprint: if a target it read has changed, nothing is stored and the publish
+is built again. A publish writes no target, so two publishes at the same moment that both declare a slice without a target can both
 be stored; the cluster then deploys only one and raises `blueprint-rejected` for the other.
 
 [verified: `aether/node/src/test/java/org/pragmatica/aether/deployment/cluster/fsm2/CrossBlueprintDependencyTest.java`]
