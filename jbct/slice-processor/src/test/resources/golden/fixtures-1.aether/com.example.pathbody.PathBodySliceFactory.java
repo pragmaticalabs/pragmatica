@@ -377,6 +377,26 @@ public final class PathBodySliceFactory {
                         (codec, buf) -> {
                             var req = (WrapReq) codec.read(buf);
                             return new com.example.pathbody.Wrapped(req);
+                        }),
+                    new SliceCodec.TypeCodec<com.example.pathbody.AddComment.NewComment>(com.example.pathbody.AddComment.NewComment.class,
+                        SliceCodec.deterministicTag("com.example.pathbody.AddComment.NewComment"),
+                        (codec, buf, val) -> {
+                            codec.write(buf, val.body());
+                        },
+                        (codec, buf) -> {
+                            var body = (Option) codec.read(buf);
+                            return new com.example.pathbody.AddComment.NewComment(body);
+                        }),
+                    new SliceCodec.TypeCodec<com.example.pathbody.UpdateArticle.Changes>(com.example.pathbody.UpdateArticle.Changes.class,
+                        SliceCodec.deterministicTag("com.example.pathbody.UpdateArticle.Changes"),
+                        (codec, buf, val) -> {
+                            codec.write(buf, val.title());
+                            codec.write(buf, val.description());
+                        },
+                        (codec, buf) -> {
+                            var title = (Patch) codec.read(buf);
+                            var description = (Patch) codec.read(buf);
+                            return new com.example.pathbody.UpdateArticle.Changes(title, description);
                         })
                 ));
             }

@@ -26,7 +26,7 @@ class StreamFailoverAnnouncerWiringTest {
         assertThat(code).containsOnlyOnce("MessageRouter.Entry.route(OperationalEvent.StreamFailoverResolved.class,eventAggregator::onStreamFailoverResolved)");
         // #1883: the in-sync-set announcer is fed by the same committed Puts, takes the factor from the stream's committed
         // config, and its events reach the aggregator.
-        assertThat(code).containsOnlyOnce("StreamIsrAnnouncer.streamIsrAnnouncer(streamPartitionManager::confirmationFactorFor,streamPartitionManager::confirmationFactorAfter,streamPartitionManager::enforcedConfig,");
+        assertThat(code).containsOnlyOnce("StreamIsrAnnouncer.streamIsrAnnouncer(streamPartitionManager::confirmationFactorFor,streamPartitionManager::confirmationFactorAfter,streamPartitionManager::enforcedCommittedConfig,");
         // A committed config Put that moves the factor is announced too, and it is announced BEFORE the manager installs
         // that config: the factor it enforces before the Put is the baseline.
         assertThat(code).containsOnlyOnce(".onPut(AetherKey.StreamConfigKey.class,streamIsrAnnouncer::onConfigPut).onPut(AetherKey.StreamConfigKey.class,streamPartitionManager::onStreamConfigPut)");

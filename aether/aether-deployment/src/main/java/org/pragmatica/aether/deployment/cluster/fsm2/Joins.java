@@ -190,6 +190,15 @@ public sealed interface Joins {
 
     private static ClusterModel evaluateRows(ClusterModel m, Ctx ctx, NodeId node, PendingJoin join) {
         m.pendingJoins = m.pendingJoins.remove(node);
+        // After the removal above: a refused join is over, so no later pass evaluates it, or warns, again.
+        if (m.membership.isDeparted(node)) {
+            return refuse(m,
+                          ctx,
+                          node,
+                          "join-refused-departed",
+                          "Node " + node.id() + " departed by its committed membership record: not re-admitted");
+        }
+
         var admission = join.admission();
         var record = m.records.get(node);
 
@@ -482,9 +491,11 @@ public sealed interface Joins {
     /// - A `STALE` record, whoever recorded it, takes J2.
     /// - Any other cause takes J3, but only when the record is `inherited` (committed before this leader's `Rebuild`). A departure this
     ///   leader decided needs a `WorkerJoin`, so a governor announcement built before the governor saw the worker leave cannot re-admit it.
-    /// A different known process is refused by J8 as usual.
+    /// A different known process is refused by J8 as usual. A node whose committed membership record departed is skipped without a warning: every
+    /// refresh repeats this evidence until C17b removes the worker's directive, and only a join input is refused aloud.
     static ClusterModel reappeared(ClusterModel m, Ctx ctx, NodeId node) {
         return m.records.get(node)
+                        .filter(_ -> !m.membership.isDeparted(node))
                         .filter(record -> evidenceApplies(m, node, record))
                         .filter(_ -> Rows.recordedWorker(m, node) && listedOrAlive(m, ctx, node))
                         .filter(_ -> !DepartureFlow.admissionInFlight(m, node))
