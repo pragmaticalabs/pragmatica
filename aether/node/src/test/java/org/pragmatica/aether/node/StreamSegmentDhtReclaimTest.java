@@ -189,7 +189,8 @@ class StreamSegmentDhtReclaimTest {
                                                                                          null,
                                                                                          null,
                                                                                          null,
-                                                                                         null));
+                                                                                         null,
+                                                                                         OpenedStorage.openedStorage(Option.none())));
         } catch (RuntimeException afterTheDrain) {
             // the inputs the phase reads after the boot drain are not supplied; the drain is its first storage effect
         }

@@ -38,15 +38,26 @@ public interface BlueprintArtifactParser {
     String ROLE_CONSUMER = "consumer";
     String ROLE_BOTH = "both";
 
+    /// Reads an artifact being published: see [BlueprintParser#parse].
     static Result<BlueprintArtifact> parse(byte[] jarBytes) {
+        return parse(jarBytes, BlueprintParser::parse);
+    }
+
+    /// Re-reads an already published artifact: see [BlueprintParser#parseStored].
+    static Result<BlueprintArtifact> parseStored(byte[] jarBytes) {
+        return parse(jarBytes, BlueprintParser::parseStored);
+    }
+
+    private static Result<BlueprintArtifact> parse(byte[] jarBytes, Fn1<Result<Blueprint>, String> reader) {
         try (var zis = new ZipInputStream(new ByteArrayInputStream(jarBytes))) {
-            return parseZipEntries(zis);
+            return parseZipEntries(zis, reader);
         } catch (IOException _) {
             return PARSE_ERROR.apply("the artifact is not a readable archive").result();
         }
     }
 
-    private static Result<BlueprintArtifact> parseZipEntries(ZipInputStream zis) throws IOException {
+    private static Result<BlueprintArtifact> parseZipEntries(ZipInputStream zis,
+                                                             Fn1<Result<Blueprint>, String> reader) throws IOException {
         String blueprintToml = null;
         String resourcesToml = null;
         var schemaMigrations = new LinkedHashMap<String, List<MigrationEntry>>();
@@ -80,10 +91,11 @@ public interface BlueprintArtifactParser {
         var resourcesConfig = Option.option(resourcesToml);
         var roleHints = aggregateRoleHints(sliceManifestProps);
 
-        return BlueprintParser.parse(blueprintToml).map(blueprint -> BlueprintArtifact.blueprintArtifact(blueprint,
-                                                                                                         resourcesConfig,
-                                                                                                         schemaMigrations,
-                                                                                                         roleHints));
+        return reader.apply(blueprintToml)
+                     .map(blueprint -> BlueprintArtifact.blueprintArtifact(blueprint,
+                                                                           resourcesConfig,
+                                                                           schemaMigrations,
+                                                                           roleHints));
     }
 
     private static String readEntry(ZipInputStream zis) throws IOException {

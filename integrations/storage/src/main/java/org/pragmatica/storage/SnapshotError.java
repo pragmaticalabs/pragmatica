@@ -13,6 +13,8 @@ public sealed interface SnapshotError extends Cause {
     /// A [SnapshotManager] that cannot report what it wrote (#1604).
     enum General implements SnapshotError {
         SNAPSHOT_NOW_UNSUPPORTED("This snapshot manager cannot report the snapshot it writes"),
+        /// #3923: the storage instance keeps nothing on disk, so no snapshot can be written.
+        NO_SNAPSHOTS_ON_DISK("This storage instance keeps no snapshots on disk"),
         /// #2257: the encoded snapshot parsed and validated, but is not the snapshot that was captured.
         ROUND_TRIP_MISMATCH("Snapshot read back differently than it was captured");
         private final String message;

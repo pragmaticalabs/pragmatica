@@ -32,7 +32,7 @@ import static org.mockito.Mockito.RETURNS_DEFAULTS;
 import static org.mockito.Mockito.mock;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
-/// #3754: `ForwardReplyResender` is a field of `ManagementServerImpl`, so only the server's own `stop()` can end the
+/// #3754: `ForwardReplySender` is a field of `ManagementServerImpl`, so only the server's own `stop()` can end the
 /// lifetime of the reply re-sends. Driven through the real `stop()` of a built (not started) server; the control reads the
 /// resender live before the stop. The collaborators are mocked as in `ManagementServerStopDuringBindTest`: none is reached.
 class ManagementServerStopEndsReplyResenderTest {
@@ -58,7 +58,7 @@ class ManagementServerStopEndsReplyResenderTest {
     @Timeout(60)
     void stop_endsTheReplyResendLifetime() {
         var server = (ManagementServerImpl) managementServer();
-        var resender = server.replyResenderForTest();
+        var resender = server.replySenderForTest();
 
         assertThat(resender.isStopped()).as("control: the resender is live before stop()").isFalse();
 
