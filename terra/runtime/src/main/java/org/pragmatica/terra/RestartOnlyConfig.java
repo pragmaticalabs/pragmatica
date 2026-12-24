@@ -21,7 +21,8 @@ record RestartOnlyConfig(ConfigFacade reads) implements ConfigFacade {
 
     @Override
     public <T> Result<Watched<T>> watched(String section, Fn1<Result<T>, ConfigFacade> binder) {
-        return new TerraError.UnsupportedCapability("Terra does not support Watched/Live configuration: restart the instance after a configuration change (section " + section + ")").result();
+        return new TerraError.UnsupportedCapability("Terra does not support Watched/Live configuration: restart the instance after a configuration change (section " + section
+                                                   + ")").result();
     }
 
     @Override

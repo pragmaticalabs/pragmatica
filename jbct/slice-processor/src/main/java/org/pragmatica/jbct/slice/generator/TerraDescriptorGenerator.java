@@ -42,7 +42,8 @@ public final class TerraDescriptorGenerator {
         }
 
         if (model.hasConfigUpdateSubscriptions()) {
-            return refuse(model, "Terra does not support live configuration callbacks: restart the instance after a configuration change");
+            return refuse(model,
+                          "Terra does not support live configuration callbacks: restart the instance after a configuration change");
         }
 
         for (var dependency : model.dependencies()) {
