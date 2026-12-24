@@ -81,12 +81,12 @@ public sealed interface ConnectionHealth {
         return Result.lift(ConnectionHealth::connectionFailure,
                            () -> open.apply(probeUrl(config),
                                             credentials(config)))
-                     .flatMap(ConnectionHealth::validity)
+                     .flatMap(ConnectionHealth::askedAndClosed)
                      .fold(ConnectionHealth::refusal, Result::success);
     }
 
     /// The outcome is the driver's check. A failed close is dropped: the database has answered by then.
-    private static Result<Unit> validity(Connection connection) {
+    private static Result<Unit> askedAndClosed(Connection connection) {
         var valid = Result.lift(ConnectionHealth::connectionFailure, () -> connection.isValid(limitSeconds()));
 
         return Result.lift(ConnectionHealth::connectionFailure, connection::close)
@@ -130,10 +130,14 @@ public sealed interface ConnectionHealth {
         var url = config.effectiveJdbcUrl();
 
         return usesPostgresDriver(config.effectiveType(JDBC))
-               ? url + (url.contains("?")
-                        ? "&"
-                        : "?") + postgresTimeouts(url)
+               ? url + parameterSeparator(url) + postgresTimeouts(url)
                : url;
+    }
+
+    private static String parameterSeparator(String url) {
+        return url.contains("?")
+               ? "&"
+               : "?";
     }
 
     /// `loginTimeout=0` is what makes the PostgreSQL driver connect on the calling thread. Without it the driver takes
