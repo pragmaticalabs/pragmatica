@@ -8,6 +8,7 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.slice.kvstore.AetherKeyWriteRule.Fence;
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.lang.NullReturn;
 import org.pragmatica.messaging.MessageRouter;
@@ -264,6 +265,10 @@ class AetherKeyWriteRuleTest {
 
         if (type == RewindEpoch.class) {
             return RewindEpoch.rewindEpoch(number, number, number);
+        }
+
+        if (type == OwnerEpoch.class) {
+            return OwnerEpoch.ownerEpoch(number, number).unwrap();
         }
 
         return type == CursorScope.class
