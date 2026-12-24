@@ -319,10 +319,10 @@ class StreamCatalogWriterTest {
 
         lead(writer);
         create(writer, ORDERS, FIRST);
+        var stored = config(ORDERS, FIRST);
+
         removeConfig(ORDERS);
-        put(ORDERS,
-            config(ORDERS, FIRST).withPartitions(definition(uidOf(ORDERS)).partitions() + 1),
-            77L);
+        put(ORDERS, stored.withPartitions(stored.partitions() + 1), 77L);
         writer.onStreamConfigChange();
         assertWarned(OperatorWarningCode.STREAM_SETTINGS_CHANGE_REFUSED, ORDERS, "keeps the earlier settings");
         warnings.clear();
