@@ -34,6 +34,9 @@ import org.pragmatica.storage.AppendLog.WalError.CutRaced;
 import org.pragmatica.storage.AppendLog.WalRecord;
 import org.pragmatica.storage.StorageInstance;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import static org.pragmatica.aether.stream.storage.LogMark.CatchUpUnfinished.catchUpUnfinished;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.Closed.closed;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.CursorExpired.cursorExpired;
@@ -85,6 +88,7 @@ import static org.pragmatica.lang.Option.some;
 /// A failed [#appendBatch] leaves the records it had already written in the log (written, never synced or acknowledged):
 /// the log's failures are fail-stops or refusals of the owner's own order, which end the owner's term.
 public final class AhsePartitionStorage implements PartitionStorage {
+    private static final Logger LOG = LoggerFactory.getLogger(AhsePartitionStorage.class);
     /// The sparse mini-index stride of the blocks this storage writes `[provisional: tuned with the block size by #3947]`.
     static final int MINI_INDEX_STRIDE = 64;
 
@@ -124,9 +128,9 @@ public final class AhsePartitionStorage implements PartitionStorage {
     static Promise<AhsePartitionStorage> open(StorageInstance storage, StreamUid streamUid, int partition) {
         return Result.all(StreamNames.logName(streamUid, partition).flatMap(storage::openLog),
                           StreamNames.anchorName(streamUid, partition))
-                     .map(Opened::opened)
+                     .map((log, anchorName) -> Opened.opened(streamUid, partition, log, anchorName))
                      .async()
-                     .flatMap(opened -> recovered(storage, streamUid, partition, opened));
+                     .flatMap(opened -> recovered(storage, opened));
     }
 
     // ---- append
@@ -650,7 +654,7 @@ public final class AhsePartitionStorage implements PartitionStorage {
 
     /// `next` is closed in a dependent step of the chain, so that a caller who restarts again finds the file free.
     private Promise<Long> restartedOn(AppendLog next, AnchorBlockIndex discarded, LogStart start) {
-        return emptied(next, discarded, start, this::deleteWhileOpen).flatMap(_ -> concluded(start))
+        return emptied(streamUid, partition, next, discarded, start, this::deleteWhileOpen).flatMap(_ -> concluded(start))
                       .map(extent -> restarted(next, extent))
                       .mapError(cause -> closedAfter(next, cause));
     }
@@ -686,11 +690,19 @@ public final class AhsePartitionStorage implements PartitionStorage {
 
     /// The steps between the two anchors. Each can run again after a crash or a failure: an empty log is cut to empty, which also
     /// empties the epoch history the next step writes, and deleting an absent reference succeeds. A restart gives up every record, so
-    /// a damaged log is emptied here; [#truncateFrom] refuses it.
-    private static Promise<Unit> emptied(AppendLog log,
+    /// a damaged log is emptied here; [#truncateFrom] refuses it. What goes is logged first: nothing else tells an operator about it later.
+    private static Promise<Unit> emptied(StreamUid streamUid,
+                                         int partition,
+                                         AppendLog log,
                                          AnchorBlockIndex discarded,
                                          LogStart start,
                                          Fn1<Promise<Unit>, BlockIndexEntry> delete) {
+        LOG.warn("Discarding the log of partition {} of stream {}: {}; it begins again at offset {}",
+                 partition,
+                 StreamNames.uidText(streamUid),
+                 heldRange(log, discarded),
+                 start.lowOffset());
+
         return log.discardAll()
                   .flatMap(_ -> start.lastEpoch()
                                      .fold(Result::unitResult,
@@ -698,6 +710,29 @@ public final class AhsePartitionStorage implements PartitionStorage {
                   .async()
                   .flatMap(_ -> deleteAll(discarded.entries(),
                                           delete));
+    }
+
+    /// The offsets the log and the blocks hold, for the operator. The first record of a damaged log may be unreadable, which does not
+    /// stop the discard.
+    private static String heldRange(AppendLog log, AnchorBlockIndex discarded) {
+        var blocks = discarded.entries();
+
+        return blocks.isEmpty()
+               ? log.readRange(0L, 1, 0L, AppendLog.NO_HELD_BOUND)
+                    .fold(_ -> "offsets (unreadable) to " + log.lastOffset(),
+                          page -> tailRange(log,
+                                            page.records()))
+               : "offsets " + blocks.getFirst()
+                                    .baseOffset()
+                + " to " + Math.max(log.lastOffset(),
+                                    blocks.getLast().endOffset());
+    }
+
+    private static String tailRange(AppendLog log, List<WalRecord> first) {
+        return first.isEmpty()
+               ? "it holds no record"
+               : "offsets " + first.getFirst()
+                                   .offset() + " to " + log.lastOffset();
     }
 
     private static Result<Unit> epochBefore(AppendLog log, LogStart start, OwnerEpoch epoch) {
@@ -914,27 +949,20 @@ public final class AhsePartitionStorage implements PartitionStorage {
     }
 
     // ---- open
-    private static Promise<AhsePartitionStorage> recovered(StorageInstance storage,
-                                                           StreamUid streamUid,
-                                                           int partition,
-                                                           Opened opened) {
+    private static Promise<AhsePartitionStorage> recovered(StorageInstance storage, Opened opened) {
         return knownEpochs(opened.log()).async()
                           .flatMap(_ -> storage.latestAnchor(opened.anchorName()))
                           .flatMap(found -> anchored(found).async())
                           .flatMap(anchored -> extentOf(storage, opened, anchored))
-                          .map(mirror -> assembled(storage, streamUid, partition, opened, mirror))
+                          .map(mirror -> assembled(storage, opened, mirror))
                           .mapError(cause -> closedAfter(opened.log(),
                                                          cause));
     }
 
-    private static AhsePartitionStorage assembled(StorageInstance storage,
-                                                  StreamUid streamUid,
-                                                  int partition,
-                                                  Opened opened,
-                                                  SealedExtent mirror) {
+    private static AhsePartitionStorage assembled(StorageInstance storage, Opened opened, SealedExtent mirror) {
         var partitionStorage = new AhsePartitionStorage(storage,
-                                                        streamUid,
-                                                        partition,
+                                                        opened.streamUid(),
+                                                        opened.partition(),
                                                         opened.anchorName(),
                                                         new AtomicReference<>(LiveLog.liveLog(opened.log(), mirror)));
 
@@ -978,7 +1006,9 @@ public final class AhsePartitionStorage implements PartitionStorage {
                                                   Opened opened,
                                                   Restarting order,
                                                   long version) {
-        return written(storage, opened, version, order).flatMap(_ -> emptied(opened.log(),
+        return written(storage, opened, version, order).flatMap(_ -> emptied(opened.streamUid(),
+                                                                             opened.partition(),
+                                                                             opened.log(),
                                                                              order.index(),
                                                                              order.start(),
                                                                              entry -> storage.deleteRef(entry.refName())))
@@ -1038,9 +1068,9 @@ public final class AhsePartitionStorage implements PartitionStorage {
                      .or(0L);
     }
 
-    private record Opened(AppendLog log, AnchorName anchorName) {
-        static Opened opened(AppendLog log, AnchorName anchorName) {
-            return new Opened(log, anchorName);
+    private record Opened(StreamUid streamUid, int partition, AppendLog log, AnchorName anchorName) {
+        static Opened opened(StreamUid streamUid, int partition, AppendLog log, AnchorName anchorName) {
+            return new Opened(streamUid, partition, log, anchorName);
         }
     }
 

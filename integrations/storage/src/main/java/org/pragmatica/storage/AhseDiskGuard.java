@@ -26,9 +26,10 @@ import static org.pragmatica.lang.Unit.unit;
 /// write it has admitted that is still in flight or completed since that reading (the ledger), against a floor that
 /// depends on the write's [WriteClass]:
 ///   - [#NORMAL] writes stop at the critical watermark;
-///   - [ReclaimProgress] writes -- a seal's block put, and the anchor write of a seal or of retention, the only writes that
-///     free space, by letting a log truncate or a block be deleted -- may use the band between the critical watermark and the
-///     hard floor. One that does not fit is refused whole and retried; it is never torn;
+///   - [ReclaimProgress] writes -- a seal's block put, and the anchor writes of a partition -- may use the band between the
+///     critical watermark and the hard floor. A seal, retention and a restart free space, by letting a log truncate or be
+///     emptied, or a block be deleted; the anchor an open writes frees none, but a full volume must not keep a partition from
+///     being opened. One that does not fit is refused whole and retried; it is never torn;
 ///   - [LogRewrite] writes -- the temporary file of a log's compaction and the rewrite of its epoch sidecar -- may use the
 ///     same band down to the hard floor plus one seal (a maximum block and a maximum anchor write), so what they take is
 ///     never the room the next seal needs. A rewrite of no bytes -- the compaction of a log whose every record is sealed --
@@ -101,7 +102,8 @@ public final class AhseDiskGuard {
 
     /// The capability to write into the band below the critical watermark. Constructed only by `DefaultStorageInstance#seal` and
     /// `DefaultStorageInstance#putReclaimAnchor` (package-private constructor; a reference test pins the two creation sites),
-    /// because only their writes free space: the log truncates, or a block is deleted, once the anchor is durable.
+    /// because only their writes free space (the log truncates or is emptied, or a block is deleted, once the anchor is durable)
+    /// or let a partition be opened on a full volume.
     public static final class ReclaimProgress implements WriteClass {
         ReclaimProgress() {}
     }
