@@ -6,6 +6,7 @@ package org.pragmatica.aether.ember;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -52,13 +53,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 
 /// #4334 on whole nodes: writers of one key that submit at the same moment do not fail a node boot or a stream create, although the
-/// store refuses the submissions that commit after a higher stamp ([StaleSubmission]).
+/// store refuses the submissions that would change a key after a higher stamp ([StaleSubmission]).
 ///
 /// Nodes of one JVM share the system clock and a loopback link delivers in microseconds, so a submission almost never commits after a higher
 /// stamp. A skewed cluster therefore has one node ([#AHEAD]) with a submission clock [#SKEW_MS] ahead and one ([#BEHIND]) as far behind, and
 /// the first other node that writes a contended key loses its outgoing links at that moment: for [#STALL_MS] its consensus messages are held,
 /// then delivered in order. The remaining nodes are a quorum and decide their writes of the key, with higher stamps, before they see its write.
-/// Both tests count the refusals in the committed ledgers of the engines and fail without one: such a run proves nothing.
+/// Both tests read the decision order from the committed ledgers of the engines and fail without one late write, that is one an older
+/// submission had decided after a newer one wrote the same value under the same key: such a run proves nothing. The refusals are only logged,
+/// because the store admits a late write that changes nothing, so the fixed cluster may refuse none.
 @PortBudget
 class EmberConcurrentWritersTest {
     private static final Logger log = LoggerFactory.getLogger(EmberConcurrentWritersTest.class);
@@ -92,8 +95,8 @@ class EmberConcurrentWritersTest {
 
     /// Every node constructed in the current round, started or not: its ledger stays readable after a failed start.
     private final List<AetherNode> created = new CopyOnWriteArrayList<>();
-    /// The marker entry each submission of the current round wrote, by submission id, read from the batches the nodes send each other.
-    private final Map<Object, Object> markerWrites = new ConcurrentHashMap<>();
+    /// The marker and stream entries each batch of the current round wrote, by batch id, read from the batches the nodes send each other.
+    private final Map<Object, List<Map.Entry<?, ?>>> contendedWrites = new ConcurrentHashMap<>();
     /// The first writer of each contended key, or of the markers of one start together, whose links stall. One per start, so a quorum remains.
     private final Map<String, NodeId> firstWriters = new ConcurrentHashMap<>();
     private final ScheduledExecutorService stallTimer = Executors.newSingleThreadScheduledExecutor();
@@ -107,18 +110,23 @@ class EmberConcurrentWritersTest {
         stallTimer.shutdownNow();
     }
 
-    /// What the committed ledgers of one round hold: all submissions, the refused ones by key, and the refused marker writes that carried
-    /// the value the store holds, which is an older identical write decided after a newer one.
-    private record Ledgers(int submissions, Map<String, Integer> refused, int identicalMarkers) {}
+    /// What the committed ledgers of one round hold: all submissions, the refused ones by key, and the late writes by key.
+    private record Ledgers(int submissions, Map<String, Integer> refused, Map<String, Integer> late) {}
+
+    /// One batch in the decision order of one replica.
+    private record Decided(long position, Object batchId) {}
+
+    /// One entry a batch wrote after a batch with a higher stamp had written the same entry.
+    private record LateWrite(Object batchId, Object key) {}
 
     @Test
     @Timeout(2_400)
     void fiveNodesStartedTogetherFromEmpty_allComeUp_everyTime() {
         var failures = new ArrayList<String>();
         var refusals = new TreeMap<String, Integer>();
+        var late = new TreeMap<String, Integer>();
         int started = 0;
         int submissions = 0;
-        int identicalMarkers = 0;
 
         for (int round = 1; round <= ROUNDS; round++) {
             var skewed = round % 2 == 0;
@@ -135,7 +143,7 @@ class EmberConcurrentWritersTest {
                      ledgers);
             ledgers.refused().forEach((key, count) -> refusals.merge(key, count, Integer::sum));
             submissions += ledgers.submissions();
-            identicalMarkers += ledgers.identicalMarkers();
+            ledgers.late().forEach((key, count) -> late.merge(key, count, Integer::sum));
             if (outcome.isEmpty()) {
                 started++;
             } else {
@@ -145,17 +153,16 @@ class EmberConcurrentWritersTest {
             stopCluster();
         }
 
-        log.info("#4334 {} starts, {} up, {} failed; {} submissions, refused by key: {}, older identical marker writes: {}",
+        log.info("#4334 {} starts, {} up, {} failed; {} submissions, refused by key: {}, late by key: {}",
                  ROUNDS,
                  started,
                  failures.size(),
                  submissions,
                  refusals,
-                 identicalMarkers);
+                 late);
         assertThat(submissions).as("submissions read from the committed ledgers").isPositive();
-        assertThat(refusals).as("without one StaleSubmission in %s starts this test proves nothing", ROUNDS)
-                  .isNotEmpty();
-        assertThat(identicalMarkers).as("older identical marker writes decided after a newer one").isPositive();
+        assertThat(late.keySet()).as("without one late marker write in %s starts this test proves nothing", ROUNDS)
+                  .anyMatch(key -> key.startsWith("marker"));
         assertThat(failures).as("starts in which a node did not come up").isEmpty();
     }
 
@@ -171,7 +178,7 @@ class EmberConcurrentWritersTest {
         }
 
         var ledgers = readLedgers();
-        var streamRefusals = ledgers.refused().keySet().stream().filter(key -> key.contains("together-")).toList();
+        var lateCreates = ledgers.late().keySet().stream().filter(key -> key.contains("together-")).toList();
 
         log.info("#4334 {} streams, {} creates, {} failed creates; {}",
                  ROUNDS,
@@ -179,8 +186,7 @@ class EmberConcurrentWritersTest {
                  failures.size(),
                  ledgers);
         assertThat(ledgers.submissions()).as("submissions read from the committed ledgers").isPositive();
-        assertThat(streamRefusals).as("without one StaleSubmission on a stream key this test proves nothing")
-                  .isNotEmpty();
+        assertThat(lateCreates).as("without one late write of a stream key this test proves nothing").isNotEmpty();
         assertThat(failures).as("creates answered neither with success nor with already-exists").isEmpty();
     }
 
@@ -204,7 +210,7 @@ class EmberConcurrentWritersTest {
         var fresh = EmberCluster.emberCluster(NODES, base, base + MGMT_OFFSET, base + APP_OFFSET, PREFIX);
 
         created.clear();
-        markerWrites.clear();
+        contendedWrites.clear();
         firstWriters.clear();
         fresh.nodeFactoryForTest((config, exit) -> AetherNode.aetherNode(config, exit)
                                                              .onSuccess(created::add)
@@ -225,7 +231,7 @@ class EmberConcurrentWritersTest {
             var link = links.computeIfAbsent(sender, _ -> new Link(receiver));
 
             if (message instanceof NewBatch<?> batch) {
-                recordMarkerWrites(batch.batch());
+                recordContendedWrites(batch.batch());
                 if (skewed && writesFirst(sender, batch.batch())) {
                     link.stall();
                 }
@@ -252,12 +258,16 @@ class EmberConcurrentWritersTest {
         };
     }
 
-    private void recordMarkerWrites(Batch<?> batch) {
-        puts(batch).filter(put -> put.key() instanceof EncryptionMarkerKey)
-            .forEach(put -> batch.correlationIds()
-                                 .forEach(id -> markerWrites.put(id,
-                                                                 Map.entry(put.key(),
-                                                                           put.value()))));
+    private void recordContendedWrites(Batch<?> batch) {
+        var writes = puts(batch).filter(put -> contendedKey(put.key()).findAny()
+                                                           .isPresent())
+                         .<Map.Entry<?, ?>> map(put -> Map.entry(put.key(),
+                                                                 put.value()))
+                         .toList();
+
+        if (!writes.isEmpty()) {
+            contendedWrites.put(batch.id(), writes);
+        }
     }
 
     private static Stream<KVCommand.Put<?, ?>> puts(Batch<?> batch) {
@@ -413,23 +423,64 @@ class EmberConcurrentWritersTest {
 
         refusedKeys.values().forEach(key -> byKey.merge(key, 1, Integer::sum));
 
-        return new Ledgers(submissions.size(), byKey, identicalMarkers(refusedKeys.keySet()));
+        return new Ledgers(submissions.size(), byKey, lateByKey());
     }
 
-    private int identicalMarkers(Set<Object> refusedIds) {
-        var held = created.stream()
-                          .flatMap(node -> node.kvStore()
-                                               .snapshot()
-                                               .entrySet()
-                                               .stream())
-                          .filter(entry -> entry.getKey() instanceof EncryptionMarkerKey)
-                          .map(entry -> (Object) Map.entry(entry.getKey(),
-                                                           entry.getValue()))
-                          .collect(Collectors.toSet());
+    /// The late writes most replicas agree on: one replica may record a decided batch again at a later position, a quorum does not.
+    private Map<String, Integer> lateByKey() {
+        var replicas = new HashMap<LateWrite, Integer>();
+        var byKey = new TreeMap<String, Integer>();
 
-        return (int) refusedIds.stream()
-                               .filter(id -> held.contains(markerWrites.getOrDefault(id, "not a marker write")))
-                               .count();
+        created.forEach(node -> lateWrites(node).forEach(write -> replicas.merge(write, 1, Integer::sum)));
+        replicas.entrySet()
+                .stream()
+                .filter(seen -> seen.getValue() > NODES / 2)
+                .flatMap(seen -> contendedKey(seen.getKey().key()))
+                .forEach(key -> byKey.merge(key, 1, Integer::sum));
+
+        return byKey;
+    }
+
+    /// A batch id is a fixed prefix and then the stamp in fixed width, so their order as text is the order of the stamps.
+    private Set<LateWrite> lateWrites(AetherNode node) {
+        var newest = new HashMap<Map.Entry<?, ?>, String>();
+        var late = new HashSet<LateWrite>();
+
+        for (var decided : decisionOrder(node)) {
+            var stamp = decided.batchId().toString();
+
+            for (var write : contendedWrites.getOrDefault(decided.batchId(), List.of())) {
+                if (stamp.compareTo(newest.getOrDefault(write, "")) < 0) {
+                    late.add(new LateWrite(decided.batchId(), write.getKey()));
+                } else {
+                    newest.put(write, stamp);
+                }
+            }
+        }
+
+        return late;
+    }
+
+    private static List<Decided> decisionOrder(AetherNode node) {
+        var ledger = field(field(field(node, "clusterNode"), "consensus"), "committedLedger");
+
+        synchronized (ledger) {
+            return ((Map<?, ?>) field(ledger, "committed")).entrySet()
+                                                           .stream()
+                                                           .map(EmberConcurrentWritersTest::decided)
+                                                           .sorted(Comparator.comparingLong(Decided::position))
+                                                           .toList();
+        }
+    }
+
+    /// The first position a batch still holds: a repeat only moves a submission later.
+    private static Decided decided(Map.Entry<?, ?> batch) {
+        return new Decided(((Map<?, ?>) batch.getValue()).values()
+                                                         .stream()
+                                                         .mapToLong(entry -> (Long) field(entry, "sequence"))
+                                                         .min()
+                                                         .orElse(Long.MAX_VALUE),
+                           batch.getKey());
     }
 
     private static Stream<String> staleKeyOf(Object committed) {
