@@ -401,6 +401,14 @@ class ClusterBootstrapConfigDiffTest {
         }
 
         @Test
+        void diff_jarHashAlone_isReported() {
+            var stored = withProfile(runtimeProfile(RuntimeType.JVM, none(), none(), some("https://h/x.jar"), some("aa")));
+            var desired = withProfile(runtimeProfile(RuntimeType.JVM, none(), none(), some("https://h/x.jar"), some("bb")));
+
+            assertThat(diff(stored, desired).modifications()).containsExactly(new DiffAction.RuntimeProfileChange(RUNTIME_REF, "jar_sha256"));
+        }
+
+        @Test
         void diff_identicalProfile_emptyPlan() {
             var config = withProfile(runtimeProfile(RuntimeType.DOCKER, some("img:1"), none()));
 
