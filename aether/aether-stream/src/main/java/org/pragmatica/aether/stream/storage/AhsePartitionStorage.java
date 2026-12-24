@@ -681,8 +681,13 @@ public final class AhsePartitionStorage implements PartitionStorage {
     private Promise<Unit> putAnchor(long version, PartitionAnchor anchor) {
         return PartitionAnchorCodec.encode(anchor)
                                    .async()
-                                   .flatMap(bytes -> whenOpen(() -> storage.putReclaimAnchor(anchorName, version, bytes)))
+                                   .flatMap(bytes -> whenOpen(() -> writeEncoded(storage, anchorName, version, bytes)))
                                    .mapError(cause -> burned(version, cause));
+    }
+
+    /// The one call that writes an anchor of a partition, for a seal, a reclaim, a restart and an open alike.
+    private static Promise<Unit> writeEncoded(StorageInstance storage, AnchorName anchorName, long version, byte[] anchor) {
+        return storage.putReclaimAnchor(anchorName, version, anchor);
     }
 
     private SealedExtent published(SealedExtent next) {
@@ -940,9 +945,10 @@ public final class AhsePartitionStorage implements PartitionStorage {
         return PartitionAnchorCodec.encode(Settled.settled(AnchorBlockIndex.empty(),
                                                            lowFloor))
                                    .async()
-                                   .flatMap(bytes -> storage.putReclaimAnchor(opened.anchorName(),
-                                                                              version,
-                                                                              bytes))
+                                   .flatMap(bytes -> writeEncoded(storage,
+                                                                  opened.anchorName(),
+                                                                  version,
+                                                                  bytes))
                                    .map(_ -> emptyExtent(version, lowFloor));
     }
 
