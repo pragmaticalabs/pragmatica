@@ -69,6 +69,17 @@ public final class UploadServiceFactory {
                             SliceCodec.expectTag(buf, SliceCodec.TAG_STRING, "upload.Note.text");
                             var text = SliceCodec.readString(buf);
                             return new upload.Note(id, text);
+                        }),
+                    new SliceCodec.TypeCodec<upload.Other>(upload.Other.class,
+                        SliceCodec.deterministicTag("upload.Other"),
+                        (codec, buf, val) -> {
+                            buf.writeByte(SliceCodec.TAG_STRING);
+                            SliceCodec.writeString(buf, val.name());
+                        },
+                        (codec, buf) -> {
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_STRING, "upload.Other.name");
+                            var name = SliceCodec.readString(buf);
+                            return new upload.Other(name);
                         })
                 ));
             }
