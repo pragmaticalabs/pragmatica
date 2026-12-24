@@ -433,6 +433,41 @@ class EntityCommittedReadTest {
         assertThat(contents.state().get("k")).isEqualTo(bytes("1"));
     }
 
+    /// A commit landing while a candidate is assembled raises the claim over a record whose before-image is still kept. The contents must hold that
+    /// record: recovery resumes above the claim, so rolling it back would lose a committed write.
+    @Test
+    void aCommitLandingWhileTheCandidateIsAssembled_doesNotRollBackARecordTheClaimCovers() {
+        append("k", 1);
+        substrate.commitThrough(0L);
+        append("k", 2);
+        substrate.afterNextCommittedRead = () -> substrate.commitThrough(1L);
+
+        var candidate = fold.checkpointCandidate(0, -1L).unwrap();
+
+        assertThat(candidate.throughOffset()).as("control: the claim saw the later commit").isEqualTo(1L);
+        assertThat(EntityFoldSnapshot.decode(candidate.snapshot()).unwrap().state().get("k")).isEqualTo(bytes("2"));
+    }
+
+    /// The rollback data is bounded by the unacknowledged window: it leaves when its offset commits, at the next apply or the next checkpoint tick.
+    @Test
+    void beforeImages_leaveOnceTheirOffsetCommits_soTheyTrackTheUnacknowledgedWindow() {
+        append("k", 0);
+        assertThat(fold.keptBeforeImages(0)).as("a record committed when applied needs none").isEqualTo(0);
+        substrate.commitThrough(0L);
+        append("k", 1);
+        append("k", 2);
+        append("k", 3);
+        assertThat(fold.keptBeforeImages(0)).as("control: three uncommitted records").isEqualTo(3);
+
+        substrate.commitThrough(2L);
+        append("k", 4);
+        assertThat(fold.keptBeforeImages(0)).as("an apply drops 1 and 2, keeps 3, adds 4").isEqualTo(2);
+
+        substrate.commitThrough(4L);
+        fold.checkpointCandidate(0, 4L);
+        assertThat(fold.keptBeforeImages(0)).as("a checkpoint tick drops the rest, even when it offers no candidate").isEqualTo(0);
+    }
+
     /// A copy that cannot vouch for the owner epoch of the claim record (it holds the record, keeps no epoch history) cannot validate a checkpoint
     /// recorded elsewhere: it is discarded, whatever the digest says. The snapshot lacks `j`, so a seeded fold is observably wrong.
     @Test
@@ -524,6 +559,8 @@ class EntityCommittedReadTest {
         private volatile long committed = Long.MAX_VALUE;
         /// Runs inside `awaitCommitted` after the first position check: lets a test land a commit in that window.
         private volatile Runnable betweenCheckAndRegistration = () -> {};
+        /// Runs once, after the next `committedOffset` has read its answer: lets a test land a commit between two reads of the position.
+        private volatile Runnable afterNextCommittedRead = () -> {};
 
         private record Waiter(long offset, Promise<Unit> promise) {}
 
@@ -568,7 +605,13 @@ class EntityCommittedReadTest {
 
         @Override
         public long committedOffset(String keyspace, int partition) {
-            return Math.min(committed, log.size() - 1L);
+            var position = Math.min(committed, log.size() - 1L);
+            var hook = afterNextCommittedRead;
+
+            afterNextCommittedRead = () -> {};
+            hook.run();
+
+            return position;
         }
 
         @Override
