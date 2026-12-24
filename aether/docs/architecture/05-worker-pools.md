@@ -189,7 +189,7 @@ sealed interface GovernorState {
 ```mermaid
 graph TB
     subgraph Core["Core Layer"]
-        CDM["ClusterDeploymentManager"]
+        CDM["ClusterFsm"]
         KV["KV-Store"]
     end
 
@@ -238,8 +238,8 @@ graph TB
 ## Group Formation
 
 **Communities are one per source (#673, decided 2026-09-14).** The leader mints a worker's community
-as `<source>-w-0` when it assigns the worker its role (`ClusterDeploymentState.assignWorkerRole`,
-`WORKER_COMMUNITY_SUFFIX`); every worker of one source shares that community, whatever its size.
+as `<source>-w-0` when it assigns the worker its role (`cluster/fsm2/Directory`,
+`Joins.WORKER_COMMUNITY_SUFFIX`, with community growth off); every worker of one source shares that community, whatever its size.
 Multiple communities today means multiple sources in the cluster config. The earlier size-based
 splitter (`GroupAssignment.computeGroups` at a `maxGroupSize` threshold, driven by a
 `GroupMembershipTracker`) was never wired into a live node and was removed together with the

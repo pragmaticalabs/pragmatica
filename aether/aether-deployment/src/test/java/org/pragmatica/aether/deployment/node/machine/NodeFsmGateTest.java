@@ -112,6 +112,72 @@ class NodeFsmGateTest {
             assertThat(h.effectsOf(NodeFsmEffect.Warn.class)).hasSize(1);
         }
 
+        /// Red when: a warned park that ends without a start stays unannounced, or the warning names the wrong end: the goal
+        /// replaced by an unload, or removed.
+        @Test
+        @DisplayName("NT-71 B-158: a warned park ended by an unload goal or a removed goal raises the deferral-ended recovery")
+        void nt71_warnedParkEndedWithoutStart_raisesTheRecovery() {
+            var unloaded = warnedPark();
+
+            unloaded.goal(ARTIFACT, SliceGoal.UNLOADED, G2);
+
+            assertDeferralEnded(unloaded, "a newer goal replaced it");
+
+            var removed = warnedPark();
+
+            removed.removeGoal(ARTIFACT);
+
+            assertDeferralEnded(removed, "the goal was removed");
+        }
+
+        /// Red when: the Rebuild does not drop a deferral whose goal is gone as its own step (the recovery then names a removal).
+        @Test
+        @DisplayName("NT-71 B-158: a warned park whose goal is gone at re-entry raises the deferral-ended recovery")
+        void nt71_warnedParkStaleAtEntry_raisesTheRecovery() {
+            var h = warnedPark();
+
+            h.feed(new NodeFsmInput.QuorumDisappeared());
+            h.desired.remove(ARTIFACT);
+            h.establish();
+
+            assertDeferralEnded(h, "the entry no longer holds the parked goal");
+        }
+
+        private NodeHarness warnedPark() {
+            var h = new NodeHarness();
+
+            h.establish().goal(ARTIFACT, SliceGoal.LOADED, G1);
+            h.advance(h.timings.parkedBoundMs());
+
+            assertThat(h.effectsOf(NodeFsmEffect.Warn.class)).as("precondition: warned").hasSize(1);
+
+            return h;
+        }
+
+        private void assertDeferralEnded(NodeHarness h, String why) {
+            assertThat(h.effectsOf(NodeFsmEffect.WarnResolved.class)).hasSize(1);
+            assertThat(h.effectsOf(NodeFsmEffect.WarnResolved.class).getFirst().code()).isEqualTo(OperatorWarningCode.SLICE_START_DEFERRAL_ENDED.code());
+            assertThat(h.effectsOf(NodeFsmEffect.WarnResolved.class).getFirst().message()).contains(why);
+            assertThat(h.record(ARTIFACT).parked().isEmpty()).isTrue();
+        }
+
+        /// Red when: a routing entry that arrives after the target does not re-drive the start parked for the old version.
+        @Test
+        @DisplayName("NT-71 B-154: a routing entry arriving after the target re-drives the parked old version")
+        void gate_routingAfterTheTarget_redrivesTheParkedOldVersion() {
+            var old = org.pragmatica.aether.artifact.Artifact.artifact("org.example:orders:0.9.0").unwrap();
+            var h = new NodeHarness();
+
+            h.establish().permit(ARTIFACT).goal(old, SliceGoal.LOADED, G1);
+
+            assertThat(h.record(old).parked().isPresent()).as("precondition: refused").isTrue();
+
+            h.feed(new NodeFsmInput.RoutingPut(old.base(), old.version(), ARTIFACT.version()));
+
+            assertThat(h.state(old).or(SliceObservedState.UNKNOWN)).isEqualTo(SliceObservedState.LOADED);
+            assertThat(h.record(old).parked().isEmpty()).isTrue();
+        }
+
         /// Red when: a version a rolling update names is refused (the routing entry is ignored), or an absent target permits.
         @Test
         @DisplayName("NT-71 B-154: a routing entry that names the version permits it while a target exists")
@@ -169,7 +235,7 @@ class NodeFsmGateTest {
         }
 
         /// Red when: a scheduled-task remove is made with another live current replica hosting the artifact; controls: it is
-        /// made with no replica, with a FAILED replica, and with a replica whose row is stale on positive evidence; an unknown
+        /// made with no replica, with a FAILED or an UNLOADING replica, and with a replica whose row is stale on positive evidence; an unknown
         /// token reads as current, so it is withheld.
         @Test
         @DisplayName("NT-62 B-145: the scheduled-task remove waits for the last live current replica")
@@ -195,6 +261,14 @@ class NodeFsmGateTest {
             failedPeer.goal(ARTIFACT, SliceGoal.LOADED, G2);
 
             assertThat(carries(failedPeer, SliceObservedState.DEACTIVATING, LegCommand.LegKind.SCHEDULED_TASK)).isTrue();
+
+            var unloadingPeer = activeWith(LegCommand.LegKind.SCHEDULED_TASK);
+
+            unloadingPeer.tokens.admit(PEER, PEER_TOKEN);
+            unloadingPeer.peerRow(PEER, ARTIFACT, SliceObservedState.UNLOADING, PEER_TOKEN, unloadingPeer.tokens.tokenOf(PEER));
+            unloadingPeer.goal(ARTIFACT, SliceGoal.LOADED, G2);
+
+            assertThat(carries(unloadingPeer, SliceObservedState.DEACTIVATING, LegCommand.LegKind.SCHEDULED_TASK)).isTrue();
 
             var stalePeer = activeWith(LegCommand.LegKind.SCHEDULED_TASK);
 

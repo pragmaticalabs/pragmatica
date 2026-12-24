@@ -237,28 +237,15 @@ If no connected nodes are available, returns 503 Service Unavailable.
 
 Dead nodes cannot unpublish their routes. The system handles this in two ways:
 
-### 1. On Node Removal (ClusterDeploymentManager)
+### 1. On Node Departure (leader)
 
-When a node is removed from the cluster:
+The leader's deployment state machine removes the departed node's `NodeRoutesKey` rows in the same fenced transaction
+that records the departure. `[mechanism: deployment/cluster/fsm2/DepartureFlow]`
 
-```java
-private List<KVCommand<AetherKey>> cleanupHttpRoutesForNode(NodeId removedNode) {
-    // Scan all HttpNodeRouteKey entries
-    // Delete entries where key.nodeId() == removedNode
-}
-```
+### 2. Missed Departures
 
-### 2. On Leader Activation
-
-New leader scans for stale routes during reconciliation:
-
-```java
-private void cleanupStaleHttpRoutes() {
-    var currentNodes = new HashSet<>(activeNodes.get());
-    // For each HttpNodeRouteKey:
-    //   If key.nodeId() is NOT in current topology, delete the entry
-}
-```
+When a departure input is lost, the leader's backstop records the departure after its bound, and the same cleanup
+follows. `[mechanism: deployment/cluster/fsm2/Backstop]`
 
 ## Error Handling
 
@@ -312,7 +299,7 @@ Client          Node A              Node B (dead)      Node C
 | `node/.../http/HttpRoutePublisher.java` | Route publish/unpublish logic |
 | `node/.../http/AppHttpServer.java` | Request handling and forwarding |
 | `node/.../http/forward/HttpForwardMessage.java` | Forward message types |
-| `node/.../deployment/cluster/ClusterDeploymentManager.java` | Route cleanup on node removal |
+| `aether-deployment/.../deployment/cluster/fsm2/DepartureFlow.java` | Route cleanup on node departure |
 | `aether-config/.../config/AppHttpConfig.java` | Forwarding configuration |
 
 ## Design Decisions
@@ -335,4 +322,4 @@ The flat `HttpNodeRouteKey(method, path, nodeId)` design eliminates these races:
 
 ### Why filter connected nodes at request time?
 
-KVStore may have stale entries (node died before unpublishing). Filtering at request time using `connectedPeers()` ensures we only forward to reachable nodes, with cleanup happening asynchronously via `ClusterDeploymentManager`.
+KVStore may have stale entries (node died before unpublishing). Filtering at request time using `connectedPeers()` ensures we only forward to reachable nodes, with cleanup happening asynchronously via the leader's departure handling.

@@ -56,7 +56,7 @@ Loaded once, shared across all slices:
 
 ```mermaid
 sequenceDiagram
-    participant NDM as NodeDeploymentManager
+    participant NDM as NodeFsm
     participant SS as SliceStore
     participant DHT as DHTNode
     participant SCL as SliceClassLoader
@@ -135,7 +135,7 @@ public interface OrderService {
 
 ```mermaid
 sequenceDiagram
-    participant NDM as NodeDeploymentManager
+    participant NDM as NodeFsm
     participant SS as SliceStore
     participant Slice
 
@@ -162,7 +162,7 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-    participant NDM as NodeDeploymentManager
+    participant NDM as NodeFsm
     participant SS as SliceStore
     participant Slice
 

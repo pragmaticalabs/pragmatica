@@ -301,10 +301,10 @@ Events flow through dedicated `ClusterEventBus`:
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                    Event Producers                           │
-│  - NodeDeploymentManager (slice lifecycle)                   │
+│  - NodeFsm (slice lifecycle)                                 │
 │  - LeaderManager (leadership changes)                        │
 │  - TopologyManager (node join/leave)                         │
-│  - ClusterDeploymentManager (blueprint changes)              │
+│  - ClusterFsm (blueprint changes)                            │
 │  - KVStore (consensus commits)                               │
 └───────────────────────────┬─────────────────────────────────┘
                             │
@@ -342,7 +342,7 @@ class LeaderControlLoop {
     private final ClusterController controller;
     private final MetricsAggregator metricsAggregator;
     private final ClusterEventBus eventBus;
-    private final ClusterDeploymentManager deploymentManager;
+    private final ClusterFsm deploymentManager;
 
     void run() {
         while (isLeader) {
