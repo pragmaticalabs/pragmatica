@@ -39,7 +39,7 @@ class StopSequencePinTest {
     private static final Pattern INSTALLED = Pattern.compile("leaderManager\\(\\)\\s*\\.installReactExecutor\\(reactors\\.executor\\(\"LeaderManager\"\\)\\)");
     private static final Pattern LEADER_EXECUTOR = Pattern.compile("reactors\\.executor\\(\"LeaderManager\"\\)");
     private static final Pattern RECORDED = Pattern.compile("MessageRouter\\.Entry\\.route\\(LeaderNotification\\.LeaderChange\\.class,\\s*leaderDeactivation::onLeaderChange\\)");
-    private static final Pattern CHAIN_HEAD = Pattern.compile("return NodeStopSequence\\.run\\(NodeStopSequence\\.Steps\\.steps\\(\\(\\) -> quorumLeft,\\s*this::stopDeploymentWiring,\\s*\\(\\) -> stopNodeComponents\\(backupFlushed\\),\\s*this::releaseWatchesThenDeactivate,");
+    private static final Pattern CHAIN_HEAD = Pattern.compile("return NodeStopSequence\\.run\\(NodeStopSequence\\.Steps\\.steps\\(\\(\\) -> stopPrologue\\(backupFlushed\\),\\s*this::leaveQuorum,\\s*this::stopDeploymentWiring,\\s*\\(\\) -> stopNodeComponents\\(backupFlushed\\.get\\(\\)\\),\\s*this::stopStreamStorage,\\s*this::releaseWatchesThenDeactivate,");
     private static final String STOP = "public Promise<StopReport> stop() {";
     private static final String FSM2_CLOSE = "private Promise<Unit> stopDeploymentWiring() {";
     private static final String COMPONENTS = "private Promise<Unit> stopNodeComponents(Promise<Unit> backupFlushed) {";
@@ -51,17 +51,11 @@ class StopSequencePinTest {
     /// The whole stop, in the order the ruling fixes (route(passive) -> drained -> quiesce -> FSM2 close -> the remaining teardown ->
     /// backupFlushed -> streamsStopped -> the rest of NodeStopSequence), as the landmarks `stop()` must show, in this order, with nothing of the
     /// teardown among them. The FSM2 close and the components' statements are checked in their own methods below.
-    private static final List<String> STOP_LANDMARKS = List.of("reactors.markStopping();",
-                                                               "periodicTasks.cancel();",
-                                                               "backupCoordinatorStop.run();",
-                                                               "var backupFlushed = ",
-                                                               "deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND, () -> router.route(ClusterStateNotification.passive()),",
-                                                               "() -> Promise.all(leaderDeactivation.delivered(",
-                                                               "streamConsumerRuntime.flushCursors(CONSUMER_CURSOR_STOP_FLUSH_BOUND))",
-                                                               "router::quiesce);",
-                                                               "return NodeStopSequence.run(NodeStopSequence.Steps.steps(() -> quorumLeft,",
+    private static final List<String> STOP_LANDMARKS = List.of("return NodeStopSequence.run(NodeStopSequence.Steps.steps(() -> stopPrologue(backupFlushed),",
+                                                               "this::leaveQuorum,",
                                                                "this::stopDeploymentWiring,",
-                                                               "() -> stopNodeComponents(backupFlushed),",
+                                                               "() -> stopNodeComponents(backupFlushed.get()),",
+                                                               "this::stopStreamStorage,",
                                                                "this::releaseWatchesThenDeactivate,",
                                                                "listenerStopped(components.managementServer()",
                                                                "listenerStopped(components.appHttpServer()",
@@ -69,7 +63,15 @@ class StopSequencePinTest {
                                                                "this::closeSharedResources,",
                                                                "this::shutdownStorage,",
                                                                "this::stopClusterNodeWithinBound))",
-                                                               ".withResult(_ -> closeKvStore())");
+                                                               ".withResult(_ -> closeKvStore())",
+                                                               "reactors::markStopping,",
+                                                               "periodicTasks::cancel,",
+                                                               "backupCoordinatorStop,",
+                                                               "() -> startBackupFlush(backupFlushed)",
+                                                               "deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND, () -> router.route(ClusterStateNotification.passive()),",
+                                                               "() -> Promise.all(leaderDeactivation.delivered(",
+                                                               "streamConsumerRuntime.flushCursors(CONSUMER_CURSOR_STOP_FLUSH_BOUND))",
+                                                               "router::quiesce);");
 
     /// The occurrences of `quiesce` in `source` and of the sanctioned form of the stop.
     private record Scan(long length, long quiesces, long sanctioned) {}
@@ -170,14 +172,14 @@ class StopSequencePinTest {
         assertThat(count(INSTALLED, source)).as("the leader manager is given the \"LeaderManager\" executor").isEqualTo(1L);
         assertThat(count(LEADER_EXECUTOR, source)).as("the install and the stop name the same executor, and nothing else does").isEqualTo(2L);
         assertThat(count(RECORDED, source)).as("the deactivation is recorded on the LeaderChange route").isEqualTo(1L);
-        assertThat(count(CHAIN_HEAD, source)).as("the promise stop() returns starts from quorumLeft").isEqualTo(1L);
+        assertThat(count(CHAIN_HEAD, source)).as("the promise stop() returns starts from the prologue, then the quorum leave").isEqualTo(1L);
     }
 
     @Test
     void theWholeStop_runsInTheRuledOrder_andNoTeardownStatementIsAmongItsSynchronousPart() {
         var source = read(NODE_SOURCE);
 
-        assertThat(stopMethod(source)).as("stop() was found").contains("reactors.markStopping();");
+        assertThat(stopMethod(source)).as("stop() was found").contains("reactors::markStopping,");
         assertThat(teardownStatements(source)).as("the components' statements were derived (positive control)").hasSizeGreaterThan(20);
         assertThat(outOfOrder(source)).as("route(passive) -> drained -> quiesce -> FSM2 close -> teardown -> flushes -> NodeStopSequence: missing or out of order").isEmpty();
         assertThat(misplaced(source)).as("no teardown statement in stop() itself: all of them run after the quiesce, in stopNodeComponents").isEmpty();

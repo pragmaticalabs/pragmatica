@@ -36,7 +36,7 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 /// #2569: the governor's management-forward REPLY to the entry node is refused by the transport (as a backpressured FORWARD
 /// lane refuses it). Before the fix `ManagementServer` ignored the send outcome, so the entry never received the reply, its
 /// forward timed out at 2.5 s and the client got 503 "outcome unknown" for an acknowledged publish. Now the reply is re-sent
-/// (`ForwardReplyResender`).
+/// (`ForwardReplySender`).
 @PortBudget
 class EmberPublishReplyLegRefusedTest {
     private static final int CLUSTER_SIZE = 3;

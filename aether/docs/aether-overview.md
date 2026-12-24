@@ -344,7 +344,7 @@ No polling. No periodic reconciliation loops for core state.
 | Category | Feature |
 |----------|---------|
 | **Runtime** | Slice loading with ClassLoader isolation, lifecycle management (11 states), dependency materialization, route self-registration |
-| **Invocation** | Local-first routing, remote invocation with KSUID correlation, retry with exponential backoff, node failover on departure |
+| **Invocation** | Affinity or round-robin endpoint selection (no local preference), remote invocation with KSUID correlation, retry with exponential backoff, node failover on departure |
 | **Consensus** | Rabia CFT protocol, KV-Store state machine, leader election (local + consensus modes), state sync/snapshot |
 | **Storage** | DHT with consistent hashing, quorum reads/writes, 3 replication modes, 64KB chunked artifact storage with integrity verification |
 | **Deployment** | Blueprint-based (TOML), unified deploy command (canary, blue-green, rolling); no percentage traffic split or automatic health gating yet |
