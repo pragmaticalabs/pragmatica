@@ -2225,6 +2225,10 @@ class DHTRebalancerTest {
         private final CopyOnWriteArrayList<TimedSend> probes = new CopyOnWriteArrayList<>();
         private final CopyOnWriteArrayList<String> ackedKeys = new CopyOnWriteArrayList<>();
         private final AtomicReference<Consumer<DHTMessage.MigrationDataAck>> ackSink = new AtomicReference<>(ack -> {});
+        private final CopyOnWriteArrayList<NodeId> copyAsks = new CopyOnWriteArrayList<>();
+        private final AtomicReference<Consumer<DHTMessage.ExistsResponse>> copySink = new AtomicReference<>(_ -> {});
+        private final AtomicReference<java.util.function.BiFunction<NodeId, DHTMessage.ExistsRequest, Option<DHTMessage.ExistsResponse>>> copyScript =
+            new AtomicReference<>((_, _) -> Option.none());
         private final AtomicReference<Runnable> viewChangeSink = new AtomicReference<>(() -> {});
         private final AtomicReference<Function<TimedSend, Reply>> probeScript = new AtomicReference<>(_ -> Reply.ACK);
         private final AtomicBoolean probeSendsHang = new AtomicBoolean();
@@ -2259,6 +2263,20 @@ class DHTRebalancerTest {
             probeScript.set(answer);
         }
 
+        /// How the asks for a holder's copy of a late key (#3256) are answered; by default never.
+        void copiesAnswer(java.util.function.BiFunction<NodeId, DHTMessage.ExistsRequest, Option<DHTMessage.ExistsResponse>> answer) {
+            copyScript.set(answer);
+        }
+
+        void copyAnswersVia(Consumer<DHTMessage.ExistsResponse> sink) {
+            copySink.set(sink);
+        }
+
+        /// The nodes asked for their copy, in order.
+        List<NodeId> copyAsks() {
+            return List.copyOf(copyAsks);
+        }
+
         /// Every probe send from now on returns a promise that never resolves (a transport that never reports its outcome).
         void probeSendsHang() {
             probeSendsHang.set(true);
@@ -2276,6 +2294,11 @@ class DHTRebalancerTest {
 
         @Override
         public Promise<WriteOutcome> send(NodeId target, ProtocolMessage message) {
+            if (message instanceof DHTMessage.ExistsRequest request) {
+                copyAsks.add(target);
+                copyScript.get().apply(target, request).onPresent(copySink.get());
+                return Promise.success(new WriteOutcome.Sent(target));
+            }
             if (!(message instanceof DHTMessage.MigrationDataResponse response) || !response.ackRequested()) {
                 return Promise.success(new WriteOutcome.Sent(target));
             }

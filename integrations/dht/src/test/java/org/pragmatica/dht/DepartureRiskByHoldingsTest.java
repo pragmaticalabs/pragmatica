@@ -24,6 +24,7 @@ import org.pragmatica.dht.DHTRebalancerTest.Reply;
 import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
 import org.pragmatica.dht.storage.StorageEngine;
 import org.pragmatica.hlc.HlcTimestamp;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -38,6 +39,7 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -60,6 +62,8 @@ class DepartureRiskByHoldingsTest {
     private static final DHTConfig RF2 = new DHTConfig(2, 1, 1, DHTConfig.DEFAULT_TIMEOUT);
     private static final long WINDOW_MS = 600;
     private static final long RESEND_MS = 50;
+    /// The stamp of a late key: after the start of every drain in this class.
+    private static final long LATE_VERSION = HlcTimestamp.pack(System.currentTimeMillis() + 3_600_000, 1);
 
     @Test
     @Timeout(20)
@@ -142,7 +146,7 @@ class DepartureRiskByHoldingsTest {
         var shape = shape("r-late-leaver");
         var leaving = new AtomicReference<Set<NodeId>>(Set.of());
         var network = ScriptedNetwork.scripted((_, sent) -> sent.target().equals(PEER_B) ? Reply.ACK : Reply.DROP);
-        network.probesAnswer(_ -> ackAndLeave(leaving));
+        network.probesAnswer(_ -> ackAndLeave(leaving, PEER_B));
         var run = push(shape.node(), network, leaving::get);
 
         assertThat(network.targets()).as("the next staying node is asked").contains(PEER_C);
@@ -175,7 +179,91 @@ class DepartureRiskByHoldingsTest {
         assertThat(run.named().atRisk()).isEmpty();
     }
 
+    /// The late key's other replica A holds the same write: A is asked, nothing is pushed, and the exit closes on A's copy.
+    @Test
+    @Timeout(20)
+    void keyWrittenDuringTheDrain_heldByAnotherReplica_notPushedNothingAtRisk() {
+        var late = lateKey("r-late-held");
+        var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
+        network.copiesAnswer(copyAt(LATE_VERSION));
+        var run = push(nodeWritingLate(late), network, Set::of);
+
+        assertThat(network.copyAsks()).containsExactly(PEER_A);
+        assertThat(network.sends()).noneMatch(sent -> carriesKey(sent, late));
+        assertThat(network.probes()).as("asked once, then probed at the exit").filteredOn(sent -> sent.target().equals(PEER_A)).hasSize(2);
+        assertThat(run.report().enumeratedKeys()).isEqualTo(2);
+        assertThat(run.report().owed()).isZero();
+        assertThat(run.named().atRisk()).isEmpty();
+    }
+
+    /// A holds an older write of the late key: that is not a copy of this one.
+    @Test
+    @Timeout(20)
+    void keyWrittenDuringTheDrain_olderCopyElsewhere_pushed() {
+        assertPushedWhenAsked("r-late-older", copyAt(LATE_VERSION - 1));
+    }
+
+    @Test
+    @Timeout(20)
+    void keyWrittenDuringTheDrain_absentElsewhere_pushed() {
+        assertPushedWhenAsked("r-late-absent",
+                              (target, request) -> Option.some(new DHTMessage.ExistsResponse(request.requestId(), target, false, DHTMessage.Readiness.SERVING)));
+    }
+
+    /// A confirmed its copy and restarted before the exit probe: the copy is no evidence any more, the key is pushed, B never answers.
+    @Test
+    @Timeout(20)
+    void confirmingReplicaRestartsBeforeTheExitProbe_notReliedOn() {
+        assertConfirmationNotReliedOn("r-late-restart", () -> Reply.ackWithToken(7), new AtomicReference<>(Set.of()));
+    }
+
+    /// A confirmed its copy and is told to leave while the exit probes it.
+    @Test
+    @Timeout(20)
+    void confirmingReplicaStartsLeavingDuringTheExitProbe_notReliedOn() {
+        var leaving = new AtomicReference<Set<NodeId>>(Set.of());
+        assertConfirmationNotReliedOn("r-late-confirmer-leaves", () -> ackAndLeave(leaving, PEER_A), leaving);
+    }
+
     // --- fixtures ---
+    private static void assertPushedWhenAsked(String prefix, BiFunction<NodeId, DHTMessage.ExistsRequest, Option<DHTMessage.ExistsResponse>> answer) {
+        var late = lateKey(prefix);
+        var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
+        network.copiesAnswer(answer);
+        var run = push(nodeWritingLate(late), network, Set::of);
+
+        assertThat(network.copyAsks()).containsExactly(PEER_A);
+        assertThat(network.sends()).anyMatch(sent -> carriesKey(sent, late) && sent.target().equals(PEER_B));
+        assertThat(run.report().owed()).isZero();
+        assertThat(run.named().atRisk()).isEmpty();
+    }
+
+    /// A confirms the late key; its first probe (the one before the ask) is acked, every later one is answered by `atTheExit`.
+    private static void assertConfirmationNotReliedOn(String prefix, Supplier<Reply> atTheExit, AtomicReference<Set<NodeId>> leaving) {
+        var late = lateKey(prefix);
+        var probesOfA = new AtomicInteger();
+        var network = ScriptedNetwork.scripted((_, sent) -> carriesKey(sent, late) ? Reply.DROP : Reply.ACK);
+        network.copiesAnswer(copyAt(LATE_VERSION));
+        network.probesAnswer(sent -> sent.target().equals(PEER_A) && probesOfA.getAndIncrement() > 0 ? atTheExit.get() : Reply.ACK);
+        var run = push(nodeWritingLate(late), network, leaving::get);
+
+        assertThat(network.sends()).as("pushed once the copy is no longer relied on").anyMatch(sent -> carriesKey(sent, late));
+        assertThat(run.report().soleCopyAtRisk()).isEqualTo(1);
+        assertThat(run.named().atRisk()).containsExactly(List.of(hex(late)));
+    }
+
+    private static BiFunction<NodeId, DHTMessage.ExistsRequest, Option<DHTMessage.ExistsResponse>> copyAt(long version) {
+        return (target, request) -> Option.some(new DHTMessage.ExistsResponse(request.requestId(),
+                                                                              target,
+                                                                              true,
+                                                                              DHTMessage.Readiness.SERVING,
+                                                                              false,
+                                                                              version,
+                                                                              0L,
+                                                                              0L,
+                                                                              0L));
+    }
+
     private static void assertAtRiskAndNamed(Reply reply) {
         var shape = shape("r-" + reply.kind() + reply.draining());
         var run = push(shape.node(), ScriptedNetwork.scripted((_, _) -> reply), Set::of);
@@ -195,8 +283,8 @@ class DepartureRiskByHoldingsTest {
         return push(shape.node(), network, () -> Set.of(PEER_A));
     }
 
-    private static Reply ackAndLeave(AtomicReference<Set<NodeId>> leaving) {
-        leaving.set(Set.of(PEER_B));
+    private static Reply ackAndLeave(AtomicReference<Set<NodeId>> leaving, NodeId leaver) {
+        leaving.set(Set.of(leaver));
         return Reply.ACK;
     }
 
@@ -234,7 +322,7 @@ class DepartureRiskByHoldingsTest {
 
     private static Promise<?> stamps(StorageEngine memory, byte[] late, int call) {
         return later(call == 1
-                     ? memory.putVersioned(late, value("late"), HlcTimestamp.pack(System.currentTimeMillis(), 1)).flatMap(_ -> memory.stamps())
+                     ? memory.putVersioned(late, value("late"), LATE_VERSION).flatMap(_ -> memory.stamps())
                      : memory.stamps());
     }
 
@@ -272,6 +360,7 @@ class DepartureRiskByHoldingsTest {
         var tuning = new DeparturePushTuning(ms(RESEND_MS), ms(4 * RESEND_MS), DeparturePushTuning.DEFAULT.reportAfter(), ms(200));
         var named = new Named(new CopyOnWriteArrayList<>());
         network.ackVia(rebalancer::onMigrationDataAck);
+        network.copyAnswersVia(rebalancer::onExistsResponse);
         network.viewChangeVia(rebalancer::onViewChange);
         var deadline = System.nanoTime() + ms(WINDOW_MS).nanos() + tuning.eventDeliveryWait().nanos();
         var report = rebalancer.pushOnDeparture(DepartureWindow.departureWindow(deadline), tuning, drainSet, named).await().unwrap();
