@@ -174,7 +174,7 @@ class CompositeValueMappingBindTest {
             refused("",
                     "@Query(\"UPDATE offers SET price_amount = 1 WHERE id = :priceCurrency AND price_amount = :priceAmount\") "
                     + "Promise<Unit> reprice(Money price);",
-                    "priceCurrency");
+                    "Type mismatch: parameter 'priceCurrency'");
         }
     }
 
