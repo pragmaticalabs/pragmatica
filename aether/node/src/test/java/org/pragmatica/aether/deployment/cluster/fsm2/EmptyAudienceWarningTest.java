@@ -541,8 +541,7 @@ class EmptyAudienceWarningTest {
         w.directive(W1, worker("east-w-0")).directive(W2, worker("east-w-0")).directive(W3, worker("east-w-0"));
         w.h.holdKinds = Set.of(ClusterModel.SubmitKind.COMMUNITY);
         w.activate();
-        w.h.deliver(new ClusterInput.Reconcile());
-        assertThat(w.h.held).as("the DEGRADED write is held").hasSize(1);
+        assertThat(w.h.held).as("the activation pass drafts the DEGRADED write, held").hasSize(1);
         var firstAttempt = w.h.held.values().iterator().next();
 
         w.h.held.clear();
