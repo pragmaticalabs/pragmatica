@@ -25,7 +25,6 @@ import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
-import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.MetadataSnapshot;
 import org.pragmatica.storage.MountClaim;
@@ -233,7 +232,7 @@ class AetherNodeFinalSnapshotBootTest {
 
         @Override
         public Result<MetadataSnapshot> snapshotNow() {
-            return Result.lift(Causes::fromThrowable, release::await).flatMap(delegate::snapshotNow);
+            return Result.lift(() -> release.await()).flatMap(delegate::snapshotNow);
         }
 
         @Override
