@@ -43,6 +43,13 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// reports before the write is applied; and in `TIERED` mode, where a given-up `get` that answers
 /// late still copies the shared value into the local tier.
 ///
+/// A given-up `remove` has no compensation: the call succeeds and the old value stays served until
+/// the backend applies it, or until the entry expires if it never does. This covers the
+/// `WRITE_AROUND` invalidation, the `remove` after a failed or given-up `put`, and `TIERED`, where
+/// the local tier is cleared and the shared one is not, so the next read copies the old value back.
+/// The removal after a late `put` is one attempt: if it fails or is not answered, the stale value
+/// stays until the entry expires.
+///
 /// `cacheName` names the shared backend in those log lines; [CacheInterceptorFactory] supplies it,
 /// and an interceptor built directly over a backend carries none.
 @SuppressWarnings("unchecked")

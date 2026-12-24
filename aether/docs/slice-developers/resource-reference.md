@@ -1011,6 +1011,11 @@ the backend never reports or reports before the write is applied; and in `TIERED
 given-up `get` still copies the shared value into the local tier. Operator action: none clears a single key; wait out
 `ttl_seconds`.
 
+A given-up `remove` succeeds, and the old value stays served until the backend applies it, or until expiry if it never
+does. This covers a `WRITE_AROUND` invalidation, the `remove` after a failed or given-up `put`, and `TIERED` mode, where
+the local tier is cleared and the shared one is not, so the next read copies the old value back. The removal after a late
+`put` is one attempt: if it fails or is not answered, the stale value stays until expiry.
+
 These limits cover the cache interceptor only. The idempotency interceptor waits for its store as long as the store takes.
 
 ### Cache Backends
