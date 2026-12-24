@@ -24,6 +24,8 @@ never replaces two nodes at once, to keep that window to one node at a time.
   (JVM) written without the `{version}` placeholder wins over the version and the upgrade is refused
   with HTTP 409 naming the profile. Write the pin as `image = "registry/aether-node:{version}"` or
   `jar_url = ".../v{version}/aether-node.jar"` in the config the cluster was bootstrapped with
+- No runtime profile of a JVM role that sets `jar_sha256`: the hash names one build, so the upgrade is refused
+  with HTTP 409 even when `jar_url` carries `{version}`
 - For a `docker` source, every role's runtime profile pins an `image` that carries `{version}`
   (`[runtime.app] type = "docker"`, `image = "registry/aether-node:{version}"`, `runtime = "app"` on the role).
   A docker replacement boots that image at the committed version; without it the provider would start the same
