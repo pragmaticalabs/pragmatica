@@ -128,6 +128,7 @@ class ClusterTopologyManagerAutoHealSourceTest {
     private final AtomicReference<java.util.function.Function<NodeId, Result<SourceName>>> committedSource =
         new AtomicReference<>(node -> Causes.cause("no placement for " + node.id()).result());
     private final List<String> events = new CopyOnWriteArrayList<>();
+    private final AtomicReference<Option<ClusterConfigValue>> committedConfig = new AtomicReference<>(Option.none());
     private ClusterTopologyManager manager;
 
     @BeforeEach
@@ -142,15 +143,8 @@ class ClusterTopologyManagerAutoHealSourceTest {
                                                 NodeInfo.nodeInfo(PEER_B, NodeAddress.nodeAddress("10.0.0.3", 6000).unwrap())));
         var observerRouter = quietRouter();
         var observer = TopologyObserver.topologyObserver(config, observerRouter, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, observerRouter).unwrap();
-        var configValue = Option.some(new ClusterConfigValue(Option.some(TWO_CLOUD_SOURCES_TOML),
-                                                             "prod-cluster",
-                                                             "1.0.0",
-                                                             List.of(new AetherValue.TopologyEntry("eu-1", "core", 3)),
-                                                             3,
-                                                             9,
-                                                             "cloud",
-                                                             1L,
-                                                             System.currentTimeMillis()));
+        var configValue = configHolding(TWO_CLOUD_SOURCES_TOML);
+        committedConfig.set(configValue);
         var kv = new KVStore<StructuredKey, Object>(quietRouter(), noSerializer(), noDeserializer());
 
         kv.process(kv.createBatch(List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, new LeaderValue(SELF, 1)),
@@ -175,7 +169,7 @@ class ClusterTopologyManagerAutoHealSourceTest {
                                                                 AutoHealConfig.autoHealConfig(timeSpan(1).millis(), AutoHealConfig.DEFAULT_PROVISIONING_TIMEOUT).unwrap(),
                                                                 DeploymentMap.deploymentMap(),
                                                                 snapshotSource,
-                                                                () -> configValue,
+                                                                committedConfig::get,
                                                                 _ -> Promise.success(List.of()),
                                                                 () -> ClusterPhase.NORMAL);
         manager.setOperatorWarningSink(OperatorWarningSink.handingOffTo(warning -> events.add(warning.code().code())));
@@ -240,7 +234,7 @@ class ClusterTopologyManagerAutoHealSourceTest {
     /// The recorded failure is shown to every role by the provisioning diagnostics, so it carries the client text of the cause.
     @Test
     void committedConfigurationDoesNotParse_theRecordedFailureNeverQuotesIt() {
-        committedSource.set(_ -> new ReplacementConfigUnparseable("line 7: planted-config-value").<SourceName> result());
+        committedConfig.set(configHolding("[cluster]\nplanted-config-value\n"));
 
         heal(Option.some(UNPLACED));
 
@@ -341,6 +335,18 @@ class ClusterTopologyManagerAutoHealSourceTest {
                                                                                        (proxy, method, args) -> java.lang.reflect.InvocationHandler.invokeDefault(proxy, method, args));
 
         assertThat(defaults.committedSourceOf(FROM_SECOND).isEmpty()).isTrue();
+    }
+
+    private static Option<ClusterConfigValue> configHolding(String toml) {
+        return Option.some(new ClusterConfigValue(Option.some(toml),
+                                                  "prod-cluster",
+                                                  "1.0.0",
+                                                  List.of(new AetherValue.TopologyEntry("eu-1", "core", 3)),
+                                                  3,
+                                                  9,
+                                                  "cloud",
+                                                  1L,
+                                                  System.currentTimeMillis()));
     }
 
     private Result<ProvisionDisposition> heal(Option<NodeId> failedPeer) {
