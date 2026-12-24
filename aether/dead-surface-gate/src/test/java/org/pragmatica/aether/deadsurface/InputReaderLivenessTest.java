@@ -32,7 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /// Also not seen:
 /// - reflective reads: a request serialized or stored whole gives its fields no reader, so they are reported as unread
 ///   and need a line below saying so;
-/// - picocli options built programmatically (`OptionSpec`) or read through `ParseResult`;
+/// - picocli options built programmatically (`OptionSpec`), and a value read by name through `ParseResult`: its field is
+///   reported as unread and needs a line below saying so;
 /// - raw text and binary request bodies, and the keys of a map-typed field: neither declares fields;
 /// - the management API's sibling, the tooling server in `org.pragmatica.aether.forge`.
 ///
@@ -50,8 +51,23 @@ class InputReaderLivenessTest {
     }
 
     /// Lower it with every entry removed.
-    private static final int LISTED_CEILING = 0;
-    private static final List<Unread> LISTED = List.of();
+    private static final int LISTED_CEILING = 5;
+
+    private static final List<Unread> LISTED = List.of(Unread.unread("org.pragmatica.aether.api.routes.StreamApiRoutes$GroupCreateRequest#initialPosition",
+                                                                     "UNFILED",
+                                                                     "The consumer group create route never reads it"),
+                                                       Unread.unread("org.pragmatica.aether.cli.AetherCli#configPath",
+                                                                     "UNFILED",
+                                                                     "The value is read by name from ParseResult; the annotated field is only written"),
+                                                       Unread.unread("org.pragmatica.aether.cli.OutputOptions#noColor",
+                                                                     "#4069",
+                                                                     "Read only by a method nothing calls"),
+                                                       Unread.unread("org.pragmatica.aether.cli.deploy.DeployCommand#waitForCompletion",
+                                                                     "UNFILED",
+                                                                     "deploy --wait is accepted and nothing waits"),
+                                                       Unread.unread("org.pragmatica.aether.cli.deploy.DeployCommand#timeoutSeconds",
+                                                                     "UNFILED",
+                                                                     "deploy --timeout is accepted and never applied"));
 
     @Test
     void cliInputs_fixture_reportsExactlyTheUnreadDeclarations() throws URISyntaxException {
@@ -63,6 +79,8 @@ class InputReaderLivenessTest {
                             prefix + "#readOnlyByIdentity",
                             prefix + "#stored",
                             prefix + "#discarded",
+                            prefix + "#answeredByPicocli",
+                            prefix + "#helpSwitchedOff",
                             prefix + "#storing()",
                             prefix + "#readByUncalled",
                             prefix + "#readByDeadChain",
@@ -76,6 +94,7 @@ class InputReaderLivenessTest {
         assertEquals(Set.of(prefix + "#unread",
                             prefix + "#readOnlyByIdentity",
                             prefix + "#discarded",
+                            prefix + "#helpSwitchedOff",
                             prefix + "#ignoring()",
                             prefix + "#readByUncalled",
                             prefix + "#readByDeadChain",

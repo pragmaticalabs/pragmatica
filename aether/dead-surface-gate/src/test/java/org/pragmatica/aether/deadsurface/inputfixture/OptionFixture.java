@@ -26,6 +26,12 @@ public class OptionFixture {
     @Option(names = "--discarded")
     String discarded;
 
+    @Option(names = "--help", usageHelp = true)
+    boolean answeredByPicocli;
+
+    @Option(names = "--quiet", usageHelp = false)
+    boolean helpSwitchedOff;
+
     @Mixin
     Mixed mixed = new Mixed();
 

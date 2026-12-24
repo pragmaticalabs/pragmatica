@@ -22,6 +22,7 @@ import org.objectweb.asm.tree.VarInsnNode;
 /// Input set 1: every field, method and method parameter of the corpus annotated with picocli `@Option` or
 /// `@Parameters`. Options of a mixin or an argument group are found where they are declared.
 ///
+/// - `usageHelp`, `versionHelp` and `help` options: read, by picocli itself.
 /// - Field: read when any main code loads it.
 /// - Annotated setter method: read when its parameter is used; a setter that only stores needs one of the stored
 ///   fields to be read.
@@ -30,6 +31,9 @@ import org.objectweb.asm.tree.VarInsnNode;
 final class CliInputs {
     private static final Set<String> ANNOTATIONS = Set.of("Lpicocli/CommandLine$Option;",
                                                           "Lpicocli/CommandLine$Parameters;");
+
+    /// An option with one of these set is answered by picocli itself, so picocli is its reader.
+    private static final Set<String> ANSWERED_BY_PICOCLI = Set.of("usageHelp", "versionHelp", "help");
 
     private CliInputs() {}
 
@@ -46,7 +50,8 @@ final class CliInputs {
                           .filter(field -> isInput(field.visibleAnnotations))
                           .map(field -> DeclaredInput.declaredInput(node.name,
                                                                     field.name,
-                                                                    corpus.isFieldRead(node.name, field.name)));
+                                                                    isAnsweredByPicocli(field.visibleAnnotations) || corpus.isFieldRead(node.name,
+                                                                                                                                        field.name)));
     }
 
     private static Stream<DeclaredInput> methods(InputCorpus corpus, ClassNode node) {
@@ -60,7 +65,8 @@ final class CliInputs {
                      .filter(candidate -> isInput(candidate.visibleAnnotations))
                      .map(candidate -> DeclaredInput.declaredInput(node.name,
                                                                    candidate.name + "()",
-                                                                   isSetterValueRead(corpus, candidate)));
+                                                                   isAnsweredByPicocli(candidate.visibleAnnotations) || isSetterValueRead(corpus,
+                                                                                                                                          candidate)));
     }
 
     private static boolean isSetterValueRead(InputCorpus corpus, MethodNode method) {
@@ -92,6 +98,20 @@ final class CliInputs {
     private static boolean isInput(List<AnnotationNode> annotations) {
         return annotations != null && annotations.stream()
                                                  .anyMatch(annotation -> ANNOTATIONS.contains(annotation.desc));
+    }
+
+    private static boolean isAnsweredByPicocli(List<AnnotationNode> annotations) {
+        return annotations.stream()
+                          .filter(annotation -> ANNOTATIONS.contains(annotation.desc) && annotation.values != null)
+                          .anyMatch(CliInputs::hasHelpAttribute);
+    }
+
+    /// ASM lists annotation values as alternating names and values.
+    private static boolean hasHelpAttribute(AnnotationNode annotation) {
+        return IntStream.range(0,
+                               annotation.values.size() / 2)
+                        .map(pair -> pair * 2)
+                        .anyMatch(name -> ANSWERED_BY_PICOCLI.contains(String.valueOf(annotation.values.get(name))) && Boolean.TRUE.equals(annotation.values.get(name + 1)));
     }
 
     private static int firstSlot(MethodNode method) {
