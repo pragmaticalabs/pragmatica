@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.ember;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Queue;
+import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+
+import org.pragmatica.aether.environment.ComputeProvider;
+import org.pragmatica.aether.environment.InstanceId;
+import org.pragmatica.aether.environment.InstanceInfo;
+import org.pragmatica.aether.environment.ProviderDefaults;
+import org.pragmatica.aether.environment.ProvisionRequest;
+import org.pragmatica.aether.node.AetherNode;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.testing.PollUntil;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
+
+/// #2738 on a REAL in-JVM cluster: a voter is declared dead, its replacement is requested, and the reap of the voter is refused
+/// while it is still an installed voter, so for a while the cluster is owed one node more than its target. The extra node is
+/// transient: the run ends with exactly the target number of voters and the target number of nodes, and stays there.
+///
+/// Three cores, the voter floor: there a dead voter keeps its seat until a replacement is ready (O-1219-R), so holding the
+/// replacement's create holds the refusal window open. No reconciler is faked; the provider decorator only delays the create and
+/// records the terminates.
+///   - The verdict was true: the voter stays silent, the replacement takes its seat, and the dead node is reaped.
+///   - The verdict was false: the voter answers again while its replacement is still being created, and the replacement then
+///     boots into a cluster that no longer needs it.
+@PortBudget
+class EmberVoterReplacementEndStateTest {
+    private static final int SIZE = 3;
+    private static final int MGMT_OFFSET = 40;
+    private static final int APP_HTTP_OFFSET = 80;
+    private static final EmberTestPorts.Block PORTS = new EmberTestPorts.Block(EmberTestPorts.POOL_FIRST,
+                                                                               EmberTestPorts.POOL_LAST,
+                                                                               EmberTestPorts.POOL_STEP,
+                                                                               2 * SIZE + 6,
+                                                                               MGMT_OFFSET,
+                                                                               APP_HTTP_OFFSET);
+    private static final TimeSpan START_BOUND = TimeSpan.timeSpan(120).seconds();
+    private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
+    private static final TimeSpan RECONCILE_INTERVAL = TimeSpan.timeSpan(5).seconds();
+    private static final Duration POLL = Duration.ofMillis(100);
+    private static final Duration VERDICT_BOUND = Duration.ofSeconds(120);
+    /// Long enough for the reap of the dead voter to be attempted, and refused, more than once.
+    private static final Duration REFUSAL_WINDOW = Duration.ofSeconds(20);
+    private static final Duration RETURN_BOUND = Duration.ofSeconds(60);
+    private static final Duration SETTLE_BOUND = Duration.ofSeconds(240);
+    /// Nine reconcile rounds at [#RECONCILE_INTERVAL].
+    private static final Duration STABLE_WINDOW = Duration.ofSeconds(45);
+
+    private final Promise<Unit> createGate = Promise.promise();
+    private final AtomicInteger createsRequested = new AtomicInteger();
+    private final Queue<String> reapedWhileVoter = new ConcurrentLinkedQueue<>();
+    private EmberCluster cluster;
+
+    @AfterEach
+    void tearDown() {
+        createGate.succeed(Unit.unit());
+        if (cluster != null) {
+            cluster.stop().await(STOP_BOUND);
+        }
+    }
+
+    @Test
+    @Timeout(900)
+    void deadVoter_reapRefusedWhileItsReplacementIsProvisioned_endsAtTargetVotersAndNodes() {
+        start("vra");
+        var victim = declareAVoterDead();
+
+        assertSeatKeptAndNotReaped(victim, REFUSAL_WINDOW);
+        createGate.succeed(Unit.unit());
+
+        assertSettlesAtTarget();
+        assertThat(nodeIds()).as("the dead voter is gone").doesNotContain(victim.self());
+    }
+
+    @Test
+    @Timeout(900)
+    void voterThatReturnsWhileItsReplacementIsProvisioned_endsAtTargetVotersAndNodes() {
+        start("vrb");
+        var victim = declareAVoterDead();
+
+        victim.blackhole(false);
+        PollUntil.pollUntil(() -> stateOn(leaderOtherThan(victim), victim), "Member"::equals, RETURN_BOUND, POLL)
+                 .assertMet("the leader counts the falsely declared voter as a member again");
+        assertThat(nodeIds()).as("the voter came back before its replacement was created").hasSize(SIZE).contains(victim.self());
+        createGate.succeed(Unit.unit());
+
+        assertSettlesAtTarget();
+    }
+
+    private void start(String prefix) {
+        cluster = EmberTestPorts.startedCluster(PORTS, basePort -> gatedCluster(basePort, prefix), START_BOUND);
+        PollUntil.pollUntil(this::settledAtTarget, Boolean::booleanValue, VERDICT_BOUND, POLL)
+                 .assertMet("three cores, all voters, before the fault");
+    }
+
+    private EmberCluster gatedCluster(int basePort, String prefix) {
+        var built = emberCluster(SIZE, basePort, basePort + MGMT_OFFSET, basePort + APP_HTTP_OFFSET, prefix);
+
+        built.withReconciliationIntervalForNewNodes(RECONCILE_INTERVAL);
+        built.withComputeProviderDecorator(GatedProvider::new);
+
+        return built;
+    }
+
+    /// Silences a non-leader voter until the leader holds it Dead and has asked the provider for its replacement.
+    private AetherNode declareAVoterDead() {
+        var victim = cluster.allNodes().stream().filter(node -> !node.isLeader()).findFirst().orElseThrow();
+
+        assertThat(createsRequested).as("no replacement is asked for before the fault").hasValue(0);
+        victim.blackhole(true);
+        PollUntil.pollUntil(() -> stateOn(leaderOtherThan(victim), victim) + "/" + createsRequested.get(),
+                            seen -> seen.startsWith("Dead/") && !seen.endsWith("/0"),
+                            VERDICT_BOUND,
+                            POLL)
+                 .assertMet("the leader holds the voter Dead and asks for a replacement");
+        assertThat(votersOn(leaderOtherThan(victim))).as("the dead voter is still installed when its replacement is asked for")
+                                                     .contains(victim.self());
+
+        return victim;
+    }
+
+    private void assertSeatKeptAndNotReaped(AetherNode victim, Duration window) {
+        var broken = PollUntil.pollUntil(() -> votersOn(leaderOtherThan(victim)).contains(victim.self()) && nodeIds().contains(victim.self()),
+                                         held -> !held,
+                                         window,
+                                         POLL);
+
+        assertThat(broken.met()).as("the dead voter keeps its seat and its node until a replacement is ready; %s", broken.describe("a break"))
+                                .isFalse();
+    }
+
+    private void assertSettlesAtTarget() {
+        PollUntil.pollUntil(this::settledAtTarget, Boolean::booleanValue, SETTLE_BOUND, POLL)
+                 .assertMet("target voters and target nodes; " + picture());
+
+        var left = PollUntil.pollUntil(this::settledAtTarget, settled -> !settled, STABLE_WINDOW, POLL);
+
+        assertThat(left.met()).as("the end state holds over further reconcile rounds; %s; %s", left.describe("a departure from it"), picture())
+                              .isFalse();
+        assertThat(reapedWhileVoter).as("a node was terminated while it was an installed voter").isEmpty();
+    }
+
+    /// The provider's nodes, the voters every node installs and the core members the leader counts are one and the same set of [#SIZE].
+    private boolean settledAtTarget() {
+        var nodes = nodeIds();
+
+        return nodes.size() == SIZE
+               && cluster.allNodes().stream().allMatch(node -> votersOn(node).equals(nodes))
+               && cluster.allNodes().stream().filter(AetherNode::isLeader).anyMatch(leader -> leader.membershipFsm().coreMembers().equals(nodes));
+    }
+
+    private String picture() {
+        Map<String, Set<NodeId>> voters = cluster.allNodes()
+                                                 .stream()
+                                                 .collect(Collectors.toMap(node -> node.self().id(), EmberVoterReplacementEndStateTest::votersOn));
+
+        return "installed voters by node: " + voters + "; creates requested: " + createsRequested.get();
+    }
+
+    private Set<NodeId> nodeIds() {
+        return cluster.allNodes().stream().map(AetherNode::self).collect(Collectors.toUnmodifiableSet());
+    }
+
+    /// The silenced node may still believe it leads nothing or everything, so it is never the one asked.
+    private AetherNode leaderOtherThan(AetherNode victim) {
+        var others = cluster.allNodes().stream().filter(node -> node != victim).toList();
+
+        return others.stream().filter(AetherNode::isLeader).findFirst().orElse(others.getFirst());
+    }
+
+    private static String stateOn(AetherNode observer, AetherNode subject) {
+        return String.valueOf(observer.membershipFsm().memberStates().get(subject.self()));
+    }
+
+    private static Set<NodeId> votersOn(AetherNode node) {
+        return EmberNodeReplacementTest.installedVoters(node);
+    }
+
+    /// The Ember provider with its creates held at [#createGate] and every terminate of an installed voter recorded.
+    private final class GatedProvider implements ComputeProvider {
+        private final ComputeProvider delegate;
+
+        private GatedProvider(ComputeProvider delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public ProviderDefaults providerDefaults() {
+            return delegate.providerDefaults();
+        }
+
+        @Override
+        public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
+            createsRequested.incrementAndGet();
+
+            return createGate.flatMap(_ -> delegate.createFrom(request));
+        }
+
+        @Override
+        public Promise<Unit> terminate(InstanceId instanceId) {
+            cluster.allNodes()
+                   .stream()
+                   .filter(AetherNode::isLeader)
+                   .filter(leader -> votersOn(leader).stream().anyMatch(voter -> voter.id().equals(instanceId.value())))
+                   .forEach(leader -> reapedWhileVoter.add(instanceId.value() + " on " + leader.self().id()));
+
+            return delegate.terminate(instanceId);
+        }
+
+        @Override
+        public Promise<List<InstanceInfo>> listInstances() {
+            return delegate.listInstances();
+        }
+
+        @Override
+        public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
+            return delegate.instanceStatus(instanceId);
+        }
+    }
+}
