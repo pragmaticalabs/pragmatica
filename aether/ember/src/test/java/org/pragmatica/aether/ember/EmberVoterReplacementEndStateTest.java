@@ -49,6 +49,8 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 ///   - The verdict was false: the voter answers again while its replacement is still being created. Its departure is recorded
 ///     by then, so it is not taken back: it reads its own departed record and exits (`own-record-departed`), and the
 ///     replacement takes its seat.
+///   - The voter answers again before anything is decided, while the leader only has it `Departing`: it is taken back, no
+///     replacement is requested and no machine is added.
 @PortBudget
 class EmberVoterReplacementEndStateTest {
     private static final int SIZE = 3;
@@ -68,6 +70,7 @@ class EmberVoterReplacementEndStateTest {
     /// Long enough for the reap of the dead voter to be attempted, and refused, more than once.
     private static final Duration REFUSAL_WINDOW = Duration.ofSeconds(20);
     private static final Duration EXIT_BOUND = Duration.ofSeconds(60);
+    private static final Duration RETURN_BOUND = Duration.ofSeconds(60);
     private static final Duration SETTLE_BOUND = Duration.ofSeconds(240);
     /// Nine reconcile rounds at [#RECONCILE_INTERVAL].
     private static final Duration STABLE_WINDOW = Duration.ofSeconds(45);
@@ -117,6 +120,25 @@ class EmberVoterReplacementEndStateTest {
         assertVoterReplaced(victim);
     }
 
+    @Test
+    @Timeout(900)
+    void voterThatReturnsBeforeItsDepartureIsDecided_isTakenBack_andNoReplacementIsRequested() {
+        start("vrc");
+        var victim = silenceAVoter();
+
+        PollUntil.pollUntil(() -> stateOn(leaderOtherThan(victim), victim), "Departing"::equals, VERDICT_BOUND, POLL)
+                 .assertMet("the leader has the silent voter as departing");
+        victim.blackhole(false);
+
+        PollUntil.pollUntil(() -> takenBack(victim), Boolean::booleanValue, RETURN_BOUND, POLL)
+                 .assertMet("the voter is taken back; " + stateOn(leaderOtherThan(victim), victim) + "; " + picture());
+
+        // Longer than the silent voter would have needed to be declared dead.
+        var lost = PollUntil.pollUntil(() -> takenBack(victim), held -> !held, STABLE_WINDOW, POLL);
+
+        assertThat(lost.met()).as("the voter stays; %s; %s", lost.describe("losing it"), picture()).isFalse();
+    }
+
     private void start(String prefix) {
         cluster = EmberTestPorts.startedCluster(PORTS, basePort -> gatedCluster(basePort, prefix), START_BOUND);
         PollUntil.pollUntil(this::settledAtTarget, Boolean::booleanValue, VERDICT_BOUND, POLL)
@@ -133,12 +155,19 @@ class EmberVoterReplacementEndStateTest {
         return built;
     }
 
-    /// Silences a non-leader voter until the leader holds it Dead and has asked the provider for its replacement.
-    private AetherNode declareAVoterDead() {
+    private AetherNode silenceAVoter() {
         var victim = cluster.allNodes().stream().filter(node -> !node.isLeader()).findFirst().orElseThrow();
 
         assertThat(createsRequested).as("no replacement is asked for before the fault").hasValue(0);
         victim.blackhole(true);
+
+        return victim;
+    }
+
+    /// Silences a non-leader voter until the leader holds it Dead and has asked the provider for its replacement.
+    private AetherNode declareAVoterDead() {
+        var victim = silenceAVoter();
+
         PollUntil.pollUntil(() -> stateOn(leaderOtherThan(victim), victim) + "/" + createsRequested.get(),
                             seen -> seen.startsWith("Dead/") && !seen.endsWith("/0"),
                             VERDICT_BOUND,
@@ -177,6 +206,14 @@ class EmberVoterReplacementEndStateTest {
         assertThat(left.met()).as("the end state holds over further reconcile rounds; %s; %s", left.describe("a departure from it"), picture())
                               .isFalse();
         assertThat(reapedWhileVoter).as("a node was terminated while it was an installed voter").isEmpty();
+    }
+
+    /// The leader counts the voter as a member, the cluster is at its target and nothing was asked of the provider.
+    private boolean takenBack(AetherNode victim) {
+        return "Member".equals(stateOn(leaderOtherThan(victim), victim))
+               && createsRequested.get() == 0
+               && settledAtTarget()
+               && machinesMatchNodes();
     }
 
     private void assertVoterReplaced(AetherNode victim) {
