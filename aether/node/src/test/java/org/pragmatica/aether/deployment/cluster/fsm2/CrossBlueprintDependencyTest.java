@@ -661,6 +661,40 @@ class CrossBlueprintDependencyTest {
         return blueprint(SHOP, false, "attempt-s", slice(ORDERS, 3, 2, Set.of()), slice(STOCK, 3, 2, Set.of()));
     }
 
+    /// Red when: a target put that was lost is sent again over a target without an owner that committed meanwhile.
+    @Test
+    void lostTargetPut_isNotSentAgain_overATargetWithoutAnOwner() throws IOException {
+        assertLostPutLeaves(Option.none());
+    }
+
+    /// Red when: a target put that was lost is sent again over the target of another blueprint that committed meanwhile.
+    @Test
+    void lostTargetPut_isNotSentAgain_overTheTargetOfAnotherBlueprint() throws IOException {
+        assertLostPutLeaves(Option.some(blueprintId(PAYMENTS)));
+    }
+
+    /// The shop has no open apply, so nothing but the awaited-target watch sends its put again.
+    private void assertLostPutLeaves(Option<BlueprintId> owner) throws IOException {
+        var committed = SliceTargetValue.sliceTargetValue(ORDERS_V2.version(), 3, owner);
+
+        emptyCluster();
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
+        h.seed(new AppBlueprintKey(blueprintId(SHOP)), shop("attempt-s", Set.of()));
+        h.drain();
+
+        var put = h.submits(ClusterModel.SubmitKind.TARGETS).getFirst();
+
+        h.seed(new SliceTargetKey(ORDERS.base()), committed);
+        h.drain();
+        h.holdKinds = Set.of();
+        h.settleHeld(put, new Settlement.Failed("injected"));
+        assertThat(h.model().pendingTargetPuts.containsKey(ORDERS.base())).as("control: the lost put is watched").isTrue();
+        h.advanceBySeconds(300);
+
+        assertThat(target(ORDERS)).as("the committed target").isEqualTo(Option.some(committed));
+        assertThat(h.model().pendingTargetPuts.containsKey(ORDERS.base())).as("the put is still watched").isFalse();
+    }
+
     @Test
     void probeE0_control_outcomeLands_pastTheApplyDeadline_ownersTargetStays() throws IOException {
         emptyCluster();
