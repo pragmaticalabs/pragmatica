@@ -586,8 +586,15 @@ A node installs a downloaded JAR only after it passed every check that applies t
 
 `[mechanism: the JAR is downloaded to aether-node.jar.unverified and renamed only after the checks]`
 A refused node does not start. Its cloud-init log (`/var/log/cloud-init-output.log`) says
-`aether-node.jar refused: <reason>`. To recover, correct `cluster.version`, `jar_url` or `jar_sha256` and replace the
-node. The sums come from the same release as the JAR, so the check does not prove who published it. A JAR already
+`aether-node.jar refused: <reason>`. How to recover depends on when it happened:
+
+- At bootstrap: run `aether cluster destroy`, correct `cluster.version`, `jar_url` or `jar_sha256`, and bootstrap again.
+- On a running cluster: replacement nodes are rendered from the committed config. `aether cluster apply` refuses a
+  change to `jar_url` or `jar_sha256`, and `aether cluster upgrade --version` is refused while a JVM profile pins
+  `jar_url` without `{version}` or sets `jar_sha256`. Correct what the URL serves instead (the JAR the committed config
+  expects and, for a release, its `SHA256SUMS`), then replace the node.
+
+The sums come from the same release as the JAR, so the check does not prove who published it. A JAR already
 present at `/opt/aether/aether-node.jar` (for example baked into a VM snapshot) is not checked again.
 
 A release published without `SHA256SUMS` is refused. A `jar_sha256` names one build: `cluster upgrade` treats the
