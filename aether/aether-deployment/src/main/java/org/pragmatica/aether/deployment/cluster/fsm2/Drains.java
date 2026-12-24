@@ -151,10 +151,17 @@ public sealed interface Drains {
     /// plus the originals on draining nodes that have no replacement yet, so a replacement never raises the count. An instance lost by a
     /// crash is not replaced. After a leader change, a replacement placed before it counts as one more instance: too many, never too few.
     private static Option<Integer> heldOld(ClusterModel m, Artifact artifact, int elsewhere) {
+        return routedOld(m, artifact)
+               ? Option.some(elsewhere + unreplaced(m, artifact).size())
+               : Option.none();
+    }
+
+    /// The version is the old one of a rollout whose routing is still there, at any weight, 0 included.
+    static boolean routedOld(ClusterModel m, Artifact artifact) {
         return m.routings.get(artifact.base())
                          .filter(routing -> routing.oldVersion()
                                                    .equals(artifact.version()))
-                         .map(_ -> elsewhere + unreplaced(m, artifact).size());
+                         .isPresent();
     }
 
     /// The instances on draining nodes for which no replacement is placed (a replacement that is no longer wanted is none).
