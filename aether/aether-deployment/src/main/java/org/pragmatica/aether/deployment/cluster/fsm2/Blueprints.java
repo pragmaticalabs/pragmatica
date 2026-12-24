@@ -122,7 +122,8 @@ public sealed interface Blueprints {
     }
 
     /// #4049: the published blueprint that overtook `value` on `base`: the last one published after it that declares the base. The re-drive and
-    /// the rollback leave such a base alone; a publish does not ask, or a node with a slow clock could not publish.
+    /// the rollback leave such a base alone; a publish does not ask, or a node with a slow clock could not publish. A refused blueprint
+    /// ([#isRefused]) deploys nothing, so it overtakes nothing.
     static Option<BlueprintId> overtaker(ClusterModel m, AppBlueprintValue value, ArtifactBase base) {
         return overtaker(m, value, base, _ -> true);
     }
@@ -137,6 +138,8 @@ public sealed interface Blueprints {
                                        .filter(other -> declares(m,
                                                                  other.blueprint().id(),
                                                                  base))
+                                       .filter(other -> !isRefused(m,
+                                                                   other.blueprint().id()))
                                        .filter(other -> standing.test(other.blueprint().id()))
                                        .max(PUBLISH_ORDER)).map(other -> other.blueprint()
                                                                               .id());
@@ -384,7 +387,9 @@ public sealed interface Blueprints {
     /// The slices a re-drive may repeat: a rollout decides the target of its slice, and the open apply of the replaced version would put that
     /// version back.
     private static List<ResolvedSlice> redeclarable(ClusterModel m, AppBlueprintValue value) {
-        return declarable(m, value.blueprint().id(), notOvertaken(m, value)).stream()
+        return declarable(m,
+                          value.blueprint().id(),
+                          notOvertaken(m, value)).stream()
                          .filter(slice -> !m.routings.containsKey(slice.artifact().base()))
                          .toList();
     }
