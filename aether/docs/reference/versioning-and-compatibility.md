@@ -1,7 +1,6 @@
 # Versioning & Compatibility
 
-This page is the map across the versioning surfaces Aether actually has, and says plainly where a
-policy has not been decided yet rather than implying one exists. Four surfaces get confused with
+This page is the map across the versioning surfaces Aether actually has, and the policy for each. Four surfaces get confused with
 each other because they all use the word "version"; they are independent by design:
 
 | Surface | What it versions | Status |
@@ -11,9 +10,8 @@ each other because they all use the word "version"; they are independent by desi
 | Slice HTTP API versions (`v1`, `v2`, ...) (#198) | An individual slice's own routes | Built |
 | Management HTTP API (`/api/v1/...`) (#300) | The cluster's control-plane routes | Prefix scheme built (Commit 1, 2026-08-28); stream-route consolidation still in flight |
 
-Node-to-node wire-protocol version skew is discussed separately below because, unlike the four
-rows above, there is currently no mechanism for it at all — see "Rolling upgrades and node
-version skew."
+Node-to-node wire-protocol version skew is discussed separately below: mixed builds are not supported
+before GA — see "Node version skew and upgrades."
 
 ## Product release versioning
 
@@ -34,14 +32,10 @@ with one).
 previous one until GA ships — treat every `1.0.0-rcN` that way until the product
 version itself reaches `1.0.0`.
 
-**Not decided by the ruling, and still an open gap:** the *compatibility window* once a major
-ships — how long a superseded major keeps receiving fixes, whether there is a backport or LTS
-line, what a deprecation/EOL timeline looks like. The SemVer commitment above says how a version
-number must behave; it does not by itself say how long an old one is supported. No such policy is
-published anywhere in this repository today [checked `README.md`, `LICENSE`, `CHANGELOG.md` — none
-states one], and this page will not invent a duration. **Tracked as #705** (filed 2026-08-28,
-milestone v1.0.0): an owner-grade support-cost decision, parallel to how the version-skew gap
-below was tracked as #666, not one to make silently in a docs pass.
+### Which releases receive fixes
+
+Only the latest minor release receives fixes. When a new minor release ships, the previous one gets none.
+There is no backport or long-term-support line.
 
 Separately, what *is* an explicit, recorded policy — scoped to the management API surface only,
 and still in Draft — is a **pre-GA no-backward-compatibility stance**: "pre-GA, a rename is free
@@ -104,36 +98,37 @@ dual-serve/deprecation machinery as design intent until a `v2` actually ships.
 stream-namespace routes into a single catalog) is a separate, still in-flight piece of the same
 effort; this page does not describe it until it lands.
 
-## Rolling upgrades and node version skew
+## Node version skew and upgrades
 
-The operator-facing procedure exists and is real: `aether cluster upgrade --wait` stores the target
-version and the leader replaces every node not on it, one at a time and each under a new NodeId
-(no node is restarted under its own id), with a canary confirming each replacement before the old
-node retires [mechanism: [`../guides/rolling-upgrade.md`](../guides/rolling-upgrade.md)]. The old
-`rolling-aether-upgrade.sh` script was removed (#1543). That
-guide describes the run and its limits under mixed versions; the part this page can verify is the
-slice-loading check above (envelope format only, not the data nodes exchange).
+**Before GA, never run old and new nodes in one cluster. Stop every node, then start every node.**
+No compatibility between builds is promised, and the software does not catch every mix.
 
-**What this page cannot verify, because it does not appear to exist:** a version field on the
-node-to-node join/handshake protocol, or documented codec-evolution rules for the gossip/consensus
-wire format itself — i.e. a design for *node-binary* version skew, as opposed to slice-envelope
-version skew. A search of the runtime's membership/handshake code turned up no version field, and
-an internal design-completeness review from 2026-06-11 flagged this by name as a real gap with no
-tracking issue: *"No node-version-skew design — `Hello` carries no version field; codecs have no
-evolution rules; no rolling node-binary-upgrade story, no ticket."* **That gap is now tracked as
-#666** (filed 2026-08-27): a deliberately minimal, pre-GA scope — a version field on `Hello` plus a
-join-time mismatch policy (refuse-or-degrade, decision pending). Version negotiation, codec
-evolution rules, and mixed-node-binary rolling-upgrade support remain explicit non-goals of that
-ticket and stay unscheduled.
+What the code checks:
 
-One consequence: **there is currently no recorded decision on whether node-binary version-skew
-safety is a runtime-owned guarantee or an application-owned concern.** This page will not assert
-one — #666 scopes exactly that mismatch-policy decision without yet making it, so this remains a
-tracked-not-designed boundary rather than an invented one. If you are relying on the
-rolling-upgrade procedure across anything other than adjacent rc builds (i.e. skipping rc versions
-in one rolling upgrade), treat that as unverified and validate it yourself; the script's built-in
-canary-wait step is the best available safety net today. See also
-[`known-limitations.md`](known-limitations.md#node-binary-version-skew--no-join-time-version-check-yet).
+- Each node's handshake (`Hello`) carries a label with its **wire generation**, an integer compiled into the binary
+  [mechanism: `JoinGenerationGuard`].
+- A starting node compares its own generation with that of every core member it has handshaken with. If one is
+  lower, or has no readable label (counted as generation 1), the starting node refuses to start consensus and
+  logs `Refusing to join: ...` [verified: `JoinGenerationGuardTest`].
+- It waits up to 10 seconds for core members to handshake. A member that has not handshaken by then is not
+  judged.
+- **Only the newer node is protected.** An older node does not refuse a newer cluster.
+- **The generation is held constant until GA**, and wire changes land without raising it. Two release candidates
+  with the same generation are **not told apart**, even if they cannot decode each other's records.
+
+### How to upgrade before GA
+
+1. Configure `[backup]` with a `remote` and check that it is pushing. Consensus state is in memory, so stopping
+   every node loses whatever the backup does not hold. Read
+   [Restarting a whole cluster](../operators/runbooks/backup-recovery.md#restarting-a-whole-cluster--a-regular-start-then-the-restore)
+   for what a restart does not bring back, including stream records.
+2. Read the upgrade notes below. Some releases cannot restore an older backup
+   ([Backups across releases](../operators/runbooks/backup-recovery.md#backups-across-releases)).
+3. Stop **every** node.
+4. Install the new version and start the cluster with it.
+
+`aether cluster upgrade` replaces nodes one at a time, so old and new nodes share the cluster while it runs.
+Do not use it between different builds before GA. See the [Rolling Upgrade guide](../guides/rolling-upgrade.md).
 
 ### Upgrade note: flag day for consumer cursors (#1961, PR-5a)
 
@@ -141,10 +136,8 @@ Crossing this release is a flag day for stream consumer cursors: the
 > advance-only cursor-checkpoint arm lives in the consensus applier, so it holds only when every node runs a build that has
 > it. While any node runs an older build, that node's applier can admit a late lower checkpoint that upgraded nodes refuse,
 > so the cursor can regress (the pre-fix #1961 behaviour) and replicas' KV values for it can differ until the next advancing
-> commit. The consequence is at most redelivery (at-least-once). Nothing refuses a mixed cluster yet: #666 (a version field
-> on `Hello` and a join-time mismatch policy) is open and is the tracker. The procedure available today is the
-> replacement-based rolling upgrade (`aether cluster upgrade --wait`); cursor regression stays possible until every node
-> runs the new build. Pre-GA there are no users to migrate.
+> commit. The consequence is at most redelivery (at-least-once). Do not run mixed builds: stop every node, then start
+> every node.
 
 ### Upgrade note: rc4 backups are not restorable into rc5 (#3310)
 

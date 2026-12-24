@@ -57,6 +57,8 @@ public record BackupWarning(Code code, String detail) {
         BACKUP_CONFIG_MISSING,
         /// #1968: this node, which led without a `[backup]`, no longer leads.
         BACKUP_CONFIG_RESTORED,
+        /// #2981: this node's `[backup]` and the committed cluster setting disagree on whether there is a remote backup.
+        BACKUP_REMOTE_SETTING_DIFFERS,
         /// The final flush of a graceful stop failed or overran its deadline: changes inside the debounce window are not in the backup.
         BACKUP_STOP_FLUSH_FAILED,
         /// A flush succeeded on a node whose last stop-time flush had failed: the backup is current again.
