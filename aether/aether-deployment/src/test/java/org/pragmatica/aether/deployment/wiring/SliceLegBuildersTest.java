@@ -612,4 +612,80 @@ class SliceLegBuildersTest {
 
         assertThat(failureOf(slice)).as("the FSM2 legs refuse the ephemeral publisher").contains("is published on the EPHEMERAL tier by").contains("needs a durable topic");
     }
+
+    // -- #4049: the tier rows the legacy TopicSubscriptionNamespace suite pinned -----------------------------------------------------
+    private void useOrdersDurability(String durability) {
+        ConfigService.setInstance(realBinderOver(TOML + "\n[orders]\ntopic_name = \"orders\"\ndurability = \"" + durability + "\"\n"));
+    }
+
+    private void seedSubscriberRow(Slice publisher, TopicTier tier) {
+        var row = allLegs(publisher).stream().filter(SliceLegBuildersTest::isPublisherPut).findFirst().orElseThrow();
+        var key = TopicSubscriptionKey.topicSubscriptionKey(((TopicPublisherKey) row.key()).address(),
+                                                            OTHER_PUBLISHER,
+                                                            MethodName.methodName("onMessage").unwrap(),
+                                                            OTHER_NODE);
+
+        kv.process(kv.createBatch(List.of(new KVCommand.Put<AetherKey, AetherValue>(key, TopicSubscriptionValue.topicSubscriptionValue(OTHER_NODE, tier)))));
+    }
+
+    @Test
+    void aBareHandler_recordsAny_andIsAcceptedBesideAnEphemeralPublisher() {
+        var slice = new RuntimeFixtures.TopicSlice();
+
+        assertThat(legs(slice, LegKind.TOPIC_SUBSCRIPTION))
+            .extracting(command -> ((TopicSubscriptionValue) ((KVCommand.Put<?, ?>) command).value()).tier())
+            .containsOnly(TopicTier.ANY);
+
+        seedConflictingEphemeralPublisher(slice);
+
+        assertThat(failureOf(slice)).isEqualTo(NO_FAILURE);
+    }
+
+    @Test
+    void aPublisherSectionSayingEphemeral_recordsTheEphemeralTier() {
+        useOrdersDurability("ephemeral");
+
+        var publisherRows = allLegs(new PublisherOnlySlice()).stream().filter(SliceLegBuildersTest::isPublisherPut).toList();
+
+        assertThat(publisherRows).hasSize(1);
+        assertThat(publisherTier(publisherRows.getFirst())).isEqualTo(TopicTier.EPHEMERAL);
+    }
+
+    @Test
+    void anEphemeralPublisher_isAccepted_whileABareSubscriberStands() {
+        var slice = new PublisherOnlySlice();
+
+        seedSubscriberRow(slice, TopicTier.ANY);
+
+        assertThat(failureOf(slice)).isEqualTo(NO_FAILURE);
+    }
+
+    @Test
+    void aDurablePublisher_isAccepted_whileADurableSubscriberStands() {
+        useOrdersDurability("durable");
+        var slice = new PublisherOnlySlice();
+
+        seedSubscriberRow(slice, TopicTier.DURABLE);
+
+        assertThat(failureOf(slice)).isEqualTo(NO_FAILURE);
+    }
+
+    /// The unload removes exactly the key the activation wrote, so a durable subscriber of the same topic is accepted afterwards.
+    @Test
+    void unloadingAPublisher_removesExactlyItsRow_andFreesTheTopicForADurableSubscriber() {
+        var blueprint = BlueprintId.blueprintId(BLUEPRINT);
+        owned(blueprint);
+        kv.process(kv.createBatch(List.of(new KVCommand.Put<>(SliceTargetKey.sliceTargetKey(OTHER_PUBLISHER.base()),
+                                                              SliceTargetValue.sliceTargetValue(OTHER_PUBLISHER.version(), 1, Option.some(blueprint))))));
+        var written = allLegs(new PublisherOnlySlice()).stream().filter(SliceLegBuildersTest::isPublisherPut).toList();
+
+        kv.process(kv.createBatch(written));
+        assertThat(builders.legs(OTHER_PUBLISHER, new DurableSubscriberSlice()).isFailure()).as("refused while the row stands").isTrue();
+
+        var removals = teardown(new PublisherOnlySlice(), LegKind.TOPIC_SUBSCRIPTION);
+        kv.process(kv.createBatch(removals));
+
+        assertThat(removals).extracting(command -> (AetherKey) command.key()).containsExactly(written.getFirst().key());
+        assertThat(builders.legs(OTHER_PUBLISHER, new DurableSubscriberSlice()).isSuccess()).isTrue();
+    }
 }
