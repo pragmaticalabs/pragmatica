@@ -43,9 +43,9 @@ import org.pragmatica.aether.slice.ReplicationFactors;
 import org.pragmatica.aether.slice.ReplicationFactorsError;
 import org.pragmatica.aether.slice.RetentionMode;
 import org.pragmatica.aether.slice.StreamConfig;
+import org.pragmatica.aether.slice.StreamConfigChange;
 import org.pragmatica.aether.slice.StreamDeclaration;
 import org.pragmatica.aether.slice.StreamStorage;
-import org.pragmatica.aether.slice.TruncationDeclaration;
 import org.pragmatica.aether.slice.fence.OwnershipDomain;
 import org.pragmatica.aether.slice.fence.OwnershipEpochHighWater;
 import org.pragmatica.aether.slice.generation.Epoch;
@@ -99,6 +99,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.TerminalOperation;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.FileOps;
 import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageReceiver;
@@ -432,6 +433,9 @@ public final class StreamPartitionManager implements AutoCloseable {
 
     /// Test-only gate, see [#configApplyGateForTest]. A no-op unless a test sets it.
     private volatile Consumer<String> configApplyGate = _ -> {};
+
+    /// Test-only gate, see [#adoptionGateForTest]. A no-op unless a test sets it.
+    private volatile Consumer<String> adoptionGate = _ -> {};
 
     /// Default replica-catch-up source (#265 increment 5): reports "everyone caught up" — a large
     /// other-caught-up count (so the release catch-up gate always passes) and `selfCaughtUp = true` (so an
@@ -1750,30 +1754,39 @@ public final class StreamPartitionManager implements AutoCloseable {
                    .recover(_ -> unit());
     }
 
-    /// #1564: create a DECLARED stream — a `[streams.X]` resource, a durable topic (and its dead-letter stream)
-    /// or a durable entity's log — whose factors its caller resolved from the declaration through
+    /// #1564: create a DECLARED stream that routes by its declared count — a durable topic (and its dead-letter stream)
+    /// or a durable entity's log; a `[streams.X]` resource is provisioned through [#createBoundStream] — whose factors its caller resolved from the declaration through
     /// [org.pragmatica.aether.slice.ReplicationDeclaration]. Identical to [#createStream(StreamConfig)], except that
-    /// a stream whose committed factors differ is refused ([ReplicationFactorsError.ChangedOnLiveResource], R8): a
-    /// live resource's replication policy is not changed in place, and keeping the old one silently would leave
-    /// the operator believing the new one holds. "Committed" is the value this node has APPLIED from KV
-    /// ([StreamEntries#appliedConfigs]), else a locally committed entry — so a node that never materialized the stream, or holds
-    /// it uncommitted, refuses rather than publishing its own factors over the committed ones; equal factors
-    /// proceed and re-publish the identical value. Not covered: two nodes declaring different factors for a stream
-    /// neither has yet seen committed — the later `Put` wins in KV (no compare-and-set exists for non-leader
-    /// writers). Both declarations come from one blueprint, so this needs two blueprint versions activating at once.
+    /// a stream whose committed config differs in a setting fixed for its life ([StreamConfigChange#refusedChange]) is
+    /// refused, naming it (the factors as [ReplicationFactorsError.ChangedOnLiveResource], R8, the others as
+    /// [StreamError.ImmutableKeyChanged]): a live resource's fixed settings are not changed in place, and keeping the
+    /// old ones silently would leave the operator believing the new ones hold. "Committed" is the value this node has
+    /// APPLIED from KV ([StreamEntries#appliedConfigs]), else a locally committed entry — so a node that never
+    /// materialized the stream, or holds it uncommitted, refuses rather than publishing its own settings over the
+    /// committed ones; equal fixed settings
+    /// proceed, whatever the other settings. Two nodes declaring different fixed settings for a stream neither has yet
+    /// seen committed (#3564): the KV applier takes one and refuses the other, and the refused one is answered with the
+    /// same typed cause ([#proposalOutcome]).
     /// The management and system create paths keep [#createStream(StreamConfig)]: they carry no declaration.
     public Result<Unit> createDeclaredStream(StreamConfig config) {
-        return committedReplication(config.name()).map(committed -> config.replication()
-                                                                          .sameAsCommitted("stream '" + config.name()
-                                                                                          + "'",
-                                                                                           committed)
-                                                                          .map(_ -> unit()))
-                                   .or(success(unit()))
-                                   .flatMap(_ -> createStream(config, CommitMode.SYNC));
+        return committedConfigOf(config.name()).fold(() -> success(unit()),
+                                                     committed -> sameSettings(committed, config))
+                                .flatMap(_ -> createStream(config, CommitMode.DECLARED));
     }
 
-    private Option<ReplicationFactors> committedReplication(String streamName) {
-        return committedConfigOf(streamName).map(StreamConfig::replication);
+    /// #3263: the create of the stream a slice's publisher or consumer binding names. As [#createDeclaredStream], except
+    /// that a partition count differing from the committed one, with every other fixed setting equal, is not refused:
+    /// the binding routes by the committed count and WARNs ([StreamPublisherFactory#routedPartitions]). This holds both
+    /// over the applied config and when the create raced it.
+    public Result<Unit> createBoundStream(StreamConfig config) {
+        return committedConfigOf(config.name()).fold(() -> success(unit()),
+                                                     committed -> sameSettings(committed,
+                                                                               atCommittedCount(committed, config)))
+                                .flatMap(_ -> createStream(config, CommitMode.BOUND));
+    }
+
+    private static StreamConfig atCommittedCount(StreamConfig committed, StreamConfig declared) {
+        return declared.withPartitions(committed.partitions());
     }
 
     /// The retention policy of the committed config this node has applied for `streamName`, else of a locally committed
@@ -1799,6 +1812,15 @@ public final class StreamPartitionManager implements AutoCloseable {
         return committedConfigOf(streamName).map(StreamConfig::partitions);
     }
 
+    /// The fixed-settings rule for a create that names a partition count and nothing else (#3564): refused with
+    /// [StreamError.ImmutableKeyChanged], naming both counts, when the committed stream holds another one. A stream
+    /// with no committed config admits any count.
+    public Result<Unit> requireCommittedPartitions(String streamName, int requested) {
+        return committedConfigOf(streamName).map(committed -> sameFixedSettings(committed,
+                                                                                committed.withPartitions(requested)))
+                                .or(Result.unitResult());
+    }
+
     private Option<StreamConfig> committedConfigOf(String streamName) {
         return option(entries.appliedConfigs().get(streamName)).orElse(() -> option(streams.get(streamName)).filter(StreamEntry::isCommitted)
                                                                                    .map(StreamEntry::config));
@@ -1822,25 +1844,36 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// #3390 F1: a committed config the ring invariant refuses answers that typed refusal ([#hydrateEntry] refuses it the same
     /// way), never the transient `StreamConfigNotYetVisible`, which would have the publish forwarder retry it forever.
     private Result<Unit> adoptCommittedLife(StreamConfig committed, CommitMode commitMode) {
-        return checkRetentionCapacity(committed).flatMap(_ -> reconcileCommittedLife(committed))
+        return checkRetentionCapacity(committed).flatMap(_ -> reconcileAppliedLife(committed.name()))
                                      .flatMap(_ -> commitMode.alreadyCommitted());
     }
 
-    private Result<StreamEntry> reconcileCommittedLife(StreamConfig committed) {
-        return option(streams.compute(committed.name(),
-                                      (_, existing) -> reconcileCommittedConfig(committed,
-                                                                                existing,
-                                                                                StreamPartitionManager::noAdoptionHere))).toResult(new StreamError.StreamConfigNotYetVisible(committed.name()));
+    private Result<StreamEntry> reconcileAppliedLife(String streamName) {
+        adoptionGate.accept(streamName);
+
+        return option(streams.compute(streamName, (_, existing) -> appliedLifeEntry(streamName, existing))).toResult(new StreamError.StreamConfigNotYetVisible(streamName));
     }
 
-    /// #3554: [#adoptCommittedLife] re-reconciles the config this node last APPLIED, which only [#onStreamConfigPut] applies,
-    /// after reconciling its entry against that same config. An entry of that life found here enforces that config or one
-    /// [#adopts] already refused it against, so the rule decides the same way again and adopts nothing. Residual, not
-    /// designed out: a NEWER Put applied between [#createAbsentStream]'s read of the applied config and this compute leaves
-    /// the read one stale, and the rule can then adopt it over the newer one. That re-adoption predates #3554 and is
-    /// reported separately; it carries no committed value to name the event by, so it is not told.
-    @Contract
-    private static void noAdoptionHere(StreamConfig replaced) {}
+    /// The entry of the life this node has applied, decided INSIDE the compute of the name (#3564): [#onStreamConfigPut] sets
+    /// the applied config before its own compute, so the one read here is never older than the one the entry was last
+    /// reconciled with, and a superseded config is not adopted over a newer one. No applied life (destroyed meanwhile): the
+    /// entry stays as it is, so a destroyed stream is not hydrated again.
+    @NullReturn
+    private StreamEntry appliedLifeEntry(String streamName, StreamEntry existing) {
+        return option(entries.appliedConfigs().get(streamName)).fold(() -> existing,
+                                                                     applied -> entryOfAppliedLife(applied, existing));
+    }
+
+    /// An entry of the applied life is left alone: committing it, adopting a changed setting and telling the listener belong
+    /// to the [#onStreamConfigPut] that applied the config, whose compute has run or runs next.
+    @NullReturn
+    private StreamEntry entryOfAppliedLife(StreamConfig applied, StreamEntry existing) {
+        return option(existing).fold(() -> hydrateEntry(applied),
+                                     entry -> entry.config()
+                                                   .incarnation() == applied.incarnation()
+                                              ? entry
+                                              : replaceLosingLife(applied, entry));
+    }
 
     /// Already materialized. A committed config short-circuits with NO consensus: SYNC reports the
     /// `STREAM_ALREADY_EXISTS` sentinel the explicit-create duplicate contract requires, while ASYNC
@@ -2260,40 +2293,104 @@ public final class StreamPartitionManager implements AutoCloseable {
     @TerminalOperation
     private Result<Unit> applyPutCommand(ClusterNode<KVCommand<AetherKey>> node,
                                          StreamConfig config,
-                                         StreamEntry entry) {
+                                         Fn2<Result<Unit>, StreamConfig, StreamConfig> rule) {
         return inLane(config.name(),
                       () -> node.<Object> apply(putCommand(config))).await(COMMIT_TIMEOUT)
                      .onFailure(cause -> log.debug("Failed to publish stream config for {}: {}",
                                                    config.name(),
                                                    cause.message()))
                      .mapError(_ -> StreamError.General.STREAM_CONFIG_COMMIT_FAILED)
-                     .flatMap(results -> proposalOutcome(config, entry, results));
+                     .flatMap(results -> proposalOutcome(config, results, rule));
     }
 
-    /// #1278 (ruling B) and #2627: the consensus round resolving does not mean THIS proposal's life committed — the KV
-    /// applier refuses a second life over a committed one ([org.pragmatica.cluster.state.kvstore.IncarnationFenced])
-    /// without a notification. The applier DOES answer: a `Put` returns the value it replaced, and a refused one
-    /// returns the committed value that refused it. A different non-zero committed life in that answer is a refusal and
-    /// is reported as a duplicate create, never as success — and it does not depend on the notification having
+    /// #1278 (ruling B) and #2627: the consensus round resolving does not mean THIS proposal committed — the KV applier
+    /// refuses a second life over a committed one ([org.pragmatica.cluster.state.kvstore.IncarnationFenced]) and a changed
+    /// fixed setting ([StreamConfigChange#refusedChange], #3564), both without a notification. The applier DOES answer: a
+    /// `Put` returns the value it replaced, and a refused one returns the committed value that refused it, so the same two
+    /// rules asked over that answer tell a refusal ([#answeredOutcome]) — and it does not depend on the notification having
     /// reached this node. Otherwise the entry is latched committed only when its committed config applies here
-    /// ([#commitOwnLife]); a different applied life means another create won, which is a duplicate create.
-    private Result<Unit> proposalOutcome(StreamConfig config, StreamEntry entry, List<Object> results) {
-        return refusedByFence(config, results)
-               ? StreamError.General.STREAM_ALREADY_EXISTS.result()
-               : appliedLifeOutcome(config, entry);
+    /// ([#commitOwnLife]); an applied config that would refuse this one means another create won.
+    private Result<Unit> proposalOutcome(StreamConfig proposed,
+                                         List<Object> results,
+                                         Fn2<Result<Unit>, StreamConfig, StreamConfig> rule) {
+        return answeredOutcome(proposed, results, rule).flatMap(_ -> appliedLifeOutcome(proposed, rule));
     }
 
-    private Result<Unit> appliedLifeOutcome(StreamConfig config, StreamEntry entry) {
-        return option(entries.appliedConfigs().get(config.name())).filter(applied -> applied.incarnation() != entry.config()
-                                                                                                                   .incarnation())
-                     .fold(() -> success(unit()),
-                           _ -> StreamError.General.STREAM_ALREADY_EXISTS.result());
+    private Result<Unit> appliedLifeOutcome(StreamConfig proposed, Fn2<Result<Unit>, StreamConfig, StreamConfig> rule) {
+        return option(entries.appliedConfigs().get(proposed.name())).fold(() -> success(unit()),
+                                                                          applied -> rule.apply(applied, proposed));
     }
 
-    /// Mirrors the applier's fence: a committed life of non-zero incarnation different from the proposed one refuses.
-    static boolean refusedByFence(StreamConfig proposed, List<Object> results) {
-        return displacedLife(results).filter(committed -> committed.incarnation() != 0 && committed.incarnation() != proposed.incarnation())
-                            .isPresent();
+    static Result<Unit> answeredOutcome(StreamConfig proposed, List<Object> results) {
+        return answeredOutcome(proposed, results, StreamPartitionManager::outcomeOver);
+    }
+
+    private static Result<Unit> answeredOutcome(StreamConfig proposed,
+                                                List<Object> results,
+                                                Fn2<Result<Unit>, StreamConfig, StreamConfig> rule) {
+        return displacedLife(results).fold(() -> success(unit()), committed -> rule.apply(committed, proposed));
+    }
+
+    /// Mirrors the applier: refused when `proposed` changes a fixed setting of `committed`, named by the setting, or is
+    /// another life than a committed one of non-zero incarnation, which is a duplicate create. A changed setting is named
+    /// first: a declared create that lost to another declaration is told what differs.
+    private static Result<Unit> outcomeOver(StreamConfig committed, StreamConfig proposed) {
+        return sameSettings(committed, proposed).flatMap(_ -> sameLife(committed, proposed));
+    }
+
+    /// [#outcomeOver] for a slice's binding ([#createBoundStream]): another partition count with every other fixed
+    /// setting equal is the duplicate-create answer, never a success, so the losing proposal is not latched.
+    private static Result<Unit> boundOutcomeOver(StreamConfig committed, StreamConfig proposed) {
+        return committed.partitions() == proposed.partitions()
+               ? outcomeOver(committed, proposed)
+               : sameSettings(committed, atCommittedCount(committed, proposed)).flatMap(_ -> StreamError.General.STREAM_ALREADY_EXISTS.result());
+    }
+
+    /// `proposed` keeps every fixed setting of `committed`, else the typed refusal naming the first it changes. The one
+    /// comparison of a create against a committed config, applied before the proposal and over the applier's answer.
+    private static Result<Unit> sameSettings(StreamConfig committed, StreamConfig proposed) {
+        return sameFactors(proposed, committed.replication()).flatMap(_ -> sameFixedSettings(committed, proposed));
+    }
+
+    private static Result<Unit> sameFactors(StreamConfig config, ReplicationFactors committed) {
+        return config.replication()
+                     .sameAsCommitted("stream '" + config.name() + "'",
+                                      committed)
+                     .map(_ -> unit());
+    }
+
+    private static Result<Unit> sameFixedSettings(StreamConfig committed, StreamConfig proposed) {
+        return StreamConfigChange.refusedChange(committed, proposed).fold(() -> success(unit()),
+                                                                          change -> immutableKeyChanged(proposed.name(),
+                                                                                                        change).result());
+    }
+
+    private static Result<Unit> sameLife(StreamConfig committed, StreamConfig proposed) {
+        return committed.incarnation() == 0 || committed.incarnation() == proposed.incarnation()
+               ? success(unit())
+               : StreamError.General.STREAM_ALREADY_EXISTS.result();
+    }
+
+    /// The answer of a create that carries no declaration (#3564): the stream exists, under settings this create did not
+    /// ask for. It keeps the duplicate-create sentinel its callers stop on. The difference is logged
+    /// ([#warnChangedSetting]) only here, on a refused proposal: over an applied config none is made.
+    private static Cause existingStreamAnswer(Cause cause) {
+        return isChangedSetting(cause)
+               ? StreamError.General.STREAM_ALREADY_EXISTS
+               : cause;
+    }
+
+    @Contract
+    private static void warnChangedSetting(StreamConfig proposed, Cause cause) {
+        if (isChangedSetting(cause)) {
+            log.warn("Stream '{}' already exists with other settings, the requested ones are NOT applied: {}",
+                     proposed.name(),
+                     cause.message());
+        }
+    }
+
+    private static boolean isChangedSetting(Cause cause) {
+        return cause instanceof ReplicationFactorsError.ChangedOnLiveResource || cause instanceof StreamError.ImmutableKeyChanged;
     }
 
     private static Option<StreamConfig> displacedLife(List<Object> results) {
@@ -2316,12 +2413,22 @@ public final class StreamPartitionManager implements AutoCloseable {
 
     /// Async sibling of {@link #applyPutCommand}: fire the idempotent config `Put` (the publish-path decoupling — Fix
     /// #2) and hand back its round. Nothing is latched here: the entry becomes committed when its committed config
-    /// applies ([#commitOwnLife]); a transient failure is logged and the next publish re-proposes.
+    /// applies ([#commitOwnLife]); a transient failure is logged and the next publish re-proposes. A `Put` the applier
+    /// refused over a changed fixed setting is logged as a WARN (#3564).
     private Promise<List<Object>> applyPutCommandAsync(ClusterNode<KVCommand<AetherKey>> node, StreamConfig config) {
         return node.<Object> apply(putCommand(config))
+                   .onSuccess(results -> warnIfSettingRefused(config, results))
                    .onFailure(cause -> log.debug("Async stream config publish for {} not yet committed: {}",
                                                  config.name(),
                                                  cause.message()));
+    }
+
+    /// Recovery: FER -- the publish goes on into the committed stream, whose settings stand; the accept gate
+    /// ([#committedLife]) decides from the applied life. A lost life alone is the ordinary race of two first publishes and
+    /// is reported where it is replaced ([#replaceLosingLife]).
+    @Contract
+    private static void warnIfSettingRefused(StreamConfig proposed, List<Object> results) {
+        answeredOutcome(proposed, results).onFailure(cause -> warnChangedSetting(proposed, cause));
     }
 
     private static List<KVCommand<AetherKey>> putCommand(StreamConfig config) {
@@ -2357,7 +2464,51 @@ public final class StreamPartitionManager implements AutoCloseable {
                                  ClusterNode<KVCommand<AetherKey>> node,
                                  StreamConfig config,
                                  StreamEntry entry) {
-                return mgr.applyPutCommand(node, config, entry);
+                return mgr.applyPutCommand(node, config, StreamPartitionManager::outcomeOver)
+                          .onFailure(cause -> warnChangedSetting(config, cause))
+                          .mapError(StreamPartitionManager::existingStreamAnswer);
+            }
+
+            @Override
+            Result<Unit> alreadyCommitted() {
+                return StreamError.General.STREAM_ALREADY_EXISTS.result();
+            }
+
+            @Override
+            Result<Unit> republished() {
+                return StreamError.General.STREAM_ALREADY_EXISTS.result();
+            }
+        },
+        /// The create of a DECLARED stream ([StreamPartitionManager#createDeclaredStream]): as [#SYNC], but a proposal the
+        /// applier refused over a changed setting is answered with the cause that names the setting (#3564).
+        DECLARED {
+            @Override
+            Result<Unit> publish(StreamPartitionManager mgr,
+                                 ClusterNode<KVCommand<AetherKey>> node,
+                                 StreamConfig config,
+                                 StreamEntry entry) {
+                return mgr.applyPutCommand(node, config, StreamPartitionManager::outcomeOver);
+            }
+
+            @Override
+            Result<Unit> alreadyCommitted() {
+                return StreamError.General.STREAM_ALREADY_EXISTS.result();
+            }
+
+            @Override
+            Result<Unit> republished() {
+                return StreamError.General.STREAM_ALREADY_EXISTS.result();
+            }
+        },
+        /// The create of a slice's binding ([StreamPartitionManager#createBoundStream]): as [#DECLARED], but a proposal
+        /// the applier refused over the partition count and nothing else is answered as a duplicate create.
+        BOUND {
+            @Override
+            Result<Unit> publish(StreamPartitionManager mgr,
+                                 ClusterNode<KVCommand<AetherKey>> node,
+                                 StreamConfig config,
+                                 StreamEntry entry) {
+                return mgr.applyPutCommand(node, config, StreamPartitionManager::boundOutcomeOver);
             }
 
             @Override
@@ -2421,6 +2572,14 @@ public final class StreamPartitionManager implements AutoCloseable {
         this.configApplyGate = gate;
     }
 
+    /// Test-only seam (#3564): called with the stream name when a create has found a committed life applied here and has not
+    /// yet reconciled its entry with it, so a test can apply a newer config or a removal in that window. The default does
+    /// nothing and production never sets it.
+    @Contract
+    void adoptionGateForTest(Consumer<String> gate) {
+        this.adoptionGate = gate;
+    }
+
     @Contract
     @MessageReceiver
     public void onStreamConfigPut(ValuePut<StreamConfigKey, StreamConfigValue> put) {
@@ -2441,8 +2600,7 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// Reconcile a committed `StreamConfigKey` Put against the local map. Absent locally — hydrate the
     /// follower entry (unchanged materialization path; a native-OOM hydrate returns `null` so the
     /// [java.util.Map#compute] contract leaves no entry, exactly as the former `computeIfAbsent` did).
-    /// Present — let a genuinely committed app/blueprint config become authoritative over a prior REST
-    /// management default (see {@link #adoptIfMoreDurable}).
+    /// Present — reconcile the entry with it ([#reconcileExisting]).
     /// `adopted` is told the config an adoption replaced ([#adoptConfig]); a hydration or a new life replaces no enforced
     /// config of the same life and tells nothing.
     @NullReturn
@@ -2461,10 +2619,13 @@ public final class StreamPartitionManager implements AutoCloseable {
         if (config.incarnation() != existing.config().incarnation()) {
             return replaceLosingLife(config, existing);
         }
+        // Adopted first, latched second (#3564): [#adopts] asks whether the entry was committed BEFORE this Put. The entry an
+        // adoption returns shares the latch of the one it replaces.
+        var reconciled = adoptOrKeep(config, existing, adopted);
 
-        commitOwnLife(config, existing);
+        commitOwnLife(config, reconciled);
 
-        return adoptIfMoreDurable(config, existing, adopted);
+        return reconciled;
     }
 
     @Contract
@@ -2508,18 +2669,10 @@ public final class StreamPartitionManager implements AutoCloseable {
         return hydrateEntry(committed);
     }
 
-    /// A committed config for an ALREADY-materialized stream. The publish auto-create path
-    /// (`StreamRoutes.ensureStreamExists`) can win a race and materialize a management DEFAULT (the cluster's
-    /// replication defaults, #1564) before this committed app/blueprint config's notification is applied here;
-    /// when the incoming config carries STRICTLY STRONGER durability (a higher replication factor or a higher
-    /// confirmation factor) AND the same partition count, its replication factors are adopted onto the SAME
-    /// partition rings / WALs — no data drop, no re-allocation. The comparison is monotonic-up so a stray
-    /// later default never re-weakens an adopted app config (no ping-pong), and a live partition-count
-    /// change — which cannot be re-shaped onto existing rings — is never adopted (the current entry is
-    /// kept). Equal or weaker configs keep the existing entry (the `computeIfAbsent` idempotence this
-    /// replaces).
-    private StreamEntry adoptIfMoreDurable(StreamConfig config, StreamEntry existing, Consumer<StreamConfig> adopted) {
-        return adopts(config, existing.config())
+    /// A committed config for an ALREADY-materialized stream of the same life: adopted onto the SAME partition rings / WALs
+    /// (no data drop, no re-allocation) when [#adopts] allows it, otherwise the entry keeps the config it enforces.
+    private StreamEntry adoptOrKeep(StreamConfig config, StreamEntry existing, Consumer<StreamConfig> adopted) {
+        return adopts(config, existing)
                ? adoptConfig(config, existing, adopted)
                : keepEnforced(config, existing);
     }
@@ -2534,79 +2687,48 @@ public final class StreamPartitionManager implements AutoCloseable {
         return existing;
     }
 
-    /// The one rule that decides whether a committed config of the SAME life replaces the local one (ST 2.5 L251, #3334):
-    /// the same partition count, durability not weaker (neither the replication factor nor the confirmation factor
-    /// lowers), no immutable key changed (`[truncation]`, `max_event_size`, `encryption_key_id`), and either stronger
-    /// durability or a changed storage key (`[retention]`, `[hot]`, `expected_ingress`). Adoption swaps the whole config,
-    /// so an immutable change would ride along with a storage change; it is not adopted (the deploy validation refuses
-    /// it before commit). [#confirmationFactorAfter] reads it too, so what is announced about a factor change cannot
-    /// differ from what [#confirmationFactorFor] then enforces.
+    /// The one rule that decides whether a committed config of the SAME life replaces the local one (ST 2.5 L251, #3334,
+    /// #3564): no fixed setting changes ([#keepsFixedSettings]), and the config differs. Every other setting is taken, the
+    /// consistency mode included, because a node that starts from the KV store enforces the committed config whole.
+    /// [#confirmationFactorAfter] reads it too, so what is announced about a factor change cannot differ from what
+    /// [#confirmationFactorFor] then enforces.
     ///
     /// #3390 F1: a config the ring invariant refuses ([#checkRetentionCapacity]) is never adopted either; the entry keeps the
-    /// config it enforces, and [#adoptIfMoreDurable] names the refusal.
-    private static boolean adopts(StreamConfig incoming, StreamConfig existing) {
-        return incoming.partitions() == existing.partitions()
-               && notWeaker(incoming, existing)
-               && immutableUnchanged(incoming, existing)
-               && (strongerDurability(incoming, existing) || storageChanged(incoming, existing))
+    /// config it enforces, and [#adoptOrKeep] names the refusal.
+    private static boolean adopts(StreamConfig incoming, StreamEntry existing) {
+        return keepsFixedSettings(incoming, existing)
+               && !incoming.equals(existing.config())
                && checkRetentionCapacity(incoming).isSuccess();
     }
 
-    private static boolean notWeaker(StreamConfig incoming, StreamConfig existing) {
-        return incoming.replicationFactor() >= existing.replicationFactor() && incoming.confirmationFactor() >= existing.confirmationFactor();
+    /// Over a COMMITTED entry this is the applier's own rule ([StreamConfigChange#refusedChange]), so a holder adopts what a
+    /// fresh node hydrates. An entry not committed yet is only this node's proposal: when a retry of it commits with other
+    /// factors, those are the first factors of the life, higher or lower, and every other node takes them. Its rings and WALs
+    /// are already built, so the settings they are built under stay.
+    private static boolean keepsFixedSettings(StreamConfig incoming, StreamEntry existing) {
+        return existing.isCommitted()
+               ? StreamConfigChange.refusedChange(existing.config(),
+                                                  incoming)
+                                   .isEmpty()
+               : incoming.partitions() == existing.config()
+                                                  .partitions() && immutableChange(incoming, existing.config()).isEmpty();
     }
 
-    private static boolean immutableUnchanged(StreamConfig incoming, StreamConfig existing) {
-        return immutableChange(incoming, existing).isEmpty();
+    private static boolean keepsFactors(StreamConfig incoming, StreamConfig existing) {
+        return incoming.replication()
+                       .equals(existing.replication());
     }
 
     /// The first immutable key `incoming` changes against `existing`, if any: the one rule [#adopts] (do not adopt) and
     /// [#checkLifeImmutables] (do not commit) both read.
     private static Option<StreamError.ImmutableKeyChanged> immutableChange(StreamConfig incoming,
                                                                            StreamConfig existing) {
-        return keyChange(incoming.name(),
-                         "max_event_size",
-                         existing.maxEventSizeBytes(),
-                         incoming.maxEventSizeBytes()).orElse(() -> keyChange(incoming.name(),
-                                                                              "encryption_key_id",
-                                                                              existing.encryptionKeyId(),
-                                                                              incoming.encryptionKeyId()))
-                        .orElse(() -> keyChange(incoming.name(),
-                                                "[truncation]",
-                                                truncationOf(existing),
-                                                truncationOf(incoming)));
+        return StreamConfigChange.immutableKeyChange(existing, incoming).map(change -> immutableKeyChanged(incoming.name(),
+                                                                                                           change));
     }
 
-    private static <T> Option<StreamError.ImmutableKeyChanged> keyChange(String streamName,
-                                                                         String key,
-                                                                         T enforced,
-                                                                         T requested) {
-        return enforced.equals(requested)
-               ? none()
-               : some(new StreamError.ImmutableKeyChanged(streamName,
-                                                          key,
-                                                          String.valueOf(enforced),
-                                                          String.valueOf(requested)));
-    }
-
-    private static Option<TruncationDeclaration> truncationOf(StreamConfig config) {
-        return config.declaration()
-                     .flatMap(StreamDeclaration::truncation);
-    }
-
-    private static boolean storageChanged(StreamConfig incoming, StreamConfig existing) {
-        return ! incoming.retention()
-                         .equals(existing.retention()) || !hotOf(incoming).equals(hotOf(existing)) || !ingressOf(incoming).equals(ingressOf(existing));
-    }
-
-    private static Option<HotWindowDeclaration> hotOf(StreamConfig config) {
-        return config.declaration()
-                     .flatMap(StreamDeclaration::hot);
-    }
-
-    private static Option<Long> ingressOf(StreamConfig config) {
-        return config.declaration()
-                     .flatMap(StreamDeclaration::expectedIngressBytesPerSecond);
+    private static StreamError.ImmutableKeyChanged immutableKeyChanged(String streamName, StreamConfigChange change) {
+        return new StreamError.ImmutableKeyChanged(streamName, change.key(), change.committed(), change.requested());
     }
 
     /// The config this node ENFORCES for `streamName`, if it holds the stream.
@@ -2614,14 +2736,21 @@ public final class StreamPartitionManager implements AutoCloseable {
         return option(streams.get(streamName)).map(entry -> entry.config());
     }
 
-    /// Why a committed config of the SAME life does not take effect over the one this node enforces, or none when it
-    /// takes effect or asks for nothing durable to change. The operator asked for something the system will not do:
-    /// a different partition count cannot be re-shaped onto the existing rings and WALs (whatever else the config
-    /// changes), and, with the same partition count, a config with either factor lowered is not adopted (durability only
-    /// increases online); a storage-key change at equal durability asks for nothing durable to refuse and so is none
-    /// here, and so is an immutable-key change (the deploy validation refuses it before commit) (#3334). The same rule
-    /// as [#adopts] decides durability, so what is announced cannot differ from what [#confirmationFactorFor] then
-    /// enforces.
+    /// The config this node enforces for `streamName` if the stream is committed here, none for a proposal whose config has not
+    /// applied yet (#3564). A committed config is compared with this one to tell whether it takes effect
+    /// ([#notAppliedReason]): a proposal has no factors yet that a committed config could fail to change.
+    public Option<StreamConfig> enforcedCommittedConfig(String streamName) {
+        return option(streams.get(streamName)).filter(StreamEntry::isCommitted)
+                     .map(StreamEntry::config);
+    }
+
+    /// Why a committed config of the SAME life does not take effect over the committed one this node enforces
+    /// ([#enforcedCommittedConfig]), or none when it takes effect or asks for nothing durable to change. The operator asked for
+    /// something the system will not do: a different partition count cannot be re-shaped onto the existing rings and WALs
+    /// (whatever else the config changes), and the replication factors of an existing stream cannot change, higher or lower
+    /// (#3564). A storage-key change at equal factors is adopted and so is none here, and so is an immutable-key change (the
+    /// deploy validation refuses it before commit) (#3334). [#adopts] refuses the same changes, so what is announced cannot
+    /// differ from what [#confirmationFactorFor] then enforces.
     public static Option<String> notAppliedReason(StreamConfig incoming, StreamConfig enforced) {
         if (incoming.incarnation() != enforced.incarnation()) {
             return Option.none();
@@ -2633,9 +2762,9 @@ public final class StreamPartitionManager implements AutoCloseable {
                               + ")");
         }
 
-        return notWeaker(incoming, enforced)
+        return keepsFactors(incoming, enforced)
                ? Option.none()
-               : Option.some("durability only increases online (requested replication/confirmation factor " + incoming.replicationFactor()
+               : Option.some("replication factors of an existing stream cannot change (requested replication/confirmation factor " + incoming.replicationFactor()
                             + "/" + incoming.confirmationFactor()
                             + ", enforced " + enforced.replicationFactor()
                             + "/" + enforced.confirmationFactor()
@@ -2644,15 +2773,21 @@ public final class StreamPartitionManager implements AutoCloseable {
 
     /// The confirmation factor [#confirmationFactorFor] will report for `incoming.name()` once the committed
     /// `incoming` has been applied here ([#onStreamConfigPut]); call it BEFORE that handler runs. A config that is not
-    /// adopted (weaker, or another partition count) and a different life (a recreate, not a factor change) leave the
-    /// factor as it is, so a plain lowering announces nothing: acks keep being refused at the old factor. `0` for a
-    /// stream this node does not hold yet.
+    /// adopted (other factors over a committed entry, or another partition count) and a different life (a recreate, not a
+    /// factor change) leave the factor as it is, so a refused change announces nothing: acks keep the old factor. Over an
+    /// entry not committed yet the committed factors are the ones enforced from then on. `0` for a stream this node does not
+    /// hold yet.
     public int confirmationFactorAfter(StreamConfig incoming) {
-        return option(streams.get(incoming.name())).map(entry -> entry.config())
-                     .map(existing -> existing.incarnation() == incoming.incarnation() && adopts(incoming, existing)
-                                      ? incoming.confirmationFactor()
-                                      : existing.confirmationFactor())
+        return option(streams.get(incoming.name())).map(existing -> confirmationFactorOver(incoming, existing))
                      .or(0);
+    }
+
+    private static int confirmationFactorOver(StreamConfig incoming, StreamEntry existing) {
+        return existing.config()
+                       .incarnation() == incoming.incarnation() && adopts(incoming, existing)
+               ? incoming.confirmationFactor()
+               : existing.config()
+                         .confirmationFactor();
     }
 
     /// THE adopt site: the one call that replaces the config this node enforces for a life (#3554). `adopted` is told the
@@ -2669,10 +2804,6 @@ public final class StreamPartitionManager implements AutoCloseable {
         adopted.accept(existing.config());
 
         return existing.withConfig(config);
-    }
-
-    private static boolean strongerDurability(StreamConfig incoming, StreamConfig existing) {
-        return incoming.replicationFactor() > existing.replicationFactor() || incoming.confirmationFactor() > existing.confirmationFactor();
     }
 
     @Contract
@@ -4193,7 +4324,7 @@ public final class StreamPartitionManager implements AutoCloseable {
                                            OffHeapRingBuffer ring,
                                            TailCut prospective,
                                            java.util.concurrent.atomic.AtomicReference<RecoverySegment.Preserved> preserved) {
-        return wal.map(appendLog -> RecoverySegment.write(appendLog.path(),
+        return wal.map(appendLog -> RecoverySegment.write(appendLog,
                                                           streamName,
                                                           partition,
                                                           appendLog.epochHistory(),
@@ -4254,7 +4385,7 @@ public final class StreamPartitionManager implements AutoCloseable {
                                                                                                                                     partition,
                                                                                                                                     appendLog,
                                                                                                                                     earlier))
-                                         .onEmpty(() -> deletePendingCut(pendingCutFile(appendLog))));
+                                         .onEmpty(() -> dropPendingCut(appendLog)));
     }
 
     /// Sentinel of the retraction slot: this cut did not go below the visible offset.
@@ -4447,7 +4578,13 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// The witness of a cut: one small file beside the WAL, written atomically (temp file, fsync, rename, directory fsync) and
     /// removed when the report is made. A copy that restarts between the durable cut and the report finds it and reports at
     /// reopen; without it the loss would have no witness at all.
-    private Result<Unit> writeWitness(String streamName, int partition, AppendLog wal, TailCut cut) {
+    /// The file is not written through the log, so it takes a permit of its own ([AppendLog#whilePermitted]).
+    static Result<Unit> writeWitness(String streamName, int partition, AppendLog wal, TailCut cut) {
+        return wal.whilePermitted("truncation witness beside " + wal.path(),
+                                  () -> writeWitnessFile(streamName, partition, wal, cut));
+    }
+
+    private static Result<Unit> writeWitnessFile(String streamName, int partition, AppendLog wal, TailCut cut) {
         var epoch = cut.epoch().map(e -> e.incarnation() + " " + e.rabiaTerm() + " " + e.localCounter()).or("-");
         var file = pendingCutFile(wal);
         var temporary = file.resolveSibling(file.getFileName() + ".tmp");
@@ -4478,7 +4615,7 @@ public final class StreamPartitionManager implements AutoCloseable {
         }
     }
 
-    private Result<Unit> witnessFailed(String streamName, int partition, AppendLog wal, String reason) {
+    private static Result<Unit> witnessFailed(String streamName, int partition, AppendLog wal, String reason) {
         log.warn("Could not record the truncation witness beside {}: {}", wal.path(), reason);
 
         return new StreamError.RepairWitnessFailed(streamName, partition, reason).result();
@@ -4506,7 +4643,7 @@ public final class StreamPartitionManager implements AutoCloseable {
         wal.onPresent(appendLog -> readPendingCut(pendingCutFile(appendLog)).onPresent(cut -> {
             Runnable report = () -> {
                 reportCut(streamName, partition, cut, confirmationFactorFor(streamName), false);
-                deletePendingCut(pendingCutFile(appendLog));
+                dropPendingCut(appendLog);
             };
 
             raiseOrDefer(report);
@@ -4536,13 +4673,19 @@ public final class StreamPartitionManager implements AutoCloseable {
         }
     }
 
+    /// FER (degrade forward): a record that cannot be removed is a WARN and stays, so the next reopen reports the same cut once
+    /// more. A repeated report is the safe side of a lost one.
     @Contract
-    private static void deletePendingCut(Path file) {
-        try {
-            Files.deleteIfExists(file);
-        } catch (IOException e) {
-            log.warn("Could not remove the pending truncation record {}: {}", file, e.getMessage());
-        }
+    private static void dropPendingCut(AppendLog wal) {
+        deletePendingCut(wal).onFailure(cause -> log.warn("Could not remove the pending truncation record of {}: {}",
+                                                          wal.path(),
+                                                          cause.message()));
+    }
+
+    /// Under a permit of its own, as [#writeWitness].
+    static Result<Unit> deletePendingCut(AppendLog wal) {
+        return wal.whilePermitted("pending truncation record of " + wal.path(),
+                                  () -> FileOps.deleteIfExists(pendingCutFile(wal)).mapToUnit());
     }
 
     /// The repair of `(streamName, partition)` is over: ONE report for everything it discarded, however many window steps it
@@ -4566,7 +4709,7 @@ public final class StreamPartitionManager implements AutoCloseable {
                 reportCut(streamName, partition, cut, confirmationFactorFor(streamName), true);
             }
 
-            walFor(streamName, partition).onPresent(wal -> deletePendingCut(pendingCutFile(wal)));
+            walFor(streamName, partition).onPresent(StreamPartitionManager::dropPendingCut);
         });
     }
 
@@ -9534,7 +9677,7 @@ public final class StreamPartitionManager implements AutoCloseable {
             lastActivityRef.set(System.currentTimeMillis());
         }
 
-        /// Adopt a stronger committed config onto THIS entry's live rings / WALs and durability state: a
+        /// Adopt a committed config onto THIS entry's live rings / WALs and durability state: a
         /// copy that swaps ONLY the [StreamConfig], reusing the SAME materialized-partition map, declared
         /// count, commit latch and activity clock so no buffered data is dropped and no off-heap bytes are
         /// re-reserved. Called only from the notification-thread config reconcile

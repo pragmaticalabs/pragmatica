@@ -41,6 +41,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Verify;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 
@@ -59,6 +60,7 @@ import static org.pragmatica.lang.Option.some;
 public class AetherCli implements Runnable {
     private static final String DEFAULT_ADDRESS = "localhost:8080";
     private static final int DEFAULT_REQUEST_TIMEOUT_SECONDS = 130;
+    private static final String ENDPOINT_VARIABLE = "AETHER_ENDPOINT";
     /// The options a REPL session is started with, by their shortest names.
     private static final Set<String> SESSION_OPTIONS = Set.of("-c", "--config", "--api-key", "-k");
 
@@ -76,12 +78,9 @@ public class AetherCli implements Runnable {
     @CommandLine.Option(names = {"-c", "--connect", "--endpoint"}, converter = NonBlankTarget.class, description = "Node address to connect to (host:port)")
     private String nodeAddress;
 
-    /// #584 — true only when [#setAddressFromContextOrDefault] took the endpoint from the active
-    /// context; the context's `api_key_env` is consulted only then (the credential follows the
-    /// endpoint's source, never the other way round).
-    private boolean endpointFromContext;
-    /// True when neither `--connect` nor `--config` pinned the endpoint, so a REPL session moves with the context.
-    private boolean sessionFollowsContext;
+    /// Where the session's endpoint came from. #584: the active context's `api_key_env` is consulted only for
+    /// [EndpointSource#CONTEXT] (the credential follows the endpoint's source, never the other way round).
+    private EndpointSource endpointSource = EndpointSource.DEFAULT;
 
     @CommandLine.Option(names = {"--config"}, description = "Path to aether.toml config file")
     private Path configPath;
@@ -206,16 +205,38 @@ public class AetherCli implements Runnable {
         ClusterHttpClient.enableTlsSkipVerify();
     }
 
+    /// The one place the CLI picks its endpoint (#3936): `-c` or `--config`, then `AETHER_ENDPOINT`, then the active
+    /// context, then the built-in default. Every command of the session dials what is chosen here, except those that
+    /// name a registry cluster (`--cluster`), work on the registered active one (`cluster destroy`, which refuses a named
+    /// address) or create one (`cluster bootstrap`).
     @SuppressWarnings("JBCT-UTIL-02")
     private void lookupConnection(CommandLine.ParseResult arguments) {
         Option<String> connectArg = given(arguments, "-c");
         Option<Path> configArg = given(arguments, "--config");
 
-        connectArg.onPresent(address -> nodeAddress = address).onEmpty(() -> setAddressFromConfigOrDefault(configArg));
+        connectArg.onPresent(this::useFlagAddress).onEmpty(() -> setAddressFromConfigOrBelow(configArg));
     }
 
-    private void setAddressFromConfigOrDefault(Option<Path> configArg) {
-        configArg.onPresent(this::readConfigIfPresent).onEmpty(this::setAddressFromContextOrDefault);
+    private void useFlagAddress(String address) {
+        useAddress(EndpointSource.FLAG, address);
+    }
+
+    private void useVariableAddress(String address) {
+        useAddress(EndpointSource.VARIABLE, address);
+    }
+
+    private void useAddress(EndpointSource source, String address) {
+        endpointSource = source;
+        nodeAddress = address;
+    }
+
+    private void setAddressFromConfigOrBelow(Option<Path> configArg) {
+        configArg.onPresent(this::readConfigIfPresent).onEmpty(this::setAddressFromVariableOrBelow);
+    }
+
+    /// A blank variable counts as unset: an unfilled `AETHER_ENDPOINT="$HOST"` in a script must not become a target.
+    private void setAddressFromVariableOrBelow() {
+        endpointVariable().onPresent(this::useVariableAddress).onEmpty(this::setAddressFromContextOrDefault);
     }
 
     /// A `--config` the operator named is an explicit, LOCAL choice: a path that does not exist takes
@@ -229,11 +250,11 @@ public class AetherCli implements Runnable {
         }
 
         System.err.println("Warning: config file not found: " + path + " — using " + DEFAULT_ADDRESS);
-        nodeAddress = DEFAULT_ADDRESS;
+        useAddress(EndpointSource.CONFIG, DEFAULT_ADDRESS);
     }
 
-    /// #584 — endpoint precedence: explicit `--connect`/`--endpoint` or `--config` > the registry's
-    /// active cluster context > the built-in localhost default. This used to install the default
+    /// #584 — the last two steps of [#lookupConnection]: the registry's active cluster context, then the
+    /// built-in localhost default. This used to install the default
     /// unconditionally, so `ClusterHttpClient.resolveEndpoint` never reached `registry.current()`
     /// and a freshly bootstrapped cluster's context routed nothing but `destroy`/`rotate-key`
     /// (which install their own override): `cluster scale` after bootstrap dialled `localhost:8080`
@@ -243,9 +264,10 @@ public class AetherCli implements Runnable {
     private void setAddressFromContextOrDefault() {
         var context = activeContext();
 
-        sessionFollowsContext = true;
-        endpointFromContext = context.isPresent();
-        nodeAddress = context.map(ClusterRegistry.ClusterEntry::endpoint).or(DEFAULT_ADDRESS);
+        useAddress(context.isPresent()
+                   ? EndpointSource.CONTEXT
+                   : EndpointSource.DEFAULT,
+                   context.map(ClusterRegistry.ClusterEntry::endpoint).or(DEFAULT_ADDRESS));
     }
 
     /// The active context, if it is usable. Each way it can be unusable is said on stderr rather
@@ -283,12 +305,12 @@ public class AetherCli implements Runnable {
     private void setAddressFromConfig(AetherConfig config) {
         var port = config.cluster().ports().management();
 
-        nodeAddress = "localhost:" + port;
+        useAddress(EndpointSource.CONFIG, "localhost:" + port);
     }
 
     private void onConfigLoadFailure(Cause cause) {
         System.err.println(configLoadWarning(cause));
-        nodeAddress = DEFAULT_ADDRESS;
+        useAddress(EndpointSource.CONFIG, DEFAULT_ADDRESS);
     }
 
     /// The CLI keeps going on its default address when a config file fails to load (it is a client, not a node), but the warning carries the
@@ -362,16 +384,35 @@ public class AetherCli implements Runnable {
         String[] replArgs = input.split("\\s+");
 
         if (replArgs.length > 0) {
-            followActiveContext();
-            runIsolatedLine(cmd, replArgs);
+            lineConfig(replArgs).onPresent(AetherCli::refuseLineConfig).onEmpty(() -> runSessionLine(cmd, replArgs));
         }
     }
 
-    /// A session started without `--connect`/`--config` is on the active cluster context, which `cluster use` and
+    /// `--config` is read when a session is started and by no command after that, so a line's file would be ignored and
+    /// the line would act on the session's cluster (C-4420-TARGET). A line picocli refuses carries none and runs nothing.
+    private static Option<Path> lineConfig(String[] replArgs) {
+        return parseArguments(replArgs).option()
+                             .flatMap(line -> given(line, "--config"));
+    }
+
+    @Contract
+    private static void refuseLineConfig(Path path) {
+        System.err.println("Error: --config " + path
+                          + " is read only when a session is started, so this line would ignore it. Nothing was changed and "
+                          + "nothing was sent. Remove it, or leave the session and give --config on the command line.");
+    }
+
+    @Contract
+    private void runSessionLine(CommandLine cmd, String[] replArgs) {
+        followActiveContext();
+        runIsolatedLine(cmd, replArgs);
+    }
+
+    /// A session started without `--connect`/`--config`/`AETHER_ENDPOINT` is on the active cluster context, which `cluster use` and
     /// `cluster bootstrap` switch: its endpoint is read again before each line, as its key is.
     @Contract
     private void followActiveContext() {
-        if (sessionFollowsContext) {
+        if (endpointSource.followsContext()) {
             setAddressFromContextOrDefault();
             installSessionEndpoint();
         }
@@ -415,9 +456,36 @@ public class AetherCli implements Runnable {
                              .isPresent();
     }
 
+    public EndpointSource endpointSource() {
+        return endpointSource;
+    }
+
+    /// The address `-c`/`--connect` gave this session, if it did.
+    public Option<String> connectAddress() {
+        return option(nodeAddress).filter(_ -> endpointSource == EndpointSource.FLAG);
+    }
+
+    /// The address a `--config` file gave this session, if the address came from one.
+    public Option<String> configAddress() {
+        return option(nodeAddress).filter(_ -> endpointSource == EndpointSource.CONFIG);
+    }
+
+    /// `AETHER_ENDPOINT` when set, whether or not a source above it won. A blank value counts as unset.
+    public static Option<String> endpointVariable() {
+        return option(System.getenv(ENDPOINT_VARIABLE)).filter(Verify.Is::present)
+                     .map(String::trim);
+    }
+
+    /// #3936 — a deploy changes a cluster, so it says which one it is about to change and why that one. On stderr, so
+    /// that stdout stays parseable under `--format json`.
+    @Contract
+    public void announceEndpoint() {
+        System.err.println("Endpoint: " + resolveEndpointUrl() + " (from " + endpointSource.label() + ")");
+    }
+
     @Contract
     private void installSessionEndpoint() {
-        if (endpointFromContext) {
+        if (endpointSource == EndpointSource.CONTEXT) {
             ClusterHttpClient.setContextEndpoint(resolveEndpointUrl());
         } else {
             ClusterHttpClient.setEndpointOverride(resolveEndpointUrl());
@@ -646,7 +714,7 @@ public class AetherCli implements Runnable {
     }
 
     private Result<Option<String>> contextApiKey() {
-        return endpointFromContext
+        return endpointSource == EndpointSource.CONTEXT
                ? activeContext().map(ClusterTargetMixin::apiKeyOf)
                               .or(Result.success(empty()))
                : Result.success(empty());
@@ -1444,6 +1512,8 @@ public class AetherCli implements Runnable {
 
                     byte[] content = Files.readAllBytes(jarPath);
                     var coordinates = groupId + ":" + artifactId + ":" + version;
+
+                    artifactParent.parent.announceEndpoint();
                     var response = artifactParent.parent.put(ARTIFACT_PUT,
                                                              artifactParams(groupId, artifactId, version),
                                                              content,
@@ -2350,6 +2420,7 @@ public class AetherCli implements Runnable {
             @Override
             @SuppressWarnings("JBCT-UTIL-02")
             public Integer call() {
+                blueprintParent.parent.announceEndpoint();
                 var fullCoords = coords.split(":").length == 3
                                  ? coords + ":blueprint"
                                  : coords;
@@ -3632,7 +3703,7 @@ public class AetherCli implements Runnable {
         @CommandLine.ParentCommand
         private AetherCli parent;
 
-        @CommandLine.Option(names = {"--since"}, description = "Show events since ISO-8601 timestamp (e.g. 2024-01-15T10:30:00Z)")
+        @CommandLine.Option(names = {"--since"}, description = "Show only events strictly after this ISO-8601 instant (e.g. 2024-01-15T10:30:00Z or 2024-01-15T12:30:00+02:00)")
         private String since;
 
         @CommandLine.Option(names = {"--code"}, description = "Show only events whose details.code equals this operator-warning code (exact match, e.g. swim-kill-gate-held); an unknown code lists nothing")
@@ -3649,7 +3720,7 @@ public class AetherCli implements Runnable {
         }
 
         private String buildEventsQuery() {
-            return Stream.of(option(since).map(v -> "since=" + v),
+            return Stream.of(option(since).map(v -> "since=" + encode(v)),
                              option(code).map(v -> "code=" + encode(v)),
                              option(severity).map(v -> "severity=" + encode(v)))
                          .flatMap(Option::stream)

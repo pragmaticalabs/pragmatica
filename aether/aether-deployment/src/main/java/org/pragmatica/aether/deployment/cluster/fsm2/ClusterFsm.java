@@ -13,6 +13,7 @@ import java.util.function.LongSupplier;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Activate;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Deactivate;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Rebuild;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.SuspicionReported;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Timer;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.WriteSettled;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState.Active;
@@ -107,7 +108,9 @@ public final class ClusterFsm {
                 counted(ctx, input, "ignored");
                 yield rebuilding;
             }
-            case Timer _, WriteSettled _ -> {
+            // A suspicion report is not held: replayed after `Rebuild` it would count from the replay, not from its arrival. The next
+            // interval brings a fresh one.
+            case Timer _, WriteSettled _, SuspicionReported _ -> {
                 counted(ctx, input, "dropped_stale");
                 yield rebuilding;
             }

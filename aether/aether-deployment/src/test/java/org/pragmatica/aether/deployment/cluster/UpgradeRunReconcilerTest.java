@@ -7,6 +7,7 @@ package org.pragmatica.aether.deployment.cluster;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
@@ -71,7 +72,7 @@ class UpgradeRunReconcilerTest {
                 throw new IllegalStateException("bad observation");
             }
 
-            return new Observation(Map.of(C1, new Member("core", "1.0.0"), C2, new Member("core", "1.0.0")), Map.<NodeId, NodeReplacementValue> of());
+            return new Observation(Map.of(C1, new Member("core", "1.0.0"), C2, new Member("core", "1.0.0")), Map.<NodeId, NodeReplacementValue> of(), Set.of());
         }
 
         @Override
@@ -134,6 +135,19 @@ class UpgradeRunReconcilerTest {
 
         assertThat(committed.get().state()).isEqualTo(UpgradeRunState.PAUSED);
         assertThat(committed.get().reason()).contains("core-1").contains("no capacity");
+    }
+
+    @Test
+    void aRefusedReplacement_keepsTheNodesTheRunPassedUnseen() {
+        var run = committed.get();
+
+        committed.set(run.with(run.index(), "", run.state(), run.stop(), UpgradeRunUnseen.adding("", new NodeId("earlier"), "gone"), 1L));
+        beginResult = new BeginResult.Refused("no capacity");
+
+        reconciler.reconcile().await();
+
+        assertThat(committed.get().state()).isEqualTo(UpgradeRunState.PAUSED);
+        assertThat(committed.get().reason()).contains("no capacity").contains("earlier (gone)");
     }
 
     /// The replacement started but the run commit lost the race (a concurrent pause, a leader change): the next tick must ADOPT the live

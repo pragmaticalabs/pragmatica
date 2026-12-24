@@ -69,6 +69,7 @@ class AetherNodeAbandonedStreamDataBootTest {
                                 .resolve("node-from-the-previous-run")
                                 .resolve("segments");
 
+        HermeticStorage.identify(AetherNode.streamDataDir(config).getParent());
         Files.createDirectories(foreign);
         Files.write(foreign.resolve("a.blk"), new byte[321]);
         node = AetherNode.aetherNode(config,

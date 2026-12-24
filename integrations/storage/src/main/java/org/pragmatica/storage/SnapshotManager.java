@@ -45,4 +45,46 @@ public interface SnapshotManager {
                                            DegradeReporter degrade) {
         return new DefaultSnapshotManager(metadataStore, config, degrade);
     }
+
+    /// As above, on a volume that `writerGate` gives up: no snapshot file is written or deleted once the gate is closed.
+    static SnapshotManager snapshotManager(MetadataStore metadataStore,
+                                           SnapshotConfig config,
+                                           DegradeReporter degrade,
+                                           WriterGate writerGate) {
+        return new DefaultSnapshotManager(metadataStore, config, degrade, writerGate);
+    }
+
+    /// Inert implementation for an instance that keeps nothing on disk (#3923): it writes no snapshot, a restore finds none, and
+    /// [#snapshotNow] fails, because its callers act on "this state is now on disk".
+    SnapshotManager NOOP = new NoOpSnapshotManager();
+}
+
+final class NoOpSnapshotManager implements SnapshotManager {
+    @Contract
+    @Override
+    public void maybeSnapshot() {}
+
+    @Contract
+    @Override
+    public void forceSnapshot() {}
+
+    @Override
+    public Result<MetadataSnapshot> snapshotNow() {
+        return SnapshotError.General.NO_SNAPSHOTS_ON_DISK.result();
+    }
+
+    @Override
+    public Result<Option<MetadataSnapshot>> restoreFromLatest() {
+        return Result.success(Option.none());
+    }
+
+    @Override
+    public long lastSnapshotEpoch() {
+        return 0L;
+    }
+
+    @Override
+    public long lastSnapshotTimestamp() {
+        return 0L;
+    }
 }

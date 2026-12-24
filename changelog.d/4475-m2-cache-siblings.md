@@ -1,0 +1,2 @@
+### Fixed (2026-12-24 — #4475: three CI workflows started with an empty Maven repository)
+- **`s3-tests`, `hierarchy-review` and `hierarchy-runtime` restore the full-set Maven cache with fallback keys** (#4475), as the jobs of `ci.yml` do. Their former cache had no fallback, so every pull request that changed a `pom.xml` downloaded everything and could fail on Maven Central's 429. An artifact that no cache holds yet still comes from Central.
