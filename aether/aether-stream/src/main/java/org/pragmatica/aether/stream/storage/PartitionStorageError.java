@@ -27,6 +27,7 @@ public sealed interface PartitionStorageError extends Cause {
         REF_NAME_INVALID("A block ref name must be 1 to 65535 bytes of UTF-8 and not blank"),
         BLOCK_HASH_LENGTH("A block id must be a 32-byte SHA-256 hash"),
         NEXT_OFFSET_BELOW_FROM("A slice's next offset is below its from offset"),
+        EPOCH_BELOW_FIRST_OFFSET("A log that begins at offset 0 has no record before it, so it takes no last epoch"),
         MINI_INDEX_MISMATCH("The block's mini-index does not match the positions of its records");
         private final String message;
         General(String message) {
@@ -244,6 +245,28 @@ public sealed interface PartitionStorageError extends Cause {
 
         static CutPending cutPending(String streamUid, int partition) {
             return FACTORY.apply(streamUid, partition);
+        }
+    }
+
+    /// A restart of the log began and is not complete ([PartitionStorage#restartAt]): what the log and the sealed blocks hold is
+    /// being discarded, so nothing is read or written until a restart succeeds or the partition is opened again.
+    record RestartUnfinished(String streamUid, int partition, String message) implements PartitionStorageError {
+        static final Fn2<RestartUnfinished, String, Integer> FACTORY = Causes.forTwoValues("Partition %2$d of stream %1$s has an unfinished restart of its log: restart it again or reopen it",
+                                                                                           RestartUnfinished::new);
+
+        static RestartUnfinished restartUnfinished(String streamUid, int partition) {
+            return FACTORY.apply(streamUid, partition);
+        }
+    }
+
+    /// The log was restarted while a read from `fromOffset` ran: the block it was about to read belongs to the discarded log. A new
+    /// read answers from the restarted one.
+    record ReadOvertakenByRestart(long fromOffset, String message) implements PartitionStorageError {
+        static final Fn1<ReadOvertakenByRestart, Long> FACTORY = Causes.forOneValue("The log was restarted during the read from offset %d: read again",
+                                                                                    ReadOvertakenByRestart::new);
+
+        static ReadOvertakenByRestart readOvertakenByRestart(long fromOffset) {
+            return FACTORY.apply(fromOffset);
         }
     }
 

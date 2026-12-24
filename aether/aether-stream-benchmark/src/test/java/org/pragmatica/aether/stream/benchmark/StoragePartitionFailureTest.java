@@ -14,6 +14,7 @@ import org.pragmatica.aether.stream.storage.RawRecord;
 import org.pragmatica.aether.stream.storage.ReadSlice;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
@@ -92,6 +93,11 @@ class StoragePartitionFailureTest {
 
         @Override
         public Promise<Long> reclaimBefore(long floorOffset) {
+            return REFUSED.promise();
+        }
+
+        @Override
+        public Promise<Long> restartAt(long lowOffset, Option<OwnerEpoch> lastEpoch) {
             return REFUSED.promise();
         }
 

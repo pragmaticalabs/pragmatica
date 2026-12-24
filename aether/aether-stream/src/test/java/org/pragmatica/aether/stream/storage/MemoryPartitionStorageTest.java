@@ -247,6 +247,24 @@ class MemoryPartitionStorageTest {
         }
 
         @Test
+        void read_whoseBlockARestartReleased_isRefusedAndAnswersNoRecordOfEitherLog() {
+            var restarting = new AtomicReference<MemoryPartitionStorage>();
+            var storage = storageOver(beforeCall(memoryInstance(), "get", () -> restartOnce(restarting)), ROOMY, ONE_RECORD_CHUNK);
+
+            appendRecords(storage, 5);
+            restarting.set(storage);
+
+            assertThat(failureOf(storage.read(2, 10, 1_000).await()))
+                .isEqualTo(PartitionStorageError.ReadOvertakenByRestart.readOvertakenByRestart(2L));
+            assertThat(storage.bounds().highOffset()).isEqualTo(1L);
+        }
+
+        private static void restartOnce(AtomicReference<MemoryPartitionStorage> restarting) {
+            Option.option(restarting.getAndSet(null))
+                  .onPresent(storage -> storage.restartAt(1L, Option.none()).await().unwrap());
+        }
+
+        @Test
         void reclaimBefore_dropsWholeBlocksBelowTheFloor_andAnswersTheNewLow() {
             var storage = storage(ROOMY, ONE_RECORD_CHUNK);
 

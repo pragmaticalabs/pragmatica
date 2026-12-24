@@ -8,6 +8,7 @@ import java.util.List;
 
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 
@@ -45,6 +46,14 @@ public interface PartitionStorage extends AutoCloseable {
     Promise<Long> truncateFrom(long fromOffset);
     /// Reclaims sealed data below `floorOffset`; resolves with the new low offset.
     Promise<Long> reclaimBefore(long floorOffset);
+    /// Discards every record, sealed ones included, and begins the log again at `lowOffset`; resolves with the next offset, which is
+    /// `lowOffset`. `lastEpoch` is the epoch of the record before it, none when the caller does not know one; `restartAt(0,
+    /// none())` is a full discard. A write not yet synced is not confirmed any more, and the cut generation moves on.
+    ///
+    /// The caller does not append until the Promise has resolved. [AhsePartitionStorage] keeps the new start across a reopen; after
+    /// a failure it refuses every member but this one and [#close] with [PartitionStorageError.RestartUnfinished] once the discard
+    /// has begun. [MemoryPartitionStorage] keeps nothing across a reopen.
+    Promise<Long> restartAt(long lowOffset, Option<OwnerEpoch> lastEpoch);
     /// An atomic snapshot of the six bounds: `(lowOffset, sealedOffset, durableOffset, highOffset, lastEpoch,
     /// cutGeneration)`.
     LogBounds bounds();

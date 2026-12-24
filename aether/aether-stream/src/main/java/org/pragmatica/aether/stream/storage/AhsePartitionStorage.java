@@ -37,6 +37,7 @@ import static org.pragmatica.aether.stream.storage.PartitionStorageError.General
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.NothingToSeal.nothingToSeal;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.RecordExceedsBlock.recordExceedsBlock;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.RecordUnattributed.recordUnattributed;
+import static org.pragmatica.aether.stream.storage.PartitionStorageError.RestartUnfinished.restartUnfinished;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.SealAboveCommitted.sealAboveCommitted;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.SealRangeIncomplete.sealRangeIncomplete;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.SealedBlockMissing.sealedBlockMissing;
@@ -158,6 +159,12 @@ public final class AhsePartitionStorage implements PartitionStorage {
         pendingCuts.incrementAndGet();
 
         return exclusive(() -> cutFrom(extent.get(), fromOffset)).withResult(_ -> pendingCuts.decrementAndGet());
+    }
+
+    /// Not available yet: refused before anything is touched.
+    @Override
+    public Promise<Long> restartAt(long lowOffset, Option<OwnerEpoch> lastEpoch) {
+        return restartUnfinished(StreamNames.uidText(streamUid), partition).promise();
     }
 
     private Promise<Long> cutFrom(SealedExtent current, long fromOffset) {
