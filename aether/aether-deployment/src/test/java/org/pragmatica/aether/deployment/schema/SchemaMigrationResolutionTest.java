@@ -203,6 +203,46 @@ class SchemaMigrationResolutionTest {
                                               orchestrator -> orchestrator.undoTo(DATASOURCE, 1));
         }
 
+        @Test
+        void baselineForced_doesNotOverwrite_aMigrationArmedAfterTheFinalCheck_andRunsIt() {
+            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS, SchemaStatus.COMPLETED);
+
+            assertArmedMigrationStandsAndRuns(SchemaStatus.COMPLETED,
+                                              SchemaError.SchemaRecordMoved.class,
+                                              orchestrator -> orchestrator.baseline(DATASOURCE, 1, true));
+        }
+
+        /// Armed after the lock is claimed and before the first check: the arming's own dispatch finds the lock held.
+        @Test
+        void baseline_runsAMigrationArmedBeforeItsFirstCheck() {
+            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS, SchemaStatus.COMPLETED);
+            var orchestrator = orchestratorWithHeldDispatches();
+            cluster.afterLockClaim(() -> seedSchemaVersion(ARMED_VERSION, LAST_MIGRATION, COORDS));
+
+            var result = orchestrator.baseline(DATASOURCE, 1).await();
+
+            result.onFailure(cause -> assertThat(cause).isInstanceOf(SchemaError.BaselineOverInFlightMigration.class));
+            assertThat(result.isFailure()).isTrue();
+            await().atMost(Duration.ofSeconds(30)).until(() -> !dispatches.isEmpty());
+            dispatches.remove().run();
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertStored(SchemaStatus.COMPLETED));
+            orchestrator.stop();
+        }
+
+        /// A refused first check releases the datasource: the next attempt on this node is admitted.
+        @Test
+        void baseline_releasesTheDatasource_whenItsFirstCheckRefuses() {
+            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS, SchemaStatus.COMPLETED);
+            var orchestrator = orchestratorWithHeldDispatches();
+            cluster.afterLockClaim(() -> seedSchemaVersion(ARMED_VERSION, LAST_MIGRATION, COORDS));
+
+            assertThat(orchestrator.baseline(DATASOURCE, 1).await().isFailure()).isTrue();
+            var second = orchestrator.baseline(DATASOURCE, 1, true).await();
+
+            second.onFailure(cause -> Assertions.fail("the datasource stayed claimed: " + cause.message()));
+            orchestrator.stop();
+        }
+
         /// The write is refused by the fence the slice targets use; the operator reads about the schema record.
         @Test
         void undoTo_namesTheSchemaRecord_whenNoLeaderIsCommitted() {
@@ -215,6 +255,7 @@ class SchemaMigrationResolutionTest {
             assertThat(result.isFailure()).isTrue();
             result.onFailure(cause -> assertThat(cause).isInstanceOf(SchemaError.SchemaRecordNotWritten.class))
                   .onFailure(cause -> assertThat(cause.message()).contains(DATASOURCE)
+                                                                 .contains("database undo already ran")
                                                                  .doesNotContainIgnoringCase("slice"));
         }
 
@@ -617,7 +658,26 @@ class SchemaMigrationResolutionTest {
             }
 
             commands.addAll(batch);
-            return Promise.success(kvStore.apply(batch));
+            List<R> results = kvStore.apply(batch);
+            if (batch.stream().anyMatch(RecordingClusterNode::claimsLock)) {
+                var claimed = afterLockClaim;
+
+                afterLockClaim = () -> {};
+                claimed.run();
+            }
+
+            return Promise.success(results);
+        }
+
+        private volatile Runnable afterLockClaim = () -> {};
+
+        /// Runs `action` once, right after the first write of a migration lock is applied.
+        void afterLockClaim(Runnable action) {
+            afterLockClaim = action;
+        }
+
+        private static boolean claimsLock(KVCommand<AetherKey> command) {
+            return command instanceof KVCommand.Put<?, ?> put && put.key() instanceof AetherKey.SchemaMigrationLockKey;
         }
 
         /// Runs `action` once, before the first write of a record with `status` is applied.

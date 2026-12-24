@@ -119,6 +119,7 @@ class SchemaRoutesBaselineTest {
     /// Runs once, when the COMPLETED record reaches the applier: after the orchestrator's last check, before the write is applied.
     private Runnable beforeCompletedWrite = () -> {};
     private boolean leader = true;
+    private static final int ARMED_VERSION = 9;
     /// Counts the fake schema manager's baseline calls: the database work.
     private final java.util.concurrent.atomic.AtomicInteger baselineCalls = new java.util.concurrent.atomic.AtomicInteger();
 
@@ -208,7 +209,7 @@ class SchemaRoutesBaselineTest {
             var result = routes.baselineDatasource(DATASOURCE, Option.some("7")).await();
 
             assertThat(result.isFailure()).as("the fenced re-check must refuse: %s", result).isTrue();
-            result.onFailure(cause -> assertThat(cause).isInstanceOf(SchemaError.BaselineOverInFlightMigration.class));
+            result.onFailure(cause -> assertThat(cause).isInstanceOf(SchemaError.SchemaRecordMoved.class));
             assertThat(recorded().status()).as("the armed migration's PENDING record survives").isEqualTo(SchemaStatus.PENDING);
         }
 
@@ -237,24 +238,48 @@ class SchemaRoutesBaselineTest {
 
             assertThat(recorded().status()).as("the armed migration's PENDING record survives").isEqualTo(SchemaStatus.PENDING);
             assertThat(result.isFailure()).as("the refused write must fail the baseline: %s", result).isTrue();
-            result.onFailure(cause -> assertThat(cause).isInstanceOf(SchemaError.BaselineOverInFlightMigration.class));
+            result.onFailure(cause -> assertThat(cause).isInstanceOf(SchemaError.SchemaRecordMoved.class));
         }
 
-        /// #1736: a forced baseline refused by the applier checks again, on the stored record, and goes on.
+        /// #1736: `force` overrides what the baseline was admitted over, not a migration armed afterwards.
         @Test
-        void baselineDatasource_forced_goesOnOverAMigrationArmedAfterTheFinalCheck() {
+        void baselineDatasource_forced_doesNotOverwrite_aMigrationArmedAfterTheFinalCheck() {
             seed(SchemaStatus.COMPLETED);
-            beforeCompletedWrite = () -> seed(SchemaStatus.PENDING);
+            beforeCompletedWrite = () -> seedArmed();
+
+            assertForcedBaselineLeavesTheArmedMigration();
+        }
+
+        @Test
+        void baselineDatasource_forced_doesNotOverwrite_aMigrationArmedOverThePendingItOverrode() {
+            seed(SchemaStatus.PENDING);
+            beforeCompletedWrite = () -> seedArmed();
+
+            assertForcedBaselineLeavesTheArmedMigration();
+        }
+
+        /// One override, one audit line.
+        @Test
+        void baselineDatasource_forced_auditsTheOverrideOnce() {
+            seed(SchemaStatus.PENDING);
 
             try (var capture = LogCapture.capture(AUDIT_LOGGER, Level.INFO, false)) {
                 routes.baselineDatasource(DATASOURCE, Option.some("7"), Option.some(true))
                       .await()
                       .onFailure(SchemaRoutesBaselineTest::failOnUnexpectedFailure);
 
-                assertThat(forcedBaselineAudits(capture)).as("the override of the armed migration is audited").hasSize(1);
+                assertThat(forcedBaselineAudits(capture)).hasSize(1);
             }
+        }
 
-            assertThat(recorded().status()).isEqualTo(SchemaStatus.COMPLETED);
+        private void assertForcedBaselineLeavesTheArmedMigration() {
+            var result = routes.baselineDatasource(DATASOURCE, Option.some("7"), Option.some(true)).await();
+
+            assertThat(recorded()).extracting(SchemaVersionValue::status, SchemaVersionValue::currentVersion)
+                                  .containsExactly(SchemaStatus.PENDING, ARMED_VERSION);
+            assertThat(result.isFailure()).as("the refused write must fail the baseline: %s", result).isTrue();
+            result.onFailure(cause -> assertThat(cause).isInstanceOf(SchemaError.SchemaRecordMoved.class))
+                  .onFailure(cause -> assertThat(cause.message()).contains("already ran"));
         }
 
         /// #1736: the override did not happen on a node that is not the leader, so nothing says it did.
@@ -279,15 +304,11 @@ class SchemaRoutesBaselineTest {
         }
 
         @Test
-        void baselineDatasource_forced_overwritesAMigrationArmedWhileTheBaselineRuns() {
+        void baselineDatasource_forced_doesNotOverwrite_aMigrationArmedWhileTheBaselineRuns() {
             seed(SchemaStatus.COMPLETED);
-            duringBaseline = () -> seed(SchemaStatus.PENDING);
+            duringBaseline = () -> seedArmed();
 
-            routes.baselineDatasource(DATASOURCE, Option.some("7"), Option.some(true))
-                  .await()
-                  .onFailure(SchemaRoutesBaselineTest::failOnUnexpectedFailure);
-
-            assertThat(recorded().status()).isEqualTo(SchemaStatus.COMPLETED);
+            assertForcedBaselineLeavesTheArmedMigration();
         }
 
         private void assertRefusedAndUntouched(SchemaStatus inFlight) {
@@ -344,6 +365,16 @@ class SchemaRoutesBaselineTest {
                                                         3,
                                                         LAST_MIGRATION,
                                                         status,
+                                                        COORDS,
+                                                        OWNER));
+    }
+
+    private void seedArmed() {
+        store.put(SchemaVersionKey.schemaVersionKey(DATASOURCE),
+                  SchemaVersionValue.schemaVersionValue(DATASOURCE,
+                                                        ARMED_VERSION,
+                                                        LAST_MIGRATION,
+                                                        SchemaStatus.PENDING,
                                                         COORDS,
                                                         OWNER));
     }
