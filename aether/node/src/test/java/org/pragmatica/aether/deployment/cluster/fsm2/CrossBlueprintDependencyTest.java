@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.jar.Attributes;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
@@ -35,6 +36,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRoute;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
@@ -119,7 +121,10 @@ class CrossBlueprintDependencyTest {
                                                       ORDERS_V2, jar(ORDERS_V2, ""),
                                                       ORDERS_V3, jar(ORDERS_V3, ""),
                                                       BILLING, jar(BILLING, "[slices]\n" + ORDERS.asString() + "\n"),
-                                                      artifact(PAYMENTS), blueprintJar(PAYMENTS, BILLING)));
+                                                      artifact(PAYMENTS), blueprintJar(PAYMENTS, BILLING),
+                                                      artifact(SHOP), blueprintJar(SHOP, ORDERS),
+                                                      artifact(SHOP_V2), blueprintJar(SHOP_V2, ORDERS_V2),
+                                                      artifact(SHOP_V3), blueprintJar(SHOP_V3, ORDERS_V3)));
         Repository repository = artifact -> Result.lift(Causes::fromThrowable, () -> jars.get(artifact).toUri().toURL())
                                                   .flatMap(url -> Location.location(artifact, url))
                                                   .async();
@@ -1091,18 +1096,279 @@ class CrossBlueprintDependencyTest {
         assertThat(ownerOf(STOCK)).as("the slice without a target").isEqualTo(Option.some(blueprintId(SHOP)));
     }
 
-    /// The apply of the replaced version is still open when the rollout completes. Red when: its batch puts the replaced version of ORDERS back
-    /// over the version the rollout deployed.
+    /// No node reports STOCK, so the apply of the shop is open. Red when: a rollout that replaces the shop starts, so that the open apply can put
+    /// the replaced version back once the rollout completes.
     @Test
-    void rolloutCompleted_theOpenApplyOfTheReplacedVersion_leavesTheTargetOfTheNewVersion() throws IOException {
-        var rollout = startOfTheNextShopWhileStockIsNotDeployed();
+    void rolloutStart_whileTheReplacedVersionHasAnOpenApply_isRefused() throws IOException {
+        emptyCluster();
+        storeOpen(shopWithStock(), h.wallMs);
+        registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
+        var before = recordsOf(SHOP);
+        var started = start(SHOP_V2);
 
-        finish(rollout);
-        h.advanceBySeconds(300);
+        started.onSuccess(rollout -> Assertions.fail("started: " + rollout))
+               .onFailure(cause -> assertThat(cause.message()).as("the refusal names the apply").contains(SHOP));
+        assertThat(recordsOf(SHOP)).as("records of the open apply").isEqualTo(before);
+        assertNoRolloutOfTheNextShop();
+    }
 
-        assertThat(rolloutActive(rollout)).as("control: the rollout ended").isFalse();
-        assertThat(targetOf(ORDERS)).as("the version the rollout deployed").isEqualTo(Option.some(ORDERS_V2.version()));
-        assertThat(ownerOf(ORDERS)).as("its owner").isEqualTo(Option.some(blueprintId(SHOP_V2)));
+    /// The apply commits after the start read the committed state and before it writes. Red when: both commit.
+    @Test
+    void applyOpened_betweenTheReadAndTheWriteOfAStart_theStartIsRefused() {
+        registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
+        assertThat(applyOf(SHOP)).as("control: no apply is open before").isEqualTo(Option.none());
+        var manager = manager();
+
+        beforeTheNextWrite = () -> publishWithoutDraining(SHOP, ORDERS);
+        var started = startWithoutDraining(manager, SHOP_V2);
+
+        assertThat(applyOf(SHOP).isPresent()).as("control: the apply opened").isTrue();
+        started.onSuccess(rollout -> Assertions.fail("started: " + rollout));
+        assertNoRolloutOfTheNextShop();
+    }
+
+    /// The rollout commits after the publish read the committed state and before it writes. Red when: both commit.
+    @Test
+    void rolloutStarted_betweenTheReadAndTheWriteOfAPublish_thePublishIsRefused() {
+        registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
+        var manager = manager();
+        var started = new ArrayList<Deployment>();
+
+        beforeTheNextWrite = () -> startWithoutDraining(manager, SHOP_V2).onSuccess(started::add);
+        var before = recordsOf(SHOP);
+        var published = publishText(SHOP, ORDERS);
+
+        assertThat(started).as("control: the rollout started").hasSize(1);
+        assertRefusedAndUnchanged(published, SHOP, before);
+    }
+
+    /// Red when: the replaced version, published again as text during the rollout, opens an apply.
+    @Test
+    void rolloutActive_thePublishOfTheReplacedVersion_isRefused() {
+        startOfTheNextShop();
+        assertRefusedAndUnchanged(SHOP, () -> publishText(SHOP, ORDERS));
+    }
+
+    /// Red when: the replaced version, deployed again from its artifact during the rollout, opens an apply.
+    @Test
+    void rolloutActive_theRepublishOfTheReplacedVersionFromItsArtifact_isRefused() {
+        startOfTheNextShop();
+        assertRefusedAndUnchanged(SHOP, () -> publishArtifact(SHOP, false));
+    }
+
+    /// Red when: a third version of the blueprint opens an apply during the rollout and moves the slice under it.
+    @Test
+    void rolloutActive_thePublishOfAnotherVersion_isRefused() {
+        startOfTheNextShop();
+        assertRefusedAndUnchanged(SHOP_V3, () -> publishText(SHOP_V3, ORDERS_V3));
+        h.drain();
+        assertThat(targetOf(ORDERS)).as("the rollout's target").isEqualTo(Option.some(ORDERS_V2.version()));
+    }
+
+    /// The leader changes after the publish read the committed state and before it writes. Red when: the publish opens an apply under the new
+    /// leader, which knows the rollout only from the store.
+    @Test
+    void rolloutActive_aPublishThatCommitsUnderANewLeader_isRefused() {
+        var rollout = startOfTheNextShop();
+
+        beforeTheNextWrite = () -> changeLeader(() -> {});
+        assertRefusedAndUnchanged(SHOP, () -> publishText(SHOP, ORDERS));
+        assertThat(rolloutActive(rollout)).as("control: the rollout is active").isTrue();
+    }
+
+    /// Red when: a publish that deploys nothing leaves an apply record, which nothing ever closes.
+    @Test
+    void registerOnlyPublish_opensNoApply() {
+        nodesFollowTheirGoals();
+        register(SHOP_V2);
+
+        assertThat(storedSlices(SHOP_V2)).as("control: the version is registered").containsExactly(ORDERS_V2);
+        assertThat(applyOf(SHOP_V2)).isEqualTo(Option.none());
+    }
+
+    /// Red when: the publish that registered 2.0.0 blocks the rollout from 2.0.0 to 3.0.0, or takes the slice back at the apply deadline.
+    @Test
+    void rolloutOfARegisteredVersion_thenTheNextRollout_isAllowedAndItsTargetStays() {
+        nodesFollowTheirGoals();
+        register(SHOP_V2);
+        finish(startAccepted(SHOP_V2));
+        register(SHOP_V3);
+        finish(startAccepted(SHOP_V3));
+        h.advanceBySeconds(16 * 60);
+
+        assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V3.version()));
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V3)));
+    }
+
+    /// Red when: a permanent failure of a slice after the rollout of a registered version restores the version from before the rollout.
+    @Test
+    void rolloutOfARegisteredVersion_thenAPermanentFailure_restoresNothing() {
+        nodesFollowTheirGoals();
+        register(SHOP_V2);
+        finish(startAccepted(SHOP_V2));
+        LcSupport.node(h, goalHolderOf(ORDERS_V2), 11).fails(ORDERS_V2, true);
+        h.drain();
+        h.advanceBySeconds(60);
+
+        assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK)).as("rollbacks").isEmpty();
+        assertThat(storedSlices(SHOP_V2)).as("the running version is still stored").containsExactly(ORDERS_V2);
+        assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
+    }
+
+    /// Red when: a publish that deploys nothing replaces or removes the record of an apply that is still open.
+    @Test
+    void registerOnlyPublish_overAnOpenApplyOfTheSameVersion_isRefused() {
+        assertThat(outcomeOf(SHOP).map(DeploymentOutcomeValue::status)).as("control: the apply is open")
+                                                                      .isEqualTo(Option.some(DeploymentOutcomeStatus.IN_PROGRESS));
+        assertThat(applyOf(SHOP).isPresent()).as("control: its record").isTrue();
+        assertRefusedAndUnchanged(SHOP, () -> publishArtifact(SHOP, true));
+    }
+
+    /// The apply opens after the register-only publish read the committed state and before it writes. Red when: both commit.
+    @Test
+    void applyOpened_betweenTheReadAndTheWriteOfARegisterOnlyPublish_thePublishIsRefused() {
+        nodesFollowTheirGoals();
+        assertThat(applyOf(SHOP)).as("control: no apply is open before").isEqualTo(Option.none());
+        var opened = new ArrayList<Option<AetherValue>>();
+
+        beforeTheNextWrite = () -> {
+            publishWithoutDraining(SHOP, ORDERS);
+            opened.addAll(recordsOf(SHOP));
+        };
+        var published = publishArtifact(SHOP, true);
+
+        assertThat(opened).as("control: the apply opened").hasSize(3).doesNotContain(Option.none());
+        assertRefusedAndUnchanged(published, SHOP, opened);
+    }
+
+    /// Red when: the record of an apply that has ended outlives a register-only publish of the same version, or blocks it.
+    @Test
+    void registerOnlyPublish_overAClosedApply_removesItsRecord() {
+        nodesFollowTheirGoals();
+        var ended = outcomeOf(SHOP).unwrap();
+
+        assertThat(ended.status()).as("control: the apply ended").isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
+        h.seed(new DeploymentApplyKey(blueprintId(SHOP)), new DeploymentApplyValue(ended.attemptId(), Option.none(), h.wallMs));
+        publishArtifact(SHOP, true).onFailure(cause -> Assertions.fail(cause.message()));
+
+        assertThat(applyOf(SHOP)).isEqualTo(Option.none());
+    }
+
+    /// The record of a publish is missing after its batch, and a newer publish commits before the retry writes. Red when: the retry replaces the
+    /// record of the newer attempt.
+    @Test
+    void applyRecordRetry_afterANewerPublish_leavesTheNewerRecord() {
+        nodesFollowTheirGoals();
+        var newer = shop("attempt-newer", Set.of());
+        var retried = new ArrayList<String>();
+
+        afterEveryWrite = () -> {
+            afterEveryWrite = () -> {};
+            h.seedRemove(new DeploymentApplyKey(blueprintId(SHOP)));
+            beforeTheNextWrite = () -> {
+                storeOpen(newer, h.wallMs);
+                retried.add(newer.attemptId());
+            };
+        };
+        publishWithoutDraining(SHOP, ORDERS);
+
+        assertThat(retried).as("control: the publish retried its record").hasSize(1);
+        assertThat(applyOf(SHOP).map(DeploymentApplyValue::attemptId)).isEqualTo(Option.some(newer.attemptId()));
+    }
+
+    /// Red when: a record that an older attempt left behind blocks the rollout for good.
+    @Test
+    void rolloutStart_overAnApplyRecordOfAnOlderAttempt_isAllowed() {
+        registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
+        h.seed(new DeploymentApplyKey(blueprintId(SHOP)), new DeploymentApplyValue("attempt-older", Option.none(), h.wallMs));
+
+        assertThat(rolloutActive(startAccepted(SHOP_V2))).isTrue();
+    }
+
+    /// Red when: a rollout can complete before the apply of the replaced version passes its deadline, whose rollback then takes the slice back.
+    @Test
+    void openApplyPastItsDeadline_restoresThePreviousBlueprint_andNoRolloutStartedMeanwhile() throws IOException {
+        assertTheRollbackRestoresThePrevious(() -> h.advanceBySeconds(16 * 60));
+    }
+
+    /// Red when: a rollout can complete before a slice of the replaced version fails, whose rollback then takes the slice back.
+    @Test
+    void openApplyThatFails_restoresThePreviousBlueprint_andNoRolloutStartedMeanwhile() throws IOException {
+        assertTheRollbackRestoresThePrevious(() -> {
+            LcSupport.node(h, goalHolderOf(STOCK), 11).fails(STOCK, true);
+            h.drain();
+            h.advanceBySeconds(60);
+        });
+    }
+
+    /// The shop runs ORDERS, then is published again with STOCK, which no node reports. A rollout that is accepted runs to its end, so the
+    /// assertions on the rollback show what it does to a completed rollout.
+    private void assertTheRollbackRestoresThePrevious(Runnable endOfTheApply) throws IOException {
+        var previous = shop("attempt-1", Set.of());
+
+        emptyCluster();
+        LcSupport.publish(h, previous);
+        nodesFollowTheirGoals();
+        LcSupport.publish(h,
+                          blueprint(SHOP, false, "attempt-2", slice(ORDERS, 3, 2, Set.of()), slice(STOCK, 3, 2, Set.of())),
+                          Option.some(previous));
+        registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
+        assertThat(applyOf(SHOP).map(DeploymentApplyValue::attemptId)).as("control: the apply is open").isEqualTo(Option.some("attempt-2"));
+        var started = start(SHOP_V2);
+
+        started.onSuccess(this::finish);
+        endOfTheApply.run();
+
+        assertThat(outcomeOf(SHOP).map(DeploymentOutcomeValue::status)).as("outcome of the apply")
+                                                                      .isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
+        assertThat(storedSlices(SHOP)).as("slices of the restored blueprint").containsExactly(ORDERS);
+        assertThat(target(STOCK)).as("target of the slice the apply added").isEqualTo(Option.none());
+        assertThat(targetOf(ORDERS)).as("target of the slice both declare").isEqualTo(Option.some(ORDERS.version()));
+        started.onSuccess(rollout -> Assertions.fail("a rollout completed over the open apply, then the rollback took its slice back: " + rollout));
+    }
+
+    private void register(String id) {
+        publishArtifact(id, true).onFailure(cause -> Assertions.fail(cause.message()));
+        h.drain();
+    }
+
+    private Deployment startAccepted(String id) {
+        return start(id).onFailure(cause -> Assertions.fail(cause.message())).unwrap();
+    }
+
+    private Result<?> publishText(String id, Artifact slice) {
+        return service.publish(dsl(id, slice)).await();
+    }
+
+    private Result<?> publishArtifact(String id, boolean registerOnly) {
+        return service.publishFromArtifact(id, registerOnly).await();
+    }
+
+    private Option<DeploymentApplyValue> applyOf(String id) {
+        return h.store.getTyped(new DeploymentApplyKey(blueprintId(id)), DeploymentApplyValue.class);
+    }
+
+    /// The blueprint, its apply record and its outcome, as committed.
+    private List<Option<AetherValue>> recordsOf(String id) {
+        return List.of(h.store.get(new AppBlueprintKey(blueprintId(id))),
+                       h.store.get(new DeploymentApplyKey(blueprintId(id))),
+                       h.store.get(new DeploymentOutcomeKey(blueprintId(id))));
+    }
+
+    private void assertRefusedAndUnchanged(String id, Supplier<Result<?>> publish) {
+        var before = recordsOf(id);
+
+        assertRefusedAndUnchanged(publish.get(), id, before);
+    }
+
+    private void assertRefusedAndUnchanged(Result<?> published, String id, List<Option<AetherValue>> before) {
+        published.onSuccess(_ -> Assertions.fail("accepted: " + id));
+        assertThat(recordsOf(id)).as("records of " + id).isEqualTo(before);
+    }
+
+    private void assertNoRolloutOfTheNextShop() {
+        assertThat(targetOf(ORDERS)).as("target of the slice").isNotEqualTo(Option.some(ORDERS_V2.version()));
+        h.store.forEach(DeploymentKey.class, DeploymentValue.class, (key, _) -> Assertions.fail("a rollout is recorded: " + key));
     }
 
     /// No node reports STOCK, so the apply of the shop stays open when the rollout of ORDERS starts.
@@ -1512,7 +1778,7 @@ class CrossBlueprintDependencyTest {
     }
 
     private Path blueprintJar(String id, Artifact slice) throws IOException {
-        var target = tempDir.resolve("blueprint-" + artifact(id).artifactId().id() + ".jar");
+        var target = tempDir.resolve("blueprint-" + artifact(id).artifactId().id() + "-" + artifact(id).version() + ".jar");
 
         try (var out = new JarOutputStream(Files.newOutputStream(target))) {
             out.putNextEntry(new ZipEntry("META-INF/blueprint.toml"));

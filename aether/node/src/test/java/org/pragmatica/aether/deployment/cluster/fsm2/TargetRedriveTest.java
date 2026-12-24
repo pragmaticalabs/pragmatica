@@ -11,6 +11,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
@@ -60,6 +61,25 @@ class TargetRedriveTest {
         h.deliver(new ClusterInput.Reconcile());
 
         assertThat(h.submits(SubmitKind.TARGETS)).hasSize(1);
+    }
+
+    /// A newer publish of the blueprint is committed, its own apply record is not. Red when: the record the older attempt left behind sends the
+    /// target batch of the newer attempt.
+    @Test
+    void anApplyRecordOfAnOlderAttempt_isNotReDriven() {
+        var h = active();
+        var id = blueprintId(APP);
+
+        publish(h, blueprint(APP, false, ATTEMPT, slice(ORDERS, 3, 1, Set.of())));
+        h.seed(new DeploymentOutcomeKey(id), DeploymentOutcomeValue.inProgress(h.wallMs, 2L, "attempt-2"));
+        h.seed(new AppBlueprintKey(id), blueprint(APP, false, "attempt-2", slice(ORDERS, 3, 1, Set.of())));
+        h.drain();
+        h.seedRemove(new SliceTargetKey(ORDERS.base()));
+        h.clearLog();
+        h.advanceBySeconds(300);
+
+        assertThat(h.model().applies.get(id).map(DeploymentApplyValue::attemptId)).as("control: the older record").isEqualTo(Option.some(ATTEMPT));
+        assertThat(h.submits(SubmitKind.TARGETS)).isEmpty();
     }
 
     /// Red when: an open apply is re-driven while a put of another version of the same base is in flight. The in-flight key is the base:
