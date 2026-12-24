@@ -433,6 +433,16 @@ final class RepairCluster {
         }
 
         @Override
+        public Unit closeToWrites() {
+            return inner.closeToWrites();
+        }
+
+        @Override
+        public boolean closedToWrites() {
+            return inner.closedToWrites();
+        }
+
+        @Override
         public Promise<Unit> shutdown() {
             return inner.shutdown();
         }
