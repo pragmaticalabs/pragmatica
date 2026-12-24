@@ -23,6 +23,7 @@ import java.util.stream.Stream;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.Version;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
@@ -52,6 +53,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.NodePlacementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.TopicPublisherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.TopicSubscriptionKey;
@@ -1473,6 +1475,57 @@ class RebuildEquivalenceTest {
         assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
     }
 
+    /// A scale moves the target while the first rollback is in flight and again while the second is: each is refused and decided again at once,
+    /// for the same failure, and the third commits with the last count.
+    @Test
+    void rollback_targetMovesTwiceMeanwhile_theThirdCommits() {
+        var h = failedWithItsRollbackHeld();
+
+        settleRefused(h, scaleWhileHeld(h, 2));
+        settleRefused(h, scaleWhileHeld(h, 3));
+        h.holdKinds = Set.of(SubmitKind.TARGETS);
+        var third = heldRollback(h);
+
+        h.settleHeld(third, h.applyHeld(third.correlationId()));
+        assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+        assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo("boom");
+        assertThat(outcomeOf(h, "1.0.0").failingSlices()).isEqualTo(List.of(ORDERS.asString()));
+        assertTarget(h, ORDERS_OLD, 3, Option.some(app("0.9.0")));
+    }
+
+    /// 1.0.0 is published again while the rollback of its failed attempt is in flight: the refused rollback does not turn on the new attempt.
+    @Test
+    void rollback_publishedAgainMeanwhile_leavesTheNewAttempt() {
+        var h = failedWithItsRollbackHeld();
+        var rollback = heldRollback(h);
+        var failed = (AppBlueprintValue) h.store.get(new AppBlueprintKey(app("1.0.0"))).unwrap();
+
+        publishNext(h, "1.0.0", "a2", Option.some(failed), ORDERS_V3);
+        h.drain();
+        assertThat(h.applyHeld(rollback.correlationId())).as("control: the blueprint moved")
+                  .isInstanceOf(Settlement.Refused.class);
+        settleRefused(h, rollback);
+        assertThat(h.held.values()).as("no rollback of the new attempt").isEmpty();
+        assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.IN_PROGRESS);
+        assertThat(outcomeOf(h, "1.0.0").attemptId()).isEqualTo("a2");
+        assertTarget(h, ORDERS_V3, 1, Option.some(app("1.0.0")));
+    }
+
+    /// The leader is lost after its rollback was refused and before it decides again. The failure's judgment has settled, so the new leader rolls
+    /// back at the apply deadline, not before.
+    @Test
+    void rollback_leaderLostAfterTheRefusal_rollsBackAtTheDeadline() {
+        var h = failedWithItsRollbackHeld();
+
+        scaleWhileHeld(h, 2);
+        h.holdKinds = Set.of();
+        changeLeader(h, Order.SORTED);
+        passDeadline(h, othersThanOrdersV1());
+        assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+        assertThat(outcomeOf(h, "1.0.0").cause()).startsWith("apply-deadline-exceeded");
+        assertTarget(h, ORDERS_OLD, 2, Option.some(app("0.9.0")));
+    }
+
     /// C-4395-OWNER am6: a target without an owner that runs the failed version gets the version back and no owner; the operator is told.
     @Test
     void rollback_ownerlessTargetRunsTheFailedVersion_setsTheVersionBackAndWarns() {
@@ -1502,6 +1555,47 @@ class RebuildEquivalenceTest {
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
         assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
         assertThat(h.warns("rollback-ownerless-target")).isEmpty();
+    }
+
+    /// 1.0.0 over 0.9.0 failed for good and its rollback has not committed.
+    private static FsmHarness failedWithItsRollbackHeld() {
+        var h = world();
+        var old = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD);
+
+        play(h, SETTLED);
+        publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS);
+        playWhileOrdersV1DoesNotStart(h);
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
+        CORES.stream()
+             .filter(core -> h.store.get(new SliceDesiredKey(core, ORDERS)).isPresent())
+             .limit(1)
+             .forEach(core -> node(h, core, h.admissions.get(core).token()).fails(ORDERS, true));
+        h.drain();
+        assertThat(h.model().judgments.get(ORDERS).isPresent()).as("control: the judgment of the failure is committed").isTrue();
+
+        return h;
+    }
+
+    private static ClusterEffect.Submit heldRollback(FsmHarness h) {
+        assertThat(h.held.values()).as("control: one rollback is in flight").hasSize(1);
+
+        return h.held.values().iterator().next();
+    }
+
+    /// The target moves to `instances` while the rollback is in flight, so the applier refuses the rollback; its leader has not heard of it.
+    private static ClusterEffect.Submit scaleWhileHeld(FsmHarness h, int instances) {
+        var rollback = heldRollback(h);
+
+        h.seed(new SliceTargetKey(ORDERS.base()), targetOf(h, ORDERS).withInstances(instances));
+        h.drain();
+        assertThat(h.applyHeld(rollback.correlationId())).as("control: the target moved")
+                  .isInstanceOf(Settlement.Refused.class);
+
+        return rollback;
+    }
+
+    private static void settleRefused(FsmHarness h, ClusterEffect.Submit rollback) {
+        h.settleHeld(rollback, h.refused(rollback));
     }
 
     private static FsmHarness failingOverOwnerless(Version running) {

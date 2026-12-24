@@ -900,6 +900,10 @@ public sealed interface Outbox {
             // #2834: the next flush drafts the difference between the family sets and the mirror the refusal corrected.
             case WARNINGS -> Warnings.unlanded(m, draft);
             case DIRECTIVE -> rederiveAssignment(m, ctx, draft);
+            // #4049: nothing else decides a rollback again before the apply deadline, because the failure's judgment has settled.
+            case ROLLBACK -> moved(m, draft)
+                             ? Outcomes.rollbackAgain(m, ctx, draft)
+                             : rederiveByPair(m, ctx, draft);
             // Lane L5a: a refused record CAS is not resubmitted. The record moved; its put re-projected the slice, and the step's next input
             // derives the write again from what the KV now holds (an expected value is never re-derived from the refused draft).
             // A refused unplanned departure gives its slot back.

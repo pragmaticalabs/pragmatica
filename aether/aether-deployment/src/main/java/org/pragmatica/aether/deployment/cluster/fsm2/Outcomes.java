@@ -373,6 +373,36 @@ public sealed interface Outcomes {
         return m;
     }
 
+    /// #4049: a rollback refused because a value it expects moved is decided again at once from the mirror the refusal corrected, for the same
+    /// failure. Every new decision needs another committed move, so refusals alone never repeat it.
+    // FER: an attempt that ended or was published again meanwhile has nothing left to roll back, so its refused rollback is dropped.
+    static ClusterModel rollbackAgain(ClusterModel m, Ctx ctx, TxDraft refused) {
+        if (refused.key() instanceof AppBlueprintKey(var id)) {
+            refused.mutations()
+                   .stream()
+                   .flatMap(mutation -> mutation.replacement()
+                                                .stream())
+                   .filter(DeploymentOutcomeValue.class::isInstance)
+                   .map(DeploymentOutcomeValue.class::cast)
+                   .filter(outcome -> isSameAttemptOpen(m, id, outcome))
+                   .forEach(outcome -> rollback(m,
+                                                ctx,
+                                                id,
+                                                outcome.failingSlices(),
+                                                outcome.cause()));
+        }
+
+        return m;
+    }
+
+    private static boolean isSameAttemptOpen(ClusterModel m, BlueprintId id, DeploymentOutcomeValue outcome) {
+        return m.applies.get(id)
+                        .filter(apply -> apply.attemptId()
+                                              .equals(outcome.attemptId()))
+                        .filter(apply -> Blueprints.isOpen(m, id, apply))
+                        .isPresent();
+    }
+
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> restoredTargets(ClusterModel m,
                                                                                     Ctx ctx,
                                                                                     Option<AppBlueprintValue> rolledBack,
