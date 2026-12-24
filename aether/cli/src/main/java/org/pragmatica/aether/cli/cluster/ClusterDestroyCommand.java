@@ -49,7 +49,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
     /// happen.
     static final int DRAIN_POLL_INTERVAL_MS = 2000;
     static final int DRAIN_TIMEOUT_SECONDS = 120;
-    private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
+    static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
 
     /// Lifecycle states of a node that has accepted a drain or a shutdown and not yet left.
     private static final java.util.Set<String> DRAINING_STATES = java.util.Set.of("DRAINING", "SETTLED");
@@ -367,7 +367,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
         var accounting = reconcile(nodeIds, state);
 
         reportUnlisted(accounting);
-        var outcome = drainAndShutdown(nodeIds, isDockerCluster(state), destroyRequests(state));
+        var outcome = drainAndShutdown(nodeIds, isDockerCluster(state), destroyRequests(state, clusterName, nodeIds));
         var drainResults = outcome.drains();
         var shutdownResults = outcome.shutdowns();
 
@@ -971,7 +971,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
                               + " to ~/.aether/clusters.toml and re-run.");
     }
 
-    private static List<String> extractNodeIds(JsonNode root) {
+    static List<String> extractNodeIds(JsonNode root) {
         var result = new ArrayList<String>();
 
         if (!root.isArray()) {
@@ -1001,18 +1001,23 @@ class ClusterDestroyCommand implements Callable<Integer> {
         return drainAndShutdown(nodeIds, dockerCluster, DestroyRequests.currentEndpointOnly());
     }
 
-    private static DestroyRequests destroyRequests(org.pragmatica.lang.Option<BootstrapState> state) {
+    private static DestroyRequests destroyRequests(org.pragmatica.lang.Option<BootstrapState> state,
+                                                   ClusterName clusterName,
+                                                   List<String> nodeIds) {
         var endpoint = ClusterHttpClient.resolveEndpoint();
 
-        return DestroyRequests.destroyRequests(endpoint, siblingEndpoints(endpoint, state));
+        return DestroyRequests.destroyRequests(endpoint, siblingEndpoints(endpoint, state), clusterName, nodeIds);
     }
 
     private DrainShutdownOutcome drainAndShutdown(List<String> nodeIds,
                                                   boolean dockerCluster,
                                                   DestroyRequests requests) {
         var servingNode = servingNodeId(requests, nodeIds, dockerCluster);
+        // With other addresses to move to, losing the serving node early does not fail the requests after it.
+        if (!requests.hasSiblings()) {
+            warnServingNodeUnidentified(nodeIds, servingNode);
+        }
 
-        warnServingNodeUnidentified(nodeIds, servingNode);
         var ordered = servingNodeLast(nodeIds, servingNode);
         var drainResults = drainAllNodes(requests, ordered, servingNode);
 
@@ -1186,25 +1191,51 @@ class ClusterDestroyCommand implements Callable<Integer> {
         var sent = requests.post(NODE_DRAIN, nodeId);
 
         return sent.answer()
-                   .fold(cause -> sent.mayHaveBeenAccepted() && drainUnderWay(requests, nodeId)
-                                  ? awaitDeparture(requests, nodeId, servingNode)
+                   .fold(cause -> sent.mayHaveBeenAccepted()
+                                  ? afterRefusedDrainRetry(requests, nodeId, servingNode, cause)
                                   : classifyRefusal(nodeId, "drain", cause),
-                         _ -> awaitDeparture(requests, nodeId, servingNode));
+                         _ -> awaitDeparture(requests,
+                                             nodeId,
+                                             servingNode,
+                                             NodeResult.succeeded(nodeId)));
+    }
+
+    /// An earlier attempt may have been accepted and the retry was refused: the node's own lifecycle is read, and the
+    /// refusal's wording is not. A node seen draining is waited for as drained. A node already gone says nothing about
+    /// whether a drain was ever accepted, so it is reported as departed.
+    private static NodeResult afterRefusedDrainRetry(DestroyRequests requests,
+                                                     String nodeId,
+                                                     org.pragmatica.lang.Option<String> servingNode,
+                                                     Cause refusal) {
+        var poll = requests.fetch(NODE_LIFECYCLE_GET, nodeId);
+
+        if (isDraining(poll)) {
+            return awaitDeparture(requests, nodeId, servingNode, NodeResult.succeeded(nodeId));
+        }
+
+        return DrainCompletion.isDeparted(poll)
+               ? awaitDeparture(requests, nodeId, servingNode, NodeResult.departed(nodeId))
+               : classifyRefusal(nodeId, "drain", refusal);
     }
 
     /// The serving node's halt is polled at its own address only while that address is still the one in use; once the
     /// destroy has moved to another node, its departure is read through the cluster like any other node's.
     private static NodeResult awaitDeparture(DestroyRequests requests,
                                              String nodeId,
-                                             org.pragmatica.lang.Option<String> servingNode) {
+                                             org.pragmatica.lang.Option<String> servingNode,
+                                             NodeResult onDeparture) {
         var success = servingNode.filter(nodeId::equals).isPresent() && requests.onFirstEndpoint()
                       ? waitForServingNodeToHalt(nodeId)
                       : waitForDrainComplete(requests, nodeId);
 
         if (success) {
-            System.out.printf("  Node %s drained.%n", nodeId);
+            System.out.printf("  Node %s %s.%n",
+                              nodeId,
+                              onDeparture.drainUnconfirmed()
+                              ? "departed"
+                              : "drained");
 
-            return NodeResult.succeeded(nodeId);
+            return onDeparture;
         }
 
         System.err.printf("  Node %s did not finish draining in time.%n", nodeId);
@@ -1213,15 +1244,11 @@ class ClusterDestroyCommand implements Callable<Integer> {
                                  "timed out after " + DRAIN_TIMEOUT_SECONDS + "s waiting for the drain to complete");
     }
 
-    /// Asked when an earlier attempt of a drain or shutdown may have been accepted and the retry was refused: the node's
-    /// own lifecycle says whether it is draining, or has gone. The refusal's wording is not read.
-    private static boolean drainUnderWay(DestroyRequests requests, String nodeId) {
-        var poll = requests.fetch(NODE_LIFECYCLE_GET, nodeId);
-
-        return DrainCompletion.isDeparted(poll) || poll.flatMap(MAPPER::readTree)
-                                                       .map(node -> node.path("state")
-                                                                        .asText(""))
-                                                       .fold(_ -> false, DRAINING_STATES::contains);
+    private static boolean isDraining(Result<String> poll) {
+        return poll.flatMap(MAPPER::readTree)
+                   .map(node -> node.path("state")
+                                    .asText(""))
+                   .fold(_ -> false, DRAINING_STATES::contains);
     }
 
     /// The reason the summary warning carries per node (#587 review NIT-2): a refusal keeps its HTTP
@@ -1342,10 +1369,30 @@ class ClusterDestroyCommand implements Callable<Integer> {
         var sent = requests.post(NODE_SHUTDOWN, nodeId);
 
         return sent.answer()
-                   .fold(cause -> sent.mayHaveBeenAccepted() && drainUnderWay(requests, nodeId)
-                                  ? NodeResult.succeeded(nodeId)
+                   .fold(cause -> sent.mayHaveBeenAccepted()
+                                  ? afterRefusedShutdownRetry(requests, nodeId, cause)
                                   : classifyRefusal(nodeId, "shutdown", cause),
                          _ -> NodeResult.succeeded(nodeId));
+    }
+
+    /// A node that has gone needs no shutdown. A node still draining proves nothing about this one: an earlier drain
+    /// leaves the same state, so the shutdown is reported unconfirmed.
+    private static NodeResult afterRefusedShutdownRetry(DestroyRequests requests, String nodeId, Cause refusal) {
+        var poll = requests.fetch(NODE_LIFECYCLE_GET, nodeId);
+
+        if (DrainCompletion.isDeparted(poll)) {
+            return NodeResult.succeeded(nodeId);
+        }
+
+        if (isDraining(poll)) {
+            System.err.printf("  Node %s: shutdown unconfirmed. An attempt got no answer and the retry was refused.%n",
+                              nodeId);
+
+            return NodeResult.failed(nodeId,
+                                     "shutdown unconfirmed: the node is draining, as an earlier drain also leaves it");
+        }
+
+        return classifyRefusal(nodeId, "shutdown", refusal);
     }
 
     private static Result<ClusterRegistry> removeRegistryEntry(ClusterRegistry registry, ClusterName name) {
@@ -1377,15 +1424,16 @@ class ClusterDestroyCommand implements Callable<Integer> {
         System.out.printf("Cluster '%s' destruction summary:%n", clusterName);
         System.out.printf("  Nodes processed: %d%n", nodeIds.size());
         System.out.printf("  Drains succeeded: %d/%d%s%n",
-                          countSuccesses(drainResults),
+                          countDrained(drainResults),
                           drainResults.size(),
                           skippedNote(nodeIds));
         System.out.printf("  Shutdowns succeeded: %d/%d%s%n",
                           countSuccesses(shutdownResults),
                           shutdownResults.size(),
                           skippedNote(nodeIds));
-        System.out.printf("  Outcome: drained %d, held for quorum %d%s, failed %d%s%s%n",
-                          countSuccesses(drainResults),
+        System.out.printf("  Outcome: drained %d%s, held for quorum %d%s, failed %d%s%s%n",
+                          countDrained(drainResults),
+                          departedSuffix(drainResults),
                           heldNames(drainResults).size(),
                           heldSuffix(heldNames(drainResults)),
                           failureCount(drainResults),
@@ -1573,6 +1621,24 @@ class ClusterDestroyCommand implements Callable<Integer> {
                       .count();
     }
 
+    private static long countDrained(List<NodeResult> drainResults) {
+        return countSuccesses(drainResults) - countDeparted(drainResults);
+    }
+
+    private static long countDeparted(List<NodeResult> drainResults) {
+        return drainResults.stream()
+                           .filter(NodeResult::drainUnconfirmed)
+                           .count();
+    }
+
+    private static String departedSuffix(List<NodeResult> drainResults) {
+        var departed = countDeparted(drainResults);
+
+        return departed == 0
+               ? ""
+               : ", departed " + departed + " (drain not confirmed)";
+    }
+
     @SuppressWarnings("JBCT-EX-01")
     private static void sleepQuietly() {
         try {
@@ -1590,27 +1656,32 @@ class ClusterDestroyCommand implements Callable<Integer> {
 
     /// `reason` is empty for a success and names why otherwise (refused with a status, timed out,
     /// error) — it travels into the summary warning so the one-line outcome says more than a count.
-    record NodeResult(String nodeId, boolean success, String reason, boolean heldForQuorum) {
+    record NodeResult(String nodeId, boolean success, String reason, boolean heldForQuorum, boolean drainUnconfirmed) {
         NodeResult(String nodeId, boolean success) {
-            this(nodeId, success, "", false);
+            this(nodeId, success, "", false, false);
         }
 
         NodeResult(String nodeId, boolean success, String reason) {
-            this(nodeId, success, reason, false);
+            this(nodeId, success, reason, false, false);
         }
 
         static NodeResult succeeded(String nodeId) {
-            return new NodeResult(nodeId, true, "", false);
+            return new NodeResult(nodeId, true, "", false, false);
+        }
+
+        /// The node has gone and no shutdown is owed, but no drain of it is known to have been accepted.
+        static NodeResult departed(String nodeId) {
+            return new NodeResult(nodeId, true, "", false, true);
         }
 
         static NodeResult failed(String nodeId, String reason) {
-            return new NodeResult(nodeId, false, reason, false);
+            return new NodeResult(nodeId, false, reason, false, false);
         }
 
         /// Refused by the cluster's disruption budget: a destroy can never drain a majority of the cores, so this is EXPECTED, not a failure.
         /// The node is not shut down; the VM deletion that follows removes it.
         static NodeResult held(String nodeId, String reason) {
-            return new NodeResult(nodeId, false, reason, true);
+            return new NodeResult(nodeId, false, reason, true, false);
         }
 
         boolean failure() {

@@ -3,7 +3,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.cli.cluster;
 
-import org.pragmatica.aether.management.route.LeaderRefusal;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse.BodyHandler;
@@ -12,11 +11,13 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.pragmatica.aether.management.route.LeaderRefusal;
 import org.pragmatica.http.HttpClientError;
 import org.pragmatica.http.HttpOperations;
 import org.pragmatica.http.HttpResult;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
+
 
 /// A scripted management endpoint for the drain wait, speaking the shapes the REAL routes emit.
 ///
@@ -37,8 +38,9 @@ final class ScriptedDrainHttp implements HttpOperations {
     static Step notFound(String nodeId) {
         return new Step.Reply(404,
                               "{\"type\":\"about:blank\",\"title\":\"Not Found\",\"status\":404,"
-                              + "\"detail\":\"Node lifecycle not found\","
-                              + "\"instance\":\"/api/v1/nodes/lifecycle/" + nodeId + "\",\"requestId\":\"r-1\"}");
+                             + "\"detail\":\"Node lifecycle not found\","
+                             + "\"instance\":\"/api/v1/nodes/lifecycle/" + nodeId
+                             + "\",\"requestId\":\"r-1\"}");
     }
 
     /// Transport failures are scripted as the RAW exception the JDK client throws, and reach the caller only
@@ -64,8 +66,9 @@ final class ScriptedDrainHttp implements HttpOperations {
     /// accepted `POST /api/v1/nodes/drain/{id}` (`drainInitiatedResult`).
     static Step drainAccepted(String nodeId) {
         return new Step.Reply(200,
-                              "{\"success\":true,\"nodeId\":\"" + nodeId + "\",\"state\":\"DRAINING\","
-                              + "\"message\":\"Drain initiated\"}");
+                              "{\"success\":true,\"nodeId\":\"" + nodeId
+                             + "\",\"state\":\"DRAINING\","
+                             + "\"message\":\"Drain initiated\"}");
     }
 
     sealed interface Step {
@@ -100,6 +103,7 @@ final class ScriptedDrainHttp implements HttpOperations {
 
     private static final String LISTING = "/api/v1/nodes/lifecycle";
     private static final String STATUS = "/api/v1/cluster/status";
+
     private final Map<String, Membership> hostMemberships = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Step> hostAnswers = new java.util.concurrent.ConcurrentHashMap<>();
     private volatile Membership membership;
@@ -166,7 +170,8 @@ final class ScriptedDrainHttp implements HttpOperations {
             return fixed;
         }
 
-        return request.method().equals("POST")
+        return request.method()
+                      .equals("POST")
                ? postStep(path)
                : getStep(host, path);
     }
@@ -194,20 +199,25 @@ final class ScriptedDrainHttp implements HttpOperations {
     }
 
     long lifecycleGets() {
-        return requests.stream().filter(r -> r.startsWith("GET /api/v1/nodes/lifecycle/")).count();
+        return requests.stream()
+                       .filter(r -> r.startsWith("GET /api/v1/nodes/lifecycle/"))
+                       .count();
     }
 
     long drainPosts() {
-        return requests.stream().filter(r -> r.startsWith("POST /api/v1/nodes/drain/")).count();
+        return requests.stream()
+                       .filter(r -> r.startsWith("POST /api/v1/nodes/drain/"))
+                       .count();
     }
 
     @Override
     public <T> Promise<HttpResult<T>> send(HttpRequest request, BodyHandler<T> handler) {
         requests.add(request.method() + " " + request.uri().getPath());
         requestUris.add(request.method() + " " + request.uri());
-        requestsWithQuery.add(request.method() + " " + request.uri().getPath()
-                              + (request.uri().getRawQuery() == null ? "" : "?" + request.uri().getRawQuery()));
-
+        requestsWithQuery.add(request.method()
+                             + " " + request.uri().getPath() + (request.uri().getRawQuery() == null
+                                                                ? ""
+                                                                : "?" + request.uri().getRawQuery()));
         var path = request.uri().getPath();
 
         if (deadHosts.contains(request.uri().getHost())) {
@@ -284,26 +294,31 @@ final class ScriptedDrainHttp implements HttpOperations {
     static Step sliceFloorRefused(String nodeId) {
         return new Step.Reply(409,
                               "{\"type\":\"about:blank\",\"title\":\"Conflict\",\"status\":409,"
-                              + "\"detail\":\"Cannot drain node " + nodeId + ": it would leave com.example:slice-a:1.0.0 with 1"
-                              + " ACTIVE instance(s), below its minAvailable 2. Re-run with force=true to override, which takes"
-                              + " the slice below its floor.\",\"instance\":\"/api/v1/nodes/drain/" + nodeId + "\",\"requestId\":\"r-1\"}");
+                             + "\"detail\":\"Cannot drain node " + nodeId
+                             + ": it would leave com.example:slice-a:1.0.0 with 1"
+                             + " ACTIVE instance(s), below its minAvailable 2. Re-run with force=true to override, which takes"
+                             + " the slice below its floor.\",\"instance\":\"/api/v1/nodes/drain/" + nodeId
+                             + "\",\"requestId\":\"r-1\"}");
     }
 
     /// The 409 the core disruption budget answers (`NodeLifecycleRoutes#budgetExceededError`), as the management server renders it.
     static Step budgetRefused(String nodeId) {
         return new Step.Reply(409,
                               "{\"type\":\"urn:pragmatica:problem:refusal.budget-not-held\",\"title\":\"Conflict\",\"status\":409,"
-                              + "\"detail\":\"Conflict: Disruption budget exceeded: draining " + nodeId
-                              + " would leave 1 core-scoped operational nodes, minimum is 2 (role=core; worker drains bypass this guard)\","
-                              + "\"instance\":\"/api/v1/nodes/drain/" + nodeId + "\",\"requestId\":\"r-1\"}");
+                             + "\"detail\":\"Conflict: Disruption budget exceeded: draining " + nodeId
+                             + " would leave 1 core-scoped operational nodes, minimum is 2 (role=core; worker drains bypass this guard)\","
+                             + "\"instance\":\"/api/v1/nodes/drain/" + nodeId
+                             + "\",\"requestId\":\"r-1\"}");
     }
 
     /// The drain of a node that is already draining (`NodeLifecycleRoutes#requireReadyState`): a 409 with no problem type.
     static Step fromDrainingRefused(String nodeId) {
         return new Step.Reply(409,
                               "{\"type\":\"about:blank\",\"title\":\"Conflict\",\"status\":409,"
-                              + "\"detail\":\"Conflict: Cannot drain node " + nodeId + " from DRAINING (must be READY)\","
-                              + "\"instance\":\"/api/v1/nodes/drain/" + nodeId + "\",\"requestId\":\"r-1\"}");
+                             + "\"detail\":\"Conflict: Cannot drain node " + nodeId
+                             + " from DRAINING (must be READY)\","
+                             + "\"instance\":\"/api/v1/nodes/drain/" + nodeId
+                             + "\",\"requestId\":\"r-1\"}");
     }
 
     /// The server's typed refusal of a drain of the leader, built from the wording both sides share.
@@ -319,14 +334,18 @@ final class ScriptedDrainHttp implements HttpOperations {
     private static Step leaderRefusal(String nodeId, String message, String route) {
         return new Step.Reply(409,
                               "{\"type\":\"about:blank\",\"title\":\"Conflict\",\"status\":409,"
-                              + "\"detail\":\"Conflict: " + message + " Move leadership first.\",\"instance\":\"/api/v1/nodes/" + route + "/" + nodeId
-                              + "\"}");
+                             + "\"detail\":\"Conflict: " + message
+                             + " Move leadership first.\",\"instance\":\"/api/v1/nodes/" + route
+                             + "/" + nodeId
+                             + "\"}");
     }
 
     static Step otherConflict(String nodeId) {
         return new Step.Reply(409,
                               "{\"type\":\"about:blank\",\"title\":\"Conflict\",\"status\":409,"
-                              + "\"detail\":\"Conflict: node " + nodeId + " is not READY\",\"instance\":\"/api/v1/nodes/drain/" + nodeId + "\"}");
+                             + "\"detail\":\"Conflict: node " + nodeId
+                             + " is not READY\",\"instance\":\"/api/v1/nodes/drain/" + nodeId
+                             + "\"}");
     }
 
     static Step serverError() {
@@ -338,7 +357,8 @@ final class ScriptedDrainHttp implements HttpOperations {
 
         return address == null
                ? new Step.Reply(503, "{}")
-               : new Step.Reply(200, "{\"nodeId\":\"" + nodeId + "\",\"address\":\"" + address + "\",\"reachable\":true}");
+               : new Step.Reply(200,
+                                "{\"nodeId\":\"" + nodeId + "\",\"address\":\"" + address + "\",\"reachable\":true}");
     }
 
     private Step nextLifecycleStep() {
@@ -351,8 +371,8 @@ final class ScriptedDrainHttp implements HttpOperations {
     private static <T> Promise<HttpResult<T>> respond(Step step) {
         return switch (step) {
             case Step.Reply reply -> Promise.success(new HttpResult<>(reply.status(),
-                                                                       HttpHeaders.of(Map.of(), (a, b) -> true),
-                                                                       (T) reply.body()));
+                                                                      HttpHeaders.of(Map.of(), (a, b) -> true),
+                                                                      (T) reply.body()));
             case Step.Fail fail -> HttpClientError.fromException(new java.util.concurrent.CompletionException(fail.error())).<HttpResult<T>> promise();
         };
     }
