@@ -108,8 +108,9 @@ public sealed interface Outcomes {
     }
 
     /// CF-8 (G2 P2 `newLeader_rollbackIntent_rollbackCompleted`): under ALL_OR_NOTHING the decision to roll back is the durable permanent-failure
-    /// mark of a declared artifact of an open apply, not the failure event that wrote it. A rollback lost with its term, or never sent
-    /// because the failure was committed by another leader, is derived again on every tick, until the apply is gone. The mark is scoped to
+    /// mark of a declared artifact of an open apply, not the failure event that wrote it. A rollback lost with its term, refused, expired, or never
+    /// sent because the failure was committed by another leader, is derived again on every reconcile, until the apply is gone. A put of the judged
+    /// attempt keeps the mark (#4049, `Blueprints.supersededJudgment`). The mark is scoped to
     /// the attempts it judged ([ArtifactJudgmentValue#judgedAttempts]): an apply of any other attempt (a republish) is never rolled back
     /// by it, whichever of the publish batch and the judgment removal commits first. A rollback in flight or a rolling update (B-055) is
     /// respected as in `rollbackFor`.
@@ -372,36 +373,6 @@ public sealed interface Outcomes {
                                                                                                                            previous)));
 
         return m;
-    }
-
-    /// #4049: a rollback refused because a value it expects moved is decided again at once from the mirror the refusal corrected, for the same
-    /// failure. Every new decision needs another committed move, so refusals alone never repeat it.
-    // FER: an attempt that ended or was published again meanwhile has nothing left to roll back, so its refused rollback is dropped.
-    static ClusterModel rollbackAgain(ClusterModel m, Ctx ctx, TxDraft refused) {
-        if (refused.key() instanceof AppBlueprintKey(var id)) {
-            refused.mutations()
-                   .stream()
-                   .flatMap(mutation -> mutation.replacement()
-                                                .stream())
-                   .filter(DeploymentOutcomeValue.class::isInstance)
-                   .map(DeploymentOutcomeValue.class::cast)
-                   .filter(outcome -> isSameAttemptOpen(m, id, outcome))
-                   .forEach(outcome -> rollback(m,
-                                                ctx,
-                                                id,
-                                                outcome.failingSlices(),
-                                                outcome.cause()));
-        }
-
-        return m;
-    }
-
-    private static boolean isSameAttemptOpen(ClusterModel m, BlueprintId id, DeploymentOutcomeValue outcome) {
-        return m.applies.get(id)
-                        .filter(apply -> apply.attemptId()
-                                              .equals(outcome.attemptId()))
-                        .filter(apply -> Blueprints.isOpen(m, id, apply))
-                        .isPresent();
     }
 
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> restoredTargets(ClusterModel m,

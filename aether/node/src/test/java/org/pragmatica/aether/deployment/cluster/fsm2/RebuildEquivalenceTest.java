@@ -1478,8 +1478,8 @@ class RebuildEquivalenceTest {
         assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
     }
 
-    /// A scale moves the target while the first rollback is in flight and again while the second is: each is refused and decided again at once,
-    /// for the same failure, and the third commits with the last count.
+    /// A scale moves the target while the first rollback is in flight and again while the second is: each is refused and decided again at once from
+    /// the mark of the failure, and the third commits with the last count.
     @Test
     void rollback_targetMovesTwiceMeanwhile_theThirdCommits() {
         var h = failedWithItsRollbackHeld();
@@ -1491,7 +1491,7 @@ class RebuildEquivalenceTest {
 
         h.settleHeld(third, h.applyHeld(third.correlationId()));
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
-        assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo("boom");
+        assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo(Outcomes.MARKED_CAUSE);
         assertThat(outcomeOf(h, "1.0.0").failingSlices()).isEqualTo(List.of(ORDERS.asString()));
         assertTarget(h, ORDERS_OLD, 3, Option.some(app("0.9.0")));
     }
