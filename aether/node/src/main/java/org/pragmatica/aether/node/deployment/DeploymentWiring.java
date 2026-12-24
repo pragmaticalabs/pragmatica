@@ -820,7 +820,8 @@ public final class DeploymentWiring {
     /// - The returned promise is resolved ONLY by a task on the async executor ([Promise#continueOn()]), after the quiesce. A continuation the caller
     ///   chains on it therefore runs on that executor's thread, or on the caller's own thread if the hop has already finished when it is attached,
     ///   and never on the thread that resolved `delivered`: that is the react executor whose reactions it waited for, or the shared timeout
-    ///   scheduler when the caller bounded the wait, and the node's teardown chained here blocks (the final cursor commits are awaited, bounded).
+    ///   scheduler when the caller bounded the wait, and the node's teardown chained here runs synchronous closes on the thread that resolves the
+    ///   returned promise. It does not wait for the final cursor commits: `delivered` carries that wait, ahead of the quiesce (#4259).
     ///   Without the hop, the `flatMap` into the pooled quiesce resolved the returned promise inline on the thread that resolved `delivered`
     ///   whenever the quiesce finished before `flatMap` looked at it (#3002).
     public Promise<Unit> leaveQuorum(TimeSpan drainBound,
