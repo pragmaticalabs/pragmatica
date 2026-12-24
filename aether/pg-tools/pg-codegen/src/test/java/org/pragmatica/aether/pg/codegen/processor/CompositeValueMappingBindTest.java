@@ -10,9 +10,10 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.pg.codegen.processor.TestCompilationHelper.compileAndCompileGenerated;
 import static org.pragmatica.aether.pg.codegen.processor.TestCompilationHelper.rowRecord;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// Binding of value objects stored in several columns (`ValueMapping<T, Columns>` with a record of columns). Successful
 /// cases compile the generated factory to bytecode. The value objects live in another package than the repository.
@@ -20,7 +21,7 @@ import static org.pragmatica.aether.pg.codegen.processor.TestCompilationHelper.r
 /// Schema (`src/test/resources/schema/V008__composites.sql`): `offers` with a NOT NULL price and a nullable discount,
 /// and `bookings`, `entries` and `notes` for the shapes `offers` has no columns for.
 class CompositeValueMappingBindTest {
-    private static final String CURRENCY = """
+    static final String CURRENCY = """
         package vo;
 
         import org.pragmatica.lang.Result;
@@ -32,16 +33,18 @@ class CompositeValueMappingBindTest {
         }
         """;
 
-    private static final String MONEY = composite("Money", "java.math.BigDecimal amount, Currency currency", "amount, currency");
-    private static final String SEAT = composite("Seat", "int number, Option<String> label", "number, label");
-    private static final String NOTE = composite("Note", "Option<String> title, Option<String> text", "title, text");
-    private static final String NOTHING = composite("Nothing", "", "");
-    private static final String NESTED = composite("Nested", "Money money, int count", "money, count");
-    private static final String DOCUMENT = composite("Document",
-                                                     "@org.pragmatica.aether.pg.codegen.annotation.Jsonb Currency body, int count",
-                                                     "body, count");
-    private static final String UNSUPPORTED = composite("Unsupported", "Thread thread, int count", "thread, count");
+    static final String MONEY = composite("Money", "java.math.BigDecimal amount, Currency currency", "amount, currency");
 
+    static final String SEAT = composite("Seat", "int number, Option<String> label", "number, label");
+    static final String NOTE = composite("Note", "Option<String> title, Option<String> text", "title, text");
+    static final String NOTHING = composite("Nothing", "", "");
+    static final String NESTED = composite("Nested", "Money money, int count", "money, count");
+
+    static final String DOCUMENT = composite("Document",
+                                             "@org.pragmatica.aether.pg.codegen.annotation.Jsonb Currency body, int count",
+                                             "body, count");
+
+    static final String UNSUPPORTED = composite("Unsupported", "Thread thread, int count", "thread, count");
     private static final String MONEY_LOWERED = "vo.Money.valueMapping().lower().apply(";
 
     @TempDir
@@ -55,8 +58,10 @@ class CompositeValueMappingBindTest {
                                       "@Query(\"INSERT INTO offers VALUES(:offer)\") Promise<Unit> add(Offer offer);");
 
             assertThat(generated).contains("(id, price_amount, price_currency) VALUES ($1, $2, $3)");
-            assertThat(generated).contains("offer.id(), " + MONEY_LOWERED + "offer.price()).amount(), "
-                                           + "vo.Currency.valueMapping().lower().apply(" + MONEY_LOWERED + "offer.price()).currency())");
+            assertThat(generated).contains("offer.id(), " + MONEY_LOWERED
+                                          + "offer.price()).amount(), "
+                                          + "vo.Currency.valueMapping().lower().apply(" + MONEY_LOWERED
+                                          + "offer.price()).currency())");
         }
 
         @Test
@@ -75,10 +80,10 @@ class CompositeValueMappingBindTest {
 
             assertThat(generated).contains("SET discount_amount = $1, discount_currency = $2 WHERE id = $3");
             assertThat(generated).contains("change.discount().map(composite$ -> " + MONEY_LOWERED
-                                           + "composite$).amount()).toOptional().orElse(null)");
+                                          + "composite$).amount()).toOptional().orElse(null)");
             assertThat(generated).contains("change.discount().map(composite$ -> " + MONEY_LOWERED
-                                           + "composite$).currency()).map(present$ -> vo.Currency.valueMapping().lower().apply(present$))"
-                                           + ".toOptional().orElse(null)");
+                                          + "composite$).currency()).map(present$ -> vo.Currency.valueMapping().lower().apply(present$))"
+                                          + ".toOptional().orElse(null)");
         }
 
         @Test
@@ -89,16 +94,16 @@ class CompositeValueMappingBindTest {
             assertThat(generated).contains("(seat_number, seat_label, spare_number, spare_label) VALUES ($1, $2, $3, $4)");
             assertThat(generated).contains("vo.Seat.valueMapping().lower().apply(booking.seat()).label().toOptional().orElse(null)");
             assertThat(generated).contains("booking.spare().map(composite$ -> vo.Seat.valueMapping().lower().apply(composite$).number())"
-                                           + ".toOptional().orElse(null)");
+                                          + ".toOptional().orElse(null)");
             assertThat(generated).contains("booking.spare().flatMap(composite$ -> vo.Seat.valueMapping().lower().apply(composite$).label())"
-                                           + ".toOptional().orElse(null)");
+                                          + ".toOptional().orElse(null)");
         }
 
         @Test
         void partNamedLikeAParameter_keepsItsOwnPlaceholder() throws Exception {
             var generated = generated(rowRecord("Change", "Money price"),
                                       "@Query(\"UPDATE offers SET :change WHERE price_amount = :priceAmount\") "
-                                      + "Promise<Unit> change(java.math.BigDecimal priceAmount, Change change);");
+                                     + "Promise<Unit> change(java.math.BigDecimal priceAmount, Change change);");
 
             assertThat(generated).contains("SET price_amount = $1, price_currency = $2 WHERE price_amount = $3");
             assertThat(generated).contains("change.price()).currency()), priceAmount)");
@@ -106,7 +111,8 @@ class CompositeValueMappingBindTest {
 
         @Test
         void markedComposite_staysOneDocument() throws Exception {
-            var generated = generated(rowRecord("Entry", "long id, @org.pragmatica.aether.pg.codegen.annotation.Jsonb Seat seat"),
+            var generated = generated(rowRecord("Entry",
+                                                "long id, @org.pragmatica.aether.pg.codegen.annotation.Jsonb Seat seat"),
                                       "@Query(\"INSERT INTO entries VALUES(:entry)\") Promise<Unit> add(Entry entry);");
 
             assertThat(generated).contains("(id, seat) VALUES ($1, $2)");
@@ -126,20 +132,22 @@ class CompositeValueMappingBindTest {
         void eachPartHasItsOwnPlaceholder() throws Exception {
             var generated = generated("",
                                       "@Query(\"UPDATE offers SET price_currency = :priceCurrency, price_amount = :priceAmount WHERE id = :id\") "
-                                      + "Promise<Unit> reprice(long id, Money price);");
+                                     + "Promise<Unit> reprice(long id, Money price);");
 
             assertThat(generated).contains("SET price_currency = $1, price_amount = $2 WHERE id = $3");
-            assertThat(generated).contains("vo.Currency.valueMapping().lower().apply(" + MONEY_LOWERED + "price).currency()), "
-                                           + MONEY_LOWERED + "price).amount(), id)");
+            assertThat(generated).contains("vo.Currency.valueMapping().lower().apply(" + MONEY_LOWERED
+                                          + "price).currency()), " + MONEY_LOWERED
+                                          + "price).amount(), id)");
         }
 
         @Test
         void optionalComposite_bindsNullForEveryPartWhenEmpty() throws Exception {
             var generated = generated("",
                                       "@Query(\"UPDATE offers SET discount_amount = :discountAmount, discount_currency = :discountCurrency\") "
-                                      + "Promise<Unit> discount(Option<Money> discount);");
+                                     + "Promise<Unit> discount(Option<Money> discount);");
 
-            assertThat(generated).contains("discount.map(composite$ -> " + MONEY_LOWERED + "composite$).amount()).toOptional().orElse(null)");
+            assertThat(generated).contains("discount.map(composite$ -> " + MONEY_LOWERED
+                                          + "composite$).amount()).toOptional().orElse(null)");
         }
 
         @Test
@@ -165,7 +173,7 @@ class CompositeValueMappingBindTest {
         void partNamedLikeAnotherParameter_isRefused() throws Exception {
             refused("",
                     "@Query(\"UPDATE offers SET price_amount = :priceAmount, price_currency = :priceCurrency\") "
-                    + "Promise<Unit> reprice(Money price, String priceCurrency);",
+                   + "Promise<Unit> reprice(Money price, String priceCurrency);",
                     "':priceCurrency' names more than one value");
         }
 
@@ -173,7 +181,7 @@ class CompositeValueMappingBindTest {
         void partOfTheWrongColumnType_isRefused() throws Exception {
             refused("",
                     "@Query(\"UPDATE offers SET price_amount = 1 WHERE id = :priceCurrency AND price_amount = :priceAmount\") "
-                    + "Promise<Unit> reprice(Money price);",
+                   + "Promise<Unit> reprice(Money price);",
                     "Type mismatch: parameter 'priceCurrency'");
         }
     }
@@ -249,7 +257,9 @@ class CompositeValueMappingBindTest {
         }
 
         private void refusedColumns(String component, String message) throws Exception {
-            refused(rowRecord("Row", component), "@Query(\"INSERT INTO rows VALUES(:row)\") Promise<Unit> add(Row row);", message);
+            refused(rowRecord("Row", component),
+                    "@Query(\"INSERT INTO rows VALUES(:row)\") Promise<Unit> add(Row row);",
+                    message);
         }
     }
 
@@ -295,16 +305,19 @@ class CompositeValueMappingBindTest {
                                                   new TestCompilationHelper.SourceEntry("vo/Nothing.java", NOTHING),
                                                   new TestCompilationHelper.SourceEntry("vo/Nested.java", NESTED),
                                                   new TestCompilationHelper.SourceEntry("vo/Document.java", DOCUMENT),
-                                                  new TestCompilationHelper.SourceEntry("vo/Unsupported.java", UNSUPPORTED),
+                                                  new TestCompilationHelper.SourceEntry("vo/Unsupported.java",
+                                                                                        UNSUPPORTED),
                                                   new TestCompilationHelper.SourceEntry("test/OfferRepo.java", repo)),
                                           tempDir);
     }
 
     /// A value object whose `Columns` record has the same components as the value object itself.
-    private static String composite(String name, String components, String names) {
+    static String composite(String name, String components, String names) {
         var factory = Character.toLowerCase(name.charAt(0)) + name.substring(1);
         var plain = components.replace("@org.pragmatica.aether.pg.codegen.annotation.Jsonb ", "");
-        var reads = names.isEmpty() ? "" : "value." + names.replace(", ", "(), value.") + "()";
+        var reads = names.isEmpty()
+                    ? ""
+                    : "value." + names.replace(", ", "(), value.") + "()";
         var columnReads = reads.replace("value.", "columns.");
 
         return """

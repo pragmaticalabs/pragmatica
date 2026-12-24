@@ -22,3 +22,15 @@ CREATE TABLE notes (
     note_title TEXT,
     note_text TEXT
 );
+
+CREATE TABLE tags (
+    tag_name TEXT NOT NULL,
+    tag_digest BYTEA NOT NULL
+);
+
+CREATE TABLE spans (
+    span_low INTEGER NOT NULL,
+    span_high INTEGER NOT NULL,
+    other_low INTEGER,
+    other_high INTEGER
+);
