@@ -1670,13 +1670,13 @@ Get Prometheus-format metrics for scraping.
 
 **Content-Type**: `text/plain; version=0.0.4; charset=utf-8`
 
-Includes the consensus-load gauges (#674): `consensus_decisions`, `consensus_proposals`,
-`consensus_vote_round1`, `consensus_vote_round2`,
-`consensus_sync_success`, `consensus_sync_failure`, `consensus_apply_timeouts` (monotonic
-totals), `consensus_pending_batches` and `consensus_oldest_pending_batch_age_ms` (levels) — the same
-values as the comprehensive response's `consensus` block (`oldestPendingBatchAgeMs`, `applyTimeoutCount`).
+Includes the consensus-load gauges (#674): `consensus_decisions_total`, `consensus_proposals_total`,
+`consensus_vote_round1_total`, `consensus_vote_round2_total`,
+`consensus_sync_success_total`, `consensus_sync_failure_total`, `consensus_apply_timeouts_total` (monotonic
+totals), `consensus_pending_batches` and `consensus_oldest_pending_batch_age_ms` (levels) — the same names
+and values as the comprehensive response's `consensus` block (`oldestPendingBatchAgeMs`, `applyTimeoutCount`).
 The age is 0 when no batch is pending (#1117): a value that keeps growing is a submission the cluster has not
-decided, and `consensus_apply_timeouts` counts the applies that were never answered within the apply
+decided, and `consensus_apply_timeouts_total` counts the applies that were never answered within the apply
 timeout (30 s by default). The engine also logs `SLOW-APPLY-RUNNING` with the worker's stack once a consensus
 task has run longer than one second.
 
@@ -1685,17 +1685,6 @@ Includes the streams gauges: `aether_streams_memory_used_bytes`, `aether_streams
 `aether_streams_wal_failstopped` (#2201 D-01): the number of partitions materialized on this node whose WAL fail-stopped, 0 from
 boot and at least 1 while a partition refuses every publish (`storage-wal-fail-stopped`, `wal.failStopped`). Each sample line ends in its
 value; the registry writes no timestamp.
-
-Includes the transport loss gauges (#3154), one series per lane (`CONSENSUS`, `KV`, `METRICS`, `INVOKE`, `FORWARD`, `DHT`,
-`CONTROL`, `SYNC`), every series present from boot and 0 until its first event. Both are cumulative since the node started:
-- `quic_refused_total` (tag `lane`): sends refused because the lane was not writable; the sender was told, nothing was written;
-- `quic_dropped_after_sent_total` (tags `lane`, `site`): frames dropped on this node after the send was reported successful.
-  `site` is one of `drain`, `pendingLaneWrite`, `retryGaveUp`, `writeFailed`, `offlineOldest`, `laneOpenOldest`,
-  `replacedConnection`, `backstopEviction`, `removedAtRetry`.
-
-Both are registered as gauges, and the Prometheus client drops the `_total` suffix from a gauge's name: the scrape shows
-`quic_refused{lane="KV"}` and `quic_dropped_after_sent{lane="KV",site="drain"}`. `GET /api/v1/metrics/transport` carries the
-same values under the full names.
 
 Includes the storage maintenance gauges (#800): `aether_storage_maintenance_consecutive_failed_ticks` (maintenance ticks
 in a row with a failed pass, 0 after a tick with none), `aether_storage_maintenance_seconds_since_last_pass` (seconds since
@@ -1719,16 +1708,6 @@ Get transport-layer metrics. **Scope: node-local** — a flat map of **node-leve
 failures, backpressure and write-failure indicators, stream-zombie heal counters. All counters are
 monotonic; consumers difference them over their own window.
 
-**Also on Prometheus, without `_total`.** Every `quic_*` counter of this endpoint and `boot_token_refusals_total` is also in
-the scrape of `GET /api/v1/metrics/prometheus`, as a gauge without the `_total` suffix: `quic_offline_expired`,
-`quic_backpressure_queued`, `quic_backpressure_retries`, `quic_backpressure_queue_depth`, `quic_stream_zombie_lazy_opens`,
-`quic_stream_zombie_evictions`, `quic_stream_zombie_lazy_open_coalesced`, `quic_stream_zombie_lazy_open_drops`,
-`quic_drop_to_unknown_peer`, `quic_unknown_type_tag_drops`, `quic_boot_token_drops`, `quic_inbound_unbound_drops`,
-`quic_inbound_policy_drops`, `quic_inbound_fault_filter_drops`, `quic_superseded_closes`,
-`quic_superseded_lane_streams_at_risk`, `quic_loser_drains_flushed`, `quic_loser_drains_bound_hit`, `boot_token_refusals`,
-and the message, byte, handshake, dial, write-failure and backpressure-drop counters named here.
-`membership_process_evidence_refusals_total` is on this endpoint only.
-
 **`quic_handshake_failures_total` / `quic_dial_failures_total` (#1489).** `quic_handshake_failures_total`
 counts only outbound QUIC connects that failed in their TLS handshake. `quic_dial_failures_total` counts
 every failed outbound dial, whatever the stage: unreachable, refused, timed out, identity or boot-token
@@ -1742,10 +1721,6 @@ boundary — the serialized frame handed to the channel on send, and the frame d
 buffer on receive — after the pipeline has already stripped QUIC framing, TLS encryption overhead,
 and retransmits. This is **not a wire-byte or bandwidth figure**; do not treat it as one.
 
-**Refusals and drops per lane (#3154).** `quic_refused_total.<lane>` and `quic_dropped_after_sent_total.<lane>.<site>`, for
-example `quic_refused_total.FORWARD` and `quic_dropped_after_sent_total.KV.writeFailed`: the counters described under
-`GET /api/v1/metrics/prometheus`, with the same lanes and sites. Every key is present, 0 until its first event.
-
 **Boot-token refusals (#1528, terminal removal).** Non-zero means a process tried to use a NodeId
 that belongs to a different (dead or retired) process:
 - `boot_token_refusals_total` — admissions the node's shared boot-token registry refused (SWIM
@@ -1755,14 +1730,11 @@ that belongs to a different (dead or retired) process:
 - `quic_inbound_unbound_drops_total`, `quic_inbound_policy_drops_total` and `quic_inbound_fault_filter_drops_total` —
   inbound messages refused after they were counted in `quic_messages_received_total`: the claimed origin is not
   the authenticated peer, the installed inbound message policy refused it, or the fault filter dropped it. The
-  first two also log a WARN on the first and every power-of-two occurrence;
+  first two also log a WARN on the first and every power-of-two occurrence. These three are on this endpoint only, not on the Prometheus transport surface;
 - `quic_superseded_closes_total` and `quic_superseded_lane_streams_at_risk_total` — connections closed at once
   because a fresh handshake superseded them, and the lane streams (writes not yet accepted by quiche, or
   written within the last 2 s) that close put at risk of discarding writes; unacked writes themselves are not
   observable. An INFO line names the peer and the shape (same-direction re-dial or dual-dial loser);
-- `quic_loser_drains_flushed_total` and `quic_loser_drains_bound_hit_total` (#2030) — how the drain of a dual-dial
-  loser ended: every lane stream closed within the 2 s bound, or the bound passed with lanes still open. "Flushed" is
-  not a delivery guarantee: it does not show that the peer received every frame;
 - `membership_process_evidence_refusals_total` — governor/worker-admission evidence the membership
   FSM refused (different token, or a DEAD/DEPARTING identity).
 
