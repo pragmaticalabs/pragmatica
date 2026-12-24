@@ -10,6 +10,7 @@
 
 package org.pragmatica.consensus.net.quic;
 
+import io.netty.channel.EventLoop;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
@@ -22,9 +23,7 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.messaging.StreamType;
 
-import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
-import java.net.SocketException;
 import java.security.cert.Certificate;
 import java.util.ArrayList;
 import java.util.List;
@@ -123,15 +122,21 @@ class CertificateRotationTripwireTest {
     void rotateCertificate_neverReleasesThePort() {
         var high = startedNetwork(new TripwireTopology(HIGH, false, FAST_PING), MessageRouter.mutable(), networks);
         var port = high.boundPort().or(-1);
+        var shared = high.sharedUdpPort();
+        var loop = shared.eventLoop().or((EventLoop) null);
+
+        assertThat(loop).as("control: the shared socket has a loop before the rotation").isNotNull();
 
         for (var round = 1; round <= 3; round++) {
             var rotation = high.rotateCertificate(serverSsl("rotated-server-" + round), clientSsl("rotated-client-" + round));
 
             do {
-                assertThat(portIsFree(port)).as("rotation %d: another socket could bind the cluster port", round).isFalse();
+                assertThat(shared.boundPort().or(-1)).as("rotation %d: the shared socket is bound throughout", round).isEqualTo(port);
             } while (!rotation.isResolved());
             rotation.await(AWAIT).onFailure(cause -> fail("rotation failed: " + cause.message()));
             assertThat(high.boundPort().or(-1)).as("rotation %d keeps the port", round).isEqualTo(port);
+            assertThat(shared.eventLoop().or((EventLoop) null)).as("rotation %d keeps the socket's loop", round).isSameAs(loop);
+            assertThat(loop.isShuttingDown()).as("rotation %d leaves the loop running", round).isFalse();
         }
     }
 
@@ -209,16 +214,5 @@ class CertificateRotationTripwireTest {
 
     private static Certificate certificateServedOn(QuicPeerConnection link) throws SSLPeerUnverifiedException {
         return link.connection().sslEngine().getSession().getPeerCertificates()[0];
-    }
-
-    private static boolean portIsFree(int port) {
-        try (var socket = new DatagramSocket(null)) {
-            socket.setReuseAddress(false);
-            socket.bind(new InetSocketAddress(port));
-
-            return true;
-        } catch (SocketException held) {
-            return false;
-        }
     }
 }
