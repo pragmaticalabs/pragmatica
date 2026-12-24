@@ -137,10 +137,8 @@ class SpecRowPinsTest {
         publish(h, blueprint("org.example:app:1.0.0", false, "attempt-2", slice(ORDERS_V2, 1, 1, Set.of())));
         held.forEach(submit -> h.settleHeld(submit, h.refused(submit)));
         h.drain();
-
         assertThat(h.submits(SubmitKind.SUCCEEDED)).hasSize(1);
-        assertThat(h.store.get(key)
-                          .map(value -> ((DeploymentOutcomeValue) value).attemptId())).isEqualTo(Option.some("attempt-2"));
+        assertThat(h.store.get(key).map(value -> ((DeploymentOutcomeValue) value).attemptId())).isEqualTo(Option.some("attempt-2"));
     }
 
     private static MbWorld departedWithDirective() {

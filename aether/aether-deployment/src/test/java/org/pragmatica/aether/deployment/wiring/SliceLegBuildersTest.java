@@ -690,7 +690,7 @@ class SliceLegBuildersTest {
     }
 
     private void seedSubscriberRow(Slice publisher, TopicTier tier) {
-        var row = allLegs(publisher).stream().filter(SliceLegBuildersTest::isPublisherPut).findFirst().orElseThrow();
+        var row = allLegs(publisher).stream().filter(SliceLegBuildersTest::isPublisherPut).toList().getFirst();
         var key = TopicSubscriptionKey.topicSubscriptionKey(((TopicPublisherKey) row.key()).address(),
                                                             OTHER_PUBLISHER,
                                                             MethodName.methodName("onMessage").unwrap(),

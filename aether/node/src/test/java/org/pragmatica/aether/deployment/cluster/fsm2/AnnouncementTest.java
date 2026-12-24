@@ -62,7 +62,8 @@ class AnnouncementTest {
         h.clearLog();
         h.store.get(key)
                .map(SliceTargetValue.class::cast)
-               .onPresent(target -> h.seed(key, target.withInstances(instances)));
+               .onPresent(target -> h.seed(key,
+                                           target.withInstances(instances)));
         h.drain();
     }
 
