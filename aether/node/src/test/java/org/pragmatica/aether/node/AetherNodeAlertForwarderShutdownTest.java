@@ -10,11 +10,15 @@ import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 
+import org.pragmatica.aether.api.AlertForwarderFixture;
 import org.pragmatica.aether.config.AlertConfig;
 import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -73,6 +77,43 @@ class AetherNodeAlertForwarderShutdownTest {
         assertThat(eventually(() -> owned.stream().noneMatch(Thread::isAlive))).as("the boot selector threads %s after stop", owned)
                                                                               .isTrue();
         java.lang.ref.Reference.reachabilityFence(running);
+    }
+
+    /// #4259: the forwarder's close is one of the components' stops, so its failure is in the stop's report, by name.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void stop_whoseWebhookClientFailsToClose_reportsItByName() {
+        assertThat(stopWithForwarderClosing(Causes.cause("webhook client refused to close").promise()).failures()).as("the failed close is in the report")
+                                                                                                                  .singleElement()
+                                                                                                                  .satisfies(failure -> assertThat(failure.describe()).startsWith("Node components: ")
+                                                                                                                                                                      .contains("webhook forwarder")
+                                                                                                                                                                      .contains("webhook client refused to close"));
+    }
+
+    /// #4259: a close that never resolves is cut at [AetherNode#COMPONENT_TEARDOWN_STOP_BOUND] and named; the stop does not wait for it.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void stop_whoseWebhookClientNeverCloses_returnsWithinItsBound_andNamesIt() {
+        assertThat(stopWithForwarderClosing(Promise.promise()).failures()).as("the wait that was cut is in the report")
+                                                                          .singleElement()
+                                                                          .satisfies(failure -> assertThat(failure.describe()).startsWith("Node components: ")
+                                                                                                                              .contains("webhook forwarder is torn down late"));
+    }
+
+    private StopReport stopWithForwarderClosing(Promise<Unit> closed) {
+        node = AetherNode.aetherNode(AetherNodeContentStorageWarnBootTest.minimalConfig(Option.none(),
+                                                                                       Option.none(),
+                                                                                       ConfigurationProvider.builder().build(),
+                                                                                       tempDir),
+                                     () -> {})
+                         .onFailure(cause -> fail("boot must succeed: " + cause.message()))
+                         .unwrap();
+        node.alertManager().bindAlertForwarder(AlertForwarderFixture.forwarderWhoseClientCloses(closed));
+
+        return node.stop()
+                   .await(timeSpan(AetherNode.STOP_BUDGET.millis()).millis())
+                   .onFailure(cause -> fail("the stop must complete: " + cause.message()))
+                   .unwrap();
     }
 
     private static Set<Thread> startedSince(Set<Thread> existing) {

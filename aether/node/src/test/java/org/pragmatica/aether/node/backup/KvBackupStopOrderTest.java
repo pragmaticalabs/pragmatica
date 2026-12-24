@@ -156,16 +156,17 @@ class KvBackupStopOrderTest {
         assertThat(service.isLeader()).as("the stop ended the leadership").isFalse();
     }
 
-    /// #4276: the stop's reap runs off the caller's thread, so the bound the caller puts on the backup stop holds. The reap waits for the git trees in
+    /// #4276: the stop's reap runs off the caller's thread, so the bound the caller puts on the backup stop holds. The reap waited for the git trees in
     /// flight up to the repository's own 60 s command bound; when the flush was already resolved as the stop was chained (a fast flush that beat the
     /// caller, or a partial replica, whose flush is resolved at once), the stop ran inside `stopFlushed` itself, on the caller's thread, before the
     /// caller could bound it (CI: a node stop took 62 s against its 28 s budget). The losing order is made deterministic: the worker runs the flush at
-    /// once, inside the call. A git tree that cannot be killed stands in for a reap that outlives every bound; only the stage's bound at the call
-    /// site (`AetherNode`'s backup stop: flush plus reap) may end the wait.
+    /// once, inside the call. A git tree that cannot be killed stands in for a reap that would outlive every bound. #4259: the reap ends
+    /// at the bound the stop gives it, so the stop itself completes, with the git reported, and the call site's bound (flush plus reap) cuts nothing.
     @Test
     @Timeout(value = 120, unit = SECONDS)
     void stopFlushed_withTheFlushResolvedBeforeTheStopIsChained_settlesWithinTheDeclaredStopBudget() throws Exception {
         var gitNeverExits = new CompletableFuture<ProcessHandle>();
+        var warnings = new CopyOnWriteArrayList<BackupWarning>();
         var processes = new GitProcesses();
         var repository = new GitBackupRepository(temp.resolve("local"), Option.none(), "backup", GitBackupRepository.DEFAULT_TIMEOUT, Map.of(), processes);
         var store = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), NODE_CODEC, NODE_CODEC);
@@ -174,13 +175,15 @@ class KvBackupStopOrderTest {
                                                       repository,
                                                       KvBackupStopOrderTest::runAtOnce,
                                                       () -> 0L,
-                                                      _ -> {},
+                                                      warnings::add,
                                                       KvBackupService.Timing.timing(500, 5_000, 1_000, 8_000, 3_000));
 
         registerGitThatNeverExits(processes, gitNeverExits);
         try {
             var startedAt = System.nanoTime();
-            var stopping = service.stopFlushed(AetherNode.BACKUP_STOP_FLUSH_BOUND);
+            var stopping = service.stopFlushed(AetherNode.BACKUP_STOP_FLUSH_BOUND,
+                                               AetherNode.BACKUP_STOP_REAP_BOUND,
+                                               KvBackupService.Replica.FULL);
             var returnedBeforeTheReap = !stopping.isResolved();
             var result = stopping.timeout(AetherNode.BACKUP_STOP_FLUSH_BOUND.plus(AetherNode.BACKUP_STOP_REAP_BOUND))
                                  .await(timeSpan(100).seconds());
@@ -189,7 +192,9 @@ class KvBackupStopOrderTest {
             assertThat(tookNanos).as("the backup stop settled within the declared stop budget %s, took %d ms", AetherNode.STOP_BUDGET, tookNanos / 1_000_000L)
                                  .isLessThanOrEqualTo(AetherNode.STOP_BUDGET.nanos());
             assertThat(returnedBeforeTheReap).as("stopFlushed returned to its caller while the reap still waited on the git").isTrue();
-            assertThat(result.isFailure()).as("the call site's bound ended the wait, not the reap: %s", result).isTrue();
+            assertThat(result.isSuccess()).as("the reap's own bound ended the wait, not the call site's: %s", result).isTrue();
+            assertThat(warnings).as("the git still running was reported before the stop completed")
+                                .anySatisfy(warning -> assertThat(warning.toString()).contains("still running " + AetherNode.BACKUP_STOP_REAP_BOUND.millis() + " ms after the stop"));
         } finally {
             gitNeverExits.complete(null);
         }

@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
+import java.lang.reflect.Method;
 import java.io.IOException;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
@@ -30,6 +31,7 @@ import org.pragmatica.aether.environment.PeerInfo;
 import org.pragmatica.aether.metrics.ComprehensiveSnapshotCollector;
 import org.pragmatica.aether.node.deployment.DeploymentWiring;
 import org.pragmatica.aether.node.AetherNode.StartStage;
+import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.aether.slice.SliceRuntime;
 import org.pragmatica.aether.worker.metrics.WorkerMetricsAggregator;
@@ -368,6 +370,61 @@ class AetherNodeStartStopRaceTest {
         assertThat(accepts(managementPort)).as("the management server listens on %d after the late teardown", managementPort).isFalse();
     }
 
+    /// #4329: a stop that finds the SWIM failure detector starting (its port bound, its protocol not built yet) waits, inside the components'
+    /// bound, for the teardown the start owes: no later step runs before the release, and the port is free when the stop resolves.
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void stop_whileTheSwimDetectorIsStarting_waitsForItsPortToBeReleased() {
+        boot();
+        var invokerLog = capture(LogCapture.capture(INVOKER_LOGGER, Level.INFO, true));
+        var reached = new CountDownLatch(1);
+        var release = holdSwimStart(reached);
+        var start = startAsync();
+
+        awaitReached(reached);
+
+        var swimPort = swimDetector().swimPort();
+
+        assertThat(udpBound(swimPort)).as("control: the held start has bound the SWIM port %d", swimPort).isTrue();
+
+        var stop = stopAsync();
+
+        assertNotLoggedDuringTheHold(invokerLog, INVOKER_STOPPING, "the step after the components ran while the SWIM detector was still starting");
+        release.countDown();
+
+        var report = reportOf(stop);
+
+        assertThat(udpBound(swimPort)).as("the SWIM port %d is bound after the stop resolved", swimPort).isFalse();
+        assertThat(report.failures()).as("the stop's failures").isEmpty();
+        settled(start);
+    }
+
+    /// #4329: a SWIM start that outlasts the components' bound is never silent: the report names the detector as torn down late, and the
+    /// outcome of its teardown is logged once the start lets it run.
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void stop_whoseBoundEndsBeforeTheSwimStart_namesTheDetectorLate_andItsOutcomeIsLogged() {
+        boot();
+        var stopLog = capture(LogCapture.capture(NodeStopSequence.class, Level.INFO, true));
+        var reached = new CountDownLatch(1);
+        var release = holdSwimStart(reached);
+        var start = startAsync();
+
+        awaitReached(reached);
+
+        var swimPort = swimDetector().swimPort();
+        var report = reportOf(stopAsync());
+
+        assertThat(release.getCount()).as("the stop returned while the SWIM start was still held").isEqualTo(1L);
+        assertThat(report.failures()).as("the components' step names the SWIM detector as torn down late")
+                                     .anySatisfy(failure -> assertThat(failure.describe()).startsWith("Node components: ")
+                                                                                         .contains("SWIM failure detector is torn down late"));
+        release.countDown();
+        settled(start);
+        awaitLogged(stopLog, "SWIM failure detector was torn down late");
+        assertThat(udpBound(swimPort)).as("the SWIM port %d is bound after the late teardown", swimPort).isFalse();
+    }
+
     /// C-LC-R1: the formation effects' withdrawal (the discovery deregistration) settles before the stop resolves when the start is
     /// released inside the step's bound.
     @Test
@@ -521,6 +578,40 @@ class AetherNodeStartStopRaceTest {
         node.holdStart(stage, release);
 
         return release;
+    }
+
+    /// Holds the node's SWIM start between its bind and its protocol, through the detector's own #1308 test seam.
+    private CountDownLatch holdSwimStart(CountDownLatch reached) {
+        var release = new CountDownLatch(1);
+        Supplier<Result<Unit>> hook = () -> heldSwimStart(reached, release);
+
+        holds.add(release);
+        Result.lift(() -> openedMethod(CoreSwimHealthDetector.class, "afterBindForTest", Supplier.class).invoke(swimDetector(), hook)).unwrap();
+
+        return release;
+    }
+
+    private static Result<Unit> heldSwimStart(CountDownLatch reached, CountDownLatch release) {
+        reached.countDown();
+        awaitReached(release);
+
+        return Result.unitResult();
+    }
+
+    private static void awaitReached(CountDownLatch latch) {
+        assertThat(Result.lift(() -> latch.await(60, SECONDS)).unwrap()).as("the latch is counted down within 60 s").isTrue();
+    }
+
+    private CoreSwimHealthDetector swimDetector() {
+        return (CoreSwimHealthDetector) Result.lift(() -> openedMethod(node.getClass(), "swimHealthDetector").invoke(node)).unwrap();
+    }
+
+    private static Method openedMethod(Class<?> owner, String name, Class<?>... parameters) throws NoSuchMethodException {
+        var method = owner.getDeclaredMethod(name, parameters);
+
+        method.setAccessible(true);
+
+        return method;
     }
 
     private CompletableFuture<Result<Unit>> startAsync() {

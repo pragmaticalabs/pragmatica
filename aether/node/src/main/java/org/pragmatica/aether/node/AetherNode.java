@@ -461,8 +461,8 @@ public interface AetherNode extends ManageableNode {
     /// Process exit code when this node restored (or adopted) consensus state but could not persist it, and stayed
     /// fenced in `JOINING` for the whole bound (#1516, [OwnRestoreWatchdog]). 75 is `EX_TEMPFAIL` in sysexits(3).
     /// Rabia is in memory, so the failure is `KVStore.makeSnapshot` (an encode error or an out-of-memory), not a
-    /// disk; a restart re-syncs from peers. Kept by ruling C-RHa-2 (a) on #4115 and deleted with the re-persist
-    /// fence in RHc.
+    /// disk. Replace the node under a fresh NodeId: a restart draws a new boot token, which the peers refuse, and exits
+    /// with [#EXIT_IDENTITY_REFUSED]. Kept by ruling C-RHa-2 (a) on #4115 and deleted with the re-persist fence in RHc.
     int EXIT_CONSENSUS_STATE_PERSIST_FAILED = 75;
     /// Process exit code when the SWIM gossip-key divergence gate refuses the boot (#683): gossip arrives
     /// under a key epoch this node does not hold and none has ever decrypted. Production reaches it through
@@ -472,8 +472,9 @@ public interface AetherNode extends ManageableNode {
     /// Process exit code when this node's KV notification dispatcher failed (KVStore dispatcher design §3.2, owner
     /// ruling 1): a handler or the delivery loop threw an `Error`, or a replay was refused. The node holds committed state
     /// it can no longer deliver to its own components, so it stops instead of serving it. 70 is `EX_SOFTWARE` in
-    /// sysexits(3): an internal software failure; a restart re-syncs the node, and the FATAL line and thread dump name
-    /// the handler. An in-JVM host records it and stops only that node.
+    /// sysexits(3): an internal software failure; the FATAL line and thread dump name the handler. Replace the node under
+    /// a fresh NodeId: a restart draws a new boot token, which the peers refuse, and exits with [#EXIT_IDENTITY_REFUSED].
+    /// An in-JVM host records it and stops only that node.
     int EXIT_KV_DISPATCHER_FAILED = 70;
 
     /// A production boot whose dispatcher failure halts after a FATAL line, without a log flush of its own: [Main] boots
@@ -1308,15 +1309,25 @@ public interface AetherNode extends ManageableNode {
     /// the first release-only step, running beside the quorum leave and the sealer flush.
     TimeSpan BACKUP_STOP_FLUSH_BOUND = TimeSpan.timeSpan(10).seconds();
     /// #4232 (C-4232-STOP, M-2): how long the backup stop waits for the reap behind the flush, [#BACKUP_STOP_FLUSH_BOUND] excluded. After the flush the
-    /// service closes the repository to git and kills the git trees still in flight (`GitProcesses.kill`), which is within the repository's own 60 s
-    /// command bound; this bound cuts that wait at the call site, so the whole backup stop ends at flush plus reap. The cut is logged and the stop
-    /// goes on, the kill past it running to its own end. Paid for by [#CLUSTER_NODE_STOP_BOUND]. [guess: 1 s, nothing measured it]
+    /// service closes the repository to git and kills the git trees still in flight (`GitProcesses.kill`), and that kill waits no
+    /// longer than this bound (#4259); a tree not dead by then is reported and the stop goes on. The call site cuts the whole backup stop at flush plus
+    /// reap as well, for a stop that is late for another reason. Paid for by [#CLUSTER_NODE_STOP_BOUND]. [guess: 1 s, nothing measured it]
     TimeSpan BACKUP_STOP_REAP_BOUND = TimeSpan.timeSpan(1).seconds();
     /// #4232 (C-4232-STOP, M-1): how long a stop waits for the deployment wiring's close (the FSM2 interpreters: the cluster interpreter's, then the node
-    /// interpreter's, each waits up to `FsmRuntime.STOP_WAIT_MS` = 10 s for a consumer stalled inside an input). The close is synchronous, so it runs off
-    /// the stop's thread and is cut here; the stop goes on, the close running to its own end. It sits in the branch beside the backup stop (quorum
+    /// interpreter's). The close is synchronous, so it runs off the stop's thread and is cut here; it gets what is left of this bound for both
+    /// interpreters, so a consumer stalled inside an input holds it no longer than the stop waits (#4259). It sits in the branch beside the backup stop (quorum
     /// leave, this, then the sealer flush), where it costs no budget while that branch stays within the backup's. [guess: 3 s, nothing measured it]
     TimeSpan DEPLOYMENT_WIRING_STOP_BOUND = TimeSpan.timeSpan(3).seconds();
+    /// C-4259-DRAIN: how long the quorum leave waits for the node interpreter's `SUSPEND` drain (`Fsm2System.drainNode`), on the stop's caller, after the
+    /// PASSIVE edge and before the router quiesce; past it the stop goes on with a warning. The leader deactivation's wait starts before it and runs
+    /// beside it. It gets what the backup branch leaves: with [#DEPLOYMENT_WIRING_STOP_BOUND] and the sealer flush it fills the flush plus the reap
+    /// exactly, so it costs the budget nothing and a longer one would. [guess: 3 s, that limit; nothing measured a drain]
+    TimeSpan DEPLOYMENT_DRAIN_STOP_BOUND = TimeSpan.timeSpan(3).seconds();
+    /// #4259: how long the quorum leave waits for the stream consumers' final cursor commits (`StreamConsumerRuntime.flushCursors`), after the PASSIVE
+    /// edge and before the router quiesce, past which this node is not assured of delivering a consensus write to the peers or of learning its
+    /// outcome. It runs beside the node's drain and the leader deactivation and is no longer than [#DEPLOYMENT_DRAIN_STOP_BOUND], so it costs the
+    /// budget nothing. At the bound every open commit is reported and the stop goes on. [guess: 3 s, that limit; nothing measured it]
+    TimeSpan CONSUMER_CURSOR_STOP_FLUSH_BOUND = TimeSpan.timeSpan(3).seconds();
     /// Know 73fd8d9759: how long a graceful stop waits for the stream segment sealer to seal what it holds before it reports
     /// the unsealed ranges and stops anyway. It starts after the quorum leave and runs beside the backup flush ([#STOP_BUDGET]); one
     /// seal is one local write and one DHT put. [guess: 5 s, nothing measured it]
@@ -1350,17 +1361,20 @@ public interface AetherNode extends ManageableNode {
     TimeSpan KV_STORE_CLOSE_BOUND = TimeSpan.timeSpan(5).seconds();
 
     /// #4232: the declared worst case of `stop()`, derived from the bounds above, never a literal of its own. Beside each other run the
-    /// backup stop (the flush, then the reap behind it; started before the quorum is left) and the leave followed by the deployment wiring's
+    /// backup stop (the flush, then the reap behind it; started before the quorum is left) and the leave (the leader deactivation beside the node's drain, [#DEPLOYMENT_DRAIN_STOP_BOUND], and the consumers' cursor flush, [#CONSUMER_CURSOR_STOP_FLUSH_BOUND]) followed by the deployment wiring's
     /// close and the sealer flush, itself beside the components' teardowns (started one after the other, `stopNodeComponents`): the longer
     /// of the two counts once, and the step that waits for both ends after it. Every other bounded wait runs after the one before it (`NodeStopSequence`): the config feed release, the HTTP
     /// listeners (beside each other: their bound counts once), `closeShared`, the cluster node and the KV store's close. Only the synchronous
-    /// prologue is outside every bound (in-memory, and the margin of each consumer covers it): the FSM2 close is NOT in-memory, it waits up to
-    /// 10 s per interpreter for a stalled consumer, and is bounded by [#DEPLOYMENT_WIRING_STOP_BOUND]. A wait cut by its bound may keep running
-    /// past the end of `stop()` (the FSM2 close's own waits, the git kill's 60 s); `stop()` does not wait for it. `Main`'s stop bound and Ember's
+    /// parts of the prologue and of the leave are outside every bound (in-memory but for the drain, which is counted; the margin of each consumer covers the rest): the FSM2 close is NOT in-memory, it waits for
+    /// a stalled consumer, for what is left of [#DEPLOYMENT_WIRING_STOP_BOUND] (#4259). What a cut wait was waiting for may
+    /// outlive `stop()`, which does not wait for it: a backup git that cannot be killed (reported, #4259), and with it the daemon thread of an
+    /// interrupted backup flush, for up to the 60 s git command bound. `Main`'s stop bound and Ember's
     /// per-node bound derive from this plus a margin, and `StopBudgetTest` pins both and that this fits `Main`'s 30 s envelope.
     TimeSpan STOP_BUDGET = StopBudget.oneAfterAnother(List.of(StopBudget.besideEachOther(List.of(StopBudget.oneAfterAnother(List.of(BACKUP_STOP_FLUSH_BOUND,
                                                                                                                                     BACKUP_STOP_REAP_BOUND)),
-                                                                                                 StopBudget.oneAfterAnother(List.of(LEADER_DEACTIVATION_BOUND,
+                                                                                                 StopBudget.oneAfterAnother(List.of(StopBudget.besideEachOther(List.of(LEADER_DEACTIVATION_BOUND,
+                                                                                                                                                                       DEPLOYMENT_DRAIN_STOP_BOUND,
+                                                                                                                                                                       CONSUMER_CURSOR_STOP_FLUSH_BOUND)),
                                                                                                                                     DEPLOYMENT_WIRING_STOP_BOUND,
                                                                                                                                     StopBudget.besideEachOther(List.of(SEALER_STOP_FLUSH_BOUND,
                                                                                                                                                                        COMPONENT_TEARDOWN_STOP_BOUND)))))),
@@ -2300,7 +2314,9 @@ public interface AetherNode extends ManageableNode {
                 periodicTasks.arm();
 
                 return components.deploymentWiring()
-                                 .startedNow(this::startDeploymentWiring, deploymentWiring::stop);
+                                 .startedOnCall(this::deploymentWiringStarted,
+                                                () -> deploymentWiring.stop(DEPLOYMENT_WIRING_STOP_BOUND)
+                                                                      .async());
             }
 
             /// #4273: the snapshot collector's start, the component's starting window ([StartStage#SNAPSHOT_COLLECTOR] holds it open).
@@ -2319,9 +2335,11 @@ public interface AetherNode extends ManageableNode {
 
             /// #4273: the deployment wiring's start, the component's starting window ([StartStage#DEPLOYMENT_WIRING] holds it open).
             @Contract
-            private void startDeploymentWiring() {
+            private Promise<Unit> deploymentWiringStarted() {
                 deploymentWiring.start();
                 awaitStartHold(StartStage.DEPLOYMENT_WIRING);
+
+                return Promise.unitPromise();
             }
 
             @Contract
@@ -2414,28 +2432,40 @@ public interface AetherNode extends ManageableNode {
             /// executor (D1-react), so the leader-toggled components deactivate on that thread, after route() has returned.
             /// The quiesce (a quiesced router drops that reaction) waits, bounded, for that deactivation to have been delivered
             /// (LeaderDeactivation), and every later step runs after the quiesce, in rc5's order.
+            /// #4259: the stream consumers' final cursor commits go here too, beside the drain: they are consensus writes, and
+            /// after the quiesce their delivery to the peers is not assured. The quiesce waits for them, bounded.
             private Promise<Unit> leaveQuorum() {
-                return deploymentWiring.leaveQuorum(() -> router.route(ClusterStateNotification.passive()),
-                                                    () -> leaderDeactivation.delivered(reactors.executor("LeaderManager"),
-                                                                                       LEADER_DEACTIVATION_BOUND),
+                return deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND,
+                                                    () -> router.route(ClusterStateNotification.passive()),
+                                                    () -> Promise.all(leaderDeactivation.delivered(reactors.executor("LeaderManager"),
+                                                                                                   LEADER_DEACTIVATION_BOUND),
+                                                                      streamConsumerRuntime.flushCursors(CONSUMER_CURSOR_STOP_FLUSH_BOUND))
+                                                                 .map((_, _) -> Unit.unit()),
                                                     router::quiesce);
             }
 
             /// B13: the FSM2 interpreters close, after the quiesce that follows the delivery of the passive notification's `LeaderChange` reaction (#2688).
             ///
-            /// #4232 (C-4232-STOP, M-1): the close is synchronous (it blocks its caller up to `FsmRuntime.STOP_WAIT_MS` per interpreter), so it runs
-            /// off the stop's thread and the wait for it is cut at [#DEPLOYMENT_WIRING_STOP_BOUND]. The cut is reported as this step's failure and the
-            /// stop goes on; the close keeps running to its own end.
+            /// #4232 (C-4232-STOP, M-1): the close is synchronous, so it runs off the stop's thread and the wait for it is cut at
+            /// [#DEPLOYMENT_WIRING_STOP_BOUND]. #4259: the close itself gets what is left of that bound, so its thread ends with the wait. A cut, or an
+            /// interpreter that had not closed, is this step's failure and the stop goes on.
             private Promise<Unit> stopDeploymentWiring() {
+                var deadline = System.nanoTime() + DEPLOYMENT_WIRING_STOP_BOUND.nanos();
+
                 return NodeStopSequence.settledWithin("deployment wiring",
                                                       DEPLOYMENT_WIRING_STOP_BOUND,
-                                                      Promise.promise(this::closeDeploymentWiring));
+                                                      Promise.promise(closed -> closeDeploymentWiring(closed, deadline)));
             }
 
             @Contract
-            private void closeDeploymentWiring(Promise<Unit> closed) {
+            private void closeDeploymentWiring(Promise<Unit> closed, long deadline) {
                 awaitStopHold(StopStage.DEPLOYMENT_WIRING);
-                components.deploymentWiring().stoppedNow(deploymentWiring::stop).onResult(closed::resolve);
+                components.deploymentWiring().stopped(() -> deploymentWiringStopped(deadline)).onResult(closed::resolve);
+            }
+
+            private Promise<Unit> deploymentWiringStopped(long deadline) {
+                return deploymentWiring.stopBy(deadline)
+                                       .async();
             }
 
             /// The components' stops, after the quiesce and the FSM2 close (rc5's order, restored by #2688). Returns the backup's
@@ -2455,26 +2485,26 @@ public interface AetherNode extends ManageableNode {
                                                                   .stoppedNow(snapshotCollector::stop));
                 var invokerCleared = componentStopped("slice invoker",
                                                       components.sliceInvoker().stoppedNow(SliceRuntime::clear));
-                // #488: detach declarative stream consumers BEFORE the partition manager closes, so
-                // each one flushes its cursor while its ring buffer and cursor store are still alive.
+                // #488: detach declarative stream consumers BEFORE the partition manager closes, while their ring
+                // buffers are still alive. Their cursors were committed before the quiesce (#4259); nothing is committed here.
                 streamConsumerManager.stop();
-                // #642, bound by that SAME #488 ordering constraint. close() flushes every consumer
-                // cursor (a consensus write) and then removes push listeners through
-                // partitionManager.partitionBuffer(...) lookups. Run after streamPartitionManager.close()
-                // those lookups resolve empty — the listener removal is silently inert — and the cursor
-                // write races clusterNode.stop() at the tail of this method.
+                // #642, bound by that SAME #488 ordering constraint: close() removes what is left of the consumers and
+                // their push listeners. After the flush before the quiesce it commits nothing and waits for nothing (#4259).
                 streamConsumerRuntime.close();
                 // #2201 C-02 / #1875, know 73fd8d9759: a GRACEFUL stop seals what the sealer holds (each partition's seal
                 // in flight and the backlog behind it), bounded by SEALER_STOP_FLUSH_BOUND, which reports what is left
                 // unsealed; then it closes the sealer so no age timer or retry outlives the node. The seals read the WALs,
                 // so the partition manager closes them only in the next step (stopStreamStorage), which waits for this
                 // flush, as for the backup's.
+                // A final storage snapshot of an orderly stop belongs behind this: after the cursor commits and the sealer flush, and
+                // before the volume claim is released.
                 var streamsStopped = streamSegmentSealer.stopSealed(SEALER_STOP_FLUSH_BOUND);
                 var renewalStopped = componentStopped("certificate renewal scheduler",
                                                       components.certRenewalScheduler()
                                                                 .stoppedNow(this::stopCertRenewal));
+                var swimStopped = componentStopped("SWIM failure detector",
+                                                   components.swimHealthDetector().stopped(this::swimDetectorStopped));
 
-                swimHealthDetector.stop();
                 presenceSampler.stop();
                 // #3557: the membership FSM's per-member timers (join grace, eviction backstop, DEPARTING timeout, rejoin
                 // re-offer) are on the same JVM-global scheduler; closing cancels them and turns a task already running into a no-op.
@@ -2503,7 +2533,8 @@ public interface AetherNode extends ManageableNode {
                 Option.option(governorAnnouncerHolder.get()).onPresent(GovernorAnnouncer::stop);
                 streamRetentionEnforcer.close();
                 // The webhook forwarder owns a JDK HttpClient (a selector thread) when webhooks are enabled.
-                alertManager.closeForwarder();
+                var forwarderClosed = componentStopped("webhook forwarder", alertManager.closeForwarder());
+
                 observabilityBaseline.sampler().onPresent(AdaptiveSampler::stop);
                 var watchingStopped = componentStopped("discovery watching",
                                                        discoveryProvider.map(this::discoveryWatchingStopped)
@@ -2517,6 +2548,8 @@ public interface AetherNode extends ManageableNode {
                                                            collectorStopped,
                                                            invokerCleared,
                                                            renewalStopped,
+                                                           swimStopped,
+                                                           forwarderClosed,
                                                            watchingStopped,
                                                            formationWithdrawn));
             }
@@ -2582,12 +2615,14 @@ public interface AetherNode extends ManageableNode {
             }
 
             /// #4232 (C-4232-STOP, M-2): the backup's stop, the flush and the reap behind it (`KvBackupService.stopFlushed`), cut at the flush bound plus
-            /// [#BACKUP_STOP_REAP_BOUND]. FER (the stop goes ahead): a flush that hangs is already cut at [#BACKUP_STOP_FLUSH_BOUND] inside the service; a
-            /// reap that outlives its bound is logged here and the stop goes on. Guarantee earned: this wait ends within flush plus reap; the git kill
-            /// behind a cut keeps running to its own bound (60 s) and a backup push may still land after the stop. Mechanism: the cut is recovered to
+            /// [#BACKUP_STOP_REAP_BOUND]. FER (the stop goes ahead): a flush that hangs is already cut at [#BACKUP_STOP_FLUSH_BOUND] inside the service, and
+            /// so is a reap at [#BACKUP_STOP_REAP_BOUND], where the service reports the git still running (#4259). When both run to their bounds, this cut
+            /// may come first; it is logged here and the service's report follows it. Guarantee earned: this wait ends within flush plus reap; a git
+            /// that cannot be killed may outlive the stop, and its push may still land. Mechanism: the cut is recovered to
             /// success before the sealer's wait is chained (`stopNodeComponents` joins the two), so a cut backup does not skip it.
             private Promise<Unit> backupStopped(KvBackupService service) {
                 return service.stopFlushed(BACKUP_STOP_FLUSH_BOUND,
+                                           BACKUP_STOP_REAP_BOUND,
                                            backupReplica())
                               .timeout(BACKUP_STOP_FLUSH_BOUND.plus(BACKUP_STOP_REAP_BOUND))
                               .onFailure(cause -> log.warn("KV backup stop did not finish within {} (flush {} and reap {}); stopping anyway: {}",
@@ -2709,11 +2744,35 @@ public interface AetherNode extends ManageableNode {
             private Promise<Unit> startClusterUnlessSwimFails() {
                 var outcome = Promise.<Unit> promise();
 
-                clusterNode.network().whenReady(() -> startSwimTrigger.accept(outcome));
+                clusterNode.network().whenReady(() -> startSwimDetector(outcome));
 
                 return formationUnlessSwimFails(components.clusterNode()
                                                           .startedOnCall(this::startClusterAsync, clusterNode::stop),
                                                 outcome);
+            }
+
+            /// #4329: the SWIM detector is starting for as long as the trigger runs (the bind and the protocol are synchronous in it), so a
+            /// stop that comes meanwhile leaves the teardown to this start and waits for it. A start a stop refused or tore down fails
+            /// `outcome` with that refusal, and never runs `failNode`, which only the trigger's own failures do.
+            @Contract
+            private void startSwimDetector(Promise<Unit> outcome) {
+                components.swimHealthDetector()
+                          .startedOnCall(() -> swimStartTriggered(outcome),
+                                         this::swimDetectorStopped)
+                          .withFailure(outcome::fail);
+            }
+
+            private Promise<Unit> swimStartTriggered(Promise<Unit> outcome) {
+                startSwimTrigger.accept(outcome);
+
+                return Promise.unitPromise();
+            }
+
+            /// #4329: the detector's stop closes its transport on the calling thread, up to twice 5 s for a wedged event loop, so it runs off the
+            /// stop's thread and [#COMPONENT_TEARDOWN_STOP_BOUND] cuts the wait for it.
+            private Promise<Unit> swimDetectorStopped() {
+                return Promise.promise(stopped -> swimHealthDetector.stop()
+                                                                    .onResult(stopped::resolve));
             }
 
             private Promise<Unit> startClusterAsync() {

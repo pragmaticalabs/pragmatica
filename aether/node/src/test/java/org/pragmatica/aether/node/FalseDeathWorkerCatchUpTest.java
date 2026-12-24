@@ -54,6 +54,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.serialization.FrameworkCodecs;
@@ -417,7 +418,7 @@ class FalseDeathWorkerCatchUpTest {
         resync();
         sliceStore.markAsLoadedWithSlice(GONE);
 
-        productionWiring.stop();
+        productionWiring.stop(TimeSpan.timeSpan(5).seconds());
         resync();
 
         assertThat(sliceStore.loaded()).as("a stopped node FSM ignores CatchUpSwept").extracting(SliceStore.LoadedSlice::artifact).containsExactly(GONE);

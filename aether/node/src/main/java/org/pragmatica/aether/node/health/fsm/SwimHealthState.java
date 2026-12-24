@@ -22,6 +22,8 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.statemachine.FsmState;
 import org.pragmatica.statemachine.TransitionRequest;
 import org.pragmatica.swim.GossipEncryptor;
@@ -50,7 +52,7 @@ public sealed interface SwimHealthState extends FsmState<SwimHealthState, SwimHe
         public void handle(SwimHealthEvents event, TransitionRequest<SwimHealthState, SwimHealthEvents> tx) {
             switch (event) {
                 case StartRequested _ -> startOrRefuse(tx);
-                case StopRequested _ -> closeIfOpen(tx);
+                case StopRequested stop -> closeIfOpen(stop, tx);
                 case PeerJoined pj -> tx.handle(() -> handleStoppedPeerJoined(pj.member()));
                 case PeerSuspect ps -> tx.handle(() -> ctx.reportHint(ps.member().nodeId(),
                                                                       HealthHint.SUSPECTED));
@@ -74,14 +76,14 @@ public sealed interface SwimHealthState extends FsmState<SwimHealthState, SwimHe
             tx.transitionTo(ctx.starting());
         }
 
-        private void closeIfOpen(TransitionRequest<SwimHealthState, SwimHealthEvents> tx) {
+        private void closeIfOpen(StopRequested stop, TransitionRequest<SwimHealthState, SwimHealthEvents> tx) {
             if (closed) {
-                tx.ignore();
+                tx.handle(stop::nothingToStop);
 
                 return;
             }
 
-            tx.transitionTo(ctx.closed());
+            tx.transitionTo(ctx.closed(), stop::nothingToStop);
         }
 
         private static void logStartRefused() {
@@ -91,10 +93,22 @@ public sealed interface SwimHealthState extends FsmState<SwimHealthState, SwimHe
 
     /// A ProtocolReady reaching Stopped means stop() won the race against an in-flight start(): the
     /// protocol and its bound transport exist, but no state owns them. Close both, or the SWIM port
-    /// stays bound for the life of the process (#1308).
+    /// stays bound for the life of the process (#1308). The node never stops a starting detector (its
+    /// `ComponentLifecycle` leaves that to the start, #4329), so nobody waits for this teardown: its failure is logged here.
     private static void stopOrphanedProtocol(ProtocolReady ready) {
-        ready.swim().stop();
-        ready.transport().stop();
+        protocolAndTransportStopped(ready.swim(), ready.transport()).onFailure(cause -> LOG.warn("SWIM protocol started after stop() was torn down, and its teardown failed: {}",
+                                                                                                 cause.message()));
+    }
+
+    /// Both stops run, whatever the first returned; the outcome is a failure when either failed.
+    private static Promise<Unit> protocolAndTransportStopped(SwimProtocol swim, SwimTransport transport) {
+        var protocolStopped = swim.stop()
+                                  .onFailure(cause -> LOG.warn("SWIM protocol stop failed: {}",
+                                                               cause.message()))
+                                  .mapToUnit();
+
+        return transport.stop()
+                        .flatMap(() -> protocolStopped.async());
     }
 
     private static void handleStoppedPeerJoined(SwimMember member) {
@@ -116,7 +130,7 @@ public sealed interface SwimHealthState extends FsmState<SwimHealthState, SwimHe
                                                                         ready.encryptor(),
                                                                         Option.none()));
                 case StartFailed _ -> tx.transitionTo(ctx.stopped());
-                case StopRequested _ -> tx.transitionTo(ctx.stopped());
+                case StopRequested stop -> tx.transitionTo(ctx.stopped(), stop::nothingToStop);
                 case PeerJoined pj -> tx.handle(() -> handleStoppedPeerJoined(pj.member()));
                 case PeerSuspect ps -> tx.handle(() -> ctx.reportHint(ps.member().nodeId(),
                                                                       HealthHint.SUSPECTED));
@@ -139,7 +153,7 @@ public sealed interface SwimHealthState extends FsmState<SwimHealthState, SwimHe
         @Contract
         public void handle(SwimHealthEvents event, TransitionRequest<SwimHealthState, SwimHealthEvents> tx) {
             switch (event) {
-                case StopRequested _ -> tx.transitionTo(ctx.stopped(), this::stopProtocolAndTransport);
+                case StopRequested stop -> tx.transitionTo(ctx.stopped(), () -> stopProtocolAndTransport(stop));
                 case LeaderChanged lc -> handleLeaderChanged(lc, tx);
                 case PeerJoined pj -> tx.handle(() -> handlePeerJoined(pj.member()));
                 case PeerSuspect ps -> tx.handle(() -> ctx.reportHint(ps.member().nodeId(),
@@ -243,9 +257,8 @@ public sealed interface SwimHealthState extends FsmState<SwimHealthState, SwimHe
             return SwimHealthContext.toSwimAddress(info, SWIM_PORT_OFFSET);
         }
 
-        private void stopProtocolAndTransport() {
-            swim.stop();
-            transport.stop();
+        private void stopProtocolAndTransport(StopRequested stop) {
+            protocolAndTransportStopped(swim, transport).onResult(stop.stopped()::resolve);
         }
     }
 }

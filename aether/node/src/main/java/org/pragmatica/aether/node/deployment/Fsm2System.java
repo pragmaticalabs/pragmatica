@@ -50,6 +50,8 @@ import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.TerminalOperation;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.swim.SwimConfig;
 
@@ -101,7 +103,6 @@ public final class Fsm2System {
     private final ClusterFsmInterpreter cluster;
     private final SeamPoller seams;
     private final BacklogSampler backlog;
-    private final long stopWaitMs;
     private final MembershipInputs membership;
     private final EffectTranslator translator;
     private final EngineMarkerGuard guard;
@@ -117,7 +118,6 @@ public final class Fsm2System {
                        ClusterFsmInterpreter cluster,
                        SeamPoller seams,
                        BacklogSampler backlog,
-                       long stopWaitMs,
                        MembershipInputs membership,
                        EffectTranslator translator,
                        EngineMarkerGuard guard,
@@ -136,7 +136,6 @@ public final class Fsm2System {
         this.cluster = cluster;
         this.seams = seams;
         this.backlog = backlog;
-        this.stopWaitMs = stopWaitMs;
         this.membership = membership;
         this.translator = translator;
         this.guard = guard;
@@ -314,7 +313,6 @@ public final class Fsm2System {
                               cluster,
                               seams,
                               backlog,
-                              stopWaitMs,
                               membership,
                               translator,
                               c.guard(),
@@ -412,33 +410,40 @@ public final class Fsm2System {
 
     /// Design 7, 2a and 2b: the node's `SUSPEND` drain, run between the PASSIVE edge and the router quiesce. The node interpreter resolves a marker
     /// queued behind the quorum loss, so the `SUSPEND`s it queued are known, and then waits for the local-op executor to run them (and anything
-    /// a stale chain left to undo). The wait is bounded; on expiry the stop goes on, WARN `deployment-fsm-stop-timeout`: a slice that is still
+    /// a stale chain left to undo). The wait is bounded by `bound` (C-4259-DRAIN: a term of the node's stop budget); on expiry the stop goes on, WARN `deployment-fsm-stop-timeout`: a slice that is still
     /// serving when the node stops is closed with it, which is what a stop without a drain would have done to every slice.
     @Contract
     @TerminalOperation
-    public void drainNode() {
+    public void drainNode(TimeSpan bound) {
         node.drain()
-            .await(TimeSpan.timeSpan(stopWaitMs).millis())
+            .await(bound)
             .onFailure(cause -> log.warn("deployment-fsm-stop-timeout node did not drain within {} ms; the stop goes on: {}",
-                                         stopWaitMs,
+                                         bound.millis(),
                                          cause.message()));
     }
 
     /// Stop ordering (design 7, 2c): the backlog sampler and the seam cadence stop, the cluster interpreter deactivates and closes, then the node
-    /// interpreter closes; the local-op executor stops with the node interpreter. Each close waits at most its bound and says so if it expires.
-    @Contract
-    public void stop() {
+    /// interpreter closes; the local-op executor stops with the node interpreter. `bound` covers both closes (#4259): each gets what is left of it, so
+    /// a node interpreter behind a stalled cluster one may get nothing, and is then closed without being waited for. The failure names each
+    /// interpreter that had not reached `Close` in time.
+    public Result<Unit> stop(TimeSpan bound) {
+        var deadline = System.nanoTime() + bound.nanos();
+
         backlog.stop();
         seams.stop();
-        cluster.close();
-        node.close();
+        var clusterClosed = cluster.closeWithin(NodeFsmInterpreter.millisLeft(deadline));
+        var nodeClosed = node.closeWithin(NodeFsmInterpreter.millisLeft(deadline));
+
         localOps.close();
+
+        return Result.allOf(clusterClosed, nodeClosed).mapToUnit();
     }
 
     /// The first step of the node's stop sequence under FSM2: the leader's FSM goes Dormant before anything it writes through is stopped.
-    @Contract
-    public void deactivateCluster() {
-        cluster.close();
+    /// It waits for nothing (#4259): on the stop path the wiring's close came first and has waited its bound, so waiting here again for a stalled
+    /// consumer would add a wait no term of the stop budget covers. The failure says that the interpreter has not reached `Close`.
+    public Result<Unit> deactivateCluster() {
+        return cluster.closeWithin(0L);
     }
 
     // -- B2: the quorum edge ----------------------------------------------------------------------------------------

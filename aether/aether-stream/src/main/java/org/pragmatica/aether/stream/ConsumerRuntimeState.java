@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.slice.ConsumerConfig;
 import org.pragmatica.aether.slice.ConsumerConfig.ErrorStrategy;
@@ -32,7 +33,6 @@ import org.pragmatica.lang.Functions;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
-import org.pragmatica.lang.TerminalOperation;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
@@ -155,7 +155,7 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
     private final AtomicLong cursorCommitFailureCount = new AtomicLong(0);
     /// #654 round 4: every [#observedCommit] invocation — final-detach commit or periodic checkpoint —
     /// registers its [TrackedCommit] here for the life of that ONE commit and removes it on resolution,
-    /// so [#awaitFinalCursorCommits] can snapshot every commit in flight at close, not just the fresh
+    /// so [#finalCommitsSettled] can snapshot every commit in flight at close, not just the fresh
     /// final commits it is about to issue. A periodic [#checkpointIfNeeded] commit still unresolved when
     /// close starts is registered from an earlier call and would otherwise be invisible to the bound
     /// entirely: `closed` only stops NEW poll cycles ([#pollCycle]), it never drains a commit already
@@ -373,16 +373,12 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
     /// Cancel FIRST (#1239): a cancelled consumer issues no further periodic commit, so the detach flush
     /// — chained behind any periodic commit still in flight ([#flushCursorForKey]) — is the last commit
     /// this consumer ever makes. A consumer whose commit was already refused as `Fenced` (#1271) skips
-    /// the flush: it is no longer the assignee, and the store would refuse it the same way.
+    /// the flush: it is no longer the assignee, and the store would refuse it the same way. So does one whose final
+    /// commit [#flushCursors] has already issued (#4259).
     private void cleanupConsumer(ConsumerKey key, ConsumerState state, PendingDetaches held) {
+        checkpointIssueProbe.accept(CheckpointIssuePoint.DETACH_UNREGISTERED);
         detachWithoutFlush(key, state);
-        if (state.isFenced()) {
-            releaseDetach(key, held);
-
-            return;
-        }
-
-        flushCursorForKey(key, state).withResult(_ -> releaseDetach(key, held));
+        flushFinalCursor(key, state).withResult(_ -> releaseDetach(key, held));
     }
 
     /// #1403 (v-str-1914 F1, R2): counted BEFORE the consumer leaves [#consumers], so a same-key re-subscription that
@@ -448,24 +444,38 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
         return dlHandler;
     }
 
+    /// Safe after [#flushCursors]: every step repeated here ends at once on a consumer it has already ended.
     @Contract
     @Override
     public void close() {
-        if (closed.compareAndSet(false, true)) {
-            idleConsumerChecker.cancel(false);
-            awaitFinalCursorCommits();
-            consumers.forEach(this::removePushListener);
-            consumers.forEach((key, state) -> {
-                state.cancel();
-                endEscapeRunOnCancel(key, state);
-                endEpisodesOnCancel(key, state);
-            });
-            consumers.clear();
+        flushCursors(CURSOR_COMMIT_SHUTDOWN_BOUND).await();
+        consumers.forEach(this::detachWithoutFlush);
+        consumers.clear();
+    }
+
+    /// `closed` is what stops new batches, periodic commits and subscriptions; the cancel stops the rest of a running batch.
+    @Override
+    public Promise<Unit> flushCursors(TimeSpan bound) {
+        if (!closed.compareAndSet(false, true)) {
+            return Promise.unitPromise();
         }
+
+        idleConsumerChecker.cancel(false);
+        consumers.forEach(this::detachWithoutFlush);
+        consumers.forEach(this::flushFinalCursor);
+
+        return finalCommitsSettled(bound);
+    }
+
+    /// One final commit per consumer, whichever of [#flushCursors] and [#cleanupConsumer] comes first. A fenced consumer has none.
+    private Promise<CommitOutcome> flushFinalCursor(ConsumerKey key, ConsumerState state) {
+        return state.isFenced() || !state.claimFinalFlush()
+               ? Promise.success(CommitOutcome.persisted())
+               : flushCursorForKey(key, state);
     }
 
     /// #654: batches every consumer's final cursor commit into one bounded wait so a slow or wedged
-    /// consensus write cannot hold node stop past [#CURSOR_COMMIT_SHUTDOWN_BOUND] — this runs inside
+    /// consensus write cannot hold node stop past `bound` — this runs inside
     /// the #488 ordering window, while [#partitionManager] and the cursor store are still alive.
     /// Each commit's [#observedCommit] handlers are attached BEFORE batching, so a commit that resolves
     /// after the bound still reaches its own [#onCursorCommitFailure] / [#reportIfLocalOnly] path when
@@ -482,21 +492,29 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
     /// in that same set by [#observedCommit] and is bound-awaited (and, if still unsettled, reported)
     /// exactly like a final commit: nothing about the bound cares which call site issued a commit, only
     /// whether it is still open when the bound expires.
-    @TerminalOperation
-    private void awaitFinalCursorCommits() {
-        consumers.forEach(this::flushCursorForKey);
-        var snapshot = List.copyOf(inFlightCommits);
+    ///
+    /// A detach that has left [#consumers] may not have registered its commit yet, so the join also takes every held detach
+    /// ([#pendingDetachFlushes]), which settles only after its commit, and the report re-reads the set when the bound expires.
+    ///
+    /// FER: a commit that fails or is still open at the bound does not stop the shutdown. It is counted and logged, and the consumer
+    /// redelivers from its last committed cursor (at-least-once).
+    private Promise<Unit> finalCommitsSettled(TimeSpan bound) {
+        var detaching = pendingDetachFlushes.values().stream().map(detaches -> detaches.settled);
+        var committing = inFlightCommits.stream().map(TrackedCommit::commit);
 
-        if (snapshot.isEmpty()) {
-            return;
-        }
-
-        Promise.allOf(snapshot.stream().map(TrackedCommit::commit).toList())
-               .await(CURSOR_COMMIT_SHUTDOWN_BOUND)
-               .onFailure(_ -> snapshot.forEach(this::reportIfUnsettled));
+        return Promise.allOf(Stream.concat(detaching, committing).toList())
+                      .timeout(bound)
+                      .fold(joined -> joined.fold(_ -> unsettledReported(bound),
+                                                  _ -> Promise.unitPromise()));
     }
 
-    /// #654 round 4: a commit still unresolved the instant [#awaitFinalCursorCommits]'s bound expires is
+    private Promise<Unit> unsettledReported(TimeSpan bound) {
+        inFlightCommits.forEach(tracked -> reportIfUnsettled(tracked, bound));
+
+        return Promise.unitPromise();
+    }
+
+    /// #654 round 4: a commit still unresolved the instant [#finalCommitsSettled]'s bound expires is
     /// reported through [#reportCommitOutcome] exactly as a genuine failure would be — "gave up waiting"
     /// rather than an observed cause — racing on the SAME per-commit [TrackedCommit#reported] token that
     /// [#onCursorCommitFailure] and [#reportIfLocalOnly] use for this same commit if it later settles.
@@ -516,7 +534,7 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
     /// [ConsumerState#lastCursorCommitFailure] for this commit's consumer right up until [#close]
     /// finishes removing it from [#consumers] a few statements later — the window is real, just brief.
     /// The detail text carries no rollback guarantee across that window; only the counter is protected.
-    private void reportIfUnsettled(TrackedCommit tracked) {
+    private void reportIfUnsettled(TrackedCommit tracked, TimeSpan bound) {
         if (tracked.commit().isResolved()) {
             return;
         }
@@ -524,7 +542,7 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
         reportCommitOutcome(tracked,
                             "unsettled at shutdown bound",
                             "Cursor commit unsettled at the {0}ms shutdown bound for consumer group {1} on stream {2} partition {3}",
-                            CURSOR_COMMIT_SHUTDOWN_BOUND.millis(),
+                            bound.millis(),
                             tracked.key().groupId(),
                             tracked.key().streamName(),
                             tracked.key().partition());
@@ -895,7 +913,7 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
 
     /// #654: the final commit for one consumer at detach (either interactive [#unsubscribe] or batch
     /// [#close]). [#observedCommit] registers the commit into [#inFlightCommits] before returning it,
-    /// which is how [#awaitFinalCursorCommits] bound-awaits it — not this method's return value, which
+    /// which is how [#finalCommitsSettled] bound-awaits it — not this method's return value, which
     /// [#cleanupConsumer]'s call discards on purpose: a single interactive detach does not gate node
     /// shutdown, so nothing there needs to await it, and the failure is already logged/counted inside
     /// [#observedCommit] regardless of who awaits.
@@ -1061,7 +1079,9 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
         /// After the slot holds this commit, before the cancellation check.
         SLOT_ASSIGNED,
         /// After the cancellation check, before the store call.
-        BEFORE_STORE_CALL
+        BEFORE_STORE_CALL,
+        /// #4259: a detach has left [#consumers] and has not yet registered its final commit.
+        DETACH_UNREGISTERED
     }
 
     /// Retries on a failed commit AND on a [CommitOutcome.LocalOnly] one: a commit whose cluster
@@ -1143,7 +1163,7 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
     ///
     /// #1388: registered BEFORE the store call, not after it. `store.commit(...)` runs inline on this thread
     /// when `predecessor` is already settled (the periodic path), and a [#close] running concurrently takes
-    /// its [#awaitFinalCursorCommits] snapshot the moment the store answers — with the registration after
+    /// its [#finalCommitsSettled] snapshot the moment the store answers — with the registration after
     /// the call, a store that stalls (or a thread descheduled between the call and the `add`) left that
     /// commit out of the snapshot, so it was neither bound-awaited nor counted for this shutdown. The
     /// [TrackedCommit] therefore carries a handle minted before the chain exists, settled from the chain as
@@ -2563,6 +2583,8 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
         private final Option<ConsumerFence> fence;
         /// #1271: latched once the store refuses a commit as `Fenced` — delivery never resumes.
         private final AtomicBoolean fenced = new AtomicBoolean(false);
+        /// #4259: claimed by whoever issues this consumer's final commit, so a stop's flush and the detach after it commit once.
+        private final AtomicBoolean finalFlushClaimed = new AtomicBoolean(false);
 
         private ConsumerState(ConsumerConfig config,
                               ConsumerCallback callback,
@@ -2597,6 +2619,10 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
 
         boolean isFenced() {
             return fenced.get();
+        }
+
+        boolean claimFinalFlush() {
+            return finalFlushClaimed.compareAndSet(false, true);
         }
 
         @Contract
@@ -2885,8 +2911,8 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
         /// the 1s factory default and explicit programmatic values exist). The event half stays at
         /// the class constant: a cadence-dominated bound, tightened per durable-pubsub-spec §7 for
         /// durable-topic groups by their 500ms attach-time interval. Evaluated only from
-        /// `ConsumerRuntimeState.advanceCursor`, so the bound holds while deliveries keep arriving; no timer starts a commit on
-        /// a quiet partition (#1385).
+        /// `ConsumerRuntimeState.advanceCursor`, so this check bounds the cadence while deliveries keep arriving; the tail of a burst
+        /// that ends inside the cadence is committed by the trailing timer (`armTrailingCommit`, #1385).
         boolean shouldCheckpoint() {
             return eventsSinceCheckpoint.get() >= CHECKPOINT_EVENT_THRESHOLD || (System.currentTimeMillis() - lastCheckpointTime.get()) >= config.checkpointInterval()
                                                                                                                                                  .millis();

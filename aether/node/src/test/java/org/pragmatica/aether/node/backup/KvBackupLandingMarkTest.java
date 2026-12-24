@@ -12,6 +12,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import org.pragmatica.aether.node.NodeCodecs;
 import org.pragmatica.aether.node.backup.KvBackupServiceTest.ManualScheduler;
@@ -205,6 +207,38 @@ class KvBackupLandingMarkTest {
         assertThat(mark(0)).isEqualTo(marked(TERM, 7));
         assertThat(remoteCommits()).isEqualTo(1);
         assertThat(batches).hasSize(2);
+    }
+
+    /// #4259: the flush of an orderly stop may land after the router's quiesce, when its marks cannot be committed any more. Nothing waits for them: the
+    /// flush ends as landed (no warning) and the stop completes, with the commit still open. The worker is a real thread, as in production.
+    @Test
+    void aStopFlush_whoseMarksNeverSettle_completesWithoutAWarning() {
+        var deadline = TimeSpan.timeSpan(30).seconds();
+        var warnings = new ArrayList<BackupWarning>();
+        var unsettled = Promise.<Unit> promise();
+        var worker = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon(true).factory());
+        var service = KvBackupService.kvBackupService(kvStore,
+                                                      CODEC,
+                                                      repository("local", Option.some(remote)),
+                                                      (task, delay) -> worker.schedule(task,
+                                                                                       delay,
+                                                                                       TimeUnit.MILLISECONDS),
+                                                      scheduler::now,
+                                                      warnings::add,
+                                                      TIMING,
+                                                      worker::shutdownNow,
+                                                      _ -> Promise.unitPromise(),
+                                                      marks -> recorded(marks, _ -> unsettled));
+
+        commitMeta(0, started(TERM, 7));
+        var stopped = service.stopFlushed(deadline, deadline, KvBackupService.Replica.FULL)
+                             .await(TimeSpan.timeSpan(90).seconds());
+
+        assertThat(batches).as("control: the stop's flush landed and asked for the mark").hasSize(1);
+        assertThat(unsettled.isResolved()).as("control: the mark is still open").isFalse();
+        assertThat(stopped.isSuccess()).isTrue();
+        assertThat(warnings).as("the open mark did not hold the flush to its deadline").isEmpty();
+        assertThat(remoteCommits()).isEqualTo(1);
     }
 
     @Test

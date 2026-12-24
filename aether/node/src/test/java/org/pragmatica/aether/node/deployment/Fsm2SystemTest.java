@@ -65,6 +65,7 @@ import static org.awaitility.Awaitility.await;
 class Fsm2SystemTest {
     private static final Artifact ORDERS = Artifact.artifact("org.example:orders:1.0.0").unwrap();
     private static final Artifact PAYMENTS = Artifact.artifact("org.example:payments:1.0.0").unwrap();
+    private static final TimeSpan DRAIN_BOUND = TimeSpan.timeSpan(10).seconds();
     private static final int ROUNDS = 300;
     private static final TimeSpan LEFT_BOUND = TimeSpan.timeSpan(10).seconds();
 
@@ -75,6 +76,14 @@ class Fsm2SystemTest {
     private static void enterQuorum(Fsm2Harness harness) {
         harness.router.route(ClusterStateNotification.active());
         harness.awaitThat(() -> activeNode(harness));
+    }
+
+    private static void awaitRelease(CountDownLatch release) {
+        try {
+            release.await(30, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     @Nested
@@ -744,6 +753,32 @@ class Fsm2SystemTest {
 
     @Nested
     class Stop {
+        private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(200).millis();
+
+        /// #4259: the bound given to the stop covers both closes, whatever wait the interpreters have of their own (here the default 10 s), and the
+        /// failure names the stalled one. The deactivation that follows on the stop path waits for nothing.
+        @Test
+        void stop_withANodeConsumerStuckInAnInput_endsWithinTheGivenBound_andNamesTheInterpreter() throws InterruptedException {
+            var release = new CountDownLatch(1);
+
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
+                harness.selfReadyHook = () -> awaitRelease(release);
+                harness.router.route(ClusterStateNotification.active());
+                harness.awaitThat(() -> harness.selfReady.get() >= 1);
+                var system = harness.system.unwrap();
+                var started = System.nanoTime();
+                var stopped = system.stop(STOP_BOUND);
+
+                assertThat(Duration.ofNanos(System.nanoTime() - started)).as("bounded by the stop's bound").isLessThan(Duration.ofSeconds(5));
+                String outcome = stopped.fold(cause -> cause.message(), _ -> "closed");
+
+                assertThat(outcome).contains("deploy-fsm-node").doesNotContain("deploy-fsm-cluster");
+                assertThat(system.deactivateCluster().isSuccess()).as("the healthy cluster interpreter had closed").isTrue();
+            } finally {
+                release.countDown();
+            }
+        }
+
         @Test
         void stop_closesBothInterpreters_andTheClusterDeactivationIsTheFirstStep() {
             var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled();
@@ -772,7 +807,7 @@ class Fsm2SystemTest {
 
             try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).withClock(clock).assembled()) {
                 harness.awaitThat(() -> harness.samples.get() >= 1);
-                harness.system.onPresent(Fsm2System::stop);
+                harness.system.unwrap().stop(STOP_BOUND);
                 var before = harness.samples.get();
 
                 clock.advance(SeamPoller.INTERVAL_MS * 3);
@@ -788,7 +823,7 @@ class Fsm2SystemTest {
                 var system = harness.system.unwrap();
                 var settled = new CopyOnWriteArrayList<NodeFsmInput.LocalOpSettled>();
 
-                system.stop();
+                system.stop(STOP_BOUND);
                 system.localOps().run(new NodeFsmEffect.LocalOp(1L, 10L, Option.some(ORDERS), LocalStep.LOAD, 5_000L, Option.none()), () -> 1L, settled::add);
                 Thread.sleep(400);
 
@@ -824,7 +859,7 @@ class Fsm2SystemTest {
                 var order = new CopyOnWriteArrayList<String>();
 
                 enterQuorum(harness);
-                var left = harness.wiring.leaveQuorum(() -> {
+                var left = harness.wiring.leaveQuorum(DRAIN_BOUND, () -> {
                                                           harness.router.route(ClusterStateNotification.passive());
                                                           order.add("passive");
                                                       },
@@ -843,7 +878,7 @@ class Fsm2SystemTest {
             try (var harness = new Fsm2Harness(DeploymentEngine.LEGACY, false).assembled()) {
                 var order = new CopyOnWriteArrayList<String>();
 
-                var left = harness.wiring.leaveQuorum(() -> order.add("passive"), Promise::unitPromise, () -> order.add("quiesce"));
+                var left = harness.wiring.leaveQuorum(DRAIN_BOUND, () -> order.add("passive"), Promise::unitPromise, () -> order.add("quiesce"));
 
                 assertThat(left.await(LEFT_BOUND).isSuccess()).as("the quorum is left").isTrue();
                 assertThat(order).containsExactly("passive", "quiesce");
@@ -857,7 +892,7 @@ class Fsm2SystemTest {
             try (var harness = new Fsm2Harness(DeploymentEngine.LEGACY, false).assembled()) {
                 var order = new CopyOnWriteArrayList<String>();
                 var delivered = Promise.<Unit> promise();
-                var left = harness.wiring.leaveQuorum(() -> order.add("passive"), () -> taken(order, delivered), () -> order.add("quiesce"));
+                var left = harness.wiring.leaveQuorum(DRAIN_BOUND, () -> order.add("passive"), () -> taken(order, delivered), () -> order.add("quiesce"));
 
                 assertThat(order).containsExactly("passive", "delivered");
                 assertThat(left.isResolved()).isFalse();
@@ -882,7 +917,7 @@ class Fsm2SystemTest {
                     var quiescedOn = new CopyOnWriteArrayList<Thread>();
                     var resolvedOn = new AtomicReference<Thread>();
                     var delivered = Promise.<Unit> promise();
-                    var left = harness.wiring.leaveQuorum(() -> {}, () -> delivered, () -> quiescedOn.add(Thread.currentThread()));
+                    var left = harness.wiring.leaveQuorum(DRAIN_BOUND, () -> {}, () -> delivered, () -> quiescedOn.add(Thread.currentThread()));
 
                     resolver.execute(() -> resolveOn(delivered, resolvedOn));
 
@@ -902,7 +937,7 @@ class Fsm2SystemTest {
             try (var harness = new Fsm2Harness(DeploymentEngine.LEGACY, false).assembled()) {
                 for (var round = 0; round < ROUNDS; round++) {
                     var quiescedOn = new CopyOnWriteArrayList<Thread>();
-                    var left = harness.wiring.leaveQuorum(() -> {},
+                    var left = harness.wiring.leaveQuorum(DRAIN_BOUND, () -> {},
                                                           Promise::unitPromise,
                                                           () -> quiescedOn.add(Thread.currentThread()));
 
@@ -927,7 +962,7 @@ class Fsm2SystemTest {
                     var continuedOn = new AtomicReference<Thread>();
                     var resolvedOn = new AtomicReference<Thread>();
                     var delivered = Promise.<Unit> promise();
-                    var left = harness.wiring.leaveQuorum(() -> {}, () -> delivered, () -> {}, RUN_BEFORE_RETURN)
+                    var left = harness.wiring.leaveQuorum(DRAIN_BOUND, () -> {}, () -> delivered, () -> {}, RUN_BEFORE_RETURN)
                                              .map(_ -> recordOn(continuedOn));
 
                     resolver.execute(() -> resolveOn(delivered, resolvedOn));
@@ -955,7 +990,7 @@ class Fsm2SystemTest {
                     var quiescedOn = new AtomicReference<Thread>();
                     var resolvedOn = new AtomicReference<Thread>();
                     var delivered = Promise.<Unit> promise();
-                    var left = harness.wiring.leaveQuorum(() -> {}, () -> delivered, () -> quiescedOn.set(Thread.currentThread()))
+                    var left = harness.wiring.leaveQuorum(DRAIN_BOUND, () -> {}, () -> delivered, () -> quiescedOn.set(Thread.currentThread()))
                                              .map(_ -> recordOn(continuedOn));
 
                     resolver.execute(() -> resolveOn(delivered, resolvedOn));
@@ -1014,7 +1049,7 @@ class Fsm2SystemTest {
                 var deactivation = LeaderDeactivation.leaderDeactivation((promise, bound) -> arm(armed, bounds, promise, bound));
 
                 deactivation.onLeaderChange(LeaderNotification.leaderChange(Option.some(NodeId.nodeId("self").unwrap()), true));
-                var left = harness.wiring.leaveQuorum(() -> order.add("passive"),
+                var left = harness.wiring.leaveQuorum(DRAIN_BOUND, () -> order.add("passive"),
                                                       () -> deactivation.delivered(executor, AetherNode.LEADER_DEACTIVATION_BOUND),
                                                       () -> order.add("quiesce"));
 
@@ -1055,7 +1090,7 @@ class Fsm2SystemTest {
                 harness.awaitThat(() -> harness.selfReady.get() >= 1);
                 var started = System.nanoTime();
 
-                harness.system.unwrap().drainNode();
+                harness.system.unwrap().drainNode(TimeSpan.timeSpan(300).millis());
 
                 assertThat(Duration.ofNanos(System.nanoTime() - started)).as("bounded by the stop wait, not by the stuck input").isLessThan(Duration.ofSeconds(5));
                 assertThat(logs.entries()).anySatisfy(line -> assertThat(line.message()).contains("deployment-fsm-stop-timeout")
@@ -1066,10 +1101,10 @@ class Fsm2SystemTest {
             }
         }
 
-        /// The bound the system gives a stop by default is the design's ten seconds: a stop with a stuck consumer is still waiting after a second, and
+        /// A drain waits for a stuck consumer for as long as its bound lasts (here ten seconds): it is still waiting after a second, and
         /// is released the moment the consumer is.
         @Test
-        void drainNode_withTheDefaultBound_keepsWaitingForAStuckConsumer_andEndsWhenItIsFreed() throws InterruptedException {
+        void drainNode_withinItsBound_keepsWaitingForAStuckConsumer_andEndsWhenItIsFreed() throws InterruptedException {
             var release = new CountDownLatch(1);
 
             try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).withDefaultStopWait().assembled()) {
@@ -1077,7 +1112,7 @@ class Fsm2SystemTest {
                 harness.router.route(ClusterStateNotification.active());
                 harness.awaitThat(() -> harness.selfReady.get() >= 1);
 
-                var stopper = Thread.ofPlatform().start(harness.system.unwrap()::drainNode);
+                var stopper = Thread.ofPlatform().start(() -> harness.system.unwrap().drainNode(DRAIN_BOUND));
 
                 await().during(Duration.ofMillis(1_500)).atMost(Duration.ofSeconds(5)).until(stopper::isAlive);
                 release.countDown();
@@ -1095,17 +1130,9 @@ class Fsm2SystemTest {
                  var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).withStopWait(300).assembled()) {
                 enterQuorum(harness);
 
-                harness.system.unwrap().drainNode();
+                harness.system.unwrap().drainNode(DRAIN_BOUND);
 
                 assertThat(logs.entries()).noneSatisfy(line -> assertThat(line.message()).contains("deployment-fsm-stop-timeout"));
-            }
-        }
-
-        private void awaitRelease(CountDownLatch release) {
-            try {
-                release.await(20, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
             }
         }
     }
@@ -1116,14 +1143,6 @@ class Fsm2SystemTest {
         private void fillAboveTheRaiseThreshold(Fsm2System system) {
             for (var i = 0; i <= BacklogSampler.RAISE_ABOVE; i++) {
                 system.nodeInterpreter().deliver(new NodeFsmInput.TargetRemove(ORDERS.base()));
-            }
-        }
-
-        private void awaitRelease(CountDownLatch release) {
-            try {
-                release.await(30, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
             }
         }
 
@@ -1212,7 +1231,7 @@ class Fsm2SystemTest {
                 var system = harness.system.unwrap();
 
                 fillAboveTheRaiseThreshold(system);
-                system.stop();
+                system.stop(TimeSpan.timeSpan(200).millis());
                 clock.advance(BacklogSampler.INTERVAL_MS * 3);
 
                 await().during(Duration.ofMillis(500)).atMost(Duration.ofSeconds(5)).until(() -> !has(harness, OperatorWarningCode.DEPLOYMENT_FSM_BACKLOG));

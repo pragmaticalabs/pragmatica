@@ -7,6 +7,7 @@ package org.pragmatica.aether.deployment.wiring;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 
 import org.pragmatica.lang.Cause;
@@ -196,14 +197,40 @@ abstract class FsmRuntime<I, K, A> {
     /// reach it is stuck in an input (an inline `Route` subscriber, P3-Q19), so the mailbox is not joined a second time.
     @Contract
     public void close() {
-        if (mailbox.onConsumerThread() || mailbox.retireIfConsumerless()) {
-            shutdown();
-            mailbox.close();
-        } else {
-            mailbox.closeWithin(requestShutdown()
-                                ? JOIN_MS
-                                : 0L);
-        }
+        closed(stopWaitMs, () -> JOIN_MS).onFailure(this::warnNotClosed);
+    }
+
+    /// As [#close()], with the caller's bound for the whole call, the wait for `Close` and the join behind it (#4259): the caller's thread is
+    /// free again within `boundMs`. `0` requests the close and waits for nothing. The failure says that the consumer had not reached `Close`
+    /// by then; it still shuts down as it exits.
+    public Result<Unit> closeWithin(long boundMs) {
+        var deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(boundMs);
+
+        return closed(boundMs, () -> millisLeft(deadline)).onFailure(this::warnNotClosed);
+    }
+
+    /// What is left until `deadline` ([System#nanoTime]), never negative.
+    public static long millisLeft(long deadline) {
+        return Math.max(0L,
+                        TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
+    }
+
+    private Result<Unit> closed(long waitMs, LongSupplier joinMs) {
+        return mailbox.onConsumerThread() || mailbox.retireIfConsumerless()
+               ? closedHere()
+               : closedByConsumer(waitMs, joinMs);
+    }
+
+    private Result<Unit> closedHere() {
+        shutdown();
+        mailbox.close();
+
+        return Result.unitResult();
+    }
+
+    private Result<Unit> closedByConsumer(long waitMs, LongSupplier joinMs) {
+        return requestShutdown(waitMs).onSuccess(_ -> mailbox.closeWithin(joinMs.getAsLong()))
+                              .onFailure(_ -> mailbox.closeWithin(0L));
     }
 
     // -- the consumer's side ----------------------------------------------------------------------------------------
@@ -382,26 +409,44 @@ abstract class FsmRuntime<I, K, A> {
     ///
     /// FER: a wait that is interrupted is logged and `close` goes on to stop the consumer anyway; the guarantee is that `close` always
     /// returns, the cost is that timers may not have been cancelled by the consumer before it stops (the map is dropped with the runtime).
-    private boolean requestShutdown() {
+    private Result<Unit> requestShutdown(long waitMs) {
         if (closeRequested.compareAndSet(false, true)) {
             mailbox.offer(new FsmItem.Close<>(stopped));
         }
 
         return Result.lift(Causes::fromThrowable,
-                           () -> stopped.await(stopWaitMs, TimeUnit.MILLISECONDS))
-                     .onFailure(cause -> log.warn("Interrupted while closing {}: {}",
-                                                  name,
-                                                  cause.message()))
-                     .onSuccess(reached -> warnIfExpired(reached))
-                     .or(false);
+                           () -> stopped.await(waitMs, TimeUnit.MILLISECONDS))
+                     .mapError(this::interrupted)
+                     .flatMap(reached -> reachedClose(reached, waitMs));
     }
 
     /// The wait is bounded (design 7, 2b): on expiry the consumer is still inside an input; it shuts down as it exits.
-    private void warnIfExpired(boolean reached) {
-        if (!reached) {
-            log.warn("deployment-fsm-stop-timeout {} did not reach Close within {} ms; it shuts down when its current input returns",
-                     name,
-                     stopWaitMs);
+    private Result<Unit> reachedClose(boolean reached, long waitMs) {
+        return reached
+               ? Result.unitResult()
+               : CloseNotReached.closeNotReached(name, waitMs).result();
+    }
+
+    private Cause interrupted(Cause cause) {
+        return Causes.cause("Interrupted while closing " + name + ": " + cause.message());
+    }
+
+    @Contract
+    private void warnNotClosed(Cause cause) {
+        log.warn("{}", cause.message());
+    }
+
+    /// The consumer was still inside an input when the wait for its `Close` ended.
+    record CloseNotReached(String interpreter, long waitedMs) implements Cause {
+        static CloseNotReached closeNotReached(String interpreter, long waitedMs) {
+            return new CloseNotReached(interpreter, waitedMs);
+        }
+
+        @Override
+        public String message() {
+            return "deployment-fsm-stop-timeout " + interpreter
+                 + " did not reach Close within " + waitedMs
+                 + " ms; it shuts down when its current input returns";
         }
     }
 
