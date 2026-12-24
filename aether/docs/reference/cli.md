@@ -767,6 +767,8 @@ aether deploy complete <deploymentId>
 | `rollback <id>` | Rollback to previous version |
 | `complete <id>` | Finalize, keeping the new version |
 
+A start, `promote`, `rollback` or `complete` that the cluster refuses (for example `409` because the deployment already ended, or because another command changed it first) writes nothing. The CLI sends each of these commands once and does not repeat a refused one; run `aether deploy list` before trying again. See [Refused deployment commands](management-api.md#refused-deployment-commands).
+
 Example canary workflow:
 ```bash
 # Start canary: v2.0.0 runs alongside the current version
