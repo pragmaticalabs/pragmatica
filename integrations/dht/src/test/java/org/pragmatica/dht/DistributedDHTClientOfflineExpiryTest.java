@@ -29,6 +29,9 @@ class DistributedDHTClientOfflineExpiryTest {
     private static final long SETTLE_MS = 50;
     private static final long REISSUE_AFTER_MS = 150;
     private static final long PHASE_ELAPSED_MS = 200;
+    private static final DHTConfig LONG_CONFIG = new DHTConfig(3, 2, 2, timeSpan(3).seconds());
+    private static final TimeSpan CALLER_BUDGET = timeSpan(400).millis();
+    private static final long LATER_FRAMES_MS = 1_800;
 
     private final DisconnectedNetwork network = new DisconnectedNetwork();
     private final ConsistentHashRing<NodeId> ring = ringOf(3);
@@ -76,7 +79,7 @@ class DistributedDHTClientOfflineExpiryTest {
         var quorumReads = sentGets();
 
         assertThat(quorumReads).as("control: the quorum read is out").hasSize(3);
-        quorumReads.forEach(this::answerWithNothing);
+        quorumReads.forEach(frame -> answerWithNothing(client, frame));
         assertThat(sentGets()).as("control: the fallback probe is out").hasSize(4);
         assertNothingDelivered(operation);
     }
@@ -88,8 +91,8 @@ class DistributedDHTClientOfflineExpiryTest {
                       .toList();
     }
 
-    private void answerWithNothing(Buffered frame) {
-        client.onGetResponse(new DHTMessage.GetResponse(((DHTMessage.GetRequest) frame.message()).requestId(),
+    private static void answerWithNothing(DistributedDHTClient reader, Buffered frame) {
+        reader.onGetResponse(new DHTMessage.GetResponse(((DHTMessage.GetRequest) frame.message()).requestId(),
                                                         frame.target(),
                                                         none(),
                                                         DHTMessage.Readiness.SERVING));
@@ -118,6 +121,54 @@ class DistributedDHTClientOfflineExpiryTest {
         assertThat(network.longestTtlNanos()).as("longest time a frame may wait for its peer")
                                              .isLessThanOrEqualTo(callerBudget.nanos());
         op.await(timeSpan(5).seconds());
+    }
+
+    /// The frames below are sent from callbacks, where the caller's deadline is no longer bound: the fallback probe of a
+    /// plain read, a reissued read, and the hedges and quorum read of a content-addressed read.
+    @Test
+    void fallbackProbe_boundsTheFrameByTheCallersDeadline() {
+        ring.addNode(new NodeId("replica-4"));
+        var longClient = longClient();
+
+        Deadline.runWith(Deadline.startingNow(CALLER_BUDGET), () -> longClient.get(KEY));
+        sentGets().forEach(frame -> answerWithNothing(longClient, frame));
+        pause(SETTLE_MS);
+
+        assertThat(sentGets()).as("control: the fallback probe is out").hasSize(4);
+        assertEveryFrameWithinTheCallersBudget();
+    }
+
+    @Test
+    void reissuedRead_boundsTheFrameByTheCallersDeadline() {
+        ring.addNode(new NodeId("replica-4"));
+        var longClient = longClient();
+
+        Deadline.runWith(Deadline.startingNow(CALLER_BUDGET), () -> longClient.get(KEY));
+        ring.removeNode(network.sent().getFirst().target());
+
+        assertThat(network.sent()).as("control: the departure dispatched a replacement read").hasSize(4);
+        assertEveryFrameWithinTheCallersBudget();
+    }
+
+    @Test
+    void verifiedReadLaterFrames_boundTheFrameByTheCallersDeadline() {
+        var longClient = longClient();
+
+        Deadline.runWith(Deadline.startingNow(CALLER_BUDGET),
+                         () -> longClient.getContentAddressed(KEY, new byte[32]));
+        pause(LATER_FRAMES_MS);
+
+        assertThat(sentGets()).as("control: the quorum read behind the verified read is out").isNotEmpty();
+        assertEveryFrameWithinTheCallersBudget();
+    }
+
+    private DistributedDHTClient longClient() {
+        return distributedDHTClient(dhtNode(LOCAL, memoryStorageEngine(), ring, LONG_CONFIG), network, LONG_CONFIG);
+    }
+
+    private void assertEveryFrameWithinTheCallersBudget() {
+        assertThat(network.longestTtlNanos()).as("longest time a frame may wait for its peer")
+                                             .isLessThanOrEqualTo(CALLER_BUDGET.nanos());
     }
 
     private <T> void assertNothingDelivered(Promise<T> operation) {
