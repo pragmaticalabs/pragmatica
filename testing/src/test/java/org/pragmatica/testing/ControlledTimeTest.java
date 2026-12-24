@@ -303,6 +303,43 @@ class ControlledTimeTest {
         }
 
         @Test
+        void advance_interruptedWaiterSlowToResume_isWaitedFor() throws InterruptedException {
+            var waiter = SlowToResume.slowToResume();
+            var seen = new AtomicBoolean();
+
+            SharedScheduler.schedule(() -> seen.set(waiter.resumed.get()), timeSpan(30).seconds());
+            waiter.finish.countDown();
+            waiter.start();
+            parked(waiter);
+            waiter.interrupt();
+            new Thread(() -> openLater(waiter.gate::countDown)).start();
+
+            time.advance(timeSpan(30).seconds());
+
+            assertThat(seen).isTrue();
+            waiter.join();
+        }
+
+        /// The waiter wakes while the clock is looking at its flag and clears it, so only the last look can see it.
+        @Test
+        void advance_waiterClearsItsFlagWhileTheClockLooks_isStillCounted() throws InterruptedException {
+            var waiter = SlowToResume.slowToResume();
+            var seen = new AtomicBoolean();
+
+            waiter.onLook.set(() -> wakeDuringTheLook(waiter));
+            SharedScheduler.schedule(() -> seen.set(waiter.resumed.get()), timeSpan(30).seconds());
+            waiter.start();
+            parked(waiter);
+            waiter.interrupt();
+            new Thread(() -> openLater(waiter.finish::countDown)).start();
+
+            time.advance(timeSpan(30).seconds());
+
+            assertThat(seen).isTrue();
+            waiter.join();
+        }
+
+        @Test
         void stepWall_movesTheWallClockAlone_advanceMovesBoth() {
             var millis = Time.millis();
             var nanos = Time.nanos();
@@ -404,6 +441,28 @@ class ControlledTimeTest {
         }
 
         @Test
+        void advance_interruptedWaiterThatNeverResumes_isNamed() throws InterruptedException {
+            var time = ControlledTime.controlledTime(timeSpan(200).millis());
+            var waiter = SlowToResume.slowToResume();
+
+            time.hold(7);
+
+            try {
+                waiter.finish.countDown();
+                waiter.start();
+                parked(waiter);
+                waiter.interrupt();
+                assertThatThrownBy(() -> time.advance(timeSpan(1).seconds())).isInstanceOf(AssertionError.class)
+                                                                             .hasMessageContaining("slow-to-resume")
+                                                                             .hasMessageContaining("time seed 7");
+            } finally {
+                waiter.gate.countDown();
+                waiter.join();
+                time.release();
+            }
+        }
+
+        @Test
         void hold_secondControlledTest_isRefused() {
             var first = ControlledTime.controlledTime();
 
@@ -464,6 +523,72 @@ class ControlledTimeTest {
 
             return List.copyOf(order);
         }
+    }
+
+    /// A counted task in `await` on a thread that, once interrupted, does not run on before `gate` opens: it stands for a
+    /// thread the system has not scheduled yet. `onLook` runs when another thread reads the flag.
+    private static final class SlowToResume extends Thread {
+        private final CountDownLatch gate = new CountDownLatch(1);
+        private final CountDownLatch finish = new CountDownLatch(1);
+        private final AtomicBoolean cleared = new AtomicBoolean();
+        private final AtomicBoolean resumed = new AtomicBoolean();
+        private final AtomicReference<Runnable> onLook = new AtomicReference<>(() -> {});
+
+        private SlowToResume(Runnable task) {
+            super(task, "slow-to-resume");
+        }
+
+        static SlowToResume slowToResume() {
+            var self = new AtomicReference<SlowToResume>();
+            var waiter = new SlowToResume(TaskCount.submitted(() -> self.get()
+                                                                        .waitOut()));
+
+            self.set(waiter);
+
+            return waiter;
+        }
+
+        private void waitOut() {
+            Promise.<Unit>promise()
+                   .await();
+            Thread.interrupted();
+            cleared.set(true);
+            await(finish);
+            resumed.set(true);
+        }
+
+        @Override
+        public boolean isInterrupted() {
+            if (Thread.currentThread() != this) {
+                onLook.get()
+                      .run();
+
+                return super.isInterrupted();
+            }
+
+            var set = super.isInterrupted();
+
+            if (set) {
+                // Spins: the flag is set, so an interruptible wait would not wait.
+                while (gate.getCount() > 0) {
+                    Thread.onSpinWait();
+                }
+            }
+
+            return set;
+        }
+    }
+
+    private static void wakeDuringTheLook(SlowToResume waiter) {
+        waiter.gate.countDown();
+        while (!waiter.cleared.get()) {
+            Thread.onSpinWait();
+        }
+    }
+
+    private static void openLater(Runnable open) {
+        sleep(100);
+        open.run();
     }
 
     private static void parked(Thread thread) {

@@ -3,6 +3,7 @@ package org.pragmatica.testing;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.SplittableRandom;
 import java.util.TreeMap;
 import java.util.concurrent.Delayed;
@@ -25,7 +26,8 @@ import org.pragmatica.lang.utils.Time;
 ///
 /// Until a test holds it (see [ControlledTime]) time is the system's and every timer goes to the system scheduler; only
 /// the running tasks are counted ([TaskCount]). While held, time stands still, timers are kept here, and they run only
-/// when the holding thread moves time. **Quiet** means the count is zero.
+/// when the holding thread moves time. **Quiet** means the count is zero and no counted thread has its interrupt flag
+/// set: `interrupt()` does not pass through the library, so an interrupted waiter is counted again only once it runs.
 ///
 /// The clock and the timers are one per JVM, guarded by `LOCK`. A thread that the library did not start (Netty, QUIC, a
 /// test's own `new Thread`) is not seen.
@@ -249,10 +251,10 @@ public final class ControlledClock implements Time.Control {
     private static void awaitQuiet(int own) {
         var started = System.nanoTime();
 
-        for (var spins = 0; TaskCount.running() > own; spins++) {
+        for (var spins = 0; !quiet(own); spins++) {
             if (System.nanoTime() - started > quietLimitNanos) {
                 throw failure("Not quiet after " + TimeUnit.NANOSECONDS.toMillis(quietLimitNanos)
-                             + " ms of real time; still running:\n" + describeRunning());
+                             + " ms of real time; still running or interrupted:\n" + describeRunning());
             }
 
             if (Thread.currentThread().isInterrupted()) {
@@ -265,6 +267,22 @@ public final class ControlledClock implements Time.Control {
                 LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(50));
             }
         }
+    }
+
+    /// Three looks, in this order. A count at zero means that whoever interrupted a waiter has ended, so the flag is
+    /// visible to the second look. A waiter that wakes after the first look counts itself before anybody can clear its
+    /// flag, so the third look sees it unless it has ended.
+    private static boolean quiet(int own) {
+        return TaskCount.running() <= own && noneInterrupted() && TaskCount.running() <= own;
+    }
+
+    private static boolean noneInterrupted() {
+        return TaskCount.tasks()
+                        .stream()
+                        .map(TaskCount.Task::thread)
+                        .filter(Objects::nonNull)
+                        .filter(thread -> thread != Thread.currentThread())
+                        .noneMatch(Thread::isInterrupted);
     }
 
     private static String describeRunning() {
