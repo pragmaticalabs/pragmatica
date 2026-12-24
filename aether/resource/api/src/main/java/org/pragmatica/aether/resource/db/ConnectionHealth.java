@@ -10,7 +10,8 @@ import java.util.Properties;
 import org.pragmatica.aether.resource.ResourceHealth;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
-import org.pragmatica.lang.Functions.ThrowingFn1;
+import org.pragmatica.lang.Functions.Fn0;
+import org.pragmatica.lang.Functions.ThrowingFn2;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -35,8 +36,9 @@ public sealed interface ConnectionHealth {
 
     /// Reads a finished probe as the health of the resource. Design-out: a dead resource is an answer of the health check
     /// and not a failure of it, so the returned promise never fails, and the cause is kept in the answer.
-    static Promise<ResourceHealth> health(Promise<Unit> probe) {
-        return probe.<ResourceHealth> map(_ -> ResourceHealth.Healthy.healthy())
+    static Promise<ResourceHealth> health(Fn0<Promise<Unit>> probe) {
+        return probe.apply()
+                    .<ResourceHealth> map(_ -> ResourceHealth.Healthy.healthy())
                     .recover(ResourceHealth.Unhealthy::unhealthy);
     }
 
@@ -52,7 +54,7 @@ public sealed interface ConnectionHealth {
     ///              its class loader can see
     static Promise<Unit> jdbcProbe(Class<?> owner,
                                    DatabaseConnectorConfig config,
-                                   ThrowingFn1<Connection, Properties> open) {
+                                   ThrowingFn2<Connection, String, Properties> open) {
         var answer = Promise.<Unit> promise();
         var prober = Thread.ofVirtual()
                            .name("jdbc-health-probe")
@@ -72,15 +74,21 @@ public sealed interface ConnectionHealth {
         }
     }
 
-    private static Result<Unit> answer(DatabaseConnectorConfig config, ThrowingFn1<Connection, Properties> open) {
-        return Result.lift(ConnectionHealth::connectionFailure, () -> isValid(open, properties(config))).fold(ConnectionHealth::refusal,
-                                                                                                              ConnectionHealth::validity);
+    private static Result<Unit> answer(DatabaseConnectorConfig config,
+                                       ThrowingFn2<Connection, String, Properties> open) {
+        return Result.lift(ConnectionHealth::connectionFailure,
+                           () -> isValid(open,
+                                         config.effectiveJdbcUrl(),
+                                         properties(config)))
+                     .fold(ConnectionHealth::refusal, ConnectionHealth::validity);
     }
 
     /// The JDBC boundary: what is thrown here is turned into a cause by the one caller.
     @SuppressWarnings("JBCT-EX-01")
-    private static boolean isValid(ThrowingFn1<Connection, Properties> open, Properties properties) throws Throwable {
-        try (var connection = open.apply(properties)) {
+    private static boolean isValid(ThrowingFn2<Connection, String, Properties> open,
+                                   String url,
+                                   Properties properties) throws Throwable {
+        try (var connection = open.apply(url, properties)) {
             return connection.isValid(limitSeconds());
         }
     }

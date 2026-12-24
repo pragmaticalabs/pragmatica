@@ -97,7 +97,8 @@ public final class AsyncSqlConnectorFactory implements ResourceFactory<SqlConnec
     /// Asks the server over a connection of its own, with the settings the pool connects with.
     @Override
     public Promise<ResourceHealth> health(SqlConnector connector) {
-        return ConnectionHealth.health(ConnectionProbe.probe(probeBuilder(connector.config()), ConnectionHealth.LIMIT));
+        return ConnectionHealth.health(() -> ConnectionProbe.probe(probeBuilder(connector.config()),
+                                                                   ConnectionHealth.LIMIT));
     }
 
     /// BER (#3635): `builder.pool()` holds a lease from the moment it returns, so a failure of everything built after it

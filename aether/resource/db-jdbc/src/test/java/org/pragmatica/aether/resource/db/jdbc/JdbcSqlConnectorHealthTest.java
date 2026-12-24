@@ -47,11 +47,15 @@ class JdbcSqlConnectorHealthTest {
     }
 
     private static Promise<ResourceHealth> health(UnresponsivePostgres server) {
-        return new JdbcSqlConnectorFactory().health(JdbcSqlConnector.jdbcSqlConnector(config(server), new PGSimpleDataSource()));
+        return health(server, "");
     }
 
-    private static DatabaseConnectorConfig config(UnresponsivePostgres server) {
-        return databaseConnectorConfigBuilder().withJdbcUrl("jdbc:postgresql://" + server.host() + ":" + server.port() + "/db")
+    private static Promise<ResourceHealth> health(UnresponsivePostgres server, String urlParameters) {
+        return new JdbcSqlConnectorFactory().health(JdbcSqlConnector.jdbcSqlConnector(config(server, urlParameters), new PGSimpleDataSource()));
+    }
+
+    private static DatabaseConnectorConfig config(UnresponsivePostgres server, String urlParameters) {
+        return databaseConnectorConfigBuilder().withJdbcUrl("jdbc:postgresql://" + server.host() + ":" + server.port() + "/db" + urlParameters)
                                                .withUsername("user")
                                                .withPassword("password")
                                                .build()
@@ -67,6 +71,19 @@ class JdbcSqlConnectorHealthTest {
 
             assertThat(health).isInstanceOf(ResourceHealth.Unhealthy.class);
             assertThat(took).isLessThan(PROBE_ENDS_WITHIN);
+            assertThat(server.accepted()).as("connections the probe opened").isPositive();
+            PollUntil.pollUntil(server::open, open -> open == 0, SOCKET_CLOSED_WITHIN)
+                     .assertMet("the probe's connection closed once the probe gave up");
+        }
+    }
+
+    /// A parameter of the URL wins over the same one in the driver's properties.
+    @Test
+    void health_urlSetsItsOwnTimeoutsAndServerNeverAnswers_leavesNoConnection() throws IOException {
+        try (var server = UnresponsivePostgres.silent()) {
+            var health = health(server, "?loginTimeout=30&socketTimeout=0").await(GUARD).unwrap();
+
+            assertThat(health).isInstanceOf(ResourceHealth.Unhealthy.class);
             assertThat(server.accepted()).as("connections the probe opened").isPositive();
             PollUntil.pollUntil(server::open, open -> open == 0, SOCKET_CLOSED_WITHIN)
                      .assertMet("the probe's connection closed once the probe gave up");

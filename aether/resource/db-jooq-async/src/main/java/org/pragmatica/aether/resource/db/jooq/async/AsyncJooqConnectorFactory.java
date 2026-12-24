@@ -89,9 +89,9 @@ public final class AsyncJooqConnectorFactory implements ResourceFactory<JooqConn
     /// Asks the server over a connection of its own, with the settings the pool connects with.
     @Override
     public Promise<ResourceHealth> health(JooqConnector connector) {
-        return ConnectionHealth.health(ConnectionProbe.probe(configured(new NettyConnectibleBuilder(),
-                                                                        connector.config()),
-                                                             ConnectionHealth.LIMIT));
+        return ConnectionHealth.health(() -> ConnectionProbe.probe(configured(new NettyConnectibleBuilder(),
+                                                                              connector.config()),
+                                                                   ConnectionHealth.LIMIT));
     }
 
     /// BER (#3635): `builder.pool()` holds a lease from the moment it returns, so a failure of the connector built over it

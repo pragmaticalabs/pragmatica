@@ -73,11 +73,10 @@ public final class JdbcJooqConnectorFactory implements ResourceFactory<JooqConne
     /// Asks the server over a connection of its own, with the settings the pool connects with.
     @Override
     public Promise<ResourceHealth> health(JooqConnector connector) {
-        return ConnectionHealth.health(ConnectionHealth.jdbcProbe(getClass(),
-                                                                  connector.config(),
-                                                                  properties -> DriverManager.getConnection(connector.config()
-                                                                                                                     .effectiveJdbcUrl(),
-                                                                                                            properties)));
+        return ConnectionHealth.health(() -> ConnectionHealth.jdbcProbe(getClass(),
+                                                                        connector.config(),
+                                                                        (url, properties) -> DriverManager.getConnection(url,
+                                                                                                                         properties)));
     }
 
     @SuppressWarnings("JBCT-EX-01")
