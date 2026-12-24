@@ -45,6 +45,7 @@ import org.pragmatica.http.ContentType;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.routing.JsonCodecAdapter;
 import org.pragmatica.http.server.ResponseWriter;
+import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -125,7 +126,7 @@ class ClusterConfigRoutesApplyTest {
         void handleApplyConfig_storedBootstrapSeed_replacesSeedWithFullOperatorTopology() {
             var store = storeWith(bootstrapSeed());
 
-            var response = applySucceeds(store, new ApplyConfigRequest(OPERATOR_TOML, 0, Option.none()));
+            var response = applySucceeds(store, new ApplyConfigRequest(OPERATOR_TOML, 0, Option.none(), Option.none()));
             var committed = committedConfig(store);
 
             assertThat(committed.tomlContent()).isEqualTo(Option.some(OPERATOR_TOML));
@@ -141,7 +142,7 @@ class ClusterConfigRoutesApplyTest {
         void handleApplyConfig_storedBootstrapSeed_carriesWorkerCountIntoClusterState() {
             var store = storeWith(bootstrapSeed());
 
-            applySucceeds(store, new ApplyConfigRequest(OPERATOR_TOML, 0, Option.none()));
+            applySucceeds(store, new ApplyConfigRequest(OPERATOR_TOML, 0, Option.none(), Option.none()));
 
             assertThat(committedConfig(store).desiredCountFor("hetzner", "worker")).isEqualTo(2);
         }
@@ -152,7 +153,7 @@ class ClusterConfigRoutesApplyTest {
         void handleApplyConfig_storedBootstrapSeed_dropsThePlaceholderSourceEntry() {
             var store = storeWith(bootstrapSeed());
 
-            applySucceeds(store, new ApplyConfigRequest(OPERATOR_TOML, 0, Option.none()));
+            applySucceeds(store, new ApplyConfigRequest(OPERATOR_TOML, 0, Option.none(), Option.none()));
 
             assertThat(committedConfig(store).desiredTopology()).noneMatch(entry -> entry.sourceName().isEmpty());
             assertThat(committedConfig(store).deploymentType()).isEqualTo("cloud");
@@ -169,7 +170,7 @@ class ClusterConfigRoutesApplyTest {
         void handleApplyConfig_immutableFieldChange_propagatesFailureWithoutPhantomInitialStore() {
             var store = storeWith(committedOperatorConfig(5));
 
-            var result = apply(store, new ApplyConfigRequest(RENAMED_TOML, 5, Option.none()));
+            var result = apply(store, new ApplyConfigRequest(RENAMED_TOML, 5, Option.none(), Option.none()));
 
             assertThat(result.isFailure()).isTrue();
             result.onFailure(cause -> assertThat(cause).isInstanceOf(ClusterConfigError.ValidationFailed.class));
@@ -180,7 +181,7 @@ class ClusterConfigRoutesApplyTest {
         void handleApplyConfig_versionConflict_propagatesFailureWithoutPhantomInitialStore() {
             var store = storeWith(committedOperatorConfig(5));
 
-            var result = apply(store, new ApplyConfigRequest(SCALED_TOML, 3, Option.none()));
+            var result = apply(store, new ApplyConfigRequest(SCALED_TOML, 3, Option.none(), Option.none()));
 
             assertThat(result.isFailure()).isTrue();
             result.onFailure(cause -> assertThat(cause).isInstanceOf(ClusterConfigError.VersionConflict.class));
@@ -194,7 +195,7 @@ class ClusterConfigRoutesApplyTest {
         void handleApplyConfig_unfencedOverwriteOfPopulatedConfig_propagatesFailure() {
             var store = storeWith(committedOperatorConfig(5));
 
-            var result = apply(store, new ApplyConfigRequest(SCALED_TOML, 0, Option.none()));
+            var result = apply(store, new ApplyConfigRequest(SCALED_TOML, 0, Option.none(), Option.none()));
 
             assertThat(result.isFailure()).isTrue();
             result.onFailure(cause -> assertThat(cause).isInstanceOf(ClusterConfigError.UnfencedOverwrite.class));
@@ -217,7 +218,7 @@ class ClusterConfigRoutesApplyTest {
         void handleApplyConfig_emptyKvStore_storesEveryDeclaredSourceRolePairAtVersionOne() {
             var store = new TestKVStore();
 
-            var response = applySucceeds(store, new ApplyConfigRequest(OPERATOR_TOML, 0, Option.none()));
+            var response = applySucceeds(store, new ApplyConfigRequest(OPERATOR_TOML, 0, Option.none(), Option.none()));
             var committed = committedConfig(store);
 
             assertThat(committed.desiredTopology()).containsExactlyInAnyOrder(CORE_ENTRY, WORKER_ENTRY);
@@ -239,7 +240,7 @@ class ClusterConfigRoutesApplyTest {
                 confirmation_factor = 5
                 """;
 
-            var result = apply(store, new ApplyConfigRequest(toml, 0, Option.none()));
+            var result = apply(store, new ApplyConfigRequest(toml, 0, Option.none(), Option.none()));
 
             assertThat(result.isFailure()).isTrue();
             result.onFailure(cause -> assertThat(cause).isInstanceOf(ClusterReplication.ClusterEventsFactorsRefused.class));
@@ -255,12 +256,157 @@ class ClusterConfigRoutesApplyTest {
 
             store.loseWritesTo(committedOperatorConfig(9));
 
-            var result = apply(store, new ApplyConfigRequest(SCALED_TOML, 0, Option.none()));
+            var result = apply(store, new ApplyConfigRequest(SCALED_TOML, 0, Option.none(), Option.none()));
 
             assertThat(result.isFailure()).isTrue();
             result.onFailure(cause -> assertThat(cause).isInstanceOf(ClusterConfigError.VersionConflict.class));
             assertThat(committedConfig(store).tomlContent()).as("the competing writer's config is what committed")
                                                             .isEqualTo(Option.some(OPERATOR_TOML));
+        }
+    }
+
+    /// #4480: a dry run writes on NO path of the apply route and answers what a real apply would do. Requests are decoded from JSON
+    /// through the wired codec, as an operator's request arrives.
+    @Nested
+    class DryRun {
+
+        @Test
+        void handleApplyConfig_dryRunWithNothingStored_storesNothingAndSaysWouldStore() {
+            var store = new TestKVStore();
+
+            var response = json(apply(store, dryRun(OPERATOR_TOML, 0)));
+
+            assertThat(store.snapshot()).isEmpty();
+            assertThat(response).contains("\"outcome\":\"WOULD_STORE\"", "\"fromVersion\":0", "\"toVersion\":1", "\"changeCount\":1");
+        }
+
+        @Test
+        void handleApplyConfig_dryRunOverBootstrapSeed_keepsTheSeedAndSaysWouldStore() {
+            var store = storeWith(bootstrapSeed());
+            var before = store.snapshot();
+
+            var response = json(apply(store, dryRun(OPERATOR_TOML, 1)));
+
+            assertThat(store.snapshot()).isEqualTo(before);
+            assertThat(response).contains("\"outcome\":\"WOULD_STORE\"", "\"fromVersion\":1", "\"toVersion\":2", "\"changeCount\":1");
+        }
+
+        @Test
+        void handleApplyConfig_dryRunOverDifferingConfig_keepsItAndListsThePlan() {
+            var store = storeWith(committedOperatorConfig(5));
+            var before = store.snapshot();
+
+            var response = json(scale(store, dryRun(SCALED_TOML, 5)));
+
+            assertThat(store.snapshot()).isEqualTo(before);
+            assertThat(response).contains("\"outcome\":\"WOULD_STORE\"", "\"fromVersion\":5", "\"toVersion\":6", "\"changeCount\":1");
+        }
+
+        @Test
+        void handleApplyConfig_dryRunOfTheStoredConfig_saysUnchanged() {
+            var store = storeWith(committedOperatorConfig(5));
+            var before = store.snapshot();
+
+            var response = json(apply(store, dryRun(OPERATOR_TOML, 5)));
+
+            assertThat(store.snapshot()).isEqualTo(before);
+            assertThat(response).contains("\"outcome\":\"UNCHANGED\"", "\"changeCount\":0");
+        }
+
+        @Test
+        void handleApplyConfig_dryRunOfARefusedChange_answersTheRefusal() {
+            var store = storeWith(committedOperatorConfig(5));
+
+            var result = apply(store, dryRun(RENAMED_TOML, 5));
+
+            result.onSuccess(response -> fail(response.toString()))
+                  .onFailure(cause -> assertThat(cause).isInstanceOf(ClusterConfigError.ValidationFailed.class));
+        }
+
+        /// The refusal raised at the write itself (#1564 B1) is part of what a real apply would answer.
+        @Test
+        void handleApplyConfig_dryRunRefusedAtTheWrite_answersTheRefusal() {
+            var store = new TestKVStore();
+            var toml = OPERATOR_TOML + """
+
+                [replication.cluster_events]
+                confirmation_factor = 5
+                """;
+
+            var result = apply(store, dryRun(toml, 0));
+
+            result.onSuccess(response -> fail(response.toString()))
+                  .onFailure(cause -> assertThat(cause).isInstanceOf(ClusterReplication.ClusterEventsFactorsRefused.class));
+            assertThat(store.snapshot()).isEmpty();
+        }
+
+        @Test
+        void handleApplyConfig_dryRunOnAFollower_answersTheRefusal() {
+            var store = storeWith(committedOperatorConfig(5));
+
+            var applier = ClusterConfigApplier.clusterConfigApplier(topologyManager(AUTO_HEAL_ON, NO_EXPLICIT_COMMUNITIES));
+
+            var result = ClusterConfigRoutes.clusterConfigRoutes(() -> follower(store), applier)
+                                            .handleApplyConfig(dryRun(SCALED_TOML, 5))
+                                            .await();
+
+            result.onSuccess(response -> fail(response.toString()))
+                  .onFailure(cause -> assertThat(cause).isInstanceOf(ManagementServerError.Conflict.class));
+        }
+
+        /// A client that predates the field keeps today's apply behaviour.
+        @Test
+        void handleApplyConfig_requestWithoutDryRun_storesAndSaysStored() {
+            var store = storeWith(committedOperatorConfig(5));
+
+            var response = json(scale(store, decoded(Map.of("tomlContent", SCALED_TOML, "expectedVersion", 5))));
+
+            assertThat(committedConfig(store).configVersion()).isEqualTo(6);
+            assertThat(response).contains("\"outcome\":\"STORED\"", "\"configVersion\":6");
+        }
+
+        @Test
+        void handleApplyConfig_applyOfTheStoredConfig_saysUnchanged() {
+            var store = storeWith(committedOperatorConfig(5));
+
+            var response = json(apply(store, decoded(Map.of("tomlContent", OPERATOR_TOML, "expectedVersion", 5))));
+
+            assertThat(response).contains("\"outcome\":\"UNCHANGED\"");
+        }
+
+        /// A worker scale needs a wired topology manager to pass the applier's check.
+        private static Result<Object> scale(TestKVStore store, ApplyConfigRequest request) {
+            return applyWith(store, AUTO_HEAL_ON, NO_EXPLICIT_COMMUNITIES, request);
+        }
+
+        private static ApplyConfigRequest dryRun(String toml, long expectedVersion) {
+            return decoded(Map.of("tomlContent", toml, "expectedVersion", expectedVersion, "dryRun", true));
+        }
+
+        private static ApplyConfigRequest decoded(Map<String, Object> body) {
+            var bytes = JsonMapper.defaultJsonMapper()
+                                  .writeAsString(body)
+                                  .unwrap()
+                                  .getBytes(StandardCharsets.UTF_8);
+
+            return JsonCodecAdapter.defaultCodec()
+                                   .deserialize(bytes, new TypeToken<ApplyConfigRequest>() {})
+                                   .onFailure(cause -> fail(cause.message()))
+                                   .unwrap();
+        }
+
+        private static String json(Result<Object> response) {
+            return response.onFailure(cause -> fail(cause.message()))
+                           .flatMap(JsonMapper.defaultJsonMapper()::writeAsString)
+                           .unwrap();
+        }
+
+        private static ManageableNode follower(TestKVStore store) {
+            return (ManageableNode) Proxy.newProxyInstance(ManageableNode.class.getClassLoader(),
+                                                           new Class[]{ManageableNode.class},
+                                                           (_, method, args) -> method.getName().equals("isLeader")
+                                                                                ? false
+                                                                                : dispatch(store, method, args));
         }
     }
 
@@ -280,7 +426,7 @@ class ClusterConfigRoutesApplyTest {
         void handleApplyConfig_genuineScale_reachesApplier_andFailsHonestlyWithNoTopologyManagerWired() {
             var store = storeWith(committedOperatorConfig(5));
 
-            var result = apply(store, new ApplyConfigRequest(SCALED_TOML, 5, Option.none()));
+            var result = apply(store, new ApplyConfigRequest(SCALED_TOML, 5, Option.none(), Option.none()));
 
             assertThat(result.isFailure()).isTrue();
             result.onFailure(cause -> assertThat(cause).isInstanceOf(ClusterConfigError.ClusterTopologyManagerUnavailable.class));
@@ -540,7 +686,7 @@ class ClusterConfigRoutesApplyTest {
         void noRoute_structuralStillRefused() {
             var store = storeWith(committed(CORE_ONLY_TOML));
 
-            var result = applyWith(store, AUTO_HEAL_ON, NO_EXPLICIT_COMMUNITIES, new ApplyConfigRequest(OPERATOR_TOML, STORED_VERSION, Option.none()));
+            var result = applyWith(store, AUTO_HEAL_ON, NO_EXPLICIT_COMMUNITIES, new ApplyConfigRequest(OPERATOR_TOML, STORED_VERSION, Option.none(), Option.none()));
 
             refusedWith(result, ClusterConfigError.UnsupportedApplyAction.class);
             assertUnchanged(store);
@@ -550,11 +696,11 @@ class ClusterConfigRoutesApplyTest {
         void wildcardVersionWithRoute_refused() {
             var store = storeWith(committed(OPERATOR_TOML));
 
-            var scale = applyWith(store, AUTO_HEAL_ON, NO_EXPLICIT_COMMUNITIES, new ApplyConfigRequest(SCALED_TOML, 0, Option.some(ApplyRoute.LEADER)));
+            var scale = applyWith(store, AUTO_HEAL_ON, NO_EXPLICIT_COMMUNITIES, new ApplyConfigRequest(SCALED_TOML, 0, Option.some(ApplyRoute.LEADER), Option.none()));
             var identical = applyWith(store,
                                       AUTO_HEAL_ON,
                                       NO_EXPLICIT_COMMUNITIES,
-                                      new ApplyConfigRequest(OPERATOR_TOML, 0, Option.some(ApplyRoute.LEADER)));
+                                      new ApplyConfigRequest(OPERATOR_TOML, 0, Option.some(ApplyRoute.LEADER), Option.none()));
 
             refusedWith(scale, ClusterConfigError.UnfencedOverwrite.class);
             refusedWith(identical, ClusterConfigError.UnfencedOverwrite.class);
@@ -704,7 +850,7 @@ class ClusterConfigRoutesApplyTest {
             var result = applyWith(store,
                                    AUTO_HEAL_ON,
                                    EXPLICIT_COMMUNITIES,
-                                   new ApplyConfigRequest(OPERATOR_TOML, STORED_VERSION, Option.some(ApplyRoute.LEADER)));
+                                   new ApplyConfigRequest(OPERATOR_TOML, STORED_VERSION, Option.some(ApplyRoute.LEADER), Option.none()));
 
             assertThat(refusedWith(result, ClusterConfigError.ParseFailed.class).message()).contains("Explicit communities own worker capacity");
             assertUnchanged(store);
@@ -808,7 +954,7 @@ class ClusterConfigRoutesApplyTest {
         }
 
         private static Result<Object> routed(TestKVStore store, boolean autoHeal, String desired, ApplyRoute route) {
-            return applyWith(store, autoHeal, NO_EXPLICIT_COMMUNITIES, new ApplyConfigRequest(desired, STORED_VERSION, Option.some(route)));
+            return applyWith(store, autoHeal, NO_EXPLICIT_COMMUNITIES, new ApplyConfigRequest(desired, STORED_VERSION, Option.some(route), Option.none()));
         }
 
         private static <C extends Cause> C refusedWith(Result<Object> result, Class<C> type) {
@@ -1090,7 +1236,7 @@ class ClusterConfigRoutesApplyTest {
             var applier = ClusterConfigApplier.clusterConfigApplier(topologyManager(AUTO_HEAL_OFF, NO_EXPLICIT_COMMUNITIES));
 
             return ClusterConfigRoutes.clusterConfigRoutes(() -> nodeWith(store), applier, hook)
-                                      .handleApplyConfig(new ApplyConfigRequest(desired, STORED_VERSION, Option.none()))
+                                      .handleApplyConfig(new ApplyConfigRequest(desired, STORED_VERSION, Option.none(), Option.none()))
                                       .await();
         }
 
@@ -1117,7 +1263,7 @@ class ClusterConfigRoutesApplyTest {
             var desired = OPERATOR_TOML + RouteCheck.EDGE_SOURCE + RouteCheck.EDGE_CORE;
 
             return ClusterConfigRoutes.clusterConfigRoutes(() -> nodeWith(store), applier, hook)
-                                      .handleApplyConfig(new ApplyConfigRequest(desired, STORED_VERSION, Option.some(ApplyRoute.APPLY)))
+                                      .handleApplyConfig(new ApplyConfigRequest(desired, STORED_VERSION, Option.some(ApplyRoute.APPLY), Option.none()))
                                       .await();
         }
 

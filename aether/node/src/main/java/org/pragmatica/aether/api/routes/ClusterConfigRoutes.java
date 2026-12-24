@@ -16,6 +16,7 @@ import java.util.stream.Stream;
 import org.pragmatica.aether.api.ManagementServerError;
 import org.pragmatica.aether.api.ManagementApiResponses.ApplyConfigRequest;
 import org.pragmatica.aether.api.ManagementApiResponses.ApplyConfigResponse;
+import org.pragmatica.aether.api.ManagementApiResponses.ApplyOutcome;
 import org.pragmatica.aether.api.ManagementApiResponses.CertificateStatusResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.ClusterConfigResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.ClusterStatusNodeInfo;
@@ -444,7 +445,7 @@ public final class ClusterConfigRoutes implements RouteSource {
     /// had just rejected. Asking "is anything stored?" before the apply runs leaves an apply failure
     /// nowhere to fall through to, so it propagates to the caller as the response.
     private Promise<Object> routeApply(ClusterBootstrapConfig desired, ApplyConfigRequest request) {
-        return storedClusterConfig().fold(() -> storeInitialConfig(desired, request.tomlContent()),
+        return storedClusterConfig().fold(() -> storeInitialConfig(desired, request),
                                           stored -> processApply(stored, desired, request));
     }
 
@@ -478,11 +479,15 @@ public final class ClusterConfigRoutes implements RouteSource {
     /// exists to close — so a rejected first store answered the operator with a config version and a
     /// timestamp for a write that never landed. Sharing the one write path means a rejection can
     /// only surface as a failure, and there is no second place for the trap to reappear.
-    private Promise<Object> storeInitialConfig(ClusterBootstrapConfig desired, String tomlContent) {
+    private Promise<Object> storeInitialConfig(ClusterBootstrapConfig desired, ApplyConfigRequest request) {
         return storeUpdatedConfig(desired,
-                                  tomlContent,
+                                  request,
                                   INITIAL_CONFIG_VERSION,
-                                  WriteFence.writeFence(Option.none()));
+                                  WriteFence.writeFence(Option.none()),
+                                  List.of("+ store the first configuration of cluster '" + desired.cluster()
+                                                                                                  .name()
+                                                                                                  .value()
+                                         + "'"));
     }
 
     /// The BootstrapModule self-seed is REPLACED, never diffed.
@@ -511,9 +516,10 @@ public final class ClusterConfigRoutes implements RouteSource {
 
         return stored.tomlContent()
                      .fold(() -> storeUpdatedConfig(desired,
-                                                    request.tomlContent(),
+                                                    request,
                                                     stored.configVersion() + 1,
-                                                    WriteFence.writeFence(Option.some(stored))),
+                                                    WriteFence.writeFence(Option.some(stored)),
+                                                    List.of("~ replace the self-written configuration with the supplied one")),
                            toml -> checkVersionAsync(stored.configVersion(),
                                                      request.expectedVersion()).flatMap(_ -> ClusterBootstrapConfigParser.parse(toml).async())
                                                     .flatMap(storedConfig -> executeDiff(stored,
@@ -559,10 +565,10 @@ public final class ClusterConfigRoutes implements RouteSource {
         }
 
         if (plan.isEmpty()) {
-            // No-op (e.g. an idempotent bootstrap retry of the identical config) — return a dry-run.
+            // No-op (e.g. an idempotent bootstrap retry of the identical config) — answer UNCHANGED.
             // The #289 fence is intentionally NOT applied here so a benign retry-after-success stays
             // idempotent; only a real mutation is fenced below.
-            return buildDryRunResponse(stored, plan);
+            return buildUnchangedResponse(stored);
         }
         // #289: a real mutation against an already-populated config must carry a real expectedVersion;
         // reject the unfenced `expectedVersion=0` push that would blind-overwrite mutable config.
@@ -576,14 +582,16 @@ public final class ClusterConfigRoutes implements RouteSource {
         // #686: with a route, check 2 decides the route of every pool-changing action; without one, the pre-#686 rule.
         // The write is fenced on `stored`, and on the auto-heal value read here, before check 2 reads it for its own decision.
         var fence = writeFence(stored, request.route());
+        var changes = plan.allActions().stream().map(ClusterConfigRoutes::formatAction).toList();
 
         return request.route()
                       .fold(() -> applier.validate(validationActions),
                             route -> applier.validateRoute(route, validationActions, storedConfig, desired))
                       .flatMap(_ -> storeUpdatedConfig(desired,
-                                                       request.tomlContent(),
+                                                       request,
                                                        stored.configVersion() + 1,
-                                                       fence));
+                                                       fence,
+                                                       changes));
     }
 
     /// M7 / S8: a write is fenced on the config it was checked against; a routed one also on the auto-heal value, `none` included.
@@ -694,10 +702,12 @@ public final class ClusterConfigRoutes implements RouteSource {
         return Promise.unitPromise().map(u -> (Object) u);
     }
 
+    /// The one place every write of the apply route goes through, so a dry run (#4480) is decided here and nowhere else.
     private Promise<Object> storeUpdatedConfig(ClusterBootstrapConfig desired,
-                                               String tomlContent,
+                                               ApplyConfigRequest request,
                                                long newVersion,
-                                               WriteFence fence) {
+                                               WriteFence fence,
+                                               List<String> changes) {
         var cluster = desired.cluster();
         var coreCount = desired.derivedCoreCount();
         var coreMin = desired.coreTopology().min().or(coreCount);
@@ -706,7 +716,7 @@ public final class ClusterConfigRoutes implements RouteSource {
                                                                        .value()).findFirst().orElse("unknown");
         // KV boundary: `ClusterConfigValue` keeps a `String` cluster name (the `aether/slice` module
         // deliberately does not depend on this layer), so the parsed name is rendered here.
-        var configValue = new ClusterConfigValue(Option.some(tomlContent),
+        var configValue = new ClusterConfigValue(Option.some(request.tomlContent()),
                                                  cluster.name().value(),
                                                  cluster.version(),
                                                  topologyOf(desired),
@@ -716,22 +726,42 @@ public final class ClusterConfigRoutes implements RouteSource {
                                                  newVersion,
                                                  System.currentTimeMillis());
 
-        return storeFencedConfig(fence, configValue).map(fresh -> (Object) new ApplyConfigResponse(fresh.configVersion(),
-                                                                                                   cluster.name()
-                                                                                                          .value(),
-                                                                                                   coreCount,
-                                                                                                   configValue.updatedAt()));
+        return request.dryRunRequested()
+               ? previewStore(fence.expected(), configValue, changes)
+               : storeFencedConfig(fence, configValue).map(fresh -> (Object) new ApplyConfigResponse(fresh.configVersion(),
+                                                                                                     cluster.name()
+                                                                                                            .value(),
+                                                                                                     coreCount,
+                                                                                                     configValue.updatedAt(),
+                                                                                                     ApplyOutcome.STORED));
     }
 
-    private static Promise<Object> buildDryRunResponse(ClusterConfigValue stored, DiffPlan plan) {
-        var descriptions = plan.allActions().stream().map(ClusterConfigRoutes::formatAction).toList();
+    /// The dry run of [#storeFencedConfig]: the refusals a real write raises for this config on this node, and no write. A
+    /// competing write or a leader change between this answer and a later apply is not predicted.
+    private Promise<Object> previewStore(Option<ClusterConfigValue> before,
+                                         ClusterConfigValue intended,
+                                         List<String> changes) {
+        return ClusterReplication.admissible(intended)
+                                 .flatMap(admitted -> committingLeader(nodeSupplier.get()).map(_ -> admitted))
+                                 .map(admitted -> (Object) new DryRunResponse(admitted.clusterName(),
+                                                                              before.map(ClusterConfigValue::configVersion)
+                                                                                    .or(0L),
+                                                                              admitted.configVersion(),
+                                                                              changes,
+                                                                              changes.size(),
+                                                                              0,
+                                                                              ApplyOutcome.WOULD_STORE))
+                                 .async();
+    }
 
+    private static Promise<Object> buildUnchangedResponse(ClusterConfigValue stored) {
         return Promise.success((Object) new DryRunResponse(stored.clusterName(),
                                                            stored.configVersion(),
                                                            stored.configVersion(),
-                                                           descriptions,
+                                                           List.of(),
                                                            0,
-                                                           0));
+                                                           0,
+                                                           ApplyOutcome.UNCHANGED));
     }
 
     private static String formatAction(DiffAction action) {
@@ -1033,19 +1063,25 @@ public final class ClusterConfigRoutes implements RouteSource {
     /// against a value the request was never checked against.
     private Promise<ClusterConfigValue> commitFencedConfig(WriteFence fence, ClusterConfigValue intended) {
         var node = nodeSupplier.get();
+
+        return committingLeader(node).async()
+                               .flatMap(leader -> submitFenced(node, leader, fence, intended));
+    }
+
+    /// The committed core leader this node may submit a config write under, or why it cannot.
+    private static Result<org.pragmatica.cluster.state.kvstore.LeaderValue> committingLeader(ManageableNode node) {
         var committedLeader = node.kvStore()
                                   .getTyped(org.pragmatica.cluster.state.kvstore.LeaderKey.INSTANCE,
                                             org.pragmatica.cluster.state.kvstore.LeaderValue.class);
         // No committed leader is an election in progress, which is transient (503, as the forward layer answers it).
         // A committed leader that is not this node is a state this node refuses (409): retry against the leader.
         if (committedLeader.isEmpty()) {
-            return ManagementServerError.ServiceUnavailable.literal("No core leader is committed yet; an election is in progress. Retry shortly.").<ClusterConfigValue> promise();
+            return ManagementServerError.ServiceUnavailable.literal("No core leader is committed yet; an election is in progress. Retry shortly.").result();
         }
 
         return committedLeader.filter(leader -> node.isLeader() && leader.leader()
                                                                          .equals(node.self()))
-                              .fold(() -> ManagementServerError.Conflict.literal("Current core leader required for config update").<ClusterConfigValue> promise(),
-                                    leader -> submitFenced(node, leader, fence, intended));
+                              .toResult(ManagementServerError.Conflict.literal("Current core leader required for config update"));
     }
 
     private Promise<ClusterConfigValue> submitFenced(ManageableNode node,

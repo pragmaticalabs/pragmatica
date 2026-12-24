@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.stream.Collectors;
 
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
@@ -37,7 +38,7 @@ class ClusterApplyCommand implements Callable<Integer> {
     @Parameters(index = "0", description = "Path to aether-cluster.toml config file")
     private Path configFile;
 
-    @CommandLine.Option(names = "--dry-run", description = "Show planned changes without executing")
+    @CommandLine.Option(names = "--dry-run", description = "Show what an apply would do; nothing is stored")
     private boolean dryRun;
 
     @CommandLine.Option(names = "--yes", description = "Skip confirmation prompt")
@@ -92,25 +93,66 @@ class ClusterApplyCommand implements Callable<Integer> {
     }
 
     private Result<Integer> sendApplyRequest(String tomlContent, long expectedVersion) {
-        return buildApplyJson(tomlContent,
-                              dryRun
-                              ? 0
-                              : expectedVersion).flatMap(jsonBody -> ClusterHttpClient.post(CLUSTER_CONFIG_APPLY,
-                                                                                            jsonBody))
-                             .map(this::printResult);
+        return buildApplyJson(tomlContent, expectedVersion, dryRun).flatMap(jsonBody -> ClusterHttpClient.post(CLUSTER_CONFIG_APPLY,
+                                                                                                               jsonBody))
+                             .flatMap(this::printResult);
     }
 
-    private int printResult(String json) {
-        return OutputFormatter.printAction(json,
-                                           parent.outputOptions(),
-                                           dryRun
-                                           ? "Dry-run complete."
-                                           : "Applied successfully.");
+    private Result<Integer> printResult(String json) {
+        return MAPPER.readTree(json).map(response -> report(json, response));
+    }
+
+    /// #4480: what is printed is the outcome the server reports. A dry run the server did not confirm is a failure: a node
+    /// that does not know the request field applies the config.
+    private int report(String json, JsonNode response) {
+        var outcome = response.path("outcome").asString("");
+        var exit = OutputFormatter.printAction(json, parent.outputOptions(), describe(outcome, response));
+
+        return exit == ExitCode.SUCCESS && dryRun && !wroteNothing(outcome)
+               ? unconfirmedDryRun()
+               : exit;
+    }
+
+    private static boolean wroteNothing(String outcome) {
+        return outcome.equals("UNCHANGED") || outcome.equals("WOULD_STORE");
+    }
+
+    private static String describe(String outcome, JsonNode response) {
+        return switch (outcome) {
+            case "STORED" -> "Configuration stored as version " + response.path("configVersion").asLong() + ".";
+            case "UNCHANGED" -> "Nothing to change: the stored configuration already matches. Nothing was stored.";
+            case "WOULD_STORE" -> describeDryRun(response);
+            default -> "The server did not report what it did.";
+        };
+    }
+
+    private static String describeDryRun(JsonNode response) {
+        var header = "Dry run: nothing was stored. A real apply would store version " + response.path("toVersion")
+                                                                                                .asLong()
+                   + ":";
+
+        return response.path("plannedChanges")
+                       .valueStream()
+                       .map(change -> "  " + change.asString())
+                       .collect(Collectors.joining(System.lineSeparator(),
+                                                   header + System.lineSeparator(),
+                                                   ""));
+    }
+
+    private static int unconfirmedDryRun() {
+        System.err.println("Error: the server did not confirm a dry run; it may have stored the configuration.");
+
+        return ExitCode.ERROR;
     }
 
     /// R-WIRE (TS PR0): serialised by `JsonMapper`, so the cluster stores exactly the text read from the file.
-    private static Result<String> buildApplyJson(String tomlContent, long expectedVersion) {
-        return MAPPER.writeAsString(Map.of("tomlContent", tomlContent, "expectedVersion", expectedVersion));
+    private static Result<String> buildApplyJson(String tomlContent, long expectedVersion, boolean dryRun) {
+        return MAPPER.writeAsString(Map.of("tomlContent",
+                                           tomlContent,
+                                           "expectedVersion",
+                                           expectedVersion,
+                                           "dryRun",
+                                           dryRun));
     }
 
     private static int onFailure(Cause cause) {
