@@ -11,7 +11,6 @@ import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import org.pragmatica.aether.pg.codegen.NamingConvention;
 
 
 public final class QueryRewriter {
@@ -248,12 +247,5 @@ public final class QueryRewriter {
         }
 
         return sql;
-    }
-
-    public static List<RecordField> fieldsToRecordFields(List<String> fieldNames) {
-        return fieldNames.stream()
-                         .map(f -> new RecordField(f,
-                                                   NamingConvention.toSnakeCase(f)))
-                         .toList();
     }
 }
