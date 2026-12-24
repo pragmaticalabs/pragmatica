@@ -660,6 +660,28 @@ class ClusterTopologyManagerMarkAnswersTest {
         assertWarnedAndMarked(2);
     }
 
+    /// The same with the attempt renewed by the second look while both deletes are in flight.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void twoClears_reapRenewed_firstRefusedSecondCommitted_warnsAgainOnce(boolean refusalFirst) {
+        openWarning();
+        nextDeleteRefused.set(true);
+        var refused = clearWithItsDeleteInFlight();
+        var committed = clearWithItsDeleteInFlight();
+        var givenUp = startFailingReap("i-2");
+
+        if (refusalFirst) {
+            answerRefusal(refused);
+            answerCommit(committed);
+        } else {
+            answerCommit(committed);
+            answerRefusal(refused);
+        }
+
+        awaitReapGivenUp(givenUp);
+        assertWarnedAndMarked(2);
+    }
+
     /// No delete committed, so the mark and its warning stand once the last refusal is in.
     @Test
     void twoClears_bothRefused_staysMarkedNoSecondWarning() {

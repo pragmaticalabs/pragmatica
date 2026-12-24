@@ -4074,7 +4074,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                      ? IDENTITY_DONE
                                                                      : CAPACITY_DONE),
                                                         () -> deleteExactMark(nodeId, persisted)))
-                             .flatMap(_ -> afterClear(epoch, nodeId, carried, cleared));
+                             .flatMap(delete -> afterClear(epoch, nodeId, carried, delete, cleared));
     }
 
     /// A forced clear retires the node's identity (directive and departure record) before the mark delete; the retirement retries itself until it commits or
@@ -4537,8 +4537,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     /// The delete carries the exact value read, so a mark replaced since (a later incarnation's) fails the commit and survives. The record stops being marked
     /// here and at no earlier step (#4363), so a clear that stops before its delete leaves it as it was. A mark that was never persisted has no delete to fail.
-    private Promise<Unit> deleteExactMark(NodeId nodeId, Option<AetherValue.UnconfirmedTerminationValue> persisted) {
-        marks.clearing(nodeId);
+    /// Answers the number of the delete.
+    private Promise<Long> deleteExactMark(NodeId nodeId, Option<AetherValue.UnconfirmedTerminationValue> persisted) {
+        var delete = marks.clearing(nodeId);
 
         return persisted.fold(Promise::unitPromise,
                               mark -> hierarchyWriter.get()
@@ -4546,12 +4547,13 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                                                                     Option.some((AetherValue) mark),
                                                                                                                     Option.none())),
                                                              List.of())
-                                                     .mapError(cause -> markDeleteFailed(nodeId, cause)));
+                                                     .mapError(cause -> markDeleteFailed(nodeId, delete, cause)))
+                        .map(_ -> delete);
     }
 
     /// The mark is taken to stand after any failure, a lost answer included: the operator is not told that the clear succeeded, and the retry needs the entry.
-    private UnconfirmedClearRefusal markDeleteFailed(NodeId nodeId, Cause cause) {
-        marks.clearAnswered(nodeId, MarkRecord::withDeleteFailed);
+    private UnconfirmedClearRefusal markDeleteFailed(NodeId nodeId, long delete, Cause cause) {
+        marks.clearAnswered(nodeId, delete, held -> held.withDeleteFailed(delete));
 
         return markDeleteRefusal(nodeId, cause);
     }
@@ -4567,9 +4569,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// The audit of a clear whose mark delete COMMITTED: every durable effect is done. The CLEARED event is raised whatever tenure answers (W1, the one named
     /// exception of [#whileCurrent]: one event, no write, no provider call); the change of the record is fenced, because the new tenure rebuilds
     /// the marks from the committed marks at its activation ([#adoptPersistedMarks]).
-    private Promise<Unit> afterClear(long epoch, NodeId nodeId, Attempt carried, Cleared cleared) {
-        return whileCurrent(epoch, CLEAR_CHAIN, nodeId, Promise::unitPromise, () -> forgotten(epoch, nodeId, carried)).map(_ -> raiseCleared(nodeId,
-                                                                                                                                             cleared));
+    private Promise<Unit> afterClear(long epoch, NodeId nodeId, Attempt carried, long delete, Cleared cleared) {
+        return whileCurrent(epoch,
+                            CLEAR_CHAIN,
+                            nodeId,
+                            Promise::unitPromise,
+                            () -> forgotten(epoch, nodeId, carried, delete)).map(_ -> raiseCleared(nodeId, cleared));
     }
 
     /// The end of a clear drops the mark and ends the attempt; a chain that still has work asks again ([#reapAfterClear]). An attempt renewed meanwhile goes on,
@@ -4579,13 +4584,13 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// the store, and no metric or status route reads the records. Its other readers are [#clearUnconfirmed], which needs the entry to let the retry
     /// finish and close the warning (without it the retry would answer NotMarked and the warning would stay open), [#isUnmarked], [#markUnconfirmed], and
     /// [#reapClosed] and [#forgetIncarnation], which close that warning too.
-    Promise<Unit> forgotten(long epoch, NodeId nodeId, Attempt carried) {
+    Promise<Unit> forgotten(long epoch, NodeId nodeId, Attempt carried, long delete) {
         var next = marks.next(epoch);
 
         marks.answered(nodeId,
                        carried,
-                       held -> held.clearedUnlessRaised(next))
-             .onEmpty(() -> marks.clearAnswered(nodeId, MarkRecord::withDeleteCommitted));
+                       held -> held.clearedUnlessRaised(next, delete))
+             .onEmpty(() -> marks.clearAnswered(nodeId, delete, MarkRecord::withDeleteCommitted));
 
         return Promise.unitPromise();
     }

@@ -174,6 +174,8 @@ class ClusterTopologyManagerMarkTableTest {
     private final List<OperatorWarning> events = new CopyOnWriteArrayList<>();
     private LogCapture log;
     private ClusterTopologyManagerRecord ctm;
+    /// The delete of the last [#deleteCommitted].
+    private long delete;
 
     @BeforeEach
     void setUp() {
@@ -418,7 +420,7 @@ class ClusterTopologyManagerMarkTableTest {
         switch (kind) {
             case S -> ctm.markStored(LOST, carried);
             case F -> ctm.confirmingWriteFailed(LOST, carried);
-            case D -> ctm.forgotten(epoch(), LOST, carried);
+            case D -> ctm.forgotten(epoch(), LOST, carried, delete);
             case L -> ctm.reapListed(epoch(), LOST, carried, SourceName.DEFAULT, shown.get(), false);
             case X -> ctm.afterConfirmedListing(LOST, epoch(), carried, 1, shown.get());
             case C -> ctm.reapConfirmed(LOST, carried);
@@ -565,7 +567,7 @@ class ClusterTopologyManagerMarkTableTest {
 
     /// The operator's delete committed and its answer is under way.
     private Attempt deleteCommitted(Attempt attempt) {
-        ctm.marks().clearing(LOST);
+        delete = ctm.marks().clearing(LOST);
         committed.remove(LOST);
 
         return attempt;

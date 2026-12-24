@@ -81,16 +81,21 @@ record MarkRecords(ConcurrentHashMap<NodeId, MarkRecord> records, AtomicLong num
                        change);
     }
 
-    /// A clear issues the delete of the mark: the record is not marked from here on, whatever its attempt, so a reap that fails for good warns again.
-    Option<MarkRecord> clearing(NodeId node) {
-        return changed(node, MarkRecord::marked, MarkRecord::withDeleteInFlight);
+    /// A clear issues the delete of the mark: the record is not marked from here on, whatever its attempt, so a reap that fails for good warns again. Returns
+    /// the number its answer names; a record without an open warning has nothing to delete and does not take it.
+    long clearing(NodeId node) {
+        var delete = numbers.incrementAndGet();
+
+        changed(node, MarkRecord::warningOpen, held -> held.withDeleteInFlight(delete));
+
+        return delete;
     }
 
     /// The answer of the delete a clear issued, applied whatever the attempt is now: a renewal of the attempt leaves the warning open, so it leaves this answer
-    /// valid too. It applies only while the delete is in flight for the record held. A join, a confirmation, a raise, an adoption and a delivered delete of an
-    /// adopted mark end that, so a mark that is gone or was raised since is not touched.
-    Option<MarkRecord> clearAnswered(NodeId node, UnaryOperator<MarkRecord> change) {
-        return changed(node, MarkRecord::clearing, change);
+    /// valid too. It applies only while `delete` is in flight for the record held. A join, a confirmation, a raise, an adoption, a delivered delete of an
+    /// adopted mark and the commit of another clear's delete end that, so a mark that is gone or was raised since is not touched.
+    Option<MarkRecord> clearAnswered(NodeId node, long delete, UnaryOperator<MarkRecord> change) {
+        return changed(node, held -> held.deleteInFlight(delete), change);
     }
 
     /// The ask that goes on with the work of `carried`, an attempt an operator clear ended: "the instance is gone" is what the operator attests, it does not
