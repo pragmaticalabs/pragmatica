@@ -6162,6 +6162,10 @@ Outcomes, by status:
 | Stream config commit failed or timed out (10 s) | `500` | the cause; nothing is registered |
 | Catalog entry commit failed or timed out (10 s) | `500` | the cause; the ring stays materialized, and a retry registers it rather than failing on the half-done first attempt |
 
+A stream declared by a blueprint follows the same rule for its partition count. After a create whose first commit
+failed, a redeclaration with another count keeps the first count and logs a warning; destroy the stream and create it
+again to change it.
+
 **Request:**
 ```json
 {
