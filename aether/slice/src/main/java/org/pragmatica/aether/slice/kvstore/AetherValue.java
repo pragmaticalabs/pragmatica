@@ -1470,6 +1470,8 @@ public sealed interface AetherValue {
         }
     }
 
+    /// The stages of a canary are two lists of equal length, one entry per stage: the share of traffic on the new version in percent, and
+    /// the observation time in minutes. Both are empty for the other strategies.
     record DeploymentValue(String deploymentId,
                            String blueprintId,
                            String oldVersion,
@@ -1477,13 +1479,38 @@ public sealed interface AetherValue {
                            String strategy,
                            String state,
                            String routing,
-                           String strategyConfig,
+                           List<Integer> canaryStagePercents,
+                           List<Integer> canaryStageMinutes,
                            String thresholds,
                            String cleanupPolicy,
                            String artifacts,
                            int newInstances,
                            long createdAt,
                            long updatedAt) implements AetherValue {
+        public DeploymentValue {
+            canaryStagePercents = List.copyOf(canaryStagePercents);
+            canaryStageMinutes = List.copyOf(canaryStageMinutes);
+        }
+
+        /// The same record in another state. Every other field keeps its stored value, readable or not.
+        public DeploymentValue withState(String newState, long newUpdatedAt) {
+            return new DeploymentValue(deploymentId,
+                                       blueprintId,
+                                       oldVersion,
+                                       newVersion,
+                                       strategy,
+                                       newState,
+                                       routing,
+                                       canaryStagePercents,
+                                       canaryStageMinutes,
+                                       thresholds,
+                                       cleanupPolicy,
+                                       artifacts,
+                                       newInstances,
+                                       createdAt,
+                                       newUpdatedAt);
+        }
+
         public static DeploymentValue deploymentValue(String deploymentId,
                                                       String blueprintId,
                                                       String oldVersion,
@@ -1491,7 +1518,8 @@ public sealed interface AetherValue {
                                                       String strategy,
                                                       String state,
                                                       String routing,
-                                                      String strategyConfig,
+                                                      List<Integer> canaryStagePercents,
+                                                      List<Integer> canaryStageMinutes,
                                                       String thresholds,
                                                       String cleanupPolicy,
                                                       String artifacts,
@@ -1505,7 +1533,8 @@ public sealed interface AetherValue {
                                        strategy,
                                        state,
                                        routing,
-                                       strategyConfig,
+                                       canaryStagePercents,
+                                       canaryStageMinutes,
                                        thresholds,
                                        cleanupPolicy,
                                        artifacts,
@@ -3582,24 +3611,63 @@ public sealed interface AetherValue {
         }
 
         public boolean isInGracePeriod() {
-            return isRevoked()
-                   && revokedAt > 0
-                   && System.currentTimeMillis() < revokedAt + gracePeriodMs;
+            return isRevoked() && isValidForAuth();
         }
 
+        /// Valid before the end computed from this record; neither [#withRevoked] nor [#withExpired] moves that end
+        /// later.
         public boolean isValidForAuth() {
-            return isActive() || isInGracePeriod();
+            return System.currentTimeMillis() < validUntil();
         }
 
+        /// The key stays valid for `gracePeriod` milliseconds from now, never past its expiry or the end of an earlier
+        /// revocation. A repeated revocation keeps the first `revokedAt`.
         public ApiKeyValue withRevoked(long gracePeriod) {
+            var now = System.currentTimeMillis();
+            var firstRevokedAt = isRevoked() && revokedAt > 0
+                                 ? revokedAt
+                                 : now;
+
             return new ApiKeyValue(keyId,
                                    keyHash,
                                    createdAt,
                                    expiresAt,
                                    REVOKED,
-                                   System.currentTimeMillis(),
-                                   gracePeriod,
+                                   firstRevokedAt,
+                                   graceFrom(firstRevokedAt, now, gracePeriod),
                                    authorizationRole);
+        }
+
+        /// A requested grace past the range of `long` is cut to the largest end a record can hold.
+        private long graceFrom(long firstRevokedAt, long now, long requested) {
+            var end = Math.min(validUntil(), endOfGrace(now, Math.min(requested, Long.MAX_VALUE - now)));
+
+            return now < end
+                   ? Math.max(0L, end - firstRevokedAt)
+                   : 0L;
+        }
+
+        /// The first moment the key is no longer valid; not positive when it is not valid at any time.
+        private long validUntil() {
+            return switch (status) {
+                case ACTIVE -> expiry();
+                case REVOKED -> Math.min(expiry(), endOfGrace(revokedAt, gracePeriodMs));
+                case null, default -> 0L;
+            };
+        }
+
+        private long expiry() {
+            return expiresAt > 0
+                   ? expiresAt
+                   : Long.MAX_VALUE;
+        }
+
+        /// No grace means no validity, whatever the clock of the reading node says. A sum past the range of `long` is
+        /// negative, so such a record is not valid at any time.
+        private static long endOfGrace(long from, long grace) {
+            return from <= 0 || grace <= 0
+                   ? 0L
+                   : from + grace;
         }
 
         public ApiKeyValue withExpired() {

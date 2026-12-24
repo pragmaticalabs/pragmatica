@@ -5,6 +5,8 @@
 
 package org.pragmatica.aether.update;
 
+import java.util.List;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -105,8 +107,9 @@ class DeploymentRestoreReloadTest {
                                                VersionRouting.versionRouting("3:7")
                                                              .unwrap()
                                                              .toString(),
-                                               "",
-                                               "",
+                                               List.of(),
+                                               List.of(),
+                                               "0.01:500:false",
                                                CleanupPolicy.GRACE_PERIOD.name(),
                                                BASE.asString(),
                                                3,
