@@ -35,8 +35,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #2738 on a REAL in-JVM cluster: a voter is declared dead, its replacement is requested, and the reap of the voter is refused
 /// while it is still an installed voter, so for a while the cluster is owed one node more than its target. The extra node is
@@ -57,12 +58,14 @@ class EmberVoterReplacementEndStateTest {
     private static final int SIZE = 3;
     private static final int MGMT_OFFSET = 40;
     private static final int APP_HTTP_OFFSET = 80;
+
     private static final EmberTestPorts.Block PORTS = new EmberTestPorts.Block(EmberTestPorts.POOL_FIRST,
                                                                                EmberTestPorts.POOL_LAST,
                                                                                EmberTestPorts.POOL_STEP,
                                                                                2 * SIZE + 6,
                                                                                MGMT_OFFSET,
                                                                                APP_HTTP_OFFSET);
+
     private static final TimeSpan START_BOUND = TimeSpan.timeSpan(120).seconds();
     private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
     private static final TimeSpan RECONCILE_INTERVAL = TimeSpan.timeSpan(5).seconds();
@@ -100,7 +103,6 @@ class EmberVoterReplacementEndStateTest {
 
         assertSeatKeptAndNotReaped(victim, REFUSAL_WINDOW);
         releaseTheReplacement();
-
         assertSettlesAtTarget();
         assertVoterReplaced(victim);
     }
@@ -113,10 +115,12 @@ class EmberVoterReplacementEndStateTest {
 
         victim.blackhole(false);
         // The create is still held, so no replacement pushes the voter out: it leaves on its own departed record.
-        PollUntil.pollUntil(() -> nodeIds().contains(victim.self()), running -> !running, EXIT_BOUND, POLL)
+        PollUntil.pollUntil(() -> nodeIds().contains(victim.self()),
+                            running -> !running,
+                            EXIT_BOUND,
+                            POLL)
                  .assertMet("the returned voter is refused and exits; " + picture());
         releaseTheReplacement();
-
         assertSettlesAtTarget();
         assertVoterReplaced(victim);
     }
@@ -128,27 +132,27 @@ class EmberVoterReplacementEndStateTest {
         var victim = silenceAVoter();
         var leader = leaderOtherThan(victim);
 
-        PollUntil.pollUntil(() -> stateOn(leader, victim), "Departing"::equals, VERDICT_BOUND, POLL)
-                 .assertMet("the leader has the silent voter as departing");
+        PollUntil.pollUntil(() -> stateOn(leader, victim), "Departing"::equals, VERDICT_BOUND, POLL).assertMet("the leader has the silent voter as departing");
         victim.blackhole(false);
-
-        PollUntil.pollUntil(() -> takenBack(victim), Boolean::booleanValue, RETURN_BOUND, POLL)
-                 .assertMet("the voter is taken back; " + stateOn(leaderOtherThan(victim), victim) + "; " + picture());
-
+        PollUntil.pollUntil(() -> takenBack(victim), Boolean::booleanValue, RETURN_BOUND, POLL).assertMet("the voter is taken back; " + seenByTheLeader(victim));
         // Longer than the silent voter would have needed to be declared dead.
         var lost = PollUntil.pollUntil(() -> takenBack(victim), held -> !held, STABLE_WINDOW, POLL);
 
         assertThat(lost.met()).as("the voter stays; %s; %s", lost.describe("losing it"), picture()).isFalse();
         // The end state alone cannot tell a voter taken back from one declared dead and then let in again.
         assertThat(statesEntered(leader, victim)).as("the leader's journal of the fault").contains("Departing");
-        assertThat(cluster.allNodes()).filteredOn(node -> !node.self().equals(victim.self()))
-                                      .allSatisfy(node -> assertThat(statesEntered(node, victim)).doesNotContain("Dead"));
+        assertThat(cluster.allNodes()).filteredOn(node -> !node.self()
+                                                               .equals(victim.self()))
+                  .allSatisfy(node -> assertThat(statesEntered(node, victim)).doesNotContain("Dead"));
+    }
+
+    private String seenByTheLeader(AetherNode victim) {
+        return stateOn(leaderOtherThan(victim), victim) + "; " + picture();
     }
 
     private void start(String prefix) {
         cluster = EmberTestPorts.startedCluster(PORTS, basePort -> gatedCluster(basePort, prefix), START_BOUND);
-        PollUntil.pollUntil(this::settledAtTarget, Boolean::booleanValue, VERDICT_BOUND, POLL)
-                 .assertMet("three cores, all voters, before the fault");
+        PollUntil.pollUntil(this::settledAtTarget, Boolean::booleanValue, VERDICT_BOUND, POLL).assertMet("three cores, all voters, before the fault");
         nodeIds().forEach(node -> machines.add(node.id()));
     }
 
@@ -174,13 +178,14 @@ class EmberVoterReplacementEndStateTest {
     private AetherNode declareAVoterDead() {
         var victim = silenceAVoter();
 
-        PollUntil.pollUntil(() -> stateOn(leaderOtherThan(victim), victim) + "/" + createsRequested.get(),
+        PollUntil.pollUntil(() -> stateOn(leaderOtherThan(victim),
+                                          victim) + "/" + createsRequested.get(),
                             seen -> seen.startsWith("Dead/") && !seen.endsWith("/0"),
                             VERDICT_BOUND,
                             POLL)
                  .assertMet("the leader holds the voter Dead and asks for a replacement");
         assertThat(votersOn(leaderOtherThan(victim))).as("the dead voter is still installed when its replacement is asked for")
-                                                     .contains(victim.self());
+                  .contains(victim.self());
 
         return victim;
     }
@@ -191,8 +196,9 @@ class EmberVoterReplacementEndStateTest {
                                          window,
                                          POLL);
 
-        assertThat(broken.met()).as("the dead voter keeps its seat and its node until a replacement is ready; %s", broken.describe("a break"))
-                                .isFalse();
+        assertThat(broken.met()).as("the dead voter keeps its seat and its node until a replacement is ready; %s",
+                                    broken.describe("a break"))
+                  .isFalse();
     }
 
     /// The target holds until the replacement boots, so the end state is read only after the provider has really created it.
@@ -202,15 +208,15 @@ class EmberVoterReplacementEndStateTest {
     }
 
     private void assertSettlesAtTarget() {
-        PollUntil.pollUntil(this::settledAtTarget, Boolean::booleanValue, SETTLE_BOUND, POLL)
-                 .assertMet("target voters and target nodes; " + picture());
-        PollUntil.pollUntil(this::machinesMatchNodes, Boolean::booleanValue, SETTLE_BOUND, POLL)
-                 .assertMet("every machine that left the cluster is terminated; machines held: " + machines + "; " + picture());
-
+        PollUntil.pollUntil(this::settledAtTarget, Boolean::booleanValue, SETTLE_BOUND, POLL).assertMet("target voters and target nodes; " + picture());
+        PollUntil.pollUntil(this::machinesMatchNodes, Boolean::booleanValue, SETTLE_BOUND, POLL).assertMet("every machine that left the cluster is terminated; machines held: " + machines
+                                                                                                          + "; " + picture());
         var left = PollUntil.pollUntil(this::settledAtTarget, settled -> !settled, STABLE_WINDOW, POLL);
 
-        assertThat(left.met()).as("the end state holds over further reconcile rounds; %s; %s", left.describe("a departure from it"), picture())
-                              .isFalse();
+        assertThat(left.met()).as("the end state holds over further reconcile rounds; %s; %s",
+                                  left.describe("a departure from it"),
+                                  picture())
+                  .isFalse();
         assertThat(reapedWhileVoter).as("a node was terminated while it was an installed voter").isEmpty();
     }
 
@@ -227,7 +233,9 @@ class EmberVoterReplacementEndStateTest {
         return observer.transitionJournal()
                        .snapshot(TransitionJournal.Layer.FSM, Integer.MAX_VALUE)
                        .stream()
-                       .filter(entry -> subject.self().id().equals(entry.nodeId()))
+                       .filter(entry -> subject.self()
+                                               .id()
+                                               .equals(entry.nodeId()))
                        .map(TransitionJournal.Entry::to)
                        .toList();
     }
@@ -237,7 +245,8 @@ class EmberVoterReplacementEndStateTest {
 
         assertThat(nodeIds()).as("the replaced voter's node is gone").doesNotContain(victim.self());
         assertThat(voters).as("the replaced voter holds no seat").doesNotContain(victim.self());
-        assertThat(voters.stream().map(NodeId::id)).as("the replacement %s holds a seat", created).containsAnyElementsOf(created);
+        assertThat(voters.stream().map(NodeId::id)).as("the replacement %s holds a seat", created)
+                  .containsAnyElementsOf(created);
     }
 
     /// The provider's nodes, the voters every node installs and the core members the leader counts are one and the same set of [#SIZE].
@@ -245,8 +254,15 @@ class EmberVoterReplacementEndStateTest {
         var nodes = nodeIds();
 
         return nodes.size() == SIZE
-               && cluster.allNodes().stream().allMatch(node -> votersOn(node).equals(nodes))
-               && cluster.allNodes().stream().filter(AetherNode::isLeader).anyMatch(leader -> leader.membershipFsm().coreMembers().equals(nodes));
+               && cluster.allNodes()
+                         .stream()
+                         .allMatch(node -> votersOn(node).equals(nodes))
+               && cluster.allNodes()
+                         .stream()
+                         .filter(AetherNode::isLeader)
+                         .anyMatch(leader -> leader.membershipFsm()
+                                                   .coreMembers()
+                                                   .equals(nodes));
     }
 
     private boolean machinesMatchNodes() {
@@ -256,20 +272,30 @@ class EmberVoterReplacementEndStateTest {
     private String picture() {
         Map<String, Set<NodeId>> voters = cluster.allNodes()
                                                  .stream()
-                                                 .collect(Collectors.toMap(node -> node.self().id(), EmberVoterReplacementEndStateTest::votersOn));
+                                                 .collect(Collectors.toMap(node -> node.self()
+                                                                                       .id(),
+                                                                           EmberVoterReplacementEndStateTest::votersOn));
 
-        return "installed voters by node: " + voters + "; creates requested: " + createsRequested.get() + "; created: " + created;
+        return "installed voters by node: " + voters
+             + "; creates requested: " + createsRequested.get()
+             + "; created: " + created;
     }
 
     private Set<NodeId> nodeIds() {
-        return cluster.allNodes().stream().map(AetherNode::self).collect(Collectors.toUnmodifiableSet());
+        return cluster.allNodes()
+                      .stream()
+                      .map(AetherNode::self)
+                      .collect(Collectors.toUnmodifiableSet());
     }
 
     /// The silenced node may still believe it leads nothing or everything, so it is never the one asked.
     private AetherNode leaderOtherThan(AetherNode victim) {
         var others = cluster.allNodes().stream().filter(node -> node != victim).toList();
 
-        return others.stream().filter(AetherNode::isLeader).findFirst().orElse(others.getFirst());
+        return others.stream()
+                     .filter(AetherNode::isLeader)
+                     .findFirst()
+                     .orElse(others.getFirst());
     }
 
     private static String stateOn(AetherNode observer, AetherNode subject) {
@@ -309,7 +335,9 @@ class EmberVoterReplacementEndStateTest {
             cluster.allNodes()
                    .stream()
                    .filter(AetherNode::isLeader)
-                   .filter(leader -> votersOn(leader).stream().anyMatch(voter -> voter.id().equals(instanceId.value())))
+                   .filter(leader -> votersOn(leader).stream()
+                                             .anyMatch(voter -> voter.id()
+                                                                     .equals(instanceId.value())))
                    .forEach(leader -> reapedWhileVoter.add(instanceId.value() + " on " + leader.self().id()));
 
             return delegate.terminate(instanceId)
@@ -318,7 +346,8 @@ class EmberVoterReplacementEndStateTest {
 
         @Override
         public Promise<List<InstanceInfo>> listInstances() {
-            return delegate.listInstances().map(this::asCloudListing);
+            return delegate.listInstances()
+                           .map(this::asCloudListing);
         }
 
         @Override
@@ -331,12 +360,17 @@ class EmberVoterReplacementEndStateTest {
         private List<InstanceInfo> asCloudListing(List<InstanceInfo> listed) {
             var others = listed.stream().filter(instance -> !machines.contains(instance.id().value()));
 
-            return Stream.concat(others, machines.stream().map(id -> machine(listed, id))).toList();
+            return Stream.concat(others,
+                                 machines.stream().map(id -> machine(listed, id)))
+                         .toList();
         }
 
         private InstanceInfo machine(List<InstanceInfo> listed, String id) {
             return listed.stream()
-                         .filter(instance -> instance.id().value().equals(id) && !instance.tags().isEmpty())
+                         .filter(instance -> instance.id()
+                                                     .value()
+                                                     .equals(id) && !instance.tags()
+                                                                             .isEmpty())
                          .findFirst()
                          .orElseGet(() -> labelledMachine(id));
         }
