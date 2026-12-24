@@ -53,10 +53,25 @@ class RetryDelayTest {
         var delay = h.model().retryAt.get(PAIR);
 
         h.seedRemove(new AppBlueprintKey(blueprintId("org.example:app:1.0.0")));
+        h.seedRemove(PAIR.observedKey());
+        h.seedRemove(PAIR.desiredKey());
         h.drain();
+        assertThat(h.model().observed.containsKey(PAIR) || h.model().desired.containsKey(PAIR)).as("a key is left").isFalse();
         publish(h, blueprint("org.example:app:1.0.0", false, "attempt-2", slice(ORDERS, 1, 1, Set.of())));
         h.drain();
         assertThat(h.model().retryAt.get(PAIR)).isEqualTo(delay);
+    }
+
+    /// Red when: a reconcile timer that fires before the end of the delay drops it.
+    @Test
+    void dropElapsedDelays_keepsTheDelayUntilItsEnd() {
+        failOnce();
+        var end = h.model().retryAt.get(PAIR).unwrap();
+
+        Failures.dropElapsedDelays(h.model(), new Ctx(h.settings, h.wallMs, end - 1L));
+        assertThat(h.model().retryAt.containsKey(PAIR)).as("still running").isTrue();
+        Failures.dropElapsedDelays(h.model(), new Ctx(h.settings, h.wallMs, end));
+        assertThat(h.model().retryAt.isEmpty()).as("over").isTrue();
     }
 
     /// Red when: a late failure of a deleted version leaves a delay that never goes.
