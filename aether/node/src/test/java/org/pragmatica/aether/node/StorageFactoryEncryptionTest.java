@@ -216,6 +216,13 @@ class StorageFactoryEncryptionTest {
                               .unwrap();
     }
 
+    /// Ends a run of the node: its mounts are free for the next boot only after this.
+    private static Unit shutDown(Map<String, StorageFactory.StorageSetup> setups) {
+        setups.values().forEach(setup -> setup.instance().shutdown());
+
+        return unit();
+    }
+
     @Test
     void createAll_encryptsDiskTier_whenInstanceConfigEncryptedAndKeyringPresent() throws IOException {
         var diskDir = tempDir.resolve("vault-disk");
@@ -896,7 +903,7 @@ class StorageFactoryEncryptionTest {
                              ARTIFACTS, storageConfigAt(artifactsDir, false),
                              CONTENT, storageConfigAt(contentDir, false));
 
-        createAllOrFail(configs, Option.none(), Option.some(singleKeyRing("key-1")));
+        shutDown(createAllOrFail(configs, Option.none(), Option.some(singleKeyRing("key-1"))));
 
         assertThat(Files.exists(bDir.resolve(EncryptingStorageTier.MARKER_FILE_NAME)))
                 .as("re-running the same config completes the half-stamped set")
@@ -914,6 +921,7 @@ class StorageFactoryEncryptionTest {
                                              + "a half-stamped set -- its reverse guard refuses, which is the "
                                              + "residual #852 symptom this fix leaves behind an I/O failure")
                                          .isTrue();
+        backedOut.onFailure(cause -> assertThat(cause.source().unwrap()).isInstanceOf(EncryptionError.EncryptedTierRequiresKeyring.class));
     }
 
     /// The other half of the guarantee, so a fix that simply stops writing markers cannot pass: an
@@ -1017,6 +1025,8 @@ class StorageFactoryEncryptionTest {
                                       .isTrue();
         stored.onPresent(raw -> assertCiphertextAtRest(raw, "the stream-segments DHT namespace"));
 
+        shutDown(encrypted);
+
         var plain = streamsBootOrFail(dhtClient, streamDataDir, Option.none());
         var streams = plain.get(STREAMS);
         // Production order (`AetherNode.start()`): the marker check runs before any read is admitted.
@@ -1067,6 +1077,8 @@ class StorageFactoryEncryptionTest {
         StorageFactory.verifyKvMarkers(markers.core(), checksOf(encrypted), () -> false)
                       .await()
                       .onFailure(cause -> fail("admitting the encrypted boot failed: " + cause.message()));
+
+        shutDown(encrypted);
 
         var plain = streamsBootOrFail(dhtClient, streamDataDir, Option.none());
         var verification = StorageFactory.verifyKvMarkers(markers.core(), checksOf(plain), () -> false)
@@ -1262,6 +1274,7 @@ class StorageFactoryEncryptionTest {
         var boot = bootRefusedByDht(dhtClient, plainDisk, vaultDisk);
 
         StorageFactory.admitKvMarkers(markers.core(), boot, () -> false).await();
+        shutDown(boot);
 
         var backedOut = StorageFactory.createAll(Map.of("plain", storageConfigAt(plainDisk, false),
                                                         "vault", storageConfigAt(vaultDisk, false)),
@@ -1301,6 +1314,7 @@ class StorageFactoryEncryptionTest {
         var refused = bootRefusedByDht(dhtClient, plainDisk, vaultDisk);
 
         StorageFactory.admitKvMarkers(markers.core(), refused, () -> false).await();
+        shutDown(refused);
 
         var backedOut = createAllOrFail(Map.of("plain", storageConfigAt(plainDisk, true),
                                                "vault", storageConfigAt(vaultDisk, false)),
@@ -1333,9 +1347,9 @@ class StorageFactoryEncryptionTest {
         var dhtClient = new InMemoryDHTClient();
         var vaultDisk = tempDir.resolve("vault-disk-1170-earlier");
 
-        createAllOrFail(Map.of("vault", storageConfigAt(vaultDisk, true)),
-                        Option.some(dhtClient),
-                        Option.some(singleKeyRing("key-1")));
+        shutDown(createAllOrFail(Map.of("vault", storageConfigAt(vaultDisk, true)),
+                                 Option.some(dhtClient),
+                                 Option.some(singleKeyRing("key-1"))));
 
         var boot = bootRefusedByDht(dhtClient, tempDir.resolve("plain-disk-1170-earlier"), vaultDisk);
 
@@ -1453,6 +1467,7 @@ class StorageFactoryEncryptionTest {
         var seeded = createAllOrFail(Map.of(INSTANCE, storageConfigAt(diskDir, true)), Option.none(), Option.some(singleKeyRing("key-1")));
 
         writeThrough(seeded.get(INSTANCE));
+        shutDown(seeded);
 
         var result = StorageFactory.createAll(Map.of(INSTANCE, storageConfigAt(diskDir, false)), NODE_ID, Option.none(), Option.none(), synthesisDefaults());
 

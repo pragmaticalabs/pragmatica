@@ -53,7 +53,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 /// #3334 (section 2.5), deploy path: a redeploy that changes an immutable key of a COMMITTED stream is refused at deploy
 /// validation, before any command is applied, by a named rule; the committed `StreamConfigKey` row is unchanged.
-/// `StreamConfigChangeNotApplied` stays the backstop for a local KV that lags a commit.
+/// A local KV that lags a commit passes validation; the KV applier then refuses the write.
 ///
 /// The committed row is looked up by engine key (`namespace:alias:version`) in the node's KV store and threaded into
 /// [StreamResourceValidator#partition] by `BlueprintService` on BOTH publish paths: the artifact path (T-154, T-155,
@@ -123,7 +123,7 @@ class BlueprintStreamImmutableRefusalTest {
         }
     }
 
-    /// T-155: durability only increases.
+    /// T-155: the factors of a committed stream cannot change, in either direction.
     @Nested
     class Durability {
         @Test
@@ -131,18 +131,19 @@ class BlueprintStreamImmutableRefusalTest {
             var row = seed(factors(3, 2));
 
             assertRefused(publishArtifact(stream("partitions = 4\nreplication_factor = 2\nconfirmation_factor = 2")),
-                          StreamResourceValidator.RULE_DURABILITY_ONLY_INCREASES);
+                          StreamResourceValidator.RULE_FACTORS_IMMUTABLE);
             assertThat(committedRow()).isEqualTo(row);
             assertThat(cluster.batches).isEmpty();
         }
 
         @Test
-        void aRaisedReplicationFactor_isCommitted() {
-            seed(factors(2, 2));
+        void aRaisedReplicationFactor_isRefusedBeforeCommit_andTheRowIsUnchanged() {
+            var row = seed(factors(2, 2));
 
-            publishArtifact(stream("partitions = 4\nreplication_factor = 3\nconfirmation_factor = 2")).onFailure(BlueprintStreamImmutableRefusalTest::failOnRefusal);
-
-            assertThat(cluster.batches).isNotEmpty();
+            assertRefused(publishArtifact(stream("partitions = 4\nreplication_factor = 3\nconfirmation_factor = 2")),
+                          StreamResourceValidator.RULE_FACTORS_IMMUTABLE);
+            assertThat(committedRow()).isEqualTo(row);
+            assertThat(cluster.batches).isEmpty();
         }
     }
 

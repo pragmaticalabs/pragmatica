@@ -612,12 +612,14 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
     }
 
     private static List<ClusterEvent> filterSince(List<ClusterEvent> events, Instant since) {
-        long sinceMillis = since.toEpochMilli();
-
         return events.stream()
-                     .filter(e -> e.at()
-                                   .physicalMillis() > sinceMillis)
+                     .filter(event -> isAfter(event, since))
                      .toList();
+    }
+
+    /// Compared as instants: `since` comes from a caller, and `Instant.toEpochMilli` overflows on a far-future one.
+    private static boolean isAfter(ClusterEvent event, Instant since) {
+        return Instant.ofEpochMilli(event.at().physicalMillis()).isAfter(since);
     }
 
     /// #1640: an event can be in the log twice. A publish whose outcome was unknown may have landed, and its

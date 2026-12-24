@@ -50,6 +50,9 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
+import org.pragmatica.testlogging.LogCapture;
+
+import org.apache.logging.log4j.Level;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -106,6 +109,16 @@ final class DrainE4World {
     /// is empty, so only the test's own ticks ([#tick], [#heldTick], the reap's hook) read. [#timerLive] opens it for the test of the production
     /// timer path.
     private final AtomicBoolean timerQuiet = new AtomicBoolean(true);
+    /// #4414: the provider listings asked for.
+    private final AtomicInteger listings = new AtomicInteger();
+    /// #4414: set by [#holdFirstListing]; the first listing answers when the test says so.
+    private final AtomicReference<Option<Promise<List<InstanceInfo>>>> heldListing = new AtomicReference<>(Option.none());
+    /// #4414: set by [#holdReapHook], taken by the first reap hook that reads the ledger.
+    private final AtomicReference<Option<HookGate>> hookGate = new AtomicReference<>(Option.none());
+    /// #4414: set by [#holdTerminalHandler], taken by the next run of a reap's terminal handler.
+    private final AtomicReference<Option<HookGate>> handlerGate = new AtomicReference<>(Option.none());
+    /// #4414: the runs of a reap's terminal handlers, as far as [#watchReapConfirmation] and [#watchReapFailure] see them.
+    private final List<String> handlersRun = new CopyOnWriteArrayList<>();
     private final ClusterTopologyManagerRecord ctm;
 
     private DrainE4World(boolean wireSubmit, boolean wireLiveness, boolean wireReader) {
@@ -156,6 +169,11 @@ final class DrainE4World {
     }
 
     private Option<DrainLedger> ledgerSeenBy() {
+        if (onStack("e4AfterReap")) {
+            hookGate.getAndSet(Option.none())
+                    .onPresent(HookGate::hold);
+        }
+
         return timerQuiet.get() && onRecheckTimer()
                ? Option.none()
                : ledger.get();
@@ -367,19 +385,64 @@ final class DrainE4World {
                                                    .isEmpty());
     }
 
-    /// Wires the confirmed-reap retirement (a terminal handler of the reap chain) to note how many by-id reads were issued when it ran; -1 until it runs.
-    AtomicInteger readsSeenByRetirement() {
-        var seen = new AtomicInteger(-1);
+    // ---- #4414: the reap's E4 read and its terminal handlers ----
 
-        ctm.setTerminationRetirements(_ -> noteReads(seen), TerminationRetirement.NONE);
+    /// The reap's listing stays open until the test answers it, so the chain is pending when the E4 hook is attached, as it is with a real
+    /// provider. A later listing (a retry's) never answers.
+    Promise<List<InstanceInfo>> holdFirstListing() {
+        var first = Promise.<List<InstanceInfo>>promise();
 
-        return seen;
+        heldListing.set(Option.some(first));
+
+        return first;
     }
 
-    private Promise<Unit> noteReads(AtomicInteger seen) {
-        seen.set(reads.size());
+    /// The reap hook stops at its ledger read, before it issues anything, until the test releases it.
+    HookGate holdReapHook() {
+        var gate = HookGate.hookGate();
+
+        hookGate.set(Option.some(gate));
+
+        return gate;
+    }
+
+    /// The next watched run of a terminal handler stops at its first effect until the test releases it.
+    HookGate holdTerminalHandler() {
+        var gate = HookGate.hookGate();
+
+        handlerGate.set(Option.some(gate));
+
+        return gate;
+    }
+
+    /// Watches the handler of a confirmed reap (`reapAnswered`) at its retirement; the retirement of the same reap inside the confirmation chain
+    /// is not counted and not held.
+    void watchReapConfirmation() {
+        ctm.setTerminationRetirements(_ -> retired(), TerminationRetirement.NONE);
+    }
+
+    /// Watches the handler of a failed reap (`attemptFailed`) at its warning, which it logs before it schedules the retry. The test closes the
+    /// capture.
+    LogCapture watchReapFailure() {
+        return LogCapture.capture(ClusterTopologyManager.class.getName(), Level.WARN, false, _ -> onTerminalHandler("attemptFailed"));
+    }
+
+    List<String> handlersRun() {
+        return handlersRun;
+    }
+
+    private Promise<Unit> retired() {
+        onTerminalHandler("reapAnswered");
 
         return Promise.unitPromise();
+    }
+
+    private void onTerminalHandler(String handler) {
+        if (onStack(handler)) {
+            handlersRun.add(handler);
+            handlerGate.getAndSet(Option.none())
+                       .onPresent(HookGate::hold);
+        }
     }
 
     // ---- the outputs ----
@@ -550,10 +613,28 @@ final class DrainE4World {
                                                                          ActivationTenure.activationTenure());
     }
 
+    /// `passed` is set when the held step goes on, by the release or by the wait running out: false proves the step is still held.
+    record HookGate(Promise<Unit> entered, Promise<Unit> release, AtomicBoolean passed) {
+        static HookGate hookGate() {
+            return new HookGate(Promise.promise(), Promise.promise(), new AtomicBoolean());
+        }
+
+        private void hold() {
+            entered.succeed(Unit.unit());
+            release.await(timeSpan(SETTLE.toSeconds()).seconds());
+            passed.set(true);
+        }
+    }
+
     private record HeldRead(Promise<InstanceInfo> promise, AtomicBoolean done) {
         static HeldRead heldRead() {
             return new HeldRead(Promise.promise(), new AtomicBoolean());
         }
+    }
+
+    private static boolean onStack(String method) {
+        return StackWalker.getInstance()
+                          .walk(frames -> frames.anyMatch(frame -> frame.getMethodName().equals(method)));
     }
 
     /// Never provisions. Records every by-id read and every termination; `instancesForNode` answers the scripted listing (the reap's own listings).
@@ -579,7 +660,13 @@ final class DrainE4World {
 
         @Override
         public Promise<List<InstanceInfo>> instancesForNode(NodeId nodeId) {
-            return Promise.success(listing.get());
+            var listingNumber = listings.incrementAndGet();
+
+            return heldListing.get()
+                              .fold(() -> Promise.success(listing.get()),
+                                    held -> listingNumber == 1
+                                            ? held
+                                            : Promise.promise());
         }
 
         @Override

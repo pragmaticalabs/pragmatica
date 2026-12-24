@@ -19,6 +19,7 @@ import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
+import org.pragmatica.aether.slice.blueprint.SecurityOverrides;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
@@ -933,24 +934,15 @@ class SchemaRouteStatusTest {
                                       0L);
     }
 
-    /// #760 review round 2 item a: plants an `AppBlueprintValue` whose embedded resources.toml
-    /// declares `schema_required = false`, so `heldSlices` (via
+    /// #760 review round 2 item a: plants an `AppBlueprintValue` stored with `schemaRequired = false`, so `heldSlices` (via
     /// `ClusterDeploymentState.resolveSchemaRequired`) resolves ownership to non-schema-required
-    /// instead of defaulting to `true`. Mirrors `SchemaRequiredResolutionTest.resourcesToml`: a
-    /// non-empty `[[slices]]` and a `[deployment].strategy` are both required for `schema_required`
-    /// to be read at all.
+    /// instead of defaulting to `true`.
     private void seedOwningBlueprintWithoutSchemaRequirement(BlueprintId owner) {
-        var resourcesToml = """
-                             id = "%s"
-
-                             [[slices]]
-                             artifact = "org.example:seed-slice:1.0.0"
-
-                             [deployment]
-                             strategy = "rolling"
-                             schema_required = false
-                             """.formatted(owner.asString());
-        var expanded = ExpandedBlueprint.expandedBlueprint(owner, List.of(), Option.some(resourcesToml));
+        var expanded = ExpandedBlueprint.expandedBlueprint(owner,
+                                                           List.of(),
+                                                           Option.none(),
+                                                           SecurityOverrides.EMPTY,
+                                                           false);
 
         store.put(AppBlueprintKey.appBlueprintKey(owner), AppBlueprintValue.appBlueprintValue(expanded));
     }

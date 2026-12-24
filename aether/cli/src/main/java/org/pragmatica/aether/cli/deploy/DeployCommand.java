@@ -82,6 +82,7 @@ public class DeployCommand implements Callable<Integer> {
             return 0;
         }
 
+        parent.announceEndpoint();
         if (canary) {
             return deployWithStrategy("CANARY", buildCanaryBody());
         }

@@ -2,7 +2,7 @@
 // Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
 // Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
 // See LICENSE in the repository root for full terms.
-package org.pragmatica.aether.api;
+package org.pragmatica.aether.http;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -11,31 +11,38 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.DoubleSupplier;
 
+import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.api.FakeOwnerSeam;
+import org.pragmatica.aether.http.forward.HttpForwardMessage.HttpForwardRequest;
 import org.pragmatica.aether.http.forward.HttpForwardMessage.HttpForwardResponse;
+import org.pragmatica.aether.http.handler.HttpResponseData;
 import org.pragmatica.aether.http.forward.HttpForwardMessage.Pipeline;
 import org.pragmatica.aether.stream.forward.RefusalBackoff;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
+import org.pragmatica.consensus.net.OutboundMessageLimit;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.net.tcp.Server;
+import org.pragmatica.serialization.Serializer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.Unit.unit;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
-/// #2569 / #2583 P2 (know 89e17399a9 shape): a management reply the transport proves it did not write is re-sent after a hold
+/// #2569 / #2583 P2 (know 89e17399a9 shape): a forward reply the transport proves it did not write is re-sent after a hold
 /// of 250 ms doubling to 4 s (+-20% jitter, per reply: a burst does not escalate one shared backoff), until the requester's budget cannot cover the next hold.
 /// A fake clock and scheduler drive the sequence; the unit random is fixed at 0.5 (no jitter) unless a test says otherwise.
-class ForwardReplyResenderTest {
+class ForwardReplySenderTest {
     private static final NodeId ENTRY = nodeId("entry-1").unwrap();
     private static final NodeId OTHER = nodeId("other-1").unwrap();
     private static final HttpForwardResponse REPLY = reply("req-1");
@@ -45,13 +52,15 @@ class ForwardReplyResenderTest {
     private final List<WriteOutcome> script = new ArrayList<>();
     private final List<HttpForwardResponse> writes = new ArrayList<>();
     private final AtomicInteger jitterDraws = new AtomicInteger();
+    private final List<HttpResponseData> encoded = new ArrayList<>();
     private Runnable duringSend = () -> {};
+    private int maxPayloadBytes = Integer.MAX_VALUE;
 
     @Test
     void send_writtenFirstTime_isNeverResent() {
         script.add(sent());
 
-        resender(() -> 0.5).deliver(network, ENTRY, REPLY, timeSpan(10).seconds());
+        deliver(resender(() -> 0.5), REPLY, timeSpan(10).seconds());
 
         assertThat(writes).hasSize(1);
         assertThat(holds()).isEmpty();
@@ -62,7 +71,7 @@ class ForwardReplyResenderTest {
         script.add(refused());
         script.add(sent());
 
-        resender(() -> 0.5).deliver(network, ENTRY, REPLY, timeSpan(10).seconds());
+        deliver(resender(() -> 0.5), REPLY, timeSpan(10).seconds());
         runScheduled();
 
         assertThat(holds()).extracting(TimeSpan::millis).containsExactly(250L);
@@ -77,7 +86,7 @@ class ForwardReplyResenderTest {
         }
         script.add(sent());
 
-        resender(() -> 0.5).deliver(network, ENTRY, REPLY, timeSpan(1).hours());
+        deliver(resender(() -> 0.5), REPLY, timeSpan(1).hours());
         runScheduled();
 
         assertThat(holds()).extracting(TimeSpan::millis).containsExactly(250L, 500L, 1000L, 2000L, 4000L, 4000L, 4000L, 4000L, 4000L);
@@ -93,7 +102,7 @@ class ForwardReplyResenderTest {
         var next = new int[]{0};
         DoubleSupplier random = () -> draws[next[0]++];
 
-        resender(random).deliver(network, ENTRY, REPLY, timeSpan(1).hours());
+        deliver(resender(random), REPLY, timeSpan(1).hours());
         runScheduled();
 
         assertThat(holds().get(0).millis()).as("first hold, low draw: 250 ms - 20%").isEqualTo(200L);
@@ -107,11 +116,11 @@ class ForwardReplyResenderTest {
         script.add(sent());
         var resender = resender(() -> 0.5);
 
-        resender.deliver(network, ENTRY, REPLY, timeSpan(1).hours());
+        deliver(resender, REPLY, timeSpan(1).hours());
         runScheduled();
         script.add(refused());
         script.add(sent());
-        resender.deliver(network, ENTRY, reply("req-2"), timeSpan(1).hours());
+        deliver(resender, reply("req-2"), timeSpan(1).hours());
         runScheduled();
 
         assertThat(holds()).extracting(TimeSpan::millis).as("250, 500 for the first reply; 250 again for the second").containsExactly(250L, 500L, 250L);
@@ -126,8 +135,8 @@ class ForwardReplyResenderTest {
         script.add(sent());
         var resender = resender(() -> 0.5);
 
-        resender.deliver(network, ENTRY, REPLY, timeSpan(1).hours());
-        resender.deliver(network, ENTRY, reply("req-2"), timeSpan(1).hours());
+        deliver(resender, REPLY, timeSpan(1).hours());
+        deliver(resender, reply("req-2"), timeSpan(1).hours());
         runScheduled();
 
         assertThat(holds()).extracting(TimeSpan::millis)
@@ -148,7 +157,7 @@ class ForwardReplyResenderTest {
         var resender = resender(() -> 0.5);
 
         for (var i = 0; i < 5; i++) {
-            resender.deliver(network, ENTRY, reply("req-" + i), timeSpan(2500).millis());
+            deliver(resender, reply("req-" + i), timeSpan(2500).millis());
         }
         runScheduled();
 
@@ -163,7 +172,7 @@ class ForwardReplyResenderTest {
             script.add(refused());
         }
 
-        resender(() -> 0.5).deliver(network, ENTRY, REPLY, timeSpan(2).seconds());
+        deliver(resender(() -> 0.5), REPLY, timeSpan(2).seconds());
         runScheduled();
 
         assertThat(holds()).extracting(TimeSpan::millis).as("250 + 500 + 1000 = 1750 ms spent; the next 2000 ms hold exceeds the 250 ms left").containsExactly(250L, 500L, 1000L);
@@ -176,7 +185,7 @@ class ForwardReplyResenderTest {
     void send_budgetShorterThanTheFirstHold_isNeverResent() {
         script.add(refused());
 
-        resender(() -> 0.5).deliver(network, ENTRY, REPLY, timeSpan(100).millis());
+        deliver(resender(() -> 0.5), REPLY, timeSpan(100).millis());
 
         assertThat(holds()).isEmpty();
         assertThat(writes).hasSize(1);
@@ -186,7 +195,7 @@ class ForwardReplyResenderTest {
     void send_encodeFailed_isNeverResent() {
         script.add(new WriteOutcome.EncodeFailed(ENTRY, "HttpForwardResponse"));
 
-        resender(() -> 0.5).deliver(network, ENTRY, REPLY, timeSpan(10).seconds());
+        deliver(resender(() -> 0.5), REPLY, timeSpan(10).seconds());
 
         assertThat(holds()).isEmpty();
         assertThat(writes).hasSize(1);
@@ -198,7 +207,7 @@ class ForwardReplyResenderTest {
         script.add(new WriteOutcome.ConnectionDead(ENTRY));
         script.add(sent());
 
-        resender(() -> 0.5).deliver(network, ENTRY, REPLY, timeSpan(10).seconds());
+        deliver(resender(() -> 0.5), REPLY, timeSpan(10).seconds());
         runScheduled();
 
         assertThat(writes).hasSize(3);
@@ -210,10 +219,10 @@ class ForwardReplyResenderTest {
     void productionResender_holdsASecondRefusedReplyForTheFirstHold_notAnEscalatedOne() {
         script.add(refused());
         script.add(refused());
-        var resender = ForwardReplyResender.forwardReplyResender(OwnerLifetime.ownerLifetime(seam));
+        var resender = ForwardReplySender.forwardReplySender(() -> OTHER, OwnerLifetime.ownerLifetime(seam));
 
-        resender.deliver(network, ENTRY, REPLY, timeSpan(1).hours());
-        resender.deliver(network, ENTRY, reply("req-2"), timeSpan(1).hours());
+        deliver(resender, REPLY, timeSpan(1).hours());
+        deliver(resender, reply("req-2"), timeSpan(1).hours());
 
         assertThat(holds()).extracting(TimeSpan::millis).hasSize(2).allSatisfy(hold -> assertThat(hold).isBetween(200L, 300L));
     }
@@ -226,7 +235,7 @@ class ForwardReplyResenderTest {
         script.add(sent());
         var resender = resender(() -> 0.5);
 
-        resender.deliver(network, ENTRY, REPLY, timeSpan(10).seconds());
+        deliver(resender, REPLY, timeSpan(10).seconds());
         assertThat(seam.nextLive().isPresent()).as("control: the refused reply armed a re-send").isTrue();
         resender.stop();
         seam.fire(0);
@@ -243,7 +252,7 @@ class ForwardReplyResenderTest {
         var resender = resender(this::countedHalf);
 
         duringSend = resender::stop;
-        resender.deliver(network, ENTRY, REPLY, timeSpan(10).seconds());
+        deliver(resender, REPLY, timeSpan(10).seconds());
 
         assertThat(jitterDraws.get()).as("the outcome was not acted on").isZero();
         assertThat(seam.enqueued()).isZero();
@@ -255,10 +264,39 @@ class ForwardReplyResenderTest {
     void send_refusedWithoutAStop_drawsTheJitterAndArmsAResend() {
         script.add(refused());
 
-        resender(this::countedHalf).deliver(network, ENTRY, REPLY, timeSpan(10).seconds());
+        deliver(resender(this::countedHalf), REPLY, timeSpan(10).seconds());
 
         assertThat(jitterDraws.get()).isEqualTo(1);
         assertThat(seam.enqueued()).isEqualTo(1);
+    }
+
+    /// #4063: a failure answer is size-checked like any other: an oversized one is replaced by the 502 problem, sent as an
+    /// ordinary answer, and the oversized frame never reaches the transport.
+    @Test
+    void sendFailure_overTheFrameLimit_answers502Instead() {
+        maxPayloadBytes = 64;
+        script.add(sent());
+        var request = new HttpForwardRequest(ENTRY, "corr-big", "req-big", new byte[0], Pipeline.MANAGEMENT, 10_000);
+
+        resender(() -> 0.5).sendFailure(network, request, problemSerializer(), "x".repeat(4096));
+
+        assertThat(writes).hasSize(1);
+        assertThat(writes.getFirst().success()).isTrue();
+        assertThat(writes.getFirst().correlationId()).isEqualTo("corr-big");
+        assertThat(encoded).extracting(HttpResponseData::statusCode).containsExactly(502);
+    }
+
+    /// Encodes every problem answer to one byte and remembers it.
+    private Serializer problemSerializer() {
+        return new Serializer() {
+            @Override public <T> void write(ByteBuf byteBuf, T object) {}
+
+            @Override public <T> byte[] encode(T value) {
+                encoded.add((HttpResponseData) value);
+
+                return new byte[] {1};
+            }
+        };
     }
 
     private double countedHalf() {
@@ -267,8 +305,12 @@ class ForwardReplyResenderTest {
         return 0.5;
     }
 
-    private ForwardReplyResender resender(DoubleSupplier random) {
-        return ForwardReplyResender.forwardReplyResender(OwnerLifetime.ownerLifetime(seam),
+    private void deliver(ForwardReplySender sender, HttpForwardResponse reply, TimeSpan budget) {
+        sender.deliver(network, ENTRY, reply.requestId(), reply, budget);
+    }
+
+    private ForwardReplySender resender(DoubleSupplier random) {
+        return ForwardReplySender.forwardReplySender(() -> OTHER, OwnerLifetime.ownerLifetime(seam),
                                                          nowNanos::get,
                                                          () -> RefusalBackoff.refusalBackoff(random));
     }
@@ -279,6 +321,13 @@ class ForwardReplyResenderTest {
 
     /// Records every reply and answers each send with the next scripted outcome.
     private final ClusterNetwork network = new ClusterNetwork() {
+        @Override
+        public Result<Unit> validateOutboundMessage(ProtocolMessage message) {
+            return message instanceof HttpForwardResponse response && response.payload().length > maxPayloadBytes
+                   ? OutboundMessageLimit.TooLarge.FACTORY.apply(response.payload().length).result()
+                   : Result.unitResult();
+        }
+
         @Override
         public <M extends ProtocolMessage> Promise<WriteOutcome> send(NodeId nodeId, M message) {
             writes.add((HttpForwardResponse) message);

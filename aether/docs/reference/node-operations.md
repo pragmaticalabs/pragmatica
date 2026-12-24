@@ -35,12 +35,15 @@ A supervisor should treat these codes as follows:
   Exclude 69 from automatic restart-on-failure policies (for example systemd `RestartPreventExitStatus=69`).
 - `2`: a normal drain-completed exit. The node has left the cluster. Bring capacity back as a **new node
   under a fresh NodeId**, never by restarting under the drained NodeId: identity removal is terminal.
-- `3`: the process was killed while still trying to stop. It is safe to restart, but check the thread
-  dump the process logged first.
-- `70`: a restart is safe: the node re-syncs its state from its peers `[design intent — unverified]`. Alert on the code and keep the FATAL line and the thread
-  dump before it: they name the handler that failed, and a defect that stopped one node can stop the next on the same input.
-  A supervisor may restart it with a back-off (for example systemd `Restart=on-failure` with a `RestartSec=` and a `StartLimitBurst`).
-- `75`: **restart, and expect it to re-sync.** There is no storage to repair: the failure is the in-memory snapshot of the restored state (an encode error or an out-of-memory), and a restart re-syncs the node from its peers. If it recurs on the same node, give the node more heap or replace it. A supervisor should restart it with a back-off (for example systemd `Restart=on-failure` with `RestartSec=` of a few minutes and a `StartLimitBurst`), not immediately and not forever; alert on the exit code, and keep the FATAL line that names the cause. Removed with the re-persist fence in RHc (C-RHa-2).
+- `3`: the process was killed while still trying to stop, or ran out of heap. Check the thread dump or the heap dump
+  first, then replace the node as for `70`.
+- `70`: **replace the node under a fresh NodeId; do not restart it under the same one.** A new process draws a new boot
+  token, and peers that saw the old one refuse it, after which it exits `78`. Alert on the code and keep the FATAL line
+  and the thread dump before it: they name the handler that failed, and a defect that stopped one node can stop the next
+  on the same input.
+- `75`: **replace the node under a fresh NodeId,** for the same reason as `70`. There is no storage to repair: the failure
+  is the in-memory snapshot of the restored state (an encode error or an out-of-memory). If replacements fail the same
+  way, give the nodes more heap; keep the FATAL line that names the cause.
 - `78`: **do NOT restart under the same identity.** A restart draws a new boot token and is refused
   again for as long as any running peer remembers the old one. Replace the node with a new one under a
   fresh NodeId. With every process of the old cluster stopped no peer remembers the old tokens, but a
@@ -48,6 +51,11 @@ A supervisor should treat these codes as follows:
   [durable-control-recovery](../operators/durable-control-recovery.md)). Automatic restart-on-failure policies (`Restart=on-failure`, Docker `restart: on-failure`,
   Kubernetes `restartPolicy: OnFailure`/`Always`) would loop on this code: exclude `78`, for example with
   systemd `RestartPreventExitStatus=78`.
+
+The unit that bootstrap installs has `Restart=no`, so after any of these codes the node stays down, and it keeps its
+NodeId in the unit's environment file: do not start it again by hand. Replacement is made by the cluster where the
+provider supports it, and by the operator otherwise
+([deployment recovery](../operators/deployment-recovery.md), section 3).
 
 Codes `2` and `3` used to collide (both were `2`) before #838 review round 1 separated them; see the
 halt-not-exit note below for why the collision mattered beyond naming.

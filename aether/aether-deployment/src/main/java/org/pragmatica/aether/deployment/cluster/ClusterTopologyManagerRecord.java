@@ -3711,6 +3711,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
               // Detached on purpose: the chain is discarded (this is a void timer/event entry), so the two answers are
               // its terminal effects and nothing in this process is sequenced after the reap; the recheck timer and
               // the activation replay read the state they leave. Both answers pass the fence of [#whileCurrent] (#4138).
+              // No order between this hook and the two handlers is guaranteed (#4414), and none is needed: see [#e4AfterReap].
               .onResult(_ -> e4AfterReap(nodeId))
               .fold(result -> result.fold(cause -> reapUnconfirmed(nodeId, epoch, generation, retriesLeft, cause),
                                           _ -> whileCurrent(epoch,
@@ -3719,7 +3720,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                             () -> reapAnswered(nodeId))));
     }
 
-    /// The answer of `reapOf`'s chain: the confirmation, with the identity retirement of [#reapConfirmed], after the E4 hook.
+    /// The answer of `reapOf`'s chain: the confirmation, with the identity retirement of [#reapConfirmed].
     private Promise<Unit> reapAnswered(NodeId nodeId) {
         // residual: identity retire left to #4226 (C-CTM4138-1.am3): a sourceless reap answered under a replaced tenure (row 11) never reaches this retire.
         reapConfirmed(nodeId);
@@ -3727,10 +3728,14 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         return Promise.unitPromise();
     }
 
-    /// E4 caller (iii) (#3413): the one hook at the end of `reapOf`'s chain, ahead of its two terminal handlers, so it fires for a confirmed reap, a
+    /// E4 caller (iii) (#3413): the one hook of `reapOf`'s chain, attached beside its two terminal handlers, so it fires for a confirmed reap, a
     /// still-listed instance and a failed reap alike (the reap's own outcome is not an input to E4). It is the same step as the tick (caller (iv)):
     /// [#e4Recheck] for the node, which reads only for a started head with a derived key. The step's own end is a detached terminal effect: a failed
     /// submit is logged and the tick asks again.
+    ///
+    /// No order between this read and the handlers is guaranteed (#4414), and none is needed. The read takes the ledger entry, the target's committed
+    /// source (reservation, else NodePlacement, else membership descriptor), the provider's by-id answer and process liveness. The handlers and the
+    /// identity retirement remove none of these (retirement removes the directive, the departure record and its receipt), and the tick reads again.
     @Contract
     private void e4AfterReap(NodeId nodeId) {
         e4Recheck(nodeId).onFailure(cause -> log.debug("E4: the read after the reap of {} failed: {}",
@@ -4835,8 +4840,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     /// The confirmed reap's identity retirement (idempotent, so a reap may state it more than once): by [#releaseDeparted] ahead of the release for an EXTERNAL node (the departure is the
-    /// confirmation, row 5), and by [#reapConfirmed] for every reap, in the terminal handler after the E4 hook (the read of the reap is issued before
-    /// the identity is retired; rows 7, 10 and 11 stay as they were, the documented residual of C-CTM4138-1.am3).
+    /// confirmation, row 5), and by [#reapConfirmed], which runs inside the confirmation chain and again in `reapOf`'s terminal handler. It has no
+    /// order with the reap's E4 read and needs none (#4414, see [#e4AfterReap]). Rows 7, 10 and 11 stay as they were, the documented residual of
+    /// C-CTM4138-1.am3.
     @Contract
     private void retireConfirmedReap(NodeId nodeId) {
         retireIdentity(reapRetirement.get(), nodeId, "confirmed reap");

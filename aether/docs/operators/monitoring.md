@@ -187,6 +187,12 @@ re-raise as WARNING. A WARNING alert needs no clamp because there is no lower ru
 
 `margin` defaults to 5% and is configurable as `hysteresis_margin` in the `[alerts]` section. A
 `THRESHOLD_CLEARED` event is written to the cluster event log and the alert leaves `GET /alerts/active`.
+Removing a metric's threshold ends its active alerts the same way, and so does the death of the alert's node
+as the evaluating node's membership sees it; missing or stale metrics alone end nothing.
+
+The all-instances-failed alert leaves `GET /alerts/active` when the failed method records a success again (on the
+failed version or, once that has no instance left, on another version of the slice), when the slice's deployment
+target is removed, or when the leader that holds it loses leadership. A method that gets no traffic stays listed.
 
 Operator-injected alerts (`POST /alerts/inject`) currently have **no supported dismissal path**. That
 was also true before #957 — clearing them appeared to work but did not, since they were re-read from

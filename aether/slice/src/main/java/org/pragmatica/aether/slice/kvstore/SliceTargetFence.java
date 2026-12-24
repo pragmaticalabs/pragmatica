@@ -186,17 +186,32 @@ public sealed interface SliceTargetFence {
                                                                          List<Mutation<AetherKey, AetherValue>> others) {
         return store.getTyped(LeaderKey.INSTANCE, LeaderValue.class)
                     .toResult(SliceTargetFenceError.NoCommittedLeader.INSTANCE)
-                    .map(leader -> transaction(leader, writes, others));
+                    .map(leader -> transaction(leader,
+                                               List.of(),
+                                               writes,
+                                               others));
+    }
+
+    /// As [#transaction(KVStore, List, List)], with the mutations `before` ahead of the target writes. Subscribers are notified in the order
+    /// of the mutations, so what a target write is read against (its version routing) goes first.
+    static Result<LeaderTransaction<AetherKey, AetherValue>> transaction(KVStore<AetherKey, AetherValue> store,
+                                                                         List<Mutation<AetherKey, AetherValue>> before,
+                                                                         List<TargetWrite> writes,
+                                                                         List<Mutation<AetherKey, AetherValue>> after) {
+        return store.getTyped(LeaderKey.INSTANCE, LeaderValue.class)
+                    .toResult(SliceTargetFenceError.NoCommittedLeader.INSTANCE)
+                    .map(leader -> transaction(leader, before, writes, after));
     }
 
     private static LeaderTransaction<AetherKey, AetherValue> transaction(LeaderValue leader,
+                                                                         List<Mutation<AetherKey, AetherValue>> before,
                                                                          List<TargetWrite> writes,
-                                                                         List<Mutation<AetherKey, AetherValue>> others) {
-        var mutations = new ArrayList<Mutation<AetherKey, AetherValue>>();
+                                                                         List<Mutation<AetherKey, AetherValue>> after) {
+        var mutations = new ArrayList<Mutation<AetherKey, AetherValue>>(before);
         var guards = new ArrayList<ReadWitness<AetherKey>>();
 
         writes.forEach(write -> mutations.add(write.mutation()));
-        mutations.addAll(others);
+        mutations.addAll(after);
         writes.forEach(write -> addDistinct(guards, write.guards()));
 
         return new LeaderTransaction<>(mutations.getFirst().key(),

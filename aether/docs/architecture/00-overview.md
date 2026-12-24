@@ -116,7 +116,7 @@ Each node exposes three ports:
 ## Key Design Principles
 
 1. **Event-driven state management** - KV-Store changes emit notifications. No polling, no periodic reconciliation for core state.
-2. **Local-first routing** - requests served by local slice when available, forwarded only when necessary.
+2. **Endpoint selection** - a slice call picks a reachable endpoint by affinity or round-robin; it runs in-process only when the picked endpoint is on the caller's node. There is no preference for the local instance.
 3. **Consensus for state, gossip for metrics** - persistent state goes through Rabia; metrics bypass consensus entirely.
 4. **Deterministic leadership** - leader is first node in sorted topology. No election protocol overhead.
 5. **Layered autonomy** - Layer 1 (decision tree) is mandatory, Layers 2-3 (ML/LLM) are optional enhancements.

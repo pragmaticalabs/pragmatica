@@ -28,7 +28,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -45,6 +47,7 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.net.tcp.TlsConfig;
+import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -72,6 +75,7 @@ class QuicReconcilerGhostDialTest {
     private static final NodeId SELF = new NodeId("gd-a");
     private static final NodeId ANSWERER = new NodeId("gd-b");
     private static final NodeId GHOST = new NodeId("gd-c");
+    private static final NodeId SECOND_ANSWERER = new NodeId("gd-d");
 
     private final List<QuicClusterNetwork> networks = new ArrayList<>();
     private final CopyOnWriteArrayList<PeerTransitionRecord> journal = new CopyOnWriteArrayList<>();
@@ -146,6 +150,108 @@ class QuicReconcilerGhostDialTest {
             .as("the last spacing is the capped one (60 s, jittered to at least 48 s)")
             .isGreaterThanOrEqualTo(CAP_MS * 8 / 10);
         assertEveryDialWasDecided();
+    }
+
+    /// #1749 — a refuted identity is a WARN once per id and address; the re-dials that follow are DEBUG, across every
+    /// line the dial path writes. A second wrong address of the same id is a new WARN. The pairs are forgotten when the
+    /// id leaves the desired set.
+    @Test
+    void refutedIdentity_isWarnedOnce_untilTheIdLeavesTheDesiredSet() {
+        try (var network = LogCapture.capture(QuicClusterNetwork.class, Level.DEBUG, false);
+             var client = LogCapture.capture(QuicClusterClientInstance.class, Level.DEBUG, false)) {
+            arm();
+
+            tick(6);
+            assertThat(aboutTheGhost(network, client, Level.WARN)).as("6 refuted dials, one WARN").hasSize(1);
+            assertThat(aboutTheGhost(network, client, Level.INFO))
+                .as("only the first dial: re-dialing, attempt started, attempt failed")
+                .hasSize(3);
+            assertThat(network.messages(Level.DEBUG).stream().filter(line -> line.startsWith("Failed to connect from")))
+                .as("control: the 5 repeats are there, at DEBUG")
+                .hasSize(5);
+            assertThat(client.messages(Level.DEBUG).stream().filter(line -> line.startsWith("QUIC dialer Hello identity")))
+                .as("control: the client's line of all 6 dials is captured, at DEBUG")
+                .hasSize(6);
+
+            desired.set(List.of(nodeInfo(GHOST, startedNode(SECOND_ANSWERER).boundPort().unwrap())));
+            tick(3);
+            assertThat(aboutTheGhost(network, client, Level.WARN)).as("a second wrong address: one new WARN for 3 dials")
+                                                                  .hasSize(2);
+
+            desired.set(List.of());
+            tick(1);
+            desired.set(List.of(ghostInfo));
+            tick(3);
+            assertThat(aboutTheGhost(network, client, Level.WARN)).as("left and re-added: reported once more").hasSize(3);
+        }
+    }
+
+    /// #1749 — the refutation is forgotten when the id answers as itself: after the link is lost, the same wrong address
+    /// is a new fault and a new WARN, although the id never left the desired set.
+    @Test
+    void refutedIdentity_thatConnectedInBetween_isWarnedAgainAtTheSameAddress() {
+        try (var network = LogCapture.capture(QuicClusterNetwork.class, Level.DEBUG, false)) {
+            arm();
+
+            tick(3);
+            assertThat(mismatchWarnings(network)).as("control: 3 refuted dials, one WARN").hasSize(1);
+
+            var recovered = startedNode(GHOST);
+
+            desired.set(List.of(nodeInfo(GHOST, recovered.boundPort().unwrap())));
+            awaitTicking(this::connected, "the id answers as itself and is attached");
+            recovered.stop().await(AWAIT);
+            awaitTrue(() -> !connected(), "the link is lost");
+
+            var refutedBefore = refutations.size();
+
+            desired.set(List.of(ghostInfo));
+            awaitTicking(() -> refutations.size() >= refutedBefore + 2 && !connecting(), "the first address refutes the id twice more");
+            assertThat(mismatchWarnings(network)).as("a refutation after a recovery is a new fault: one new WARN").hasSize(2);
+        }
+    }
+
+    private static List<String> mismatchWarnings(LogCapture network) {
+        return network.messages(Level.WARN)
+                      .stream()
+                      .filter(line -> line.startsWith("Failed to connect from") && line.contains("mismatch"))
+                      .toList();
+    }
+
+    private QuicClusterNetwork startedNode(NodeId id) {
+        var network = network(id, new CopyOnWriteArrayList<>());
+
+        start(network);
+
+        return network;
+    }
+
+    /// Ticks past every backoff until the condition holds. For the phases where a dial may end in a link instead of a
+    /// mismatch, which [#tickOnce] cannot await.
+    private void awaitTicking(BooleanSupplier condition, String what) {
+        awaitTrue(() -> tickPastBackoff(condition), what);
+    }
+
+    private boolean tickPastBackoff(BooleanSupplier condition) {
+        if (condition.getAsBoolean()) {
+            return true;
+        }
+        clock.addAndGet(CAP_MS);
+        aNet.reconcileMissingPeersTick();
+
+        return awaitWithin(condition, TimeUnit.MILLISECONDS.toNanos(200));
+    }
+
+    private boolean connected() {
+        return aNet.peerPhaseForTests(GHOST)
+                   .filter(phase -> phase == PeerState.Phase.CONNECTED)
+                   .isPresent();
+    }
+
+    private static List<String> aboutTheGhost(LogCapture network, LogCapture client, Level level) {
+        return Stream.concat(network.messages(level).stream(), client.messages(level).stream())
+                     .filter(line -> line.contains(GHOST.id()))
+                     .toList();
     }
 
     private void tick(int ticks) {

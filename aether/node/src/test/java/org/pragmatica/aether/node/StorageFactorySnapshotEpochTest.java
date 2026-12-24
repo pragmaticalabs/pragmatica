@@ -55,6 +55,8 @@ class StorageFactorySnapshotEpochTest {
         // assertions below would compare against nothing and pass vacuously.
         assertThat(epochOnDisk).isEqualTo(MUTATIONS_BEFORE_RESTART);
 
+        firstBoot.instance().shutdown();
+
         var secondBoot = bootInstance();
 
         assertThat(secondBoot.metadataStore().currentEpoch()).isGreaterThanOrEqualTo(epochOnDisk);

@@ -17,6 +17,7 @@ import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.update.CleanupPolicy;
 import org.pragmatica.aether.update.Deployment;
+import org.pragmatica.aether.update.Deployment.SliceVersions;
 import org.pragmatica.aether.update.DeploymentError;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.aether.update.DeploymentState;
@@ -357,6 +358,92 @@ class DeployRouteStatusTest {
         }
     }
 
+    /// #4328: a command refused because another one changed the deployment is a conflict whose body names the state found. The CLI sends a
+    /// 409 again by itself when the body holds "retry the request", which must not happen to a deployment command.
+    @Nested
+    class CommandRefused {
+        private static final List<ManagementRoute> COMMANDS = List.of(ManagementRoute.DEPLOY_PROMOTE,
+                                                                      ManagementRoute.DEPLOY_ROLLBACK,
+                                                                      ManagementRoute.DEPLOY_COMPLETE);
+
+        @Test
+        void commandRoutes_respondConflictNamingTheState_whenTheDeploymentChanged() {
+            assertConflictNaming(DeploymentError.DeploymentChanged.deploymentChanged(DEPLOYMENT_ID, "ROLLED_BACK", "0:1"), "ROLLED_BACK");
+        }
+
+        @Test
+        void commandRoutes_respondConflictNamingTheState_whenTheDeploymentHasEnded() {
+            assertConflictNaming(DeploymentError.InvalidTransition.invalidTransition(DEPLOYMENT_ID,
+                                                                                     DeploymentState.COMPLETED,
+                                                                                     DeploymentState.PROMOTING),
+                                 "COMPLETED");
+        }
+
+        @Test
+        void commandRoutes_respondConflictWithoutRetryHint_whenTheTargetIsContended() {
+            assertConflictNaming(DeploymentError.TargetContended.targetContended("deployment-promote " + DEPLOYMENT_ID, 6), "nothing was written");
+        }
+
+        private static void assertConflictNaming(Cause refusal, String found) {
+            COMMANDS.forEach(route -> assertConflictNaming(route, refusal, found));
+        }
+
+        private static void assertConflictNaming(ManagementRoute route, Cause refusal, String found) {
+            var cause = commandCauseFrom(route, refusal);
+
+            assertThat(statusOf(cause, STATUS_INSTANCE)).as(route.name()).isEqualTo(HttpStatus.CONFLICT);
+            assertThat(bodyOf(cause, STATUS_INSTANCE)).as(route.name())
+                      .contains(DEPLOYMENT_ID, found)
+                      .doesNotContain("retry the request");
+        }
+    }
+
+    /// #4328: a refused start or command answers 503 only when this node is not the leader, which is decided before anything is written. An
+    /// apply that failed may still commit, so it keeps the 500 of an unknown outcome. A start refused by the committed state is a 409.
+    @Nested
+    class RefusedByLeadershipOrState {
+        @Test
+        void startAndCommandRoutes_respondServiceUnavailable_whenThisNodeIsNotTheLeader() {
+            assertEveryRouteResponds(DeploymentError.General.NOT_ASSIGNED, HttpStatus.SERVICE_UNAVAILABLE);
+        }
+
+        @Test
+        void startAndCommandRoutes_respondServerError_whenTheOutcomeIsUnknown() {
+            assertEveryRouteResponds(CONSENSUS_FAILURE, HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+
+        @Test
+        void startRoute_respondsConflictNamingTheDeployment_whenOneIsAlreadyActive() {
+            assertStartConflictNaming(DeploymentError.DeploymentAlreadyExists.deploymentAlreadyExists(COORDS,
+                                                                                                      DEPLOYMENT_ID,
+                                                                                                      DeploymentState.DEPLOYED),
+                                      DEPLOYMENT_ID);
+        }
+
+        @Test
+        void startRoute_respondsConflictNamingTheVersion_whenTheBasisChanged() {
+            assertStartConflictNaming(DeploymentError.StartBasisChanged.startBasisChanged(COORDS,
+                                                                                          Map.of(ArtifactBase.artifactBase("org.example:orders").unwrap(),
+                                                                                                 SliceVersions.sliceVersions(Version.version("3.0.0").unwrap(),
+                                                                                                                             Version.version("2.0.0").unwrap()))),
+                                      "org.example:orders 3.0.0 -> 2.0.0");
+        }
+
+        private static void assertEveryRouteResponds(Cause refusal, HttpStatus expected) {
+            assertThat(statusOf(startCauseFrom(refusal, ROLLING_REQUEST), START_INSTANCE)).as("start").isEqualTo(expected);
+            CommandRefused.COMMANDS.forEach(route -> assertThat(statusOf(commandCauseFrom(route, refusal), STATUS_INSTANCE)).as(route.name())
+                                                               .isEqualTo(expected));
+        }
+
+        private static void assertStartConflictNaming(Cause refusal, String found) {
+            var cause = startCauseFrom(refusal, ROLLING_REQUEST);
+
+            assertThat(statusOf(cause, START_INSTANCE)).isEqualTo(HttpStatus.CONFLICT);
+            assertThat(bodyOf(cause, START_INSTANCE)).contains(COORDS, found)
+                      .doesNotContain("retry the request");
+        }
+    }
+
     // --- helpers ---
     /// Runs the emerging cause through the exact funnel call `ManagementRouter.writeError` makes.
     private static HttpStatus statusOf(Cause cause, String instance) {
@@ -383,6 +470,12 @@ class DeployRouteStatusTest {
         return causeFrom(ManagementRoute.DEPLOY_START,
                          manager,
                          new StubRequestContext(List.of(), Option.some(request), START_INSTANCE));
+    }
+
+    private static Cause commandCauseFrom(ManagementRoute route, Cause managerFailure) {
+        return causeFrom(route,
+                         new StubDeploymentManager(managerFailure),
+                         new StubRequestContext(List.of(DEPLOYMENT_ID), Option.none(), STATUS_INSTANCE));
     }
 
     private static Cause statusCauseFrom(String deploymentId) {
@@ -505,17 +598,17 @@ class DeployRouteStatusTest {
 
         @Override
         public Result<Deployment> promote(String deploymentId) {
-            return unsupported("promote");
+            return failure.result();
         }
 
         @Override
         public Result<Deployment> rollback(String deploymentId) {
-            return unsupported("rollback");
+            return failure.result();
         }
 
         @Override
         public Result<Deployment> complete(String deploymentId) {
-            return unsupported("complete");
+            return failure.result();
         }
 
         @Override

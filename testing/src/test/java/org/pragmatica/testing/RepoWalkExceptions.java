@@ -35,6 +35,8 @@ import java.util.Map;
 final class RepoWalkExceptions {
     /// The root is a directory the test itself creates (`@TempDir`, `createTempDirectory`, a data directory under one): no other
     /// module writes there. `M1MeasureTest` is here for the temp copy it walks, and under [#CLASSES] for the class directory it copies.
+    /// `AetherNodeStorageIdentityBootTest` deletes `stream-segments` in its own module directory, which exists only if the boot under
+    /// test wrongly created it; the test asserts first that it is absent.
     private static final List<String> TEMP = List.of(
         "aether/aether-stream/src/test/java/org/pragmatica/aether/stream/EmptiedPartitionRestartTest.java",
         "aether/aether-stream/src/test/java/org/pragmatica/aether/stream/OwnerAdvanceLeaseTest.java",
@@ -73,6 +75,7 @@ final class RepoWalkExceptions {
         "aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/LiveDirectoryInspectionTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/http/AppHttpServerIngestGateTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/http/ForwardByReferenceScenario.java",
+        "aether/node/src/test/java/org/pragmatica/aether/node/AetherNodeStorageIdentityBootTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/StorageDegradeEventsTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/StorageFactoryVolumeSentinelTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/StreamDirectoryDurabilityTest.java",

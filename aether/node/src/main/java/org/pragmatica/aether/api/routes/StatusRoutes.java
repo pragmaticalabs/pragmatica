@@ -22,6 +22,7 @@ import org.pragmatica.aether.metrics.MinuteAggregate;
 import org.pragmatica.aether.api.BuildInfo;
 import org.pragmatica.aether.api.ClusterEvent;
 import org.pragmatica.aether.api.ClusterEventFilter;
+import org.pragmatica.aether.api.ManagementServerError;
 import org.pragmatica.aether.api.ManagementApiResponses.CertificateStatusResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.ClusterEventView;
 import org.pragmatica.aether.api.ManagementApiResponses.ClusterInfo;
@@ -62,11 +63,16 @@ import org.pragmatica.http.routing.PathParameter;
 import org.pragmatica.http.routing.QueryParameter;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.routing.RouteSource;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.parse.DateTime;
 import org.pragmatica.lang.utils.Causes;
+
+import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Result.success;
 
 
 public final class StatusRoutes implements RouteSource {
@@ -78,6 +84,8 @@ public final class StatusRoutes implements RouteSource {
     /// (mirrors `org.pragmatica.consensus.net.NodeInfo.LABEL_ROLE`; referenced by literal to avoid
     /// a type-name clash with the `ManagementApiResponses.NodeInfo` wire record imported here).
     private static final String ROLE_LABEL = "role";
+
+    private static final Cause INVALID_SINCE = ManagementServerError.InvalidRequest.literal("Invalid 'since' query parameter: expected an ISO-8601 instant such as 2024-01-15T10:30:00Z or 2024-01-15T12:30:00+02:00 (URL-encode '+' as %2B)");
 
     private final Supplier<ManageableNode> nodeSupplier;
     private final Supplier<AppHttpServer> appHttpServerSupplier;
@@ -117,8 +125,7 @@ public final class StatusRoutes implements RouteSource {
                                          .to(__ -> Promise.success(buildReadinessResponse()))
                                          .asJson(),
                          ManagementRoutes.<List<ClusterEventView>> route(ManagementRoute.EVENTS)
-                                         .withQuery(QueryParameter.aLong("sinceEpoch"),
-                                                    QueryParameter.aLong("sinceSeq"),
+                                         .withQuery(QueryParameter.aString("since"),
                                                     QueryParameter.aString("code"),
                                                     QueryParameter.aString("severity"))
                                          .to(this::buildEventsResponse)
@@ -137,33 +144,37 @@ public final class StatusRoutes implements RouteSource {
     }
 
     /// #1631: the `code`/`severity` filter is parsed first, so an unknown severity answers 400 before any read, and is
-    /// applied to whatever the cursor selected.
-    private Promise<List<ClusterEventView>> buildEventsResponse(Option<Long> sinceEpochParam,
-                                                                Option<Long> sinceSeqParam,
+    /// applied to whatever `since` selected.
+    private Promise<List<ClusterEventView>> buildEventsResponse(Option<String> sinceParam,
                                                                 Option<String> codeParam,
                                                                 Option<String> severityParam) {
         return ClusterEventFilter.clusterEventFilter(codeParam, severityParam)
                                  .async()
-                                 .mapWith(__ -> selectEvents(sinceEpochParam, sinceSeqParam),
+                                 .mapWith(__ -> selectEvents(sinceParam),
                                           ClusterEventFilter::apply)
                                  .map(StatusRoutes::toEventViews);
     }
 
-    private Promise<List<ClusterEvent>> selectEvents(Option<Long> sinceEpochParam, Option<Long> sinceSeqParam) {
+    /// #3733: `since` is parsed before the node is asked for events, so an unparsable value answers 400 with no read.
+    private Promise<List<ClusterEvent>> selectEvents(Option<String> sinceParam) {
+        return parseSince(sinceParam).async()
+                         .flatMap(this::eventsSelectedBy);
+    }
+
+    private Promise<List<ClusterEvent>> eventsSelectedBy(Option<Instant> since) {
         var aggregator = nodeSupplier.get().eventAggregator();
 
-        if (sinceEpochParam.isEmpty() && sinceSeqParam.isEmpty()) {
-            return aggregator.events();
-        }
-        // BEHAVIOR CHANGE (review C5): the `since` cursor is now an Instant in the namespace-stream
-        // events API. The legacy `?sinceSeq=` cursor (an opaque sequence number in rc1) is remapped
-        // here by reinterpreting its value as epoch-millis — so an existing caller passing a small
-        // sequence number now gets events since ~the Unix epoch instead of since that sequence
-        // position. rc1 callers rarely passed sinceEpoch alone; operators should migrate to ISO-8601
-        // timestamps. See CHANGELOG.
-        var sinceMillis = sinceSeqParam.fold(() -> 0L, seq -> seq);
+        return since.fold(aggregator::events, aggregator::eventsSince);
+    }
 
-        return aggregator.eventsSince(Instant.ofEpochMilli(sinceMillis));
+    private static Result<Option<Instant>> parseSince(Option<String> raw) {
+        return raw.fold(() -> success(none()), StatusRoutes::parseInstant);
+    }
+
+    private static Result<Option<Instant>> parseInstant(String raw) {
+        return DateTime.parseInstant(raw)
+                       .mapError(_ -> INVALID_SINCE)
+                       .map(Option::some);
     }
 
     /// Project the sealed {@link ClusterEvent} list onto the self-describing

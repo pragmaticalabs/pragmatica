@@ -4,9 +4,9 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.forge;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.TimeUnit;
 
 import org.pragmatica.aether.ember.EmberCluster;
 import org.pragmatica.aether.node.AetherNode;
@@ -34,6 +34,9 @@ import static org.awaitility.Awaitility.await;
 @Execution(ExecutionMode.SAME_THREAD)
 class HierarchicalLeaderObservationGraceTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(120).seconds();
+    /// One second short of the default community absence (20 s), counted from BEFORE the old leader is killed: no
+    /// successor can have started its window earlier, so a term that rises within it was not granted by the window.
+    private static final Duration GRACE = Duration.ofSeconds(19);
 
     private final EmberCluster cluster = EmberCluster.emberCluster(3, 3440, 3540, 3640, "observation-grace");
 
@@ -86,6 +89,7 @@ class HierarchicalLeaderObservationGraceTest {
                                       .isPresent());
         await().atMost(BUDGET.duration()).until(() -> blocked.get() > 0);
         var previous = announcement(community).unwrap();
+        var beforeKill = System.nanoTime();
 
         LifecycleAwait.nodeSettled("replace leader with report-blind follower",
                                    cluster,
@@ -99,9 +103,11 @@ class HierarchicalLeaderObservationGraceTest {
         var liveness = deploymentContext(successor).communityLiveness();
 
         assertThat(workers).allMatch(liveness::isAbsent);
-        // Default community absence is20s; a short bounded observation pins no immediate recovery.
-        await().during(3, TimeUnit.SECONDS)
-             .atMost(6, TimeUnit.SECONDS)
+        // #4408: a peer's nomination used to raise the term about 4 s after the new leader; the whole window is watched.
+        var watch = remainingGrace(beforeKill);
+
+        await().during(watch)
+             .atMost(watch.plusSeconds(3))
              .untilAsserted(() -> {
                                 assertThat(announcement(community).unwrap().communityTerm()).isEqualTo(previous.communityTerm());
                                 assertThat(workers).allMatch(worker -> cluster.getNode(worker.id())
@@ -120,6 +126,16 @@ class HierarchicalLeaderObservationGraceTest {
         followers.forEach(node -> node.setInboundFaultFilter((_, _) -> true));
         await().atMost(BUDGET.duration()).until(() -> workers.stream()
                                                              .noneMatch(liveness::isAbsent));
+    }
+
+    /// What is left of the grace, so the watch never runs past it. A kill and election that used all of it leave
+    /// nothing to judge, and the test says so.
+    private static Duration remainingGrace(long beforeKill) {
+        var remaining = GRACE.minusNanos(System.nanoTime() - beforeKill);
+
+        assertThat(remaining).as("grace left to watch after the kill and the election").isPositive();
+
+        return remaining;
     }
 
     private AetherNode leader() {

@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.artifact;
 
+import java.util.Locale;
 import java.util.regex.Pattern;
 
 import org.pragmatica.lang.Cause;
@@ -77,6 +78,12 @@ public record Version(int major, int minor, int patch, String qualifier) {
 
     public String bareVersion() {
         return major + "." + minor + "." + patch;
+    }
+
+    /// True when the qualifier says the version is mutable: it contains `snapshot`, in any case.
+    public boolean isSnapshot() {
+        return qualifier.toLowerCase(Locale.ROOT)
+                        .contains("snapshot");
     }
 
     public String withQualifier() {

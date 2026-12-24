@@ -127,7 +127,7 @@ class Docs 6:1-29:1 doc@3
 <plugin>
     <groupId>org.pragmatica-lite</groupId>
     <artifactId>jbct-maven-plugin</artifactId>
-    <version>1.0.0-rc5</version>
+    <version>1.0.0-rc4</version>
 </plugin>
 ```
 
