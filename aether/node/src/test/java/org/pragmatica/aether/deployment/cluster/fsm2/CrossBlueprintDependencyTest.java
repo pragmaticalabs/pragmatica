@@ -23,6 +23,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.deployment.cluster.BlueprintService;
+import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.slice.SliceManifest;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
@@ -121,6 +122,10 @@ class CrossBlueprintDependencyTest {
     }
 
     private void emptyCluster() throws IOException {
+        emptyCluster(LcSupport.active());
+    }
+
+    private void emptyCluster(FsmHarness harness) throws IOException {
         var jars = new HashMap<Artifact, Path>(Map.of(ORDERS, jar(ORDERS, ""),
                                                       ORDERS_V2, jar(ORDERS_V2, ""),
                                                       ORDERS_V3, jar(ORDERS_V3, ""),
@@ -134,7 +139,7 @@ class CrossBlueprintDependencyTest {
                                                   .flatMap(url -> Location.location(artifact, url))
                                                   .async();
 
-        h = LcSupport.active();
+        h = harness;
         cluster = new StoreNode();
         service = BlueprintService.blueprintService(cluster, h.store, repository, true);
     }
@@ -1090,15 +1095,25 @@ class CrossBlueprintDependencyTest {
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
     }
 
-    /// A direct publish moves the slice on while the rollout is active. The target is read before the engine sees the rollback: the open apply
-    /// of the publish declares it again and would hide a wrong write. Red when: the rollback writes the version from before the rollout
-    /// into the target the newer blueprint owns.
+    /// A publish moves the slice on while the rollout is active: its target put was lost, its best-effort apply ended at the deadline, a rollout
+    /// started, and only then the put is sent again and lands. The target is read before the engine sees the rollback. Red when: the rollback
+    /// writes the version from before the rollout into the target the newer blueprint owns.
     @Test
-    void rolloutRolledBack_afterAPublishMovedTheSliceOn_theSliceStaysWithTheNewerVersion() {
+    void rolloutRolledBack_afterAPublishMovedTheSliceOn_theSliceStaysWithTheNewerVersion() throws IOException {
+        emptyCluster(LcSupport.leader(DeploymentAtomicity.BEST_EFFORT, 0.5d, CORE_1, CORE_2, CORE_3).activate());
+        publish(SHOP, ORDERS);
+        nodesFollowTheirGoals();
+        h.loseKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
+        publish(SHOP_V3, ORDERS_V3);
+        h.advanceBySeconds(16 * 60);
+        assertThat(applyOf(SHOP_V3)).as("control: the apply of the publish ended").isEqualTo(Option.none());
         var started = startOfTheNextShop();
 
         nodesFollowTheirGoals();
-        publish(SHOP_V3, ORDERS_V3);
+        assertThat(targetOf(ORDERS)).as("control: the rollout moved the slice").isEqualTo(Option.some(ORDERS_V2.version()));
+        h.loseKinds = Set.of();
+        h.advanceBySeconds(180);
+        assertThat(rolloutActive(started)).as("control: the rollout is active").isTrue();
         assertThat(targetOf(ORDERS)).as("control: the publish moved the slice").isEqualTo(Option.some(ORDERS_V3.version()));
         manager().rollback(started.deploymentId()).onFailure(cause -> Assertions.fail(cause.message()));
         assertThat(targetOf(ORDERS)).as("as the rollback committed it").isEqualTo(Option.some(ORDERS_V3.version()));
