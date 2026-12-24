@@ -8,6 +8,9 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.stream.LongStream;
 
@@ -109,6 +112,12 @@ class RecreatedStreamCursorTest {
     private StorageInstance cursorStorage;
     private StreamConsumerRuntime consumer;
     private final List<String> delivered = new CopyOnWriteArrayList<>();
+    private final List<String> commits = new CopyOnWriteArrayList<>();
+    private final List<String> heldAnswer = new CopyOnWriteArrayList<>();
+    private final AtomicBoolean holdNextRead = new AtomicBoolean();
+    private final CountDownLatch readHeld = new CountDownLatch(1);
+    private final CountDownLatch readReleased = new CountDownLatch(1);
+    private final ThreadLocal<Boolean> holding = ThreadLocal.withInitial(() -> false);
 
     /// The first life: 500 records, consumed by the group, which commits its own cursor.
     @BeforeEach
@@ -180,6 +189,88 @@ class RecreatedStreamCursorTest {
         assertNewLogConsumedOnce();
     }
 
+    /// The group's read at its old position is admitted under the first life's ownership record, and the stream is replaced before that read
+    /// reaches the log. Its answer must not carry records of the new log: the group has read none of them yet.
+    @Test
+    void aReadAdmittedBeforeTheDelete_doesNotAnswerFromTheRecreatedStreamsLog() {
+        holdNextRead.set(true);
+        awaitLatch("the group's read at " + CURSOR + " is admitted and held", readHeld);
+        deleteAndCreateAgain();
+        publish("new-", 0L, HEAD);
+        readReleased.countDown();
+        await("the held read is answered", () -> !heldAnswer.isEmpty());
+        PollUntil.pollUntil(this::cursorStandsAtTheHeadOfTheNewLog, met -> met, WAIT);
+        var trace = "held read answered " + heldAnswer + "; delivered " + delivered.size() + " records starting "
+                    + delivered.stream().limit(12).toList() + "; cursor commits " + commits;
+
+        assertThat(heldAnswer).as("answer of the read admitted before the delete: " + trace)
+                  .noneMatch(answer -> answer.contains("new-"));
+        assertThat(delivered).as("every record of the new log, from its start, once: " + trace)
+                  .containsExactlyElementsOf(records("new-", 0L, HEAD));
+    }
+
+    private boolean cursorStandsAtTheHeadOfTheNewLog() {
+        return cursor().committedOffset() == HEAD && cursor().ownerEpoch().equals(ownership().ownerEpoch());
+    }
+
+    private static void awaitLatch(String description, CountDownLatch latch) {
+        await(description, () -> latch.getCount() == 0);
+    }
+
+    /// The consumer's validated read. The first one issued at the old cursor after the hold is armed is marked, so that its admission is held.
+    private Promise<StreamPartitionManager.EpochRead> consumerRead(String stream,
+                                                                   int partition,
+                                                                   long fromOffset,
+                                                                   int maxEvents,
+                                                                   Epoch epoch) {
+        if (fromOffset != CURSOR || !holdNextRead.compareAndSet(true, false)) {
+            return owner.readServingTiered(stream, partition, fromOffset, maxEvents, epoch);
+        }
+
+        holding.set(true);
+
+        return owner.readServingTiered(stream, partition, fromOffset, maxEvents, epoch)
+                    .onSuccess(read -> heldAnswer.add("from " + fromOffset + " under " + epoch + ": " + describe(read)))
+                    .onFailure(cause -> heldAnswer.add("from " + fromOffset + " under " + epoch + ": refused " + cause.message()));
+    }
+
+    private static String describe(StreamPartitionManager.EpochRead read) {
+        return "owner epoch " + read.ownerEpoch() + ", records " + read.events()
+                                                                       .stream()
+                                                                       .map(event -> event.offset() + ":" + new String(event.data(), UTF_8))
+                                                                       .toList();
+    }
+
+    /// The committed record an admission judges by. A marked read takes the record as committed now and waits: what runs after this is the
+    /// pure epoch judgement and then the read of the log, so the wait stands between the admission and the log read.
+    private Option<StreamPartitionOwnershipValue> recordForAdmission() {
+        var record = Option.some(ownership());
+
+        if (holding.get() && calledByAdmission()) {
+            holding.set(false);
+            readHeld.countDown();
+            blockUntilReleased();
+        }
+
+        return record;
+    }
+
+    /// The owner gate reads the record too; only the admission's read is the one to hold.
+    private static boolean calledByAdmission() {
+        return StackWalker.getInstance()
+                          .walk(frames -> frames.anyMatch(frame -> "admitted".equals(frame.getMethodName())));
+    }
+
+    private void blockUntilReleased() {
+        try {
+            assertThat(readReleased.await(WAIT.toSeconds() * 3, TimeUnit.SECONDS)).as("control: the held read is released")
+                      .isTrue();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            fail("interrupted while the read was held");
+        }
+    }
+
     private void assertNewLogConsumedOnce() {
         assertThat(delivered).as("every record of the new log, from its start, once")
                   .containsExactlyElementsOf(records("new-", 0L, HEAD));
@@ -236,7 +327,7 @@ class RecreatedStreamCursorTest {
         owner.committedConfigSource(_ -> committedConfig());
         owner.placementRoleSupplier((_, _) -> ReplicaSetController.Role.OWNER);
         owner.ownerLease(OwnerLease.TEST_VALID);
-        owner.ownershipRecords((_, _) -> Option.some(ownership()));
+        owner.ownershipRecords((_, _) -> recordForAdmission());
         owner.ownerServeGate(activation::admit);
         owner.ownerActivated(activation::isActivated);
         activation.activationListener(owner::onOwnerActivated);
@@ -295,7 +386,7 @@ class RecreatedStreamCursorTest {
                                                                DeadLetterHandler.deadLetterHandler(),
                                                                cursorStore(),
                                                                StreamConsumerRuntime.validatingReader((_, _, _, _) -> unvalidatedRead(),
-                                                                                                      owner::readServingTiered));
+                                                                                                      this::consumerRead));
         consumer.subscribe(STREAM,
                            PARTITION,
                            ConsumerConfig.consumerConfig(GROUP),
@@ -392,6 +483,10 @@ class RecreatedStreamCursorTest {
     private void deliverPut(ValuePut put) {
         if (put.cause().key() instanceof StreamConfigKey) {
             owner.onStreamConfigPut((ValuePut<StreamConfigKey, StreamConfigValue>) put);
+        }
+
+        if (put.cause().value() instanceof StreamCursorCheckpointValue cursor) {
+            commits.add(cursor.committedOffset() + " under " + cursor.ownerEpoch());
         }
 
         if (put.cause().key() instanceof StreamPartitionOwnershipKey) {
