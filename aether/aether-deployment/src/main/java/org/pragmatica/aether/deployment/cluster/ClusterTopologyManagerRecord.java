@@ -2885,7 +2885,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// The attempt of the listing was ended while it was in flight. A node confirmed gone meanwhile is gone, unless the listing shows an instance the
     /// confirmation did not cover: then the confirmed node is asked about once more, under the attempt held now. An operator clear meanwhile and a listing
     /// that shows nothing to delete end the chain in silence; one that shows an instance fails it, and the re-check's failure path asks again
-    /// ([#reapAfterClear]). Limit: a listing that FAILS after the clear also asks again, so it can warn and mark the node once more.
+    /// ([#reapAfterClear]). Limit: a listing that FAILS after the clear also asks again, so it can warn and mark the node once more. Limit: the silent end
+    /// retires nothing, so after an unforced clear the directive and the departure record of the node can stay; a forced clear removes them itself
+    /// ([#retireForcedClear]).
     private Promise<Unit> listingRefused(long e, NodeId node, Attempt carried, List<InstanceInfo> listed) {
         var held = marks.read(node);
 

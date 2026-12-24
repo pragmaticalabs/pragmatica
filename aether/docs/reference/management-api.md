@@ -4921,6 +4921,7 @@ its mark once it has left the membership).
 
 The provider checks are reads with no effect on capacity: a refused clear leaves the node's reservation and the ledger as they were, and a clear that commits returns the
 capacity only when every read showed the instance not live. A node that shows life, or rejoins, while the provider is read is refused at the commit.
+Limit: an unforced clear can leave the node's directive and departure record in the store; a forced clear removes them.
 
 The clear is audited: the cluster raises `instance-termination-cleared` naming the node, the authenticated operator, the instance the operator
 attests, whether the provider check was forced, the provider state seen, the instance id the cluster itself had listed for the node (or `never listed`)

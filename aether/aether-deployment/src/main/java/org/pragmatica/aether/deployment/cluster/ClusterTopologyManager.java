@@ -309,7 +309,8 @@ public interface ClusterTopologyManager extends TopologyManager {
     /// forced, the identity retirement run before it (both idempotent), so a clear that stops earlier leaves the mark for a retry. It stops with
     /// [UnconfirmedClearRefusal.TenureReplaced] when the tenure it began under is replaced before the delete (nothing cleared, or capacity returned and
     /// identity retired as `done` says; the mark stays, retry under the new leader) and with [UnconfirmedClearRefusal.StepFailed] when one of those effects
-    /// fails. When the tenure is replaced AFTER the delete committed the answer is success: every durable effect is done. Default: not the active leader.
+    /// fails. When the tenure is replaced AFTER the delete committed the answer is success: every durable effect is done.
+    /// Limit: an unforced clear can leave the directive and the departure record of the node; a forced clear removes them. Default: not the active leader.
     default Promise<Unit> clearUnconfirmed(NodeId node, String operator, String attestedInstance, boolean force) {
         return new UnconfirmedClearRefusal.NotActive().promise();
     }
