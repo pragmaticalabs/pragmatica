@@ -5,3 +5,20 @@ CREATE TABLE offers (
     discount_amount NUMERIC(19, 2),
     discount_currency TEXT
 );
+
+CREATE TABLE bookings (
+    seat_number INTEGER NOT NULL,
+    seat_label TEXT,
+    spare_number INTEGER,
+    spare_label TEXT
+);
+
+CREATE TABLE entries (
+    id BIGINT PRIMARY KEY,
+    seat JSONB NOT NULL
+);
+
+CREATE TABLE notes (
+    note_title TEXT,
+    note_text TEXT
+);

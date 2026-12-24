@@ -17,7 +17,8 @@ import static org.pragmatica.aether.pg.codegen.processor.TestCompilationHelper.r
 /// Binding of value objects stored in several columns (`ValueMapping<T, Columns>` with a record of columns). Successful
 /// cases compile the generated factory to bytecode. The value objects live in another package than the repository.
 ///
-/// Schema (`src/test/resources/schema/V008__composites.sql`): `offers` with a NOT NULL price and a nullable discount.
+/// Schema (`src/test/resources/schema/V008__composites.sql`): `offers` with a NOT NULL price and a nullable discount,
+/// and `bookings`, `entries` and `notes` for the shapes `offers` has no columns for.
 class CompositeValueMappingBindTest {
     private static final String CURRENCY = """
         package vo;
@@ -37,7 +38,7 @@ class CompositeValueMappingBindTest {
     private static final String NOTHING = composite("Nothing", "", "");
     private static final String NESTED = composite("Nested", "Money money, int count", "money, count");
     private static final String DOCUMENT = composite("Document",
-                                                     "@org.pragmatica.aether.resource.db.Jsonb Currency body, int count",
+                                                     "@org.pragmatica.aether.pg.codegen.annotation.Jsonb Currency body, int count",
                                                      "body, count");
     private static final String UNSUPPORTED = composite("Unsupported", "Thread thread, int count", "thread, count");
 
@@ -105,7 +106,7 @@ class CompositeValueMappingBindTest {
 
         @Test
         void markedComposite_staysOneDocument() throws Exception {
-            var generated = generated(rowRecord("Entry", "long id, @org.pragmatica.aether.resource.db.Jsonb Seat seat"),
+            var generated = generated(rowRecord("Entry", "long id, @org.pragmatica.aether.pg.codegen.annotation.Jsonb Seat seat"),
                                       "@Query(\"INSERT INTO entries VALUES(:entry)\") Promise<Unit> add(Entry entry);");
 
             assertThat(generated).contains("(id, seat) VALUES ($1, $2)");
@@ -182,7 +183,7 @@ class CompositeValueMappingBindTest {
         @Test
         void insertRecord_bindsOneColumnPerPart() throws Exception {
             var generated = generated(rowRecord("Offer", "long id, Money price, Option<Money> discount"),
-                                      "@Table(\"offers\") Promise<Unit> insert(Offer offer);");
+                                      "@Table(Offer.class) Promise<Unit> insert(Offer offer);");
 
             assertThat(generated).contains("(id, price_amount, price_currency, discount_amount, discount_currency) VALUES ($1, $2, $3, $4, $5)");
             assertThat(generated).contains(MONEY_LOWERED + "offer.price()).amount()");
@@ -190,7 +191,8 @@ class CompositeValueMappingBindTest {
 
         @Test
         void insertParameters_bindOneColumnPerPart() throws Exception {
-            var generated = generated("", "@Table(\"offers\") Promise<Unit> insert(long id, Money price);");
+            var generated = generated(rowRecord("Offer", "long id"),
+                                      "@Table(Offer.class) Promise<Unit> insert(long id, Money price);");
 
             assertThat(generated).contains("(id, price_amount, price_currency) VALUES ($1, $2, $3)");
             assertThat(generated).contains("id, " + MONEY_LOWERED + "price).amount()");
@@ -198,15 +200,15 @@ class CompositeValueMappingBindTest {
 
         @Test
         void insertParametersGivingOneColumn_areRefused() throws Exception {
-            refused("",
-                    "@Table(\"offers\") Promise<Unit> insert(long id, Money price, String priceCurrency);",
+            refused(rowRecord("Offer", "long id"),
+                    "@Table(Offer.class) Promise<Unit> insert(long id, Money price, String priceCurrency);",
                     "more than one value for column 'price_currency'");
         }
 
         @Test
         void derivedCondition_isRefused() throws Exception {
-            refused("",
-                    "@Table(\"offers\") Promise<Long> countByPrice(Money price);",
+            refused(rowRecord("Offer", "long id"),
+                    "@Table(Offer.class) Promise<Long> countByPrice(Money price);",
                     "'price' is stored in several columns and cannot be a condition of a derived query; use @Query");
         }
     }
@@ -301,7 +303,7 @@ class CompositeValueMappingBindTest {
     /// A value object whose `Columns` record has the same components as the value object itself.
     private static String composite(String name, String components, String names) {
         var factory = Character.toLowerCase(name.charAt(0)) + name.substring(1);
-        var plain = components.replace("@org.pragmatica.aether.resource.db.Jsonb ", "");
+        var plain = components.replace("@org.pragmatica.aether.pg.codegen.annotation.Jsonb ", "");
         var reads = names.isEmpty() ? "" : "value." + names.replace(", ", "(), value.") + "()";
         var columnReads = reads.replace("value.", "columns.");
 
