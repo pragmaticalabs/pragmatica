@@ -220,7 +220,7 @@ class BlueprintParserTest {
         }
 
         @Test
-        void parse_ignoresUnknownSections() {
+        void parse_refuses_anUnknownSection() {
             var dsl = """
                     id = "org.example:with-unknown:1.0.0"
 
@@ -233,12 +233,8 @@ class BlueprintParserTest {
                     """;
 
             BlueprintParser.parse(dsl)
-                           .onFailureRun(Assertions::fail)
-                           .onSuccess(blueprint -> {
-                               assertThat(blueprint.id().asString()).isEqualTo("org.example:with-unknown:1.0.0");
-                               assertThat(blueprint.slices()).hasSize(1);
-                               // Metadata section is ignored
-                           });
+                           .onSuccessRun(Assertions::fail)
+                           .onFailure(cause -> assertThat(cause.message()).contains("[metadata]"));
         }
 
         @Test

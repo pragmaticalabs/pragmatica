@@ -170,6 +170,23 @@ class SchemaMigrationResolutionTest {
             assertThat(schemaManager.invocations).isEmpty();
         }
 
+        /// #4448: a blueprint stored before unread names were refused is parsed again here, and is refused.
+        @Test
+        void migrateIfNeeded_fails_whenStoredBlueprintHasAnUnreadName() {
+            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
+            var jar = blueprintJar("version = \"1.0.0\"\n" + BLUEPRINT_TOML,
+                                   Option.some("schema/orders/V003__add_index.sql"));
+
+            orchestrator(artifactStoreServing(jar)).migrateIfNeeded(DATASOURCE)
+                                                   .await()
+                                                   .onSuccess(_ -> Assertions.fail("Migration reported success from a blueprint with an unread name"))
+                                                   .onFailure(cause -> assertThat(cause.message()).contains("'version'"));
+
+            assertThat(statusesWrittenToKv()).contains(SchemaStatus.FAILED)
+                                             .doesNotContain(SchemaStatus.COMPLETED);
+            assertThat(schemaManager.invocations).isEmpty();
+        }
+
         @Test
         void classifyFailure_permanent_forMigrationArtifactUnresolved() {
             var cause = SchemaError.MigrationArtifactUnresolved.migrationArtifactUnresolved(DATASOURCE,
@@ -204,47 +221,6 @@ class SchemaMigrationResolutionTest {
             assertThat(schemaManager.invocations).containsExactly(DATASOURCE);
             assertThat(statusesWrittenToKv()).contains(SchemaStatus.COMPLETED)
                                              .doesNotContain(SchemaStatus.FAILED);
-        }
-    }
-
-    /// A jar published before the publish-time refusals existed must keep migrating: re-reading it applies what
-    /// publishing it applied, and only logs what it cannot apply.
-    @Nested
-    class StoredArtifactWithUnappliableValues {
-        private static final String STORED_TOML = BLUEPRINT_TOML + """
-
-                [deployment]
-                strategy = "canary"
-
-                [[deployment.canary.stages]]
-                traffic_percent = "10"
-
-                [security.overrides]
-                "GET /a" = "authentificated"
-                """;
-
-        @Test
-        void migrateIfNeeded_stillAppliesScripts() {
-            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
-
-            orchestrator(artifactStoreServing(storedJar())).migrateIfNeeded(DATASOURCE)
-                                                           .await()
-                                                           .onFailure(SchemaMigrationResolutionTest::failOnUnexpectedFailure);
-
-            assertThat(schemaManager.invocations).containsExactly(DATASOURCE);
-        }
-
-        @Test
-        void baseline_stillResolvesScripts() {
-            seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
-
-            orchestrator(artifactStoreServing(storedJar())).baseline(DATASOURCE, DECLARED_VERSION, true)
-                                                           .await()
-                                                           .onFailure(SchemaMigrationResolutionTest::failOnUnexpectedFailure);
-        }
-
-        private byte[] storedJar() {
-            return blueprintJar(STORED_TOML, Option.some("schema/orders/V003__add_index.sql"));
         }
     }
 

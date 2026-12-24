@@ -146,7 +146,8 @@ class ReconcilerSingleFlightGateProbeTest {
             @Override
             public UpgradeRunPlanner.Observation observe() {
                 return new UpgradeRunPlanner.Observation(Map.of(CORE_1, new Member("core", "1.0.0"), CORE_2, new Member("core", "1.0.0")),
-                                                         Map.<NodeId, NodeReplacementValue> of());
+                                                         Map.<NodeId, NodeReplacementValue> of(),
+                                                         Set.of());
             }
 
             @Override
