@@ -573,5 +573,31 @@ class ClusterFsmInterpreterTest {
             assertThat(Thread.getAllStackTraces().keySet().stream().filter(t -> t.getName().equals("deploy-fsm-cluster") && t.isAlive()).count()).isZero();
             assertThat(rig.interpreter.deliver(new ClusterInput.Flush())).isFalse();
         }
+
+        /// Inputs queued ahead of the `Close` marker are still stepped, and what they emit does not leave. The FSM collects its writes and submits
+        /// them at a `Flush`, so the queue holds the target and the flush.
+        @Test
+        void anInputStepped_afterCloseWasRequested_submitsNothing() throws InterruptedException {
+            var rig = new ClusterRig();
+
+            rig.activate();
+            var parked = rig.countOf("Flush");
+            rig.holdConsumerAt("Flush");
+            rig.interpreter.deliver(new ClusterInput.Flush());
+            rig.awaitThat(() -> rig.countOf("Flush") > parked);
+            var applies = rig.cluster.applied.size();
+            var puts = rig.countOf("KvPut");
+
+            rig.target(ORDERS, 2);
+            rig.interpreter.deliver(new ClusterInput.Flush());
+            var closing = Thread.ofVirtual().start(rig::close);
+            rig.awaitThat(rig.interpreter::closeRequested);
+            rig.release();
+            closing.join();
+
+            assertThat(rig.countOf("KvPut")).as("the queued target was stepped").isGreaterThan(puts);
+            assertThat(rig.countOf("Flush")).as("and the flush that submits its goals").isGreaterThan(parked + 1);
+            assertThat(rig.cluster.applied).as("nothing left after the close was requested").hasSize(applies);
+        }
     }
 }

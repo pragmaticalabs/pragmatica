@@ -31,6 +31,8 @@ import org.pragmatica.aether.deployment.node.machine.NodeFsmInput;
 import org.pragmatica.aether.deployment.wiring.BacklogSampler;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.node.LeaderDeactivation;
+import org.pragmatica.aether.slice.Slice;
+import org.pragmatica.aether.slice.SliceMethod;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
@@ -722,6 +724,41 @@ class Fsm2SystemTest {
                 clock.advance(SeamPoller.INTERVAL_MS * 3);
 
                 assertThat(harness.samples.get()).as("no sample after stop").isEqualTo(before);
+            }
+        }
+
+        /// The adapter reads the node interpreter's close request: a forced cleanup releases its topic row before the stop, and submits nothing after it.
+        @Test
+        void stop_isSeenByTheAdapter_soAForcedCleanupSubmitsNoRelease() {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).withLoadedSlice(ORDERS, new CloseProbe()).assembled()) {
+                var system = harness.system.unwrap();
+                var cleanup = new NodeFsmEffect.LocalOp(1L, 10L, Option.some(ORDERS), LocalStep.FORCED_CLEANUP, 5_000L, Option.none());
+
+                system.adapter().run(cleanup).await();
+                assertThat(topicReleases(harness)).as("the control: a release leaves while the node runs").isEqualTo(1);
+
+                system.stop();
+                system.adapter().run(cleanup).await();
+
+                assertThat(topicReleases(harness)).as("no release after the stop").isEqualTo(1);
+            }
+        }
+
+        private static long topicReleases(Fsm2Harness harness) {
+            return List.copyOf(harness.cluster.applied)
+                       .stream()
+                       .flatMap(List::stream)
+                       .filter(command -> command instanceof KVCommand.Remove<?> remove && remove.key() instanceof AetherKey.TopicSubscriptionKey)
+                       .count();
+        }
+
+        /// Its manifest (`META-INF/slice/CloseProbeSlice.manifest`) declares one topic subscription, so a forced cleanup has one row to release.
+        interface CloseProbeSlice extends Slice {}
+
+        static final class CloseProbe implements CloseProbeSlice {
+            @Override
+            public List<SliceMethod<?, ?>> methods() {
+                return List.of();
             }
         }
 

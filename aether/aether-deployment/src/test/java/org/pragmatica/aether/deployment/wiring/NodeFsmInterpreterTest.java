@@ -1039,6 +1039,30 @@ class NodeFsmInterpreterTest {
             assertThat(rig.interpreter.deliver(new NodeFsmInput.QuorumDisappeared())).as("a late input is refused, not queued").isFalse();
         }
 
+        /// An input queued ahead of the `Close` marker is still stepped, and what it emits does not leave: the store belongs to the next process.
+        @Test
+        void anInputStepped_afterCloseWasRequested_submitsNothing() throws InterruptedException {
+            var rig = new NodeRig();
+            var gate = new CountDownLatch(1);
+
+            rig.enter();
+            var parked = rig.countOf("ConfigChanged");
+            rig.gate = gate;
+            rig.interpreter.deliver(new NodeFsmInput.ConfigChanged("hold"));
+            rig.awaitThat(() -> rig.countOf("ConfigChanged") > parked);
+            var applies = rig.cluster.applied.size();
+            var goals = rig.countOf("DesiredPut");
+
+            rig.permit(ORDERS).goal(ORDERS, SliceGoal.LOADED);
+            var closing = Thread.ofVirtual().start(rig::close);
+            rig.awaitThat(rig.interpreter::closeRequested);
+            gate.countDown();
+            closing.join();
+
+            assertThat(rig.countOf("DesiredPut")).as("the queued goal was stepped").isEqualTo(goals + 1);
+            assertThat(rig.cluster.applied).as("nothing left after the close was requested").hasSize(applies);
+        }
+
         @Test
         void close_withoutStart_returnsAtOnce_andStillClosesTheLocalRuntime() {
             var rig = new NodeRig(false);

@@ -1,0 +1,6 @@
+# Test fixture for Fsm2SystemTest: one node-scoped leg, the topic subscription row.
+reactive.count=1
+reactive.0.category=subscription
+reactive.0.method=onOrder
+reactive.0.config=topics.orders
+reactive.0.topicName=orders

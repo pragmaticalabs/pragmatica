@@ -213,8 +213,13 @@ public final class ClusterFsmInterpreter extends FsmRuntime<ClusterInput, TimerI
                       cut.revision());
     }
 
-    /// One `apply` for the whole step, after the self-check.
+    /// One `apply` for the whole step, after the self-check. Nothing leaves once a close was requested: what is still stepped, the closing
+    /// `Deactivate` included, has its writes dropped.
     private void submit(List<ClusterEffect.Submit> submits) {
+        if (closeRequested()) {
+            return;
+        }
+
         switch (parts.submitter().submitTransactions(submits)) {
             case Submitter.Dispatch.Nothing _ -> {}
             case Submitter.Dispatch.Withheld withheld -> withheld(withheld);

@@ -509,6 +509,20 @@ class SliceRuntimeAdapterTest {
         assertThat(cluster.applied).as("an empty batch would be refused by the engine").isEmpty();
     }
 
+    /// After the node was asked to close nothing is submitted: the slice still leaves the store, its node-scoped rows stay for the departure sweep.
+    @Test
+    void forcedCleanup_submitsNoRelease_onceCloseWasRequested_andStillTakesTheSliceDown() {
+        store.withLoaded(ORDERS, new RuntimeFixtures.MixedSlice());
+        var cluster = new StubCluster();
+        var adapter = adapterOver(cluster);
+
+        adapter.bindCloseRequested(() -> true);
+
+        assertThat(adapter.run(new NodeFsmEffect.LocalOp(1, 0, Option.some(ORDERS), LocalStep.FORCED_CLEANUP, 0, Option.none())).await().unwrap()).isInstanceOf(LocalOutcome.Done.class);
+        assertThat(cluster.applied).as("no release after the close was requested").isEmpty();
+        assertThat(store.calls).containsExactly("deactivate " + ORDERS, "unload " + ORDERS);
+    }
+
     /// FER: a release the cluster refuses is logged; the slice is still taken down. The step is Done.
     @Test
     void forcedCleanup_stillTakesTheSliceDown_whenTheReleaseIsRefused() {

@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.deployment;
 
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -20,6 +21,7 @@ import java.util.function.Consumer;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.netty.buffer.ByteBuf;
+import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.config.AppHttpConfig;
 import org.pragmatica.aether.config.StreamingConfig;
 import org.pragmatica.aether.config.HttpProtocol;
@@ -53,6 +55,9 @@ import org.pragmatica.aether.deployment.wiring.FsmTimers;
 import org.pragmatica.aether.deployment.wiring.NodeFsmInterpreter;
 import org.pragmatica.aether.deployment.wiring.SliceRuntimeAdapter;
 import org.pragmatica.aether.config.TimeoutsConfig;
+import org.pragmatica.aether.deployment.config.ConfigNotificationManager;
+import org.pragmatica.aether.invoke.InvocationHandler;
+import org.pragmatica.aether.slice.Slice;
 import org.pragmatica.swim.SwimConfig;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.utility.warning.OperatorWarning;
@@ -83,6 +88,7 @@ final class Fsm2Harness implements AutoCloseable {
             return (T) installing;
         }
     });
+    private volatile List<SliceStore.LoadedSlice> loadedSlices = List.of();
     final AtomicLong slot = new AtomicLong();
     final BootTokens bootTokens = BootTokens.bootTokens(SELF_TOKEN);
     final ClusterNodeStub cluster = new ClusterNodeStub(SELF);
@@ -309,7 +315,7 @@ final class Fsm2Harness implements AutoCloseable {
                                             TimeSpan.timeSpan(15).seconds(),
                                             store,
                                             () -> cluster,
-                                            new SliceRuntimeAdapter.Collaborators(SELF, failingStore(), null, null, Option.none(), Option.none(), null, store, () -> cluster, System::currentTimeMillis, () -> OperatorWarningSink.logOnly()),
+                                            new SliceRuntimeAdapter.Collaborators(SELF, failingStore(), unregistering(), null, Option.none(), Option.none(), ConfigNotificationManager.configNotificationManager(), store, () -> cluster, System::currentTimeMillis, () -> OperatorWarningSink.logOnly()),
                                             Set::of,
                                             this::selfReadied,
                                             new EffectTranslator.Targets(SELF, events::add, () -> OperatorWarningSink.handingOffTo(warnings::add), registry, _ -> {}),
@@ -330,13 +336,37 @@ final class Fsm2Harness implements AutoCloseable {
                                             worker);
     }
 
-    /// A slice store whose loads fail: enough for a local op to run and be counted as failed.
-    private static SliceStore failingStore() {
+    /// An invocation handler that accepts every call: enough for a forced cleanup to sever a slice.
+    private static InvocationHandler unregistering() {
+        return (InvocationHandler) Proxy.newProxyInstance(Fsm2Harness.class.getClassLoader(),
+                                                          new Class<?>[]{InvocationHandler.class},
+                                                          (_, _, _) -> null);
+    }
+
+    /// The slice the store reports as loaded; set before `assembled()`.
+    Fsm2Harness withLoadedSlice(Artifact artifact, Slice slice) {
+        loadedSlices = List.of(new Loaded(artifact, slice));
+
+        return this;
+    }
+
+    private record Loaded(Artifact artifact, Slice slice) implements SliceStore.LoadedSlice {}
+
+    /// A slice store whose loads, deactivations and unloads fail: enough for a local op to run and be counted as failed.
+    private SliceStore failingStore() {
         return (SliceStore) Proxy.newProxyInstance(Fsm2Harness.class.getClassLoader(),
                                                                                                new Class<?>[]{SliceStore.class},
-                                                                                               (_, method, _) -> method.getName().equals("loadSlice")
-                                                                                                                 ? Causes.cause("no slice store in this rig").promise()
-                                                                                                                 : Option.none());
+                                                                                               (_, method, _) -> storeAnswer(method));
+    }
+
+    private Object storeAnswer(Method method) {
+        if (method.getName().equals("loaded")) {
+            return loadedSlices;
+        }
+
+        return method.getReturnType() == Promise.class
+               ? Causes.cause("no slice store in this rig").promise()
+               : Option.none();
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

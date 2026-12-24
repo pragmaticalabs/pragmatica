@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
@@ -120,6 +121,8 @@ public final class SliceRuntimeAdapter implements LocalOpExecutor.StepRunner {
     /// The removals whose bound expiry has been reported and that have not settled yet, so the expiry is raised once per removal.
     private final Set<Promise<Unit>> warned = ConcurrentHashMap.newKeySet();
     private final TimeSpan unpublishAwaitBound;
+    /// Whether the node's interpreter was asked to close; bound once at assembly, before the first op, and read on the op threads.
+    private volatile BooleanSupplier closeRequested = () -> false;
 
     private SliceRuntimeAdapter(Collaborators collaborators, TimeSpan unpublishAwaitBound) {
         this.c = collaborators;
@@ -144,6 +147,13 @@ public final class SliceRuntimeAdapter implements LocalOpExecutor.StepRunner {
     /// A shorter bound, so a test can reach the expiry without waiting 100 s. Production code uses [#UNPUBLISH_AWAIT_BOUND] only.
     static SliceRuntimeAdapter sliceRuntimeAdapter(Collaborators collaborators, TimeSpan unpublishAwaitBound) {
         return new SliceRuntimeAdapter(collaborators, unpublishAwaitBound);
+    }
+
+    /// The interpreter exists after the adapter it drives; this binds its close request, after which a forced cleanup submits no release.
+    public Unit bindCloseRequested(BooleanSupplier requested) {
+        closeRequested = requested;
+
+        return Unit.unit();
     }
 
     @Override
@@ -346,12 +356,13 @@ public final class SliceRuntimeAdapter implements LocalOpExecutor.StepRunner {
     /// FER (degrade forward): a release the cluster refuses is logged and the cleanup goes on, because the slice has to leave either way. The
     /// guarantee earned is that the slice is gone; the cost is a topic-subscription row or this node's stream reference holder key left behind until
     /// the next goal for the pair or the departure sweep of the node. The mechanism is a single attempt, with no retry (legacy retried three times).
+    /// Once the node was asked to close, no release is submitted at all and the cleanup goes on: the departure sweep clears the rows.
     private Promise<Unit> releaseLegs(Artifact artifact) {
         var commands = loaded(artifact).map(slice -> nodeScoped(builders.teardown(artifact,
                                                                                   slice.slice())))
                              .or(List.of());
 
-        return commands.isEmpty()
+        return commands.isEmpty() || closeRequested.getAsBoolean()
                ? Promise.unitPromise()
                : submitReleases(artifact, commands);
     }

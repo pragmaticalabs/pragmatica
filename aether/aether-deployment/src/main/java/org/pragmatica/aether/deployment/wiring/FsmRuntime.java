@@ -377,6 +377,12 @@ abstract class FsmRuntime<I, K, A> {
         }
     }
 
+    /// A close was requested, or the shutdown has run: what is still stepped from here on submits nothing. A submission already past its check
+    /// may still reach the engine.
+    public final boolean closeRequested() {
+        return closeRequested.get() || shutDown.get();
+    }
+
     /// The first caller enqueues the `Close` marker; every caller waits on the same completion, so concurrent callers neither wait out the timeout
     /// for a marker nobody will take nor log a stop timeout the first caller did not have.
     ///
