@@ -25,7 +25,9 @@ record PassEscape(String thrown, String thrownType, List<String> topFrames) impl
     static final int CALL_FRAMES = 3;
 
     static PassEscape passEscape(Throwable thrown) {
-        return new PassEscape(thrown.toString(), thrown.getClass().getName(), frames(thrown, TOP_FRAMES));
+        return new PassEscape(thrown.toString(),
+                              thrown.getClass().getName(),
+                              frames(thrown, TOP_FRAMES));
     }
 
     /// #1934: a foreign call (handler, sink) that overflowed its stack fails that call with its top frames, so the

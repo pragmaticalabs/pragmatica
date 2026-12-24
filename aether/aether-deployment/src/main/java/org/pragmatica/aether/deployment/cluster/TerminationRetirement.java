@@ -325,7 +325,8 @@ public interface TerminationRetirement {
                                            node.id(),
                                            "The retirement of the directive and departure record of node {} ended: {}",
                                            node.id(),
-                                           outcome.<Object> fold(cause -> cause, _ -> "it committed, or neither key was left"));
+                                           outcome.<Object> fold(cause -> cause,
+                                                                 _ -> "it committed, or neither key was left"));
                 }
             }
         }

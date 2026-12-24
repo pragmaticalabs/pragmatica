@@ -191,7 +191,8 @@ public interface AbandonedStreamData {
     }
 
     private static SplitText unclearable(String found, Path marker, Cause cause) {
-        return SplitText.splitText(found + " The marker " + marker
+        return SplitText.splitText(found
+                                  + " The marker " + marker
                                   + " that lets a later boot close this warning could not be written (",
                                    cause,
                                    "), so this warning will not clear automatically.");
