@@ -12,7 +12,6 @@ import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
-import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
 
 
@@ -24,16 +23,13 @@ import org.pragmatica.lang.utils.Causes;
 /// The read is a [KVCommand.Get] through the same `cluster` apply, not a read of this node's store: it takes a slot after the refused one, so
 /// its answer holds the write that refused the submission, also on a worker whose mirror does not show that write yet.
 ///
-/// At most [#MAX_SUBMISSIONS] submissions, then the failure is [NotSettled]. Any other failure, of a submission or of the read, is returned as
+/// At most [DecidedWrite#MAX_SUBMISSIONS] submissions, then the failure is [NotSettled]. Any other failure, of a submission or of the read, is returned as
 /// it is. `write` is asked once per submission, so a write that carries an id gets a new one each time.
 public record EnsureWrite<K extends StructuredKey, V>(Fn1<Promise<List<Object>>, List<KVCommand<K>>> cluster,
                                                       K key,
                                                       Supplier<KVCommand<K>> write,
                                                       Class<V> valueClass,
                                                       Predicate<V> wanted) {
-    /// A submission after a refusal is minted above the refusing stamp, so each further one is needed only when one more newer removal won.
-    public static final int MAX_SUBMISSIONS = 3;
-
     public static <K extends StructuredKey, V> EnsureWrite<K, V> ensureWrite(Fn1<Promise<List<Object>>, List<KVCommand<K>>> cluster,
                                                                              K key,
                                                                              Supplier<KVCommand<K>> write,
@@ -54,65 +50,33 @@ public record EnsureWrite<K extends StructuredKey, V>(Fn1<Promise<List<Object>>,
         record Superseded<V>(V value) implements Outcome<V> {}
     }
 
-    /// Every submission was refused as older, and each time the key held no value. Not terminal: a later write can pass.
+    /// Every submission was refused as older than a newer write. Not terminal: a later write can pass.
     public record NotSettled(String key, int submissions, String message) implements Cause {
-        static final Fn2<NotSettled, String, Integer> FACTORY = Causes.forTwoValues("The write of %s was refused as older than a removal in each of %d submissions",
+        static final Fn2<NotSettled, String, Integer> FACTORY = Causes.forTwoValues("The write of %s was not applied: each of %d submissions was refused as older than a newer write",
                                                                                     NotSettled::new);
 
-        static NotSettled notSettled(StructuredKey key, int submissions) {
-            return FACTORY.apply(key.asString(), submissions);
+        static NotSettled notSettled(String key, int submissions) {
+            return FACTORY.apply(key, submissions);
         }
     }
 
     public Promise<Outcome<V>> submit() {
-        return submission(1);
+        return DecidedWrite.<K, V, Outcome<V>> decidedWrite(cluster,
+                                                            List.of(key),
+                                                            valueClass,
+                                                            held -> decision(held.getFirst()),
+                                                            Outcome.Applied::new)
+                           .submit(List.of(write.get()));
     }
 
-    private Promise<Outcome<V>> submission(int number) {
-        return cluster.apply(List.of(write.get()))
-                      .fold(result -> result.fold(cause -> afterFailure(cause, number),
-                                                  results -> Promise.success(new Outcome.Applied<>(results))));
-    }
-
-    private Promise<Outcome<V>> afterFailure(Cause cause, int number) {
-        return cause instanceof StaleSubmission
-               ? committed().flatMap(held -> held.fold(() -> submissionAfter(number),
-                                                       value -> Promise.success(judged(value))))
-               : cause.promise();
-    }
-
-    private Promise<Outcome<V>> submissionAfter(int number) {
-        return number < MAX_SUBMISSIONS
-               ? submission(number + 1)
-               : NotSettled.notSettled(key, number).promise();
+    private DecidedWrite.Decision<K, Outcome<V>> decision(Option<V> held) {
+        return held.fold(() -> new DecidedWrite.Decision.Write<>(List.of(write.get())),
+                         value -> new DecidedWrite.Decision.Done<>(judged(value)));
     }
 
     private Outcome<V> judged(V value) {
         return wanted.test(value)
                ? new Outcome.AlreadyHeld<>(value)
                : new Outcome.Superseded<>(value);
-    }
-
-    private Promise<Option<V>> committed() {
-        return cluster.apply(List.of(new KVCommand.Get<>(key)))
-                      .flatMap(results -> heldValue(results).async());
-    }
-
-    /// Exactly the one answer of the `Get`. Anything else is a failed read, never "no value".
-    private Result<Option<V>> heldValue(List<Object> results) {
-        return results.size() == 1 && results.getFirst() instanceof Option<?> answer
-               ? answer.fold(() -> Result.success(Option.none()),
-                             value -> typed(value, results))
-               : malformed(results).result();
-    }
-
-    private Result<Option<V>> typed(Object value, List<Object> results) {
-        return valueClass.isInstance(value)
-               ? Result.success(Option.some(valueClass.cast(value)))
-               : malformed(results).result();
-    }
-
-    private Cause malformed(List<Object> results) {
-        return Causes.cause("The read of " + key.asString() + " after a refused write returned " + results);
     }
 }

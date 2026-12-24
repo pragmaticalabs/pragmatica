@@ -70,7 +70,7 @@ class EnsureWriteTest {
 
         ensure("mine").onSuccess(outcome -> assertThat(outcome).as("the submissions must be bounded").isNull())
                       .onFailure(cause -> assertThat(cause).isInstanceOf(NotSettled.class));
-        assertThat(submitted.stream().filter(put()::equals)).hasSize(EnsureWrite.MAX_SUBMISSIONS);
+        assertThat(submitted.stream().filter(put()::equals)).hasSize(DecidedWrite.MAX_SUBMISSIONS);
     }
 
     @Test
