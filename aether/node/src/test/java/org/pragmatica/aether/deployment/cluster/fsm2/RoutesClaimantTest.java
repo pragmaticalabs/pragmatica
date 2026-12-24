@@ -22,6 +22,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRoute;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRouteValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.lang.Option;
 
@@ -386,19 +387,23 @@ class RoutesClaimantTest {
     }
 
     /// Red when (#972): a committed rollback leaves the previous blueprint's row `Failed`, or publishes the failed attempt's content (GET_ONE,
-    /// which only attempt-2 declares). The restore carries the rolled-back attemptId, so the reopened row is at attempt-2.
+    /// which only attempt-2 declares). The restore carries the rolled-back attemptId, so the reopened row is at attempt-2. The first rollback is
+    /// refused: attempt-2's own target committed after it was drafted, and it carries the target of attempt-1 (#4049). The next one commits.
     @Test
     void restore_aCommittedRollbackPublishesThePreviousBlueprintNotTheFailedOne() {
         var h = failedAttemptWithItsRollbackHeld();
         var rollback = heldRollbacks(h).getFirst();
 
         h.holdKinds = Set.of();
-        var committedRollback = h.applyHeld(rollback.correlationId());
+        var refusedRollback = h.applyHeld(rollback.correlationId());
 
-        assertThat(committedRollback).as("control: the rollback commits").isInstanceOf(Settlement.Accepted.class);
-        h.settle(rollback, committedRollback);
+        assertThat(refusedRollback).as("control: the target moved").isInstanceOf(Settlement.Refused.class);
+        h.settle(rollback, refusedRollback);
         h.drain();
         ticks(h, 2);
+        assertThat(h.store.get(new DeploymentOutcomeKey(APP_ID))
+                          .map(stored -> ((DeploymentOutcomeValue) stored).status())).as("control: the next rollback commits")
+                  .isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
         assertThat(committed(h, LIST)).as("the previous blueprint's row is Published")
                                       .isEqualTo(Option.some(published("attempt-2")));
         assertThat(committed(h, GET_ONE)).as("the route only the failed attempt declared has no row").isEqualTo(Option.none());

@@ -1442,6 +1442,37 @@ class RebuildEquivalenceTest {
         assertTarget(h, ORDERS_OLD, 1, Option.some(app("1.0.0")));
     }
 
+    /// 2.0.0 overtook 1.0.0 and is deleted while the rollback that left its slice alone is in flight: that rollback is refused, and the next one
+    /// puts the target of 0.9.0.
+    @Test
+    void rollback_overtakerDeletedBeforeItCommits_restoresThePreviousTargets() {
+        var h = world();
+        var old = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD);
+
+        play(h, SETTLED);
+        var first = publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS);
+
+        publishNext(h, "2.0.0", "a2", Option.some(first), ORDERS_V2);
+        playWhileOrdersV1DoesNotStart(h);
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
+        for (var waited = 0L; waited <= 2 * h.settings.timing().applyDeadline() && h.held.isEmpty(); waited += h.settings.timing().tick()) {
+            play(h, 1, othersThanOrdersV1());
+        }
+
+        assertThat(h.held).as("control: the rollback is in flight").hasSize(1);
+        var rollback = h.held.keySet().iterator().next();
+
+        h.holdKinds = Set.of(SubmitKind.TARGETS);
+        h.seedRemove(new AppBlueprintKey(app("2.0.0")));
+        h.seedRemove(new DeploymentOutcomeKey(app("2.0.0")));
+        h.drain();
+        assertThat(versionOf(h, ORDERS)).as("control: 2.0.0's target went with it").isEqualTo(Option.none());
+        h.applyHeld(rollback);
+        h.drain();
+        rollBackAndLoseTheLeader(h);
+        assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
+    }
+
     /// C-4395-OWNER am6: a target without an owner that runs the failed version gets the version back and no owner; the operator is told.
     @Test
     void rollback_ownerlessTargetRunsTheFailedVersion_setsTheVersionBackAndWarns() {
@@ -1449,7 +1480,7 @@ class RebuildEquivalenceTest {
 
         assertTarget(h, ORDERS_OLD, 1, Option.none());
         assertThat(h.warns("rollback-ownerless-target")).anyMatch(warn -> warn.message()
-                                                                              .contains(ORDERS.base().asString()));
+                                                                              .contains("org.example:orders back from version 1.0.0 to 0.9.0"));
     }
 
     /// C-4395-OWNER am6: a target without an owner that runs a version the rolled-back blueprint does not declare stays as it is.
@@ -1476,9 +1507,8 @@ class RebuildEquivalenceTest {
     private static FsmHarness failingOverOwnerless(Version running) {
         var h = overOwnerless(running);
 
-        passDeadline(h, othersThanOrdersV1());
-        assertThat(outcomeOf(h, "1.0.0").status()).as("control: 1.0.0 rolled back")
-                  .isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+        rollBackHoldingTargets(h);
+        play(h, LONG_ENOUGH, othersThanOrdersV1());
 
         return h;
     }
@@ -1509,6 +1539,13 @@ class RebuildEquivalenceTest {
 
     /// The deadline of 1.0.0 passes and no target batch commits after the rollback; then a new leader takes over.
     private static void rollBackAndLoseTheLeader(FsmHarness h) {
+        rollBackHoldingTargets(h);
+        changeLeader(h, Order.SORTED);
+        play(h, LONG_ENOUGH, othersThanOrdersV1());
+    }
+
+    /// The deadline of 1.0.0 passes and no target batch commits meanwhile, the re-drive of its open apply included.
+    private static void rollBackHoldingTargets(FsmHarness h) {
         h.holdKinds = Set.of(SubmitKind.TARGETS);
         for (var waited = 0L; waited <= 2 * h.settings.timing().applyDeadline() && outcomeOf(h, "1.0.0").status() != DeploymentOutcomeStatus.ROLLED_BACK; waited += h.settings.timing().tick()) {
             play(h, 1, othersThanOrdersV1());
@@ -1517,8 +1554,6 @@ class RebuildEquivalenceTest {
         h.holdKinds = Set.of();
         assertThat(outcomeOf(h, "1.0.0").status()).as("control: rolled back")
                   .isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
-        changeLeader(h, Order.SORTED);
-        play(h, LONG_ENOUGH, othersThanOrdersV1());
     }
 
     private static List<Artifact> othersThanOrdersV1() {

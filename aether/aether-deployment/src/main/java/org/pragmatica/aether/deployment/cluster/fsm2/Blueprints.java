@@ -243,8 +243,8 @@ public sealed interface Blueprints {
         ctx.warn(OWNERLESS_ROLLBACK,
                  artifact.base().asString(),
                  "The rollback sets the SliceTarget of " + artifact.base().asString()
-                + " back from version " + target.currentVersion()
-                + " to " + artifact.version()
+                + " back from version " + target.currentVersion().withQualifier()
+                + " to " + artifact.version().withQualifier()
                 + "; no blueprint owns this target");
 
         return targetPut(m,
