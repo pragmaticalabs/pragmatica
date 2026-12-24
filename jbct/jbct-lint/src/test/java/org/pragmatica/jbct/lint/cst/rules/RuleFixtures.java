@@ -684,17 +684,17 @@ final class RuleFixtures {
         fixture("JBCT-IO-03", 3,
                 """
                 package com.example.orders.io;
-                class OrderGateway {
+                record OrderGateway(Reservations reservations, Payments payments) {
                     Promise<Order> place(Request request) {
-                        return validate(request).flatMap(this::reserve).flatMap(this::charge);
+                        return validate(request).flatMap(reservations::reserve).flatMap(payments::charge);
                     }
                 }
                 """,
                 """
                 package com.example.orders;
-                class PlaceOrder {
+                record PlaceOrder(Reservations reservations, Payments payments) {
                     Promise<Order> place(Request request) {
-                        return validate(request).flatMap(this::reserve).flatMap(this::charge);
+                        return validate(request).flatMap(reservations::reserve).flatMap(payments::charge);
                     }
                 }
                 """),
