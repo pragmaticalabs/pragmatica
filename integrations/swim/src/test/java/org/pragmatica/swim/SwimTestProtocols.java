@@ -23,6 +23,7 @@ import java.util.function.Supplier;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.OwnerLifetime;
+import org.pragmatica.lang.utils.TimeSource;
 
 /// The one place a test builds a [SwimProtocol] (#3568, the class of #3560): the executor is chosen at construction,
 /// so no entry point needs a waiting wrapper in the test that calls it.
@@ -109,7 +110,7 @@ public final class SwimTestProtocols {
                                                id -> false,
                                                SerialExecutor.quiescingSerialExecutor(),
                                                lifetimes,
-                                               SwimClock.systemClock()));
+                                               TimeSource.system()));
     }
 
     /// #3754: as [#swimProtocolOnLifetimes], on the production (non-waiting) executor, for a test that holds the
@@ -129,18 +130,18 @@ public final class SwimTestProtocols {
                                                id -> false,
                                                SerialExecutor.serialExecutor(),
                                                lifetimes,
-                                               SwimClock.systemClock()));
+                                               TimeSource.system()));
     }
 
-    /// #4559: a protocol outside the boot phase that reads time from `clock`, its lifetimes scheduling through `lifetimes`, on
-    /// the quiescing executor. A test steps the clock and fires the tick by hand.
-    static Result<SwimProtocol> swimProtocolOnClock(SwimConfig config,
-                                                    SwimTransport transport,
-                                                    SwimMembershipListener listener,
-                                                    NodeId selfId,
-                                                    InetSocketAddress selfAddress,
-                                                    Supplier<OwnerLifetime> lifetimes,
-                                                    SwimClock clock) {
+    /// #4559: a protocol outside the boot phase that has `timeSource` as its time source, its lifetimes scheduling
+    /// through `lifetimes`, on the quiescing executor. A test advances the time and fires the tick by hand.
+    static Result<SwimProtocol> swimProtocolOnTimeSource(SwimConfig config,
+                                                         SwimTransport transport,
+                                                         SwimMembershipListener listener,
+                                                         NodeId selfId,
+                                                         InetSocketAddress selfAddress,
+                                                         Supplier<OwnerLifetime> lifetimes,
+                                                         TimeSource timeSource) {
         return Result.success(new SwimProtocol(config,
                                                transport,
                                                listener,
@@ -150,6 +151,6 @@ public final class SwimTestProtocols {
                                                id -> false,
                                                SerialExecutor.quiescingSerialExecutor(),
                                                lifetimes,
-                                               clock));
+                                               timeSource));
     }
 }
