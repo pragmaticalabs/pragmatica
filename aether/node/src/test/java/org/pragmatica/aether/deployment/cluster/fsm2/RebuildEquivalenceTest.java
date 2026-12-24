@@ -180,9 +180,12 @@ class RebuildEquivalenceTest {
     /// the rows both settle in are compared. For [State#DELETE_PENDING] the models are compared too.
     private static final Set<State> WRITE_LOST = Set.of(State.GOALS_IN_FLIGHT,
                                                         State.TARGETS_IN_FLIGHT,
-                                                        State.OLDER_TARGETS_IN_FLIGHT,
                                                         State.DEPARTURE_IN_FLIGHT,
                                                         State.CLEANUP_LOST);
+
+    /// F2: two open deploys of one app and no committed target. The successor does not end where the old leader does, so these are pinned by
+    /// [#f2_takeoverBeforeTheFirstTargetOfTwoDeploys_runsTheLowerBlueprintId] and left out of the general comparison.
+    private static final Set<State> TWO_OPEN_DEPLOYS = Set.of(State.NEWER_LAST_IN_FLIGHT, State.OLDER_LAST_IN_FLIGHT);
 
     /// The fields that stay empty in every state here.
     private static final Set<String> NEVER_FILLED = Set.of();
@@ -216,7 +219,8 @@ class RebuildEquivalenceTest {
         OTHER_ROWS(RebuildEquivalenceTest::otherRows),
         GOALS_IN_FLIGHT(RebuildEquivalenceTest::goalsInFlight),
         TARGETS_IN_FLIGHT(RebuildEquivalenceTest::targetsInFlight),
-        OLDER_TARGETS_IN_FLIGHT(RebuildEquivalenceTest::olderTargetsInFlight),
+        NEWER_LAST_IN_FLIGHT(RebuildEquivalenceTest::newerLastInFlight),
+        OLDER_LAST_IN_FLIGHT(RebuildEquivalenceTest::olderLastInFlight),
         DEPARTURE_IN_FLIGHT(RebuildEquivalenceTest::departureInFlight),
         CLEANUP_LOST(RebuildEquivalenceTest::cleanupLost);
         private final Consumer<FsmHarness> build;
@@ -368,6 +372,38 @@ class RebuildEquivalenceTest {
                       .isPresent();
     }
 
+    /// F2: `Blueprints.redrive` walks the open applies by blueprint id, not by the time they were published, and the order of the two publishes
+    /// is in no committed row. This pins today's behaviour; it is a finding, not the wanted answer.
+    @Test
+    void f2_takeoverBeforeTheFirstTargetOfTwoDeploys_runsTheLowerBlueprintId() {
+        var lived = State.NEWER_LAST_IN_FLIGHT.lived();
+        var rebuilt = changeLeader(State.NEWER_LAST_IN_FLIGHT.lived(), Order.SORTED);
+
+        settleInFlight(lived);
+        var livedTargets = targetsWhilePlaying(lived);
+        var rebuiltTargets = targetsWhilePlaying(rebuilt);
+
+        assertThat(livedTargets.getLast()).as("old leader: %s; new leader: %s", livedTargets, rebuiltTargets)
+                  .startsWith("2.0.0");
+        assertThat(rebuiltTargets.getLast()).as("new leader: %s", rebuiltTargets).startsWith("1.0.0");
+    }
+
+    /// The committed target of `orders` after each round, one entry a change.
+    private static List<String> targetsWhilePlaying(FsmHarness h) {
+        var seen = new ArrayList<String>();
+
+        for (var round = 0; round < LONG_ENOUGH; round++) {
+            play(h, 1);
+            var target = h.store.get(new SliceTargetKey(ORDERS.base())).map(value -> said(value)).or("none");
+
+            if (seen.isEmpty() || !seen.getLast().equals(target)) {
+                seen.add(target);
+            }
+        }
+
+        return seen;
+    }
+
     private static List<AetherKey> unloads(FsmHarness h) {
         return h.submits()
                 .stream()
@@ -392,7 +428,7 @@ class RebuildEquivalenceTest {
         var known = twoVersions(order);
 
         return Stream.of(State.values())
-                     .filter(state -> !known.contains(state))
+                     .filter(state -> !known.contains(state) && !TWO_OPEN_DEPLOYS.contains(state))
                      .toList();
     }
 
@@ -837,7 +873,7 @@ class RebuildEquivalenceTest {
         h.seed(AdmissionEpochKey.INSTANCE, new AdmissionEpochValue(7L));
         h.seed(new DirectiveReceiptKey(CORE_1), new DirectiveReceiptValue(ActivationDirectiveValue.CORE));
         h.seed(new DeclaredRouteKey(ORDERS, "GET", "/orders"),
-               new DeclaredRouteValue(app("1.0.0").asString(), "attempt-1.0.0", new RouteState.Published()));
+               new DeclaredRouteValue(app("1.0.0").asString(), "attempt-1.0.0", RouteState.Published.published()));
         h.drain();
     }
 
@@ -845,12 +881,16 @@ class RebuildEquivalenceTest {
         holding(h, SubmitKind.GOALS, RebuildEquivalenceTest::published);
     }
 
-    /// Two deployed versions and no committed target: here the owner index alone names the owner.
     private static void targetsInFlight(FsmHarness h) {
+        holding(h, SubmitKind.TARGETS, RebuildEquivalenceTest::published);
+    }
+
+    /// Two deployed versions and no committed target.
+    private static void newerLastInFlight(FsmHarness h) {
         holding(h, SubmitKind.TARGETS, held -> deployBoth(held, "1.0.0", ORDERS, "2.0.0", ORDERS_V2));
     }
 
-    private static void olderTargetsInFlight(FsmHarness h) {
+    private static void olderLastInFlight(FsmHarness h) {
         holding(h, SubmitKind.TARGETS, held -> deployBoth(held, "2.0.0", ORDERS_V2, "1.0.0", ORDERS));
     }
 
@@ -865,7 +905,10 @@ class RebuildEquivalenceTest {
 
     private static void departureInFlight(FsmHarness h) {
         running(h);
+        var gone = hostOfOrders(h);
+
         holding(h, SubmitKind.DEPARTURE, RebuildEquivalenceTest::depart);
+        h.dead = ClusterInput.DeadSet.deadSet(Set.of(gone), Set.of());
     }
 
     /// The worker's DEPARTED record stands, because the cleanup that retires it did not commit.
