@@ -135,7 +135,7 @@ class RebuildEquivalenceTest {
 
             [[slices]]
             artifact = "org.example:billing:7.0.0"
-            instances = 1
+            instances = 3
             """;
     /// Only OTHER declares it.
     private static final Artifact UNSHARED = artifact("org.example:unshared:1.0.0");

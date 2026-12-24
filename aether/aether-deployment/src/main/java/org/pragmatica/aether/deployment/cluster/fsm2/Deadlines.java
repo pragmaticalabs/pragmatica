@@ -24,8 +24,8 @@ import org.pragmatica.lang.Option;
 ///
 /// - Clock: this leader's monotonic reading, from the first pass that held the open apply. A fresh `Rebuild` has no clocks, and a resume
 ///   after a suspension drops them ([#rearm]), so a leader never judges time it could not observe; a leader change restarts the clock
-///   (L-21). Wall time (`openedAt`) is never compared here. The one place that compares wall time is `Blueprints.overtaker`
-///   (`publishedAt`), for the order of two publishes only, never for a deadline.
+///   (L-21). Wall time (`openedAt`) is never compared here. `publishedAt`, which `Blueprints` compares, is the order of
+///   the publishes and no time to measure a deadline with.
 /// - Pause: while a datasource owned by the blueprint is PENDING or MIGRATING the interval does not count, up to
 ///   `applySchemaPauseMax` in total; a FAILED datasource does not pause. The gate state read at a pass is credited to the interval that
 ///   ended at it (error: at most one tick).

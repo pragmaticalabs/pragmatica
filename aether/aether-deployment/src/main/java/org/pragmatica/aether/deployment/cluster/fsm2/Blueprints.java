@@ -128,7 +128,7 @@ public sealed interface Blueprints {
     }
 
     /// #4049: the published blueprint that overtook `value` on `base`: the last one published after it that declares the base. The re-drive and
-    /// the rollback leave such a base alone; a publish does not ask, or a node with a slow clock could not publish.
+    /// the rollback leave such a base alone; a publish does not ask, or one stamped before it saw another could not take effect.
     static Option<BlueprintId> overtaker(ClusterModel m, AppBlueprintValue value, ArtifactBase base) {
         return overtaker(m, value, base, _ -> true);
     }

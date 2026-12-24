@@ -1071,16 +1071,31 @@ class BlueprintServiceInstance implements BlueprintService {
         };
     }
 
-    private static KVCommand<AetherKey> buildBlueprintPutCommand(ExpandedBlueprint expanded,
-                                                                 boolean registerOnly,
-                                                                 String attemptId,
-                                                                 Map<Artifact, List<DeclaredRoute>> declaredRoutes) {
+    /// C-4395-OWNER am10: later than every publish this node has applied, whatever its clock says, so a publish always sorts after the ones it
+    /// could see. Two publishes that have not seen each other are ordered by clock.
+    private long nextPublishTime() {
+        var published = new ArrayList<Long>();
+
+        store.forEach(AppBlueprintKey.class,
+                      AppBlueprintValue.class,
+                      (_, value) -> published.add(value.publishedAt()));
+
+        return published.stream()
+                        .mapToLong(time -> time + 1)
+                        .reduce(System.currentTimeMillis(),
+                                Math::max);
+    }
+
+    private KVCommand<AetherKey> buildBlueprintPutCommand(ExpandedBlueprint expanded,
+                                                          boolean registerOnly,
+                                                          String attemptId,
+                                                          Map<Artifact, List<DeclaredRoute>> declaredRoutes) {
         return new Put<>(AppBlueprintKey.appBlueprintKey(expanded.id()),
                          AppBlueprintValue.appBlueprintValue(expanded,
                                                              registerOnly,
                                                              attemptId,
                                                              declaredRoutes,
-                                                             System.currentTimeMillis()));
+                                                             nextPublishTime()));
     }
 
     private Promise<ExpandedBlueprint> applyResourcesConfig(ExpandedBlueprint expanded,
@@ -1466,11 +1481,7 @@ class BlueprintServiceInstance implements BlueprintService {
                                                              Map<Artifact, List<DeclaredRoute>> declaredRoutes,
                                                              KVCommand<AetherKey> streamBindings) {
         var attemptId = newAttemptId();
-        var value = AppBlueprintValue.appBlueprintValue(expanded,
-                                                        false,
-                                                        attemptId,
-                                                        declaredRoutes,
-                                                        System.currentTimeMillis());
+        var value = AppBlueprintValue.appBlueprintValue(expanded, false, attemptId, declaredRoutes, nextPublishTime());
         KVCommand<AetherKey> command = new Put<>(key, value);
         // #759 review round 2, BLOCKING 1: `publish(String dsl)` is a live republish path
         // (SliceRoutes.handleBlueprint) that bypasses buildAllCommands, so without this it kept the

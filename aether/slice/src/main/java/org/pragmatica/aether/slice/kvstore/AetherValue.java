@@ -492,8 +492,9 @@ public sealed interface AetherValue {
     /// preflight; the leader declares them in the route table ([DeclaredRouteValue]). The convenience forms leave it empty. It
     /// is a wire field with no compatibility shim: pre-GA, a mixed-version cluster is not supported.
     ///
-    /// `publishedAt` (#4049) is the wall time of the publish, taken anew at every publish, also of the same version. It orders the publishes of
-    /// a base and nothing else, so every factory asks for it. A rollback's restore keeps the time of the publish it restores.
+    /// `publishedAt` (#4049) orders the publishes of a base and nothing else, so every factory asks for it. Every publish, also of the same
+    /// version, takes it anew: the clock of the publishing node, or the newest stored one + 1 when that is later. It can run ahead of the
+    /// clock, so it is no time to measure with. A rollback's restore keeps the one of the publish it restores.
     record AppBlueprintValue(ExpandedBlueprint blueprint,
                              boolean registerOnly,
                              String attemptId,
