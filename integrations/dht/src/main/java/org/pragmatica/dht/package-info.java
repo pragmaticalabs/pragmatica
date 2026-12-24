@@ -218,8 +218,8 @@
 /// \* unnamed node, or none).
 /// Deliverers(R, d, excl, rf) ==
 ///     LET c == Candidates(R, d, excl, rf) IN IF c = {} THEN DepartureTargets(R, d, excl, rf) ELSE c \ excl
-/// \* DeparturePushRun.classify: sole when the current set holds no survivor beyond the excluded nodes already pruned (read
-/// \* only by the plan-time report without `exit`: the code before #3576).
+/// \* The sole rule before #3256, no longer in the code: sole when the current set holds no survivor beyond the excluded
+/// \* nodes already pruned (read only by the plan-time report without `exit`: the code before #3576).
 /// Sole(R, d, excl, rf) == Cardinality(Walk(R, rf) \ excl) - Cardinality(excl \ R) <= 0
 /// \* DeparturePushRun.leavingSet: the drain set d last received, the targets that refused d as draining, and self.
 /// Excl(d) == (IF Fix("codrain") THEN known[d] ELSE {}) \cup (IF Fix("lostleaves") THEN lost[d] ELSE {}) \cup {d}
