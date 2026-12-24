@@ -10,9 +10,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.aether.node.NodeCodecs;
 import org.pragmatica.aether.node.backup.KvBackupServiceTest.ManualScheduler;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -49,9 +46,14 @@ import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
 import static org.pragmatica.aether.node.backup.GitFixtures.bareRemote;
 import static org.pragmatica.aether.node.backup.GitFixtures.git;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// The leader marks how far the metadata of a partition has landed in the remote backup (#2981).
 ///
@@ -63,7 +65,9 @@ import static org.pragmatica.aether.node.backup.GitFixtures.git;
 class KvBackupLandingMarkTest {
     private static final SliceCodec NODE_CODEC = NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs());
     private static final BackupEntryCodec CODEC = BackupEntryCodec.backupEntryCodec(NODE_CODEC);
+
     private static final KvBackupService.Timing TIMING = KvBackupService.Timing.timing(500, 5_000, 1_000, 8_000, 3_000);
+
     private static final String LINEAGE = "01K4ZT9Q6W3X8Y2B7C5D1E0F9G";
     private static final String INCARNATION_ID = "01K4ZT9Q6W3X8Y2B7C5D1INST0";
     private static final String OTHER_ID = "01K4ZT9Q6W3X8Y2B7C5D1OTHR0";
@@ -72,8 +76,15 @@ class KvBackupLandingMarkTest {
     private static final StreamUid UID = StreamUid.streamUid(11L, 22L);
     private static final StorageId A = StorageId.storageId("00000000-0000-0000-0000-00000000000a").unwrap();
     private static final StorageId B = StorageId.storageId("00000000-0000-0000-0000-00000000000b").unwrap();
-    private static final ClusterIncarnationValue FIRST = ClusterIncarnationValue.clusterIncarnationValue(LINEAGE, 1, INCARNATION_ID);
-    private static final ClusterIncarnationValue SECOND = ClusterIncarnationValue.clusterIncarnationValue(LINEAGE, 2, OTHER_ID);
+
+    private static final ClusterIncarnationValue FIRST = ClusterIncarnationValue.clusterIncarnationValue(LINEAGE,
+                                                                                                         1,
+                                                                                                         INCARNATION_ID);
+
+    private static final ClusterIncarnationValue SECOND = ClusterIncarnationValue.clusterIncarnationValue(LINEAGE,
+                                                                                                          2,
+                                                                                                          OTHER_ID);
+
     private static final long TERM = PresentTerm.termOf(FIRST).unwrap();
     private static final long NEXT_TERM = PresentTerm.termOf(SECOND).unwrap();
 
@@ -99,7 +110,6 @@ class KvBackupLandingMarkTest {
         commitMeta(0, started(TERM, 7));
         commitMeta(1, started(TERM, 3));
         leader(Option.some(remote), this::applyToStore);
-
         assertThat(mark(0)).isEqualTo(marked(TERM, 7));
         assertThat(mark(1)).isEqualTo(marked(TERM, 3));
         assertThat(batches).hasSize(1);
@@ -110,9 +120,12 @@ class KvBackupLandingMarkTest {
         commitMeta(0, started(TERM, 7));
         var service = leader(Option.none(), this::applyToStore);
 
-        assertThat(git(temp.resolve("local"), "rev-list", "--count", "HEAD").strip()).as("the state was committed locally").isEqualTo("1");
+        assertThat(git(temp.resolve("local"),
+                       "rev-list",
+                       "--count",
+                       "HEAD").strip()).as("the state was committed locally")
+                  .isEqualTo("1");
         flushUnchanged(service);
-
         assertThat(batches).isEmpty();
         assertThat(mark(0)).isEqualTo(Option.none());
     }
@@ -121,13 +134,12 @@ class KvBackupLandingMarkTest {
     void anUnreachableRemote_marksOnlyAfterThePushThatRecovers() {
         commitMeta(0, started(TERM, 7));
         var late = temp.resolve("late.git");
-        leader(Option.some(late.toString()), this::applyToStore);
 
+        leader(Option.some(late.toString()),
+               this::applyToStore);
         assertThat(batches).isEmpty();
-
         bareRemote(late);
         scheduler.advance(60_000);
-
         assertThat(mark(0)).isEqualTo(marked(TERM, 7));
     }
 
@@ -138,7 +150,6 @@ class KvBackupLandingMarkTest {
 
         assertThat(batches).hasSize(1);
         flushUnchanged(service);
-
         assertThat(remoteCommits()).isEqualTo(1);
         assertThat(batches).as("the mark is still missing").hasSize(2);
         assertThat(batches.getLast()).isEqualTo(batches.getFirst());
@@ -149,7 +160,6 @@ class KvBackupLandingMarkTest {
         commitMeta(0, started(TERM, 7));
         encrypted();
         leaderWithChangeAfterPush(() -> commitMeta(0, grown(TERM, 8)));
-
         assertThat(kvStore.get(metaKey(0))).isEqualTo(Option.some(grown(TERM, 8)));
         assertThat(mark(0)).isEqualTo(marked(TERM, 7));
     }
@@ -158,7 +168,6 @@ class KvBackupLandingMarkTest {
     void aLandedStateWithoutTheStart_doesNotMarkAPartitionStartedSince() {
         encrypted();
         leaderWithChangeAfterPush(() -> commitMeta(0, started(TERM, 7)));
-
         assertThat(remoteCommits()).isEqualTo(1);
         assertThat(kvStore.get(metaKey(0)).isPresent()).isTrue();
         assertThat(mark(0)).isEqualTo(Option.none());
@@ -168,10 +177,8 @@ class KvBackupLandingMarkTest {
     void aFailedBatch_isCommittedAgain_withoutAnotherPush() {
         commitMeta(0, started(TERM, 7));
         leader(Option.some(remote), failingFirst(this::applyToStore));
-
         assertThat(mark(0)).isEqualTo(Option.none());
         scheduler.advance(TIMING.initialRetryMillis());
-
         assertThat(mark(0)).isEqualTo(marked(TERM, 7));
         assertThat(remoteCommits()).isEqualTo(1);
         assertThat(batches).hasSize(2);
@@ -182,11 +189,9 @@ class KvBackupLandingMarkTest {
         commitMeta(0, started(TERM, 7));
         commitLeader(OTHER);
         leader(Option.some(remote), this::applyToStore);
-
         assertThat(mark(0)).isEqualTo(Option.none());
         commitLeader(SELF);
         scheduler.advance(TIMING.initialRetryMillis());
-
         assertThat(mark(0)).isEqualTo(marked(TERM, 7));
     }
 
@@ -206,7 +211,6 @@ class KvBackupLandingMarkTest {
         leader(Option.some(remote), failingFirst(this::applyToStore));
         transact(metaKey(0), Option.none());
         scheduler.advance(TIMING.initialRetryMillis());
-
         assertThat(mark(0)).isEqualTo(Option.none());
         assertThat(mark(1)).isEqualTo(marked(TERM, 3));
     }
@@ -214,12 +218,15 @@ class KvBackupLandingMarkTest {
     @Test
     void aNewLeader_marksWhatItsPredecessorDidNot_overAnUnchangedHead() {
         commitMeta(0, started(TERM, 7));
-        var predecessor = leader(Option.some(remote), _ -> Causes.cause("commit lost").promise());
+        var predecessor = leader(Option.some(remote),
+                                 _ -> Causes.cause("commit lost").promise());
 
         predecessor.onLeaderChange(LeaderNotification.leaderChange(Option.some(OTHER), false));
         commitLeader(OTHER);
-        leader("second", Option.some(remote), LandingMarkWriter.landingMarkWriter(OTHER, kvStore, this::applyCommands)::commit, _ -> Promise.unitPromise());
-
+        leader("second",
+               Option.some(remote),
+               LandingMarkWriter.landingMarkWriter(OTHER, kvStore, this::applyCommands)::commit,
+               _ -> Promise.unitPromise());
         assertThat(remoteCommits()).isEqualTo(1);
         assertThat(mark(0)).isEqualTo(marked(TERM, 7));
     }
@@ -235,7 +242,6 @@ class KvBackupLandingMarkTest {
         apply(new KVCommand.Remove<>(ClusterIncarnationKey.clusterIncarnationKey()));
         put(service, ClusterIncarnationKey.clusterIncarnationKey(), SECOND);
         scheduler.advance(TIMING.quietMillis());
-
         assertThat(mark(0)).isEqualTo(marked(NEXT_TERM, 2));
         assertThat(mark(1)).as("no start of the new term").isEqualTo(marked(TERM, 3));
     }
@@ -246,13 +252,12 @@ class KvBackupLandingMarkTest {
         var service = leader(Option.some(remote), this::applyToStore);
 
         commitMeta(0, grown(TERM, 8));
-        assertThat(service.markLanded(markKey(0)).await().unwrap()).as("revision 8 has not landed").isEqualTo(LandingMarkValue.landingMarkValue(TERM, 7));
-
+        assertThat(service.markLanded(markKey(0)).await().unwrap()).as("revision 8 has not landed")
+                  .isEqualTo(LandingMarkValue.landingMarkValue(TERM, 7));
         put(service, ConfigKey.forKey("a"), ConfigValue.configValue("a", "1"));
         scheduler.advance(TIMING.quietMillis());
         assertThat(remoteCommits()).isEqualTo(2);
         assertThat(mark(0)).as("a landing alone does not raise it").isEqualTo(marked(TERM, 7));
-
         assertThat(service.markLanded(markKey(0)).await().unwrap()).isEqualTo(LandingMarkValue.landingMarkValue(TERM, 8));
         assertThat(mark(0)).isEqualTo(marked(TERM, 8));
     }
@@ -262,14 +267,16 @@ class KvBackupLandingMarkTest {
         var service = leader(Option.some(remote), this::applyToStore);
 
         commitMeta(0, started(TERM, 7));
-
         assertThat(service.markLanded(markKey(0)).await().isFailure()).isTrue();
         assertThat(mark(0)).isEqualTo(Option.none());
     }
 
     @Test
     void aHeadOfAnotherLineage_marksNothing() {
-        assertNothingMarkedBehind(ClusterIncarnationValue.clusterIncarnationValue("01K4ZT9Q6W3X8Y2B7C5D1FFFFF", 1, OTHER_ID), 1);
+        assertNothingMarkedBehind(ClusterIncarnationValue.clusterIncarnationValue("01K4ZT9Q6W3X8Y2B7C5D1FFFFF",
+                                                                                  1,
+                                                                                  OTHER_ID),
+                                  1);
     }
 
     @Test
@@ -286,7 +293,6 @@ class KvBackupLandingMarkTest {
         seedRemote(head, revision);
         commitMeta(0, started(TERM, 7));
         leader(Option.some(remote), this::applyToStore);
-
         assertThat(remoteCommits()).as("the head stayed").isEqualTo(1);
         assertThat(batches).isEmpty();
         assertThat(mark(0)).isEqualTo(Option.none());
@@ -294,10 +300,17 @@ class KvBackupLandingMarkTest {
 
     private void seedRemote(ClusterIncarnationValue incarnation, long revision) {
         var seeder = repository("seeder", Option.some(remote));
-        var document = CODEC.encode(revision, Map.of(ClusterIncarnationKey.clusterIncarnationKey(), incarnation)).unwrap();
+        var document = CODEC.encode(revision,
+                                    Map.of(ClusterIncarnationKey.clusterIncarnationKey(),
+                                           incarnation))
+                            .unwrap();
 
         seeder.prepare().unwrap();
-        seeder.commit(document, "kv backup lineage=" + incarnation.lineageId() + " incarnation=" + incarnation.incarnation() + " revision=" + revision).unwrap();
+        seeder.commit(document,
+                      "kv backup lineage=" + incarnation.lineageId()
+                     + " incarnation=" + incarnation.incarnation()
+                     + " revision=" + revision)
+              .unwrap();
         seeder.push().unwrap();
     }
 
@@ -338,7 +351,8 @@ class KvBackupLandingMarkTest {
         return service;
     }
 
-    private Promise<Unit> recorded(Map<LandingMarkKey, LandingMarkValue> marks, KvBackupService.LandingMarkCommitter committer) {
+    private Promise<Unit> recorded(Map<LandingMarkKey, LandingMarkValue> marks,
+                                   KvBackupService.LandingMarkCommitter committer) {
         if (!marks.isEmpty()) {
             batches.add(marks);
         }
@@ -347,7 +361,10 @@ class KvBackupLandingMarkTest {
     }
 
     private GitBackupRepository repository(String directory, Option<String> to) {
-        return GitBackupRepository.gitBackupRepository(temp.resolve(directory), to, "backup", TimeSpan.timeSpan(30).seconds());
+        return GitBackupRepository.gitBackupRepository(temp.resolve(directory),
+                                                       to,
+                                                       "backup",
+                                                       TimeSpan.timeSpan(30).seconds());
     }
 
     private Promise<Unit> applyToStore(Map<LandingMarkKey, LandingMarkValue> marks) {
@@ -378,8 +395,13 @@ class KvBackupLandingMarkTest {
         scheduler.advance(TIMING.quietMillis());
     }
 
+    /// Puts a marker in the state, so that the push that holds it runs the attestation seam. The key admits only a fenced write.
     private void encrypted() {
-        apply(new KVCommand.Put<>(EncryptionMarkerKey.forNamespace("ns").unwrap(), EncryptionMarkerValue.encryptionMarkerValue(true)));
+        var key = EncryptionMarkerKey.forNamespace("ns").unwrap();
+        var value = EncryptionMarkerValue.encryptionMarkerValue(true);
+
+        apply(KVCommand.FencedWrite.fencedWrite(List.of(new KVCommand.Put<AetherKey, AetherValue>(key, value))));
+        assertThat(kvStore.get(key)).as("the applier admitted the marker").isEqualTo(Option.some(value));
     }
 
     private void put(KvBackupService service, AetherKey key, AetherValue value) {
@@ -392,17 +414,21 @@ class KvBackupLandingMarkTest {
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     private void commitLeader(NodeId node) {
-        kvStore.processCommitted(kvStore.createBatch((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, LeaderValue.leaderValue(node, slot + 1)))),
+        kvStore.processCommitted(kvStore.createBatch((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE,
+                                                                                        LeaderValue.leaderValue(node,
+                                                                                                                slot + 1)))),
                                  ++slot);
     }
 
     private void apply(KVCommand<AetherKey> command) {
-        kvStore.processCommitted(kvStore.createBatch(List.of(command)), ++slot);
+        kvStore.processCommitted(kvStore.createBatch(List.of(command)),
+                                 ++slot);
     }
 
     private void commitMeta(int partition, PartitionMetaValue value) {
         transact(metaKey(partition), Option.some(value));
-        assertThat(kvStore.get(metaKey(partition))).as("the applier admitted the metadata").isEqualTo(Option.some(value));
+        assertThat(kvStore.get(metaKey(partition))).as("the applier admitted the metadata")
+                  .isEqualTo(Option.some(value));
     }
 
     /// Metadata created again under a new epoch; the mark of the old one stays.
@@ -418,7 +444,9 @@ class KvBackupLandingMarkTest {
                                                                       "test-" + slot,
                                                                       authority,
                                                                       List.of(),
-                                                                      List.of(new KVCommand.Mutation<AetherKey, AetherValue>(key, kvStore.get(key), replacement))));
+                                                                      List.of(new KVCommand.Mutation<AetherKey, AetherValue>(key,
+                                                                                                                             kvStore.get(key),
+                                                                                                                             replacement))));
     }
 
     private static PartitionMetaValue started(long term, long revision) {
