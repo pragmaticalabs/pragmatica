@@ -3334,7 +3334,11 @@ public interface AetherNode extends ManageableNode {
         var coreAdmission = topologyManagerOut.coreAdmission();
         var controller = DecisionTreeController.decisionTreeController(config.controllerConfig());
         var mavenProtocolHandler = MavenProtocolHandler.mavenProtocolHandler(artifactStore);
-        var deploymentManager = DeploymentManager.deploymentManager(clusterNode, kvStore);
+        var deploymentManager = DeploymentManager.deploymentManager(clusterNode,
+                                                                    kvStore,
+                                                                    config.timeouts()
+                                                                          .deployment()
+                                                                          .applyDeadline());
         var alertManager = AlertManager.alertManager(clusterNode, kvStore);
 
         alertManager.bindAlertConfig(resolveAlertConfig(config));

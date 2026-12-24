@@ -17,6 +17,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
 
 
 public interface DeploymentManager {
@@ -48,8 +49,10 @@ public interface DeploymentManager {
 
     record ActiveRouting(VersionRouting routing, Version oldVersion, Version newVersion) {}
 
+    /// `applyDeadline` is the configured limit of a blueprint apply. It is only named in a refusal; the deployment engine enforces it.
     static DeploymentManager deploymentManager(ClusterNode<KVCommand<AetherKey>> clusterNode,
-                                               KVStore<AetherKey, AetherValue> kvStore) {
-        return new DeploymentManagerImpl(clusterNode, kvStore);
+                                               KVStore<AetherKey, AetherValue> kvStore,
+                                               TimeSpan applyDeadline) {
+        return new DeploymentManagerImpl(clusterNode, kvStore, applyDeadline);
     }
 }

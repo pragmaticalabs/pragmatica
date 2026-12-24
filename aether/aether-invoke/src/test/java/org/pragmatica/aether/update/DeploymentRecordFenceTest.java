@@ -88,7 +88,7 @@ class DeploymentRecordFenceTest {
         publish(SLICE);
         commitTarget(BASE, OLD);
         seedLeaderAndOwner(kvStore);
-        manager = DeploymentManager.deploymentManager(racingNode(), kvStore);
+        manager = DeploymentManager.deploymentManager(racingNode(), kvStore, timeSpan(15).minutes());
         manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
     }
 
@@ -168,7 +168,7 @@ class DeploymentRecordFenceTest {
         @Test
         void promote_anotherManagerCompletesFirst_refused_andTheViewFollowsTheCommittedRecord() {
             var id = succeeded(start()).deploymentId();
-            var other = DeploymentManager.deploymentManager(committingNode(kvStore), kvStore);
+            var other = DeploymentManager.deploymentManager(committingNode(kvStore), kvStore, timeSpan(15).minutes());
 
             other.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
             beforeNextCommit(() -> succeeded(other.complete(id)));

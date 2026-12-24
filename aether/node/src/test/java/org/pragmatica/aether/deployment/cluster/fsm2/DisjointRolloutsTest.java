@@ -405,7 +405,7 @@ class DisjointRolloutsTest {
 
     // -- the manager ---------------------------------------------------------------------------------------------
     private DeploymentManager activeManager() {
-        var created = DeploymentManager.deploymentManager(committingNode(), h.store);
+        var created = DeploymentManager.deploymentManager(committingNode(), h.store, timeSpan(15).minutes());
 
         created.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
 

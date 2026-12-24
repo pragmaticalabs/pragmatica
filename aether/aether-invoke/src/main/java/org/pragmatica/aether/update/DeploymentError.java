@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.update;
 
+import java.time.Instant;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -13,6 +14,7 @@ import org.pragmatica.aether.update.Deployment.SliceVersions;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.io.TimeSpan;
 
 
 /// Failure causes raised by the deployment domain, each projecting itself onto the HTTP status its
@@ -244,6 +246,38 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
                  + " is rolling out blueprint " + rolledOut
                  + " (state " + state
                  + "). Complete this deployment or roll it back, then delete the blueprint.";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
+    /// 409 — an apply of a version of the blueprint is open: `applying`, in `state` since `openedAt`. Its success or its rollback would write
+    /// over what the rollout runs. Nothing was started. The apply ends by itself; `limit` is the configured bound of one apply, counted again
+    /// after a leader change, so no end time is promised.
+    record BlueprintApplyOpen(BlueprintId blueprint,
+                              BlueprintId applying,
+                              String state,
+                              long openedAt,
+                              TimeSpan limit) implements DeploymentError {
+        public static BlueprintApplyOpen blueprintApplyOpen(BlueprintId blueprint,
+                                                            BlueprintId applying,
+                                                            String state,
+                                                            long openedAt,
+                                                            TimeSpan limit) {
+            return new BlueprintApplyOpen(blueprint, applying, state, openedAt, limit);
+        }
+
+        @Override
+        public String message() {
+            return "No rollout of blueprint '" + blueprint.asString()
+                 + "' was started: the apply of blueprint " + applying.asString()
+                 + " is open (state " + state
+                 + ", opened at " + Instant.ofEpochMilli(openedAt)
+                 + ", configured limit " + limit
+                 + "). Start the rollout again once this apply has ended.";
         }
 
         @Override

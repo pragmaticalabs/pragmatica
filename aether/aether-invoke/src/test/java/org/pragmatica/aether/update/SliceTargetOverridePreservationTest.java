@@ -47,6 +47,7 @@ import java.util.List;
 import java.util.stream.Stream;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// #424 regression: the deployment-update writer (`DeploymentManagerImpl.addSliceTargetCommand`) must re-read the current
@@ -88,7 +89,7 @@ class SliceTargetOverridePreservationTest {
             seed(kvStore, DeploymentKey.deploymentKey(DEPLOYMENT_ID), deployedDeploymentValue());
             seed(kvStore, VersionRoutingKey.versionRoutingKey(BASE), AetherValue.VersionRoutingValue.versionRoutingValue(V1, V2));
 
-            manager = DeploymentManager.deploymentManager(rabiaNode, kvStore);
+            manager = DeploymentManager.deploymentManager(rabiaNode, kvStore, timeSpan(15).minutes());
             manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
         }
 

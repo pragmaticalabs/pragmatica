@@ -23,6 +23,8 @@ import org.pragmatica.messaging.MessageRouter;
 
 import org.junit.jupiter.api.Assertions;
 
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+
 
 /// An active production `DeploymentManager` over a store in which `running` is the committed target and `blueprintId`
 /// names `next`, ready to start a rollout from one to the other. Only consensus is faked: the committing node applies
@@ -43,7 +45,7 @@ public final class RolloutFixture {
                                                        new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(running.base()),
                                                                                                  SliceTargetValue.sliceTargetValue(running.version(), 1, Option.some(blueprint.id())))));
         SliceTargetOverridePreservationTest.seedLeaderAndOwner(store);
-        var manager = DeploymentManager.deploymentManager(DeploymentManagerImplStatusTest.committingNode(store), store);
+        var manager = DeploymentManager.deploymentManager(DeploymentManagerImplStatusTest.committingNode(store), store, timeSpan(15).minutes());
 
         manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
 

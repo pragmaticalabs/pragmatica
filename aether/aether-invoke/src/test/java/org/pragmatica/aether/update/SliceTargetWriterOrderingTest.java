@@ -84,7 +84,7 @@ class SliceTargetWriterOrderingTest {
         @BeforeEach
         void activeManager() {
             seed(store, BLUEPRINT_KEY, SliceTargetOverridePreservationTest.ownerBlueprint(V2));
-            manager = DeploymentManager.deploymentManager(node, store);
+            manager = DeploymentManager.deploymentManager(node, store, timeSpan(15).minutes());
             manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
         }
 
@@ -168,7 +168,7 @@ class SliceTargetWriterOrderingTest {
         @BeforeEach
         void startedDeployment() {
             seed(store, BLUEPRINT_KEY, SliceTargetOverridePreservationTest.ownerBlueprint(V2));
-            manager = DeploymentManager.deploymentManager(node, store);
+            manager = DeploymentManager.deploymentManager(node, store, timeSpan(15).minutes());
             manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
 
             var started = async(() -> manager.start(OWNER.asString(),
@@ -242,7 +242,7 @@ class SliceTargetWriterOrderingTest {
                                                                                                                                      List.of(first,
                                                                                                                                              second)), 1L)));
             commit(new KVCommand.Put<AetherKey, AetherValue>(TARGET_KEY, SliceTargetValue.sliceTargetValue(V1, 3, Option.some(OWNER))));
-            manager = DeploymentManager.deploymentManager(node, store);
+            manager = DeploymentManager.deploymentManager(node, store, timeSpan(15).minutes());
             manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
         }
 

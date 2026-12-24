@@ -74,9 +74,12 @@ import org.pragmatica.lang.utils.Causes;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
+import static org.pragmatica.aether.update.DeploymentError.BlueprintApplyOpen.blueprintApplyOpen;
 import static org.pragmatica.aether.update.DeploymentError.BlueprintInRollout.blueprintInRollout;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -1108,10 +1111,27 @@ class CrossBlueprintDependencyTest {
         var before = recordsOf(SHOP);
         var started = start(SHOP_V2);
 
-        started.onSuccess(rollout -> Assertions.fail("started: " + rollout))
-               .onFailure(cause -> assertThat(cause.message()).as("the refusal names the apply").contains(SHOP));
+        assertRefusedForTheApplyOf(SHOP, started);
         assertThat(recordsOf(SHOP)).as("records of the open apply").isEqualTo(before);
-        assertNoRolloutOfTheNextShop();
+    }
+
+    /// Red when: only the apply of the replaced version is looked at, so that of the version rolled out, or of a third one, is overlooked.
+    @ParameterizedTest
+    @ValueSource(strings = {SHOP_V2, SHOP_V3})
+    void rolloutStart_whileAnotherVersionHasAnOpenApply_isRefused(String applying) {
+        registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
+        storeOpen(blueprint(applying, false, "attempt-open", slice(ORDERS_V2, 3, 2, Set.of())), h.wallMs);
+
+        assertRefusedForTheApplyOf(applying, startWithoutDraining(manager(), SHOP_V2));
+    }
+
+    /// Red when: the answer leaves out the open apply, its state, its opening time or the configured limit, or is not a conflict.
+    @Test
+    void rolloutStart_overAnOpenApply_theRefusalNamesTheApplyAndItsLimit() {
+        var refusal = blueprintApplyOpen(blueprintId(SHOP_V2), blueprintId(SHOP), "IN_PROGRESS", 1_000L, timeSpan(15).minutes());
+
+        assertThat(refusal.httpStatus()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(refusal.message()).contains(SHOP_V2, SHOP, "IN_PROGRESS", "1970-01-01T00:00:01Z", "15m");
     }
 
     /// The apply commits after the start read the committed state and before it writes. Red when: both commit.
@@ -1125,8 +1145,51 @@ class CrossBlueprintDependencyTest {
         var started = startWithoutDraining(manager, SHOP_V2);
 
         assertThat(applyOf(SHOP).isPresent()).as("control: the apply opened").isTrue();
-        started.onSuccess(rollout -> Assertions.fail("started: " + rollout));
-        assertNoRolloutOfTheNextShop();
+        assertRefusedForTheApplyOf(SHOP, started);
+    }
+
+    /// As above, for the other publishes of a version the start can see. Red when: the start witnesses only the version it replaces, or
+    /// nothing of a publish from an artifact.
+    @ParameterizedTest
+    @ValueSource(strings = {SHOP, SHOP_V2, SHOP_V3})
+    void applyOpenedFromAnArtifact_betweenTheReadAndTheWriteOfAStart_theStartIsRefused(String published) {
+        nodesFollowTheirGoals();
+        register(SHOP_V2);
+        register(SHOP_V3);
+        var manager = manager();
+
+        beforeTheNextWrite = () -> publishArtifact(published, false).onFailure(cause -> Assertions.fail(cause.message()));
+        var started = startWithoutDraining(manager, SHOP_V2);
+
+        assertThat(applyOf(published).isPresent()).as("control: the apply opened").isTrue();
+        assertRefusedForTheApplyOf(published, started);
+    }
+
+    /// An apply is open by three records together. The last of them commits after the start read the others, as the apply record does when
+    /// the publisher writes it again. Red when: the start does not witness this record.
+    @ParameterizedTest
+    @ValueSource(strings = {"blueprint", "apply", "outcome"})
+    void lastRecordOfAnApply_betweenTheReadAndTheWriteOfAStart_theStartIsRefused(String last) {
+        registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
+        var id = blueprintId(SHOP_V3);
+        var slice = slice(ORDERS_V3, 3, 2, Set.of());
+
+        storeOpen(blueprint(SHOP_V3, false, "attempt-v3", slice), h.wallMs);
+        var open = recordsOf(SHOP_V3);
+
+        switch (last) {
+            case "blueprint" -> h.seed(new AppBlueprintKey(id), blueprint(SHOP_V3, true, "attempt-v3", slice));
+            case "apply" -> h.seedRemove(new DeploymentApplyKey(id));
+            default -> h.seed(new DeploymentOutcomeKey(id), DeploymentOutcomeValue.succeeded(h.wallMs, 1L, "attempt-v3"));
+        }
+
+        var manager = manager();
+
+        beforeTheNextWrite = () -> storeOpen(blueprint(SHOP_V3, false, "attempt-v3", slice), h.wallMs);
+        var started = startWithoutDraining(manager, SHOP_V2);
+
+        assertThat(recordsOf(SHOP_V3)).as("control: the apply opened").isEqualTo(open);
+        assertRefusedForTheApplyOf(SHOP_V3, started);
     }
 
     /// The rollout commits after the publish read the committed state and before it writes. Red when: both commit.
@@ -1397,18 +1460,40 @@ class CrossBlueprintDependencyTest {
         assertThat(recordsOf(id)).as("records of " + id).isEqualTo(before);
     }
 
+    private void assertRefusedForTheApplyOf(String applying, Result<Deployment> started) {
+        var openedAt = applyOf(applying).map(DeploymentApplyValue::openedAt).unwrap();
+
+        started.onSuccess(rollout -> Assertions.fail("started: " + rollout))
+               .onFailure(cause -> assertThat(cause).isEqualTo(blueprintApplyOpen(blueprintId(SHOP_V2),
+                                                                                  blueprintId(applying),
+                                                                                  "IN_PROGRESS",
+                                                                                  openedAt,
+                                                                                  timeSpan(15).minutes())));
+        assertNoRolloutOfTheNextShop();
+    }
+
     private void assertNoRolloutOfTheNextShop() {
         assertThat(targetOf(ORDERS)).as("target of the slice").isNotEqualTo(Option.some(ORDERS_V2.version()));
         h.store.forEach(DeploymentKey.class, DeploymentValue.class, (key, _) -> Assertions.fail("a rollout is recorded: " + key));
     }
 
-    /// No node reports STOCK, so the apply of the shop stays open when the rollout of ORDERS starts.
+    /// No node reports STOCK, so the apply of the shop stays open. A start over it is refused now, but a store can hold both from an earlier
+    /// version: the store alone shows the apply as ended while the rollout of ORDERS starts, the engine never sees that.
     private Deployment startOfTheNextShopWhileStockIsNotDeployed() throws IOException {
         emptyCluster();
         storeOpen(shopWithStock(), h.wallMs);
         h.drain();
+        registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
+        var key = new DeploymentOutcomeKey(blueprintId(SHOP));
+        var open = outcomeOf(SHOP).unwrap();
 
-        return startOfTheNextShop();
+        h.seedQuietly(key, DeploymentOutcomeValue.succeeded(h.wallMs, open.outcomeVersion(), open.attemptId()));
+        var started = startWithoutDraining(manager(), SHOP_V2);
+
+        h.seedQuietly(key, open);
+        h.drain();
+
+        return started.onFailure(cause -> Assertions.fail(cause.message())).unwrap();
     }
 
     private NodeId goalHolderOf(Artifact artifact) {
@@ -1671,7 +1756,7 @@ class CrossBlueprintDependencyTest {
     }
 
     private DeploymentManager manager() {
-        var manager = DeploymentManager.deploymentManager(cluster, h.store);
+        var manager = DeploymentManager.deploymentManager(cluster, h.store, timeSpan(15).minutes());
 
         manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
 

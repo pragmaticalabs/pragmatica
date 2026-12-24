@@ -15,6 +15,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.messaging.MessageRouter;
 
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.BASE;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.SELF;
@@ -47,7 +48,7 @@ class SliceTargetDefaultFloorTest {
         seed(kvStore, DeploymentKey.deploymentKey(DEPLOYMENT_ID), deployedValue());
         seed(kvStore, VersionRoutingKey.versionRoutingKey(BASE), VersionRoutingValue.versionRoutingValue(V1, V2));
 
-        var manager = DeploymentManager.deploymentManager(rabiaNode, kvStore);
+        var manager = DeploymentManager.deploymentManager(rabiaNode, kvStore, timeSpan(15).minutes());
 
         manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
 
