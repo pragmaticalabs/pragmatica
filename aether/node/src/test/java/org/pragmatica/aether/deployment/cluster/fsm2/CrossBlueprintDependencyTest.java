@@ -1031,6 +1031,54 @@ class CrossBlueprintDependencyTest {
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
     }
 
+    /// Red when: the apply deadline of the replaced version removes its blueprint while a rollout of its slice runs.
+    @Test
+    void rolloutActive_theApplyDeadlineOfTheReplacedVersion_keepsItsBlueprint() throws IOException {
+        var rollout = startOfTheNextShopWhileStockIsNotDeployed();
+
+        h.advanceBySeconds(16 * 60);
+        assertThat(h.warns("apply-deadline-exceeded")).as("control: the deadline passed").isNotEmpty();
+        assertShopIsNotRolledBack(rollout);
+    }
+
+    /// STOCK is not in the rollout, ORDERS is. Red when: the failure of a slice removes the blueprint although another of its slices is in a
+    /// rollout, or when the blueprint is never rolled back once that rollout ended.
+    @Test
+    void rolloutActive_theFailureOfAnotherSlice_rollsTheBlueprintBackOnlyAfterTheRollout() throws IOException {
+        var rollout = startOfTheNextShopWhileStockIsNotDeployed();
+
+        LcSupport.node(h, goalHolderOf(STOCK), 11).fails(STOCK, true);
+        h.drain();
+        h.advanceBySeconds(60);
+        assertShopIsNotRolledBack(rollout);
+
+        finish(rollout);
+        h.advanceBySeconds(60);
+        assertThat(outcomeOf(SHOP).map(DeploymentOutcomeValue::status)).as("after the rollout")
+                                                                       .isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
+        assertThat(ownerOf(ORDERS)).as("the slice stays with the new version").isEqualTo(Option.some(blueprintId(SHOP_V2)));
+    }
+
+    /// No node reports STOCK, so the apply of the shop stays open when the rollout of ORDERS starts.
+    private Deployment startOfTheNextShopWhileStockIsNotDeployed() throws IOException {
+        emptyCluster();
+        storeOpen(shopWithStock(), h.wallMs);
+        h.drain();
+
+        return startOfTheNextShop();
+    }
+
+    private NodeId goalHolderOf(Artifact artifact) {
+        return CORES.stream().filter(core -> h.store.get(new SliceDesiredKey(core, artifact)).isPresent()).findFirst().orElseThrow();
+    }
+
+    private void assertShopIsNotRolledBack(Deployment rollout) {
+        assertThat(rolloutActive(rollout)).as("control: the rollout is active").isTrue();
+        assertThat(h.store.get(new AppBlueprintKey(blueprintId(SHOP))).isPresent()).as("blueprint of the replaced version").isTrue();
+        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(SHOP))).isPresent()).as("its apply is open").isTrue();
+        assertThat(targetOf(ORDERS)).as("the rollout's target").isEqualTo(Option.some(ORDERS_V2.version()));
+    }
+
     /// Red when: a delete request during a rollout commits the removal of the replaced or of the new version.
     @Test
     void rolloutActive_theDeleteRequestOfEitherVersionIsRefused() {
