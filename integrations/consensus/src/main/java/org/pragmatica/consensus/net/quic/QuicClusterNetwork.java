@@ -582,8 +582,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
     }
 
     private volatile QuicClusterServer server;
-    /// #3899: the one UDP socket SWIM shares with the QUIC server. Owned here, not by a server instance: SWIM
-    /// attaches to it before a server exists and holds it across a failed start and its retry.
+    /// #3899: the one UDP socket SWIM shares with the QUIC server. Owned here, not by a server instance: SWIM's
+    /// receiver and sends refer to it and never to a server's channel.
     private final SharedUdpPort sharedUdpPort = SharedUdpPort.sharedUdpPort();
     private volatile QuicClusterClient client;
 
@@ -922,8 +922,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// send-to-self delivers on the same kind of thread — and in the same FIFO order — as a real inbound
     /// frame. Threaded via `.map` on the start chain (NOT `.onSuccess`): the loop MUST be pinned before
     /// the start promise the caller awaits resolves, otherwise a send-to-self racing start-completion
-    /// finds no pinned loop and drops. Certificate rotation keeps the
-    /// server's event loop group, so the loop stays pinned until [#stop].
+    /// finds no pinned loop and drops. Certificate rotation keeps the server's event loop group, so the loop
+    /// stays pinned until [#stop].
     /// Reads the server started by the caller, not the field: a stop racing the start nulls `server` (#1366's
     /// shape, one step later).
     private Unit captureLoopbackLoop(QuicClusterServer startedServer, Unit unit) {
@@ -1462,7 +1462,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
                : swapped.async();
     }
 
-    /// The release the re-check of [#startOnPort] performs when it finds the network stopped (#1461). Close-chain rule: every release runs, the FIRST failure wins. The first failure is the stop the re-check
+    /// The release the re-check of [#startOnPort] performs when it finds the network stopped (#1461).
+    /// Close-chain rule: every release runs, the FIRST failure wins. The first failure is the stop the re-check
     /// observed: it is what triggers the release, so the outcome is `NETWORK_STOPPED` whatever the release does after it.
     ///
     /// FER (degrade forward): a failed release is absorbed with a WARN rather than displacing the stop. Guarantee earned: the
