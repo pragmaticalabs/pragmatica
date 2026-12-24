@@ -185,6 +185,7 @@ class CrossBlueprintDependencyTest {
     /// Red when: a rollout that deploys a slice for the first time leaves the slice without an owner, so any blueprint may take it.
     @Test
     void rolloutStart_ofANewSlice_makesItsBlueprintTheOwner() {
+        nodesFollowTheirGoals();
         h.seed(new AppBlueprintKey(blueprintId(SHOP_V2)),
                blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of()), slice(BILLING, 3, 2, Set.of(ORDERS_V2))));
         h.drain();
@@ -878,6 +879,7 @@ class CrossBlueprintDependencyTest {
     /// takes the slice anyway.
     @Test
     void rolloutStart_ofASliceAnotherBlueprintTookAfterTheCheck_isRefused() {
+        nodesFollowTheirGoals();
         h.seed(new AppBlueprintKey(blueprintId(SHOP_V2)),
                blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of()), slice(BILLING, 5, 2, Set.of(ORDERS_V2))));
         h.drain();
@@ -1478,16 +1480,19 @@ class CrossBlueprintDependencyTest {
     }
 
     /// No node reports STOCK, so the apply of the shop stays open. A start over it is refused now, but a store can hold both from an earlier
-    /// version: the store alone shows the apply as ended while the rollout of ORDERS starts, the engine never sees that.
+    /// version: the store alone lacks the apply record while the rollout of ORDERS starts, the engine never sees that. The outcome record is
+    /// left alone: the store refuses a second write of the same outcome version.
     private Deployment startOfTheNextShopWhileStockIsNotDeployed() throws IOException {
         emptyCluster();
         storeOpen(shopWithStock(), h.wallMs);
         h.drain();
         registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
-        var key = new DeploymentOutcomeKey(blueprintId(SHOP));
-        var open = outcomeOf(SHOP).unwrap();
+        var key = new DeploymentApplyKey(blueprintId(SHOP));
+        var open = applyOf(SHOP).unwrap();
 
-        h.seedQuietly(key, DeploymentOutcomeValue.succeeded(h.wallMs, open.outcomeVersion(), open.attemptId()));
+        h.notifying = false;
+        h.seedRemove(key);
+        h.notifying = true;
         var started = startWithoutDraining(manager(), SHOP_V2);
 
         h.seedQuietly(key, open);
