@@ -109,6 +109,13 @@ class ClusterUpgradeTomlTest {
                                "runtime = \"bare-metal\""))).containsExactly("bare-metal");
     }
 
+    @Test
+    void upgradeRefusal_namesTheJarHashAsAPin() {
+        var refusal = new ClusterConfigError.UpgradeVersionPinned("1.1.0", List.of("bare-metal"));
+
+        assertThat(refusal.message()).contains("set jar_sha256").contains("leave jar_sha256 unset");
+    }
+
     /// An image on a JVM profile (or a jar_url on a container profile) is never what the renderer launches, so it
     /// does not make the version ineffective.
     @Test
