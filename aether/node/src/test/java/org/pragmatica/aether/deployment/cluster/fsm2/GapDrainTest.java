@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.CommunityKey;
@@ -541,6 +542,121 @@ class GapDrainTest {
         assertThat(hosts(h, ORDERS)).as("no old instance is left or placed again").isEmpty();
         assertThat(h.model().drainLoops.contains(CORE_1)).as("the drain ended").isFalse();
         assertThat(hosts(h, ORDERS_V2)).as("the new version is untouched").containsExactly(CORE_4);
+    }
+
+    // -- a stray of the old version during a rollout (#4049, C-4049-STRAY) ------------------------------------------
+    private static void losesItsGoal(FsmHarness h, NodeId node) {
+        h.seedRemove(new SliceDesiredKey(node, ORDERS));
+        h.drain();
+        steps(h);
+    }
+
+    private static void rowAppears(FsmHarness h, NodeId node, Artifact artifact, long token) {
+        h.seed(new SliceObservedKey(node, artifact), Fixtures.row(SliceObservedState.ACTIVE, 1L, G1, process(token)));
+        h.drain();
+        steps(h);
+    }
+
+    private static void assertAdoptedOnCore3(FsmHarness h) {
+        assertThat(h.model().desired(SlicePair.slicePair(CORE_3, ORDERS))
+                    .map(value -> value.goal() + "@" + value.generation())).as("adopted at its own generation")
+                  .isEqualTo(Option.some(SliceGoal.ACTIVE + "@" + G1));
+        assertThat(hosts(h, ORDERS)).as("nothing is placed or unloaded beside it").containsExactly(CORE_1, CORE_2, CORE_3);
+        assertThat(stateOf(h, CORE_3, ORDERS)).as("it still serves").isEqualTo(SliceObservedState.ACTIVE);
+        assertThat(h.model().routings.containsKey(ORDERS.base())).as("control: the rollout is still routed").isTrue();
+        assertThat(h.warns("stray-instance")).as("an adopted stray is no warning").isEmpty();
+        assertThat(hosts(h, ORDERS_V2)).as("the new version is untouched").containsExactly(CORE_4);
+    }
+
+    /// Red when: an old instance that lost its goal is judged by the new version's count (canary 1, two old placed: condemned while it serves).
+    @Test
+    void rollout_oldInstanceLosesItsGoal_isAdoptedAtItsOwnGeneration() {
+        var h = threeOldInACanary();
+
+        h.activate();
+        losesItsGoal(h, CORE_3);
+        assertAdoptedOnCore3(h);
+    }
+
+    /// Red when: the old version is held only while its routing weight is above 0 (a rollback would find fewer instances).
+    @Test
+    void rollout_oldVersionAtWeightZero_strayIsAdopted() {
+        var h = threeOldInACanary();
+
+        h.seedQuietly(new VersionRoutingKey(ORDERS.base()),
+                      new VersionRoutingValue(ORDERS.version(), ORDERS_V2.version(), 1, 0, FsmHarness.START_WALL));
+        h.activate();
+        losesItsGoal(h, CORE_3);
+        assertAdoptedOnCore3(h);
+    }
+
+    /// Red when: a surplus stray of the NEW version is adopted: the target's count is its own.
+    @Test
+    void rollout_surplusStrayOfTheNewVersion_isCondemned() {
+        var h = threeOldInACanary();
+
+        h.activate();
+        rowAppears(h, CORE_5, ORDERS_V2, 15L);
+        assertThat(goalOf(h, CORE_5, ORDERS_V2)).as("one desired, one placed").isEqualTo(Option.some(SliceGoal.UNLOADED));
+        assertThat(h.warns("stray-instance")).hasSize(1);
+    }
+
+    /// Red when: the exception outlives a rollback: the old version is the target's again, and the target's count decides.
+    @Test
+    void rollout_rolledBack_surplusStrayOfTheOldVersion_isCondemned() {
+        var h = harness(CORE_1, CORE_2, CORE_3, CORE_4, CORE_5);
+
+        canary(h, "CORE_ONLY");
+        activeOn(h, CORE_1, 11L);
+        activeOn(h, CORE_2, 12L);
+        h.activate();
+        h.seedRemove(new VersionRoutingKey(ORDERS.base()));
+        desire(h, 2);
+        assertThat(hosts(h, ORDERS)).as("control: the target's count is placed").containsExactly(CORE_1, CORE_2);
+        rowAppears(h, CORE_3, ORDERS, 13L);
+        assertGoal(h, CORE_3, SliceGoal.UNLOADED, "two desired, two placed");
+        assertThat(h.warns("stray-instance")).hasSize(1);
+    }
+
+    /// Red when: a stray of the old version is adopted after the rollout has completed.
+    @Test
+    void rollout_completed_strayOfTheOldVersion_isCondemned() {
+        var h = threeOldInACanary();
+
+        h.activate();
+        h.seedRemove(new VersionRoutingKey(ORDERS.base()));
+        h.drain();
+        losesItsGoal(h, CORE_3);
+        assertGoal(h, CORE_3, SliceGoal.UNLOADED, "no routing names the old version");
+    }
+
+    /// Red when: the routing alone lets a stray be adopted: with the blueprint deleted its target is gone and nothing is permitted.
+    @Test
+    void rollout_blueprintDeleted_strayOfTheOldVersion_isCondemned() {
+        var h = threeOldInACanary();
+
+        h.activate();
+        h.seedRemove(new SliceTargetKey(ORDERS.base()));
+        h.drain();
+        losesItsGoal(h, CORE_3);
+        assertThat(h.model().routings.containsKey(ORDERS.base())).as("control: the routing is still there").isTrue();
+        assertGoal(h, CORE_3, SliceGoal.UNLOADED, "no target permits the version");
+    }
+
+    /// Red when: an adoption during a drain places a second replacement, or releases the original before its replacement is ACTIVE.
+    @Test
+    void rollout_strayAdoptedDuringADrain_theHeldCountIncludesIt() {
+        var h = threeOldInACanary();
+
+        drain(h, CORE_1);
+        assertThat(hosts(h, ORDERS)).as("control: one replacement").containsExactly(CORE_1, CORE_2, CORE_3, CORE_5);
+        losesItsGoal(h, CORE_3);
+        assertThat(hosts(h, ORDERS)).as("still one replacement, the original waits for it")
+                  .containsExactly(CORE_1, CORE_2, CORE_3, CORE_5);
+        becomesActive(h, CORE_5, 15L);
+        steps(h);
+        assertThat(hosts(h, ORDERS)).as("three old instances after the drain").containsExactly(CORE_2, CORE_3, CORE_5);
+        assertThat(h.warns("stray-instance")).isEmpty();
     }
 
     private static NodeSim node(FsmHarness h, NodeId node, long token) {
