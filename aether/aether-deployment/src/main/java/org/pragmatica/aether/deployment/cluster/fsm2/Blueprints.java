@@ -205,24 +205,21 @@ public sealed interface Blueprints {
 
     /// Another application holds `base`: the committed target names it or, without a target, it published first and is still deploying the slice.
     static boolean heldAgainst(ClusterModel m, AppBlueprintValue value, ArtifactBase base) {
+        var application = value.blueprint().id().base();
+
         return m.targets.get(base)
                         .flatMap(SliceTargetValue::owningBlueprint)
-                        .map(owner -> isForeign(owner,
-                                                value.blueprint().id()))
+                        .map(owner -> !owner.base()
+                                            .equals(application))
                         .or(() -> m.applies.keys()
                                            .stream()
-                                           .filter(id -> isForeign(id,
-                                                                   value.blueprint().id()))
+                                           .filter(id -> !id.base()
+                                                            .equals(application))
                                            .filter(id -> declares(m, id, base) && hasOpenApply(m, id))
                                            .flatMap(id -> m.blueprints.get(id)
                                                                       .stream())
                                            .filter(other -> !other.registerOnly() && PUBLISH_ORDER.compare(other, value) < 0)
                                            .anyMatch(other -> !refused(m, other)));
-    }
-
-    private static boolean isForeign(BlueprintId id, BlueprintId other) {
-        return ! id.base()
-                   .equals(other.base());
     }
 
     private static ClusterModel rejected(ClusterModel m, Ctx ctx, BlueprintId id, ExpandedBlueprint expanded) {
