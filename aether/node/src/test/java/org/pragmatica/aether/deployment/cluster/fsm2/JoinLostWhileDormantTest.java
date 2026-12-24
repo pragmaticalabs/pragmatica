@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.deployment.cluster.fsm2;
+
+import java.util.Set;
+
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Option;
+
+import org.junit.jupiter.api.Test;
+
+import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
+import static org.assertj.core.api.Assertions.assertThat;
+
+
+/// #4049, quorum flap: a core departs, the leader's FSM goes Dormant, and the core's return (`NodeJoined`) arrives before the FSM is activated
+/// again, so it is dropped. The `Rebuild` snapshot carries the admission and the core view, not the join. The instance the core lost comes back
+/// without an operator, but only once the core has been listed for `AbsenceBounds#coreSuspicion` (264.6 s with these bounds).
+class JoinLostWhileDormantTest {
+    private static final Set<NodeId> ALL_CORES = Set.of(CORE_1, CORE_2, CORE_3);
+    private static final long TOKEN_2 = 0x2222L;
+    private static final long TICK_MS = 30_000L;
+    private static final long FLAP_TEST_BOUND_MS = 60_000L;
+    private static final SliceDesiredKey LOST_GOAL = new SliceDesiredKey(CORE_2, ORDERS);
+
+    /// Three cores with one ACTIVE instance each. core-2 is removed by the active leader; the leader goes Dormant; core-2, the same process and
+    /// still running its instance, returns and its join is dropped; the leader is activated again and lists core-2.
+    private static MbWorld returnedWhileDormant() {
+        var w = MbWorld.world(CORE_1, CORE_2, CORE_3);
+
+        admitWithInstance(w, CORE_1, 0x1111L);
+        admitWithInstance(w, CORE_2, TOKEN_2);
+        admitWithInstance(w, CORE_3, 0x3333L);
+        w.target(ORDERS, 3, "CORE_ONLY")
+         .seams(s -> s.withCoreView(Option.some(ALL_CORES)))
+         .activate()
+         .refreshSeams(s -> s.withCoreView(Option.some(Set.of(CORE_1, CORE_3))));
+        w.h.deliver(new ClusterInput.NodeRemoved(CORE_2));
+        assertThat(w.recordOf(CORE_2).map(record -> record.state())).isEqualTo(Option.some(DepartureState.DEPARTED));
+        w.h.deliver(new ClusterInput.Deactivate());
+        w.h.deliver(new ClusterInput.NodeJoined(CORE_2, w.admissionOf(CORE_2)));
+        w.h.seedQuietly(new SliceObservedKey(CORE_2, ORDERS), row(SliceObservedState.ACTIVE, 2L, gen(1), process(TOKEN_2)));
+
+        w.seams(s -> s.withCoreView(Option.some(ALL_CORES))).activate();
+        assertThat(w.h.isActive()).isTrue();
+        assertThat(w.present(LOST_GOAL)).as("the departure removed core-2's goal, and the rebuild does not restore it").isFalse();
+
+        return w;
+    }
+
+    private static void admitWithInstance(MbWorld w, NodeId node, long token) {
+        w.admit(node, token);
+        w.directive(node, ActivationDirectiveValue.core())
+         .instance(node, ORDERS, SliceGoal.ACTIVE, SliceObservedState.ACTIVE, gen(1), token);
+    }
+
+    // Red when: a core whose join was dropped while the FSM was Dormant is never placed on again, or is placed on before it was listed for
+    // coreSuspicion (a Rebuild seed alone promoted it, D-4 (ii)).
+    @Test
+    void joinDroppedWhileDormant_instanceIsPlacedAgain_onlyAfterCoreSuspicion() {
+        var w = returnedWhileDormant();
+        var suspicionMs = ms(w.h.settings.bounds().coreSuspicion());
+
+        w.h.advance(FLAP_TEST_BOUND_MS);
+        assertThat(w.present(LOST_GOAL)).as("no goal 60 s after the rebuild").isFalse();
+
+        w.h.advance(suspicionMs - FLAP_TEST_BOUND_MS - 1L);
+        assertThat(w.present(LOST_GOAL)).as("no goal just before coreSuspicion (%s ms)", suspicionMs).isFalse();
+
+        w.h.advance(TICK_MS + 1L);
+        assertThat(w.present(LOST_GOAL)).as("a goal within one tick after coreSuspicion (%s ms)", suspicionMs).isTrue();
+    }
+
+    // Red when: the join itself no longer places the lost instance, so the wait above is not caused by the dropped join.
+    @Test
+    void joinDeliveredAfterRebuild_instanceIsPlacedAtOnce() {
+        var w = returnedWhileDormant();
+
+        w.h.deliver(new ClusterInput.NodeJoined(CORE_2, w.admissionOf(CORE_2)));
+
+        assertThat(w.present(LOST_GOAL)).as("a goal with no time elapsed").isTrue();
+    }
+}
