@@ -25,6 +25,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.storage.AppendLog;
 import org.pragmatica.storage.AppendLog.EpochStart;
 
 
@@ -92,7 +93,9 @@ public final class RecoverySegment {
     /// Writes the records `[first, last]` (`first <= last`) of `(streamName, partition)` to a segment beside `wal`, durably, or fails
     /// having left no segment under its final name. A range the pages do not fully deliver fails: a segment missing a record it
     /// names would be a false record of the loss.
-    public static Result<Preserved> write(Path wal,
+    ///
+    /// It is a file of its own beside `wal`, so it takes a permit of its own ([AppendLog#whilePermitted]).
+    public static Result<Preserved> write(AppendLog wal,
                                           String streamName,
                                           int partition,
                                           List<EpochStart> history,
@@ -100,6 +103,26 @@ public final class RecoverySegment {
                                           long first,
                                           long last,
                                           long createdMillis) {
+        return wal.whilePermitted("recovery segment beside " + wal.path(),
+                                  () -> write(wal.path(),
+                                              streamName,
+                                              partition,
+                                              history,
+                                              pages,
+                                              first,
+                                              last,
+                                              createdMillis));
+    }
+
+    /// The write itself, by the path of the log; the caller holds the permit.
+    static Result<Preserved> write(Path wal,
+                                   String streamName,
+                                   int partition,
+                                   List<EpochStart> history,
+                                   Pages pages,
+                                   long first,
+                                   long last,
+                                   long createdMillis) {
         var temporary = temporaryFor(wal);
         var target = fileFor(wal, first, last, createdMillis);
 

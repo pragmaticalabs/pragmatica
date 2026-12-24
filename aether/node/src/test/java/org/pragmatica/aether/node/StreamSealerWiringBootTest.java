@@ -116,11 +116,11 @@ class StreamSealerWiringBootTest {
     void stop_closesTheWalsAndRunsTheStopSequence_onlyAfterTheStopSeal() {
         var source = AssemblySource.spaced();
 
-        assertThat(source).containsOnlyOnce("streamSegmentSealer.stopSealed(SEALER_STOP_FLUSH_BOUND) .map(this::closeStreamPartitions);")
-                          .containsOnlyOnce("private Unit closeStreamPartitions(Unit sealed) { streamPartitionManager.close(); streamReplicationShutdown.run();")
-                          .containsOnlyOnce("streamPartitionManager.close();")
+        assertThat(source).containsOnlyOnce("streamSegmentSealer.stopSealed(SEALER_STOP_FLUSH_BOUND);")
+                          .containsOnlyOnce("return NodeStopSequence.closeThenRelease(\"Stream storage\", List.of(streamSegmentSealer::close, streamPartitionManager::close, streamReplicationShutdown), () -> storageLock.onPresent(StorageIdentityLock::release)) .async();")
+                          .doesNotContain("streamPartitionManager.close();")
                           .containsOnlyOnce("return NodeStopSequence.allSettled(List.of(backupFlushed.flatMap(() -> streamsStopped), ")
-                          .containsOnlyOnce("return NodeStopSequence.run(NodeStopSequence.Steps.steps(() -> quorumLeft, this::stopDeploymentWiring, () -> stopNodeComponents(backupFlushed), this::releaseWatchesThenDeactivate,");
+                          .containsOnlyOnce("return NodeStopSequence.run(NodeStopSequence.Steps.steps(() -> stopPrologue(backupFlushed), this::leaveQuorum, this::stopDeploymentWiring, () -> stopNodeComponents(backupFlushed.get()), this::stopStreamStorage, this::releaseWatchesThenDeactivate,");
     }
 
     @Test

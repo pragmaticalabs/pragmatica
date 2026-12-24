@@ -1,6 +1,7 @@
 package org.pragmatica.storage;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.AbstractSet;
 import java.util.Iterator;
 import java.util.List;
@@ -16,6 +17,7 @@ import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -169,6 +171,34 @@ class StorageInstanceWarmDeleteRaceTest {
         assertThat(reader.exists(id).await().unwrap()).as("the deleted block stays deleted").isFalse();
         assertThat(reader.get(id).await().unwrap().isPresent()).isFalse();
         assertThat(reader.inFlightWarms()).as("the cancelled warm's ticket is gone").isZero();
+    }
+
+    /// #4427: a store that lands between the delete and the end of the cancelled warm owns the disk copy. The warm takes back
+    /// only what it wrote itself, the cache copies.
+    @Test
+    void cancelledWarm_afterANewPrivateStore_keepsTheStoredBytes(@TempDir Path dir) throws Exception {
+        var content = "deleted-then-stored-during-a-warm";
+        var bytes = content.getBytes(StandardCharsets.UTF_8);
+        var id = writeElsewhere(content);
+        var disk = LocalDiskTier.localDiskTier(dir.resolve("blocks"), 1 << 20).unwrap();
+        var node = StorageInstance.storageInstance("node",
+                                                   List.of(memory, disk, shared),
+                                                   MetadataStore.inMemoryMetadataStore("node"));
+
+        shared.holdGets.set(true);
+
+        var warm = node.warm(id);
+
+        awaitTrue(() -> shared.heldGets() > 0, "the warm's fetch to reach the shared tier");
+        node.delete(id).await().unwrap();
+        node.putRef("fresh", bytes, TierScope.PRIVATE).await().unwrap();
+        assertThat(disk.exists(id).await().unwrap()).as("control: the store wrote the disk").isTrue();
+        shared.releaseGets();
+
+        assertThat(warm.await().unwrap()).as("the delete cancelled the warm").isFalse();
+        assertThat(disk.exists(id).await().unwrap()).as("the bytes behind the confirmed store").isTrue();
+        assertThat(memory.exists(id).await().unwrap()).as("the warm's cache copy is taken back").isFalse();
+        assertThat(node.get(id).await().unwrap().unwrap()).isEqualTo(bytes);
     }
 
     @Test
