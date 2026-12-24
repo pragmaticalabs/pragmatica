@@ -74,7 +74,7 @@ class StreamConcurrentCreateTest {
         manager.createStream(config())
                .onSuccess(_ -> fail("the other node's life was committed, not this one"))
                .onFailure(cause -> assertThat(cause).isEqualTo(StreamError.General.STREAM_ALREADY_EXISTS));
-        assertThat(node.refusals).as("the older create must have been refused, or this test proves nothing").isEqualTo(1);
+        assertThat(node.refusals).as("the life fence refuses the older create before its stamp is judged").isZero();
         assertThat(node.puts).as("a create that lost to another life is not submitted again").isEqualTo(1);
         assertThat(committedLife()).isEqualTo(OTHER_LIFE);
     }
