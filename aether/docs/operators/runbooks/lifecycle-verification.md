@@ -173,15 +173,10 @@ Poll the status endpoint — it reports per-instance state and is the reliable s
 curl -s http://localhost:5150/api/v1/slices/status
 ```
 
-**There is no per-state log line.** `NodeDeploymentState.Active.transitionTo` writes each state to the
-KV store without logging, so LOADING/LOADED/ACTIVATING are observable through the status endpoint
-only. Two lines do accompany the lifecycle, and neither is visible at the default INFO threshold
-alone:
-
-| Log line | Level | Source |
-|---|---|---|
-| `Issuing LOAD command for slices/<nodeId>/<artifact>` | `DEBUG` | `ClusterDeploymentState` |
-| `Slice <artifact> entered FAILED state` | `WARN` | `NodeDeploymentState.Active.handleFailed` |
+**There is no per-state log line.** The node's deployment state machine writes each state to the KV store without
+logging, and no log line marks a LOAD command or a FAILED slice. Observe LOADING/LOADED/ACTIVATING/FAILED through
+the status endpoint; a failure also raises a `DeploymentFailed` event carrying the reason.
+`[mechanism: deployment/node/machine/Plans, node/deployment/EffectTranslator]`
 
 ### 6. Check Slice Status
 
@@ -355,17 +350,17 @@ As Method 1 step 7.
 
 ### Key Fixes Verified
 
-The slice-lifecycle handlers live on `NodeDeploymentState.Active` (in
-`aether/aether-deployment/.../deployment/node/fsm/NodeDeploymentState.java`), dispatched from its
-state-machine switch — **not** on `NodeDeploymentManager`, which owns quorum/membership
-reconciliation instead.
+The slice lifecycle is run by the node's deployment state machine
+(`aether/aether-deployment/.../deployment/node/machine/NodeFsm.java`, step order in `Plans.java`).
 
 1. **sliceStore** (record): Uses `ConcurrentHashMap<Artifact, Promise<LoadedSliceEntry>>` with `computeIfAbsent` for atomic loading
-2. **`NodeDeploymentState.Active.handleLoading`**: Writes LOADING state before calling `SliceStore.loadSlice()`
-3. **`NodeDeploymentState.Active.handleLoaded`**: No auto-activation (requires explicit ACTIVATE from ClusterDeploymentManager)
-4. **`NodeDeploymentState.Active.handleActivating`**: Calls `SliceStore.activateSlice()`, then registers invocation and publishes topic/stream/scheduled-task/route entries before transitioning to ACTIVE (endpoint publication follows the ACTIVE write)
-5. **`NodeDeploymentState.Active.handleFailed`**: Logs "entered FAILED state" message
-6. **`NodeDeploymentState.Active.handleUnloading`**: Writes UNLOADING, calls `SliceStore.unloadSlice()`, then deletes KV key
+2. **Load**: writes LOADING, calls `SliceStore.loadSlice()`, writes LOADED
+3. **No auto-activation**: activation needs the leader's ACTIVE goal
+4. **Activate**: writes ACTIVATING, calls `SliceStore.activateSlice()`, registers invocation, subscriptions, tasks, config and routes, then writes ACTIVE with the endpoints in one batch
+5. **Failure**: writes FAILED and raises `DeploymentFailed`
+6. **Unload**: writes UNLOADING, calls `SliceStore.unloadSlice()`, then removes the observed row
+
+`[mechanism: node/machine/Plans and Writes; wiring/SliceRuntimeAdapter]`
 
 ---
 
@@ -404,4 +399,4 @@ reconciliation instead.
 ### Forge API not answering
 - Forge's REST API is at http://localhost:8888 (`curl http://localhost:8888/api/forge/status`); there is no web UI
 - Management API is at http://localhost:5150
-- Verify slice state with `GET /api/v1/slices/status` on the management port, or by checking KV store entries for `slices/{nodeId}/{artifact}` keys
+- Verify slice state with `GET /api/v1/slices/status` on the management port, or by checking KV store entries for `slice-desired/{nodeId}/{artifact}` (goal) and `slice-observed/{nodeId}/{artifact}` (state) keys

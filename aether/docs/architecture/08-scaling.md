@@ -20,7 +20,7 @@ graph TB
 
     subgraph Output["Scaling Actions"]
         BP["Blueprint changes"]
-        CDM["ClusterDeploymentManager"]
+        CDM["ClusterFsm"]
     end
 
     MC -->|"MetricsPong"| MAG
@@ -101,7 +101,7 @@ graph TB
     end
 
     Collect --> Evaluate --> Act
-    Act -->|"Blueprint change"| CDM["ClusterDeploymentManager"]
+    Act -->|"Blueprint change"| CDM["ClusterFsm"]
 ```
 
 ### Safeguards
