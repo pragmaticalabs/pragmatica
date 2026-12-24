@@ -82,17 +82,17 @@ public record DecidedWrite<K extends StructuredKey, V, R>(Fn1<Promise<List<Objec
     }
 
     private Promise<List<Option<V>>> committed() {
-        return cluster.apply(keys.stream()
-                                 .map(key -> (KVCommand<K>) new KVCommand.Get<>(key))
-                                 .toList())
+        return cluster.apply(keys.stream().map(key -> (KVCommand<K>) new KVCommand.Get<>(key)).toList())
                       .flatMap(results -> heldValues(results).async());
     }
 
     /// Exactly one answer per `Get`. Anything else is a failed read, never "no value".
     private Result<List<Option<V>>> heldValues(List<Object> results) {
         return results.size() == keys.size()
-               ? Result.allOf(IntStream.range(0, keys.size())
-                                       .mapToObj(index -> heldValue(keys.get(index), results.get(index)))
+               ? Result.allOf(IntStream.range(0,
+                                              keys.size())
+                                       .mapToObj(index -> heldValue(keys.get(index),
+                                                                    results.get(index)))
                                        .toList())
                : malformed(keyNames(), results).result();
     }
@@ -111,7 +111,8 @@ public record DecidedWrite<K extends StructuredKey, V, R>(Fn1<Promise<List<Objec
     }
 
     private String keyNames() {
-        return String.join(", ", keys.stream().map(StructuredKey::asString).toList());
+        return String.join(", ",
+                           keys.stream().map(StructuredKey::asString).toList());
     }
 
     private static Cause malformed(String key, Object result) {
