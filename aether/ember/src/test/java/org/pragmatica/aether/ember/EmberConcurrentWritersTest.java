@@ -96,6 +96,8 @@ class EmberConcurrentWritersTest {
     /// The first writer of each contended key, or of the markers of one start together, whose links stall. One per start, so a quorum remains.
     private final Map<String, NodeId> firstWriters = new ConcurrentHashMap<>();
     private final ScheduledExecutorService stallTimer = Executors.newSingleThreadScheduledExecutor();
+    /// The keys whose first writer stalls: the stream test leaves the boot markers alone, so that its cluster starts.
+    private Class<?> contended = EncryptionMarkerKey.class;
     private EmberCluster cluster;
 
     @AfterEach
@@ -159,6 +161,7 @@ class EmberConcurrentWritersTest {
     @Test
     @Timeout(900)
     void oneStreamCreatedFromThreeNodesTogether_answersEveryCreator() throws Exception {
+        contended = StreamConfigKey.class;
         assertThat(startRound(true)).as("the cluster starts").isEmpty();
         var failures = new ArrayList<String>();
 
@@ -234,7 +237,8 @@ class EmberConcurrentWritersTest {
     /// The node whose clock is ahead never stalls: its stamp is the high one the stalled write loses to.
     private boolean writesFirst(NodeId sender, Batch<?> batch) {
         return ! sender.id()
-                       .equals(AHEAD) && puts(batch).flatMap(put -> contendedKey(put.key()))
+                       .equals(AHEAD) && puts(batch).filter(put -> contended.isInstance(put.key()))
+                                             .flatMap(put -> contendedKey(put.key()))
                                              .anyMatch(key -> firstWriters.computeIfAbsent(key, _ -> sender)
                                                                           .equals(sender));
     }
