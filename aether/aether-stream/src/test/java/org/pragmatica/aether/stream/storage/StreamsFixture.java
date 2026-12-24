@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -41,7 +42,8 @@ final class StreamsFixture {
     static final int MAX_BYTES = 1 << 20;
 
     /// What `putReclaimAnchor`, `seal` and `deleteRef` were called with, in call order: `putReclaimAnchor`, `seal`, `deleteRef:<name>`.
-    final List<String> events = Collections.synchronizedList(new ArrayList<>());
+    /// Copy-on-write: the storage records on its own threads while a test reads.
+    final List<String> events = new CopyOnWriteArrayList<>();
     /// The version of every `putReclaimAnchor` call, in call order.
     final List<Long> anchorVersions = Collections.synchronizedList(new ArrayList<>());
     volatile Supplier<Promise<Unit>> anchorOverride;
@@ -53,6 +55,8 @@ final class StreamsFixture {
     /// Run before a `seal`, and before a `putReclaimAnchor`, reaches the instance or its override: the window in which a test calls a second operation.
     volatile Runnable beforeSeal = () -> {};
     volatile Runnable beforeAnchor = () -> {};
+    /// Run once a `deleteRef` is recorded, before it reaches the instance or its override.
+    volatile Runnable beforeDelete = () -> {};
     /// The instance writes the anchor and the storage is told that it did not: a failed write a restart still finds.
     volatile boolean anchorAnswerLost;
     /// How many block `get` calls the storage made.
@@ -211,6 +215,7 @@ final class StreamsFixture {
 
     private Object recordedDelete(Object[] args) {
         events.add("deleteRef:" + args[0]);
+        beforeDelete.run();
         return deleteOverride == null ? null : deleteOverride.get();
     }
 
