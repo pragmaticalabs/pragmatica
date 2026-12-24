@@ -44,6 +44,7 @@ import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.aether.deployment.wiring.FsmTimers;
+import org.pragmatica.aether.deployment.wiring.NodeFsmInterpreter;
 import org.pragmatica.aether.deployment.wiring.NodeReadySender;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.aether.deployment.cluster.TerminationRetirement;
@@ -790,6 +791,12 @@ public final class DeploymentWiring {
         log.info("Deployment wiring stopped");
 
         return closed;
+    }
+
+    /// #4259: [#stop] bounded by what is left until `deadline` ([System#nanoTime]). The arithmetic lives here because the node may not
+    /// reference the interpreters (`WiringArchitectureTest`).
+    public Result<Unit> stopBy(long deadline) {
+        return stop(TimeSpan.timeSpan(NodeFsmInterpreter.millisLeft(deadline)).millis());
     }
 
     /// #3754: ends the schema orchestrator's lifetime, from the node's component stops (after the quiesce and the FSM2 close). The orchestrator

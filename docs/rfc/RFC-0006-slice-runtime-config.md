@@ -70,6 +70,8 @@ affinity_key = "customerId"
 | `load_balancing` | string | No | `round_robin` | Load balancing strategy |
 | `affinity_key` | string | No | none | Request field for sticky routing |
 
+The generator writes only `artifact` and `instances` into the blueprint. `timeout_ms`, `memory_mb`, `load_balancing` and `affinity_key` are not implemented: they have no effect in a slice config file, and publish refuses them in a blueprint.
+
 ### 4. Default Behavior
 
 If no config file exists for a slice:
@@ -239,9 +241,6 @@ Generated:
 [[slices]]
 artifact = "org.example:commerce-order-service:1.0.0"
 instances = 5
-timeout_ms = 10000
-memory_mb = 512
-affinity_key = "customerId"
 ```
 
 ## Edge Cases

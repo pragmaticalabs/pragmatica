@@ -100,7 +100,6 @@ import org.pragmatica.aether.resource.db.DatasourceConnectionProvider;
 import org.pragmatica.aether.slice.delegation.TaskGroup;
 import org.pragmatica.aether.deployment.loadbalancer.LoadBalancerManager;
 import org.pragmatica.aether.deployment.node.NodeDeploymentManager;
-import org.pragmatica.aether.deployment.wiring.NodeFsmInterpreter;
 import org.pragmatica.aether.dht.HighWaterOwnerEpochGate;
 import org.pragmatica.aether.endpoint.EndpointRegistry;
 import org.pragmatica.aether.endpoint.TopicSubscriptionRegistry;
@@ -2474,7 +2473,7 @@ public interface AetherNode extends ManageableNode {
             }
 
             private Promise<Unit> deploymentWiringStopped(long deadline) {
-                return deploymentWiring.stop(TimeSpan.timeSpan(NodeFsmInterpreter.millisLeft(deadline)).millis())
+                return deploymentWiring.stopBy(deadline)
                                        .async();
             }
 
@@ -3920,6 +3919,14 @@ public interface AetherNode extends ManageableNode {
         allEntries.addAll(aetherEntries);
         allEntries.addAll(activationKvRouter.asRouteEntries());
         allEntries.addAll(deploymentWiring.guardEntries());
+        // #4061: an undeployed slice's all-instances-failed episodes end with its deployment target.
+        allEntries.addAll(KVNotificationRouter.<AetherKey, AetherValue> builder(AetherKey.class)
+                                              .onPut(AetherKey.SliceTargetKey.class,
+                                                     allInstancesFailedDetector::onSliceTargetPut)
+                                              .onRemove(AetherKey.SliceTargetKey.class,
+                                                        allInstancesFailedDetector::onSliceTargetRemove)
+                                              .build()
+                                              .asRouteEntries());
         var swimDetectorOut = SwimAssembly.swimDetector(new SwimAssembly.SwimDetectorInputs(config,
                                                                                             delegateRouter,
                                                                                             clusterNode,
@@ -6057,6 +6064,8 @@ public interface AetherNode extends ManageableNode {
         entries.add(MessageRouter.Entry.route(RollbackEvent.AutoRollbackExecuted.class, eventAggregator::onAutoRollback));
         entries.add(MessageRouter.Entry.route(SliceFailureEvent.AllInstancesFailed.class,
                                               alertManager::onAllInstancesFailed));
+        entries.add(MessageRouter.Entry.route(SliceFailureEvent.AllInstancesFailureEnded.class,
+                                              alertManager::onAllInstancesFailureEnded));
         entries.add(MessageRouter.Entry.route(ScalingEvent.ScaledUp.class, eventAggregator::onScaledUp));
         entries.add(MessageRouter.Entry.route(ScalingEvent.ScaledDown.class, eventAggregator::onScaledDown));
         entries.add(MessageRouter.Entry.route(ScalingEvent.ScaleCapped.class, eventAggregator::onScaleCapped));

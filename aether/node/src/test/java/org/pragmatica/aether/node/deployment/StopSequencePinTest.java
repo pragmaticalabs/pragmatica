@@ -200,7 +200,7 @@ class StopSequencePinTest {
                                                 + " awaitStopHold(StopStage.DEPLOYMENT_WIRING);"
                                                 + " components.deploymentWiring().stopped(() -> deploymentWiringStopped(deadline)).onResult(closed::resolve); }"
                                                 + " private Promise<Unit> deploymentWiringStopped(long deadline) {"
-                                                + " return deploymentWiring.stop(TimeSpan.timeSpan(NodeFsmInterpreter.millisLeft(deadline)).millis()) .async(); }");
+                                                + " return deploymentWiring.stopBy(deadline) .async(); }");
     }
 
     /// b06 (#3776 review): `deploymentWiring.stop()` ends the FSM2 interpreters and runs the legacy node FSM's stop, and the ruled order puts it AFTER `leaveQuorum` (R-3776-1):
@@ -211,7 +211,7 @@ class StopSequencePinTest {
     @Test
     void theWiringsStop_isCalledOnce_andOnlyByTheFsm2Close() {
         var source = read(NODE_SOURCE);
-        var calls = Pattern.compile("deploymentWiring(?:\\.stop\\(|::stop\\b)");
+        var calls = Pattern.compile("deploymentWiring(?:\\.stop(?:By)?\\(|::stop(?:By)?\\b)");
 
         assertThat(count(calls, source)).as("the node names the wiring's stop twice: the FSM2 close and the start's teardown (#4273)").isEqualTo(2L);
         assertThat(count(calls, fsm2Close(source))).as("one is the FSM2 close, which the stop sequence runs after leaveQuorum").isEqualTo(1L);

@@ -108,7 +108,7 @@ class EmberStopCommitsConsumerCursorTest {
         var epoch = node.currentGenerationEpoch().withCounter(1L);
         var clock = StreamTripwireSupport.component(node, "hlcClock", HlcClock.class);
         var assignment = new KVCommand.Put<AetherKey, AetherValue>(AetherKey.ConsumerAssignmentKey.consumerAssignmentKey(ENGINE_KEY, PARTITION, GROUP),
-                                                                   ConsumerAssignmentValue.consumerAssignmentValue(node.self(), epoch, 1L, clock.now()));
+                                                                   ConsumerAssignmentValue.consumerAssignmentValue(node.self(), epoch, 1L, clock.now(), Option.none()));
         var written = node.<Object> apply(List.of(assignment)).await(TimeSpan.timeSpan(30).seconds());
 
         assertThat(written.isSuccess()).as("assignment committed: %s", written).isTrue();
