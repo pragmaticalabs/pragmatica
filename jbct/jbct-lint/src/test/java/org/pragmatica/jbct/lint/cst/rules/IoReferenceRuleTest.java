@@ -286,10 +286,11 @@ class IoReferenceRuleTest {
         assertTrue(findings(rooted("io.acme.app"), in(URI_FIELD, "io.acme.app.io")).isEmpty());
     }
 
+    /// Roles are the ones of the package tree: every segment after the first counts, also one inside basePackage.
     @Test
-    void roleSegmentAboveTheRoot_givesNoRole() {
-        assertEquals(List.of(4), lines(rooted("org.acme.io.app"), in(URI_FIELD, "org.acme.io.app.orders")));
-        assertTrue(findings(rooted("org.acme.io.app"), in(URI_FIELD, "org.acme.io.app.io")).isEmpty());
+    void roleSegments_areAllAfterTheFirst_alsoThoseOfTheRoot() {
+        assertEquals(List.of(4), lines(rooted("io.acme"), in(URI_FIELD, "io.acme.orders")));
+        assertTrue(findings(rooted("org.acme.io.app"), in(URI_FIELD, "org.acme.io.app.orders")).isEmpty());
     }
 
     @Test
