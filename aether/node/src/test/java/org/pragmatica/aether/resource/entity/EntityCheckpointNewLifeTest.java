@@ -230,8 +230,7 @@ class EntityCheckpointNewLifeTest {
     }
 
     private void destroyAndCreate() {
-        manager.destroyStream(STREAM)
-               .unwrap();
+        manager.destroyStream(STREAM).unwrap();
         createLog();
     }
 
