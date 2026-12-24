@@ -80,7 +80,9 @@ class AetherNodeAssemblyWiringBootTest {
     @AfterAll
     static void shutDown() {
         if (node != null) {
-            node.stop().await(timeSpan(10).seconds()).onFailure(cause -> fail("stop() must succeed: " + cause.message()));
+            node.stop()
+                .await(timeSpan(10).seconds())
+                .onFailure(cause -> fail("stop() must succeed: " + cause.message()));
         }
 
         ConfigService.clear();
