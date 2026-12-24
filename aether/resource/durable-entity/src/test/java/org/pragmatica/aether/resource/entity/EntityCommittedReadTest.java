@@ -21,6 +21,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
@@ -349,6 +350,89 @@ class EntityCommittedReadTest {
         assertThat(fold.checkpointCandidate(0, -1L).isPresent()).as("the contents hold j, cut while the lineage was read").isFalse();
     }
 
+    /// #3445, the owner path end to end: a create whose replication barrier was not met is applied by the owner, the checkpoint driver files the
+    /// fold under the committed claim below it, and a successor that never received the record reuses its offset for another key. Replaying the
+    /// successor's record cannot undo the replaced one, so the checkpoint itself must not hold it.
+    @Test
+    void aRecordAFailoverReplaced_isNotRestoredFromTheCheckpointItsOwnerWrote() {
+        var driver = EntityCheckpointDriver.entityCheckpointDriver();
+
+        driver.register(KEYSPACE, 1, ((PartitionFencedDurableEntity<String, Integer, IntOp>) entity).fold(), substrate, _ -> true);
+        assertThat(entity.create("kept", 1).await().isSuccess()).isTrue();
+        substrate.commitThrough(0L);
+        substrate.barrierUnmet = true;
+        assertThat(entity.create("replaced", 2).await().isFailure()).as("control: the caller learned the barrier was not met").isTrue();
+
+        driver.tick();
+        assertThat(substrate.saved.map(EntityLogSubstrate.EntityCheckpoint::throughOffset)).as("control: a checkpoint below the unmet record").isEqualTo(Option.some(0L));
+
+        assertSuccessorHoldsOnlyItsOwnRecords();
+    }
+
+    /// The replica path: a record that replication landed and catch-up applied is above the committed position until the owner reports it.
+    @Test
+    void aRecordAppliedByCatchUp_andReplacedByAFailover_isNotRestoredFromTheCheckpoint() {
+        append("kept", 1);
+        substrate.commitThrough(0L);
+        substrate.appendRaw(upsert("replaced", 2).encode());
+        assertThat(fold.caughtUp(0).await().isSuccess()).isTrue();
+        assertThat(fold.get(0, "replaced").isPresent()).as("control: catch-up applied it").isTrue();
+
+        saveCandidate();
+
+        assertSuccessorHoldsOnlyItsOwnRecords();
+    }
+
+    /// The rebuild path: a node that builds its fold over an inherited uncommitted tail replays that tail too.
+    @Test
+    void aRecordAppliedByTheRebuild_andReplacedByAFailover_isNotRestoredFromTheCheckpoint() {
+        substrate.appendRaw(upsert("kept", 1).encode());
+        substrate.appendRaw(upsert("replaced", 2).encode());
+        substrate.commitThrough(0L);
+        assertThat(fold.ready(0).await().isSuccess()).isTrue();
+        assertThat(fold.get(0, "replaced").isPresent()).as("control: the rebuild applied it").isTrue();
+
+        saveCandidate();
+
+        assertSuccessorHoldsOnlyItsOwnRecords();
+    }
+
+    /// Several uncommitted records of one key, committed one at a time: each checkpoint holds the key exactly as of its own claim.
+    @Test
+    void aCheckpointHoldsEachKeyAsOfItsClaim_whenSeveralOfItsRecordsAreUncommitted() {
+        append("k", 1);
+        substrate.commitThrough(0L);
+        append("k", 2);
+        append("k", 3);
+        applyRecord(EntityLogRecord.delete("k"));
+
+        assertThat(checkpointedState("k")).as("claim 0").isEqualTo(Option.some("1"));
+        substrate.commitThrough(1L);
+        assertThat(checkpointedState("k")).as("claim 1").isEqualTo(Option.some("2"));
+        substrate.commitThrough(2L);
+        assertThat(checkpointedState("k")).as("claim 2").isEqualTo(Option.some("3"));
+        substrate.commitThrough(3L);
+        assertThat(checkpointedState("k")).as("claim 3: the delete is committed").isEqualTo(Option.none());
+        assertThat(fold.get(0, "k").isPresent()).as("the live fold was never rolled back").isFalse();
+    }
+
+    /// Timers are part of the contents: an uncommitted schedule must not be restored, and an uncommitted fire must not consume a committed timer.
+    @Test
+    void aCheckpointHoldsTheTimersAsOfItsClaim_whenAScheduleAndAFireAreUncommitted() {
+        append("k", 1);
+        applyRecord(EntityLogRecord.timerSchedule("k", "committed", 10L, bytes("c")));
+        substrate.commitThrough(1L);
+        applyRecord(EntityLogRecord.timerFire("k", "committed", bytes("fired")));
+        applyRecord(EntityLogRecord.timerSchedule("k", "uncommitted", 20L, bytes("u")));
+        applyRecord(EntityLogRecord.timerSchedule("other", "uncommitted", 30L, bytes("o")));
+
+        var contents = checkpointedContents();
+
+        assertThat(contents.timers().keySet()).containsExactly("k");
+        assertThat(contents.timers().get("k").keySet()).containsExactly("committed");
+        assertThat(contents.state().get("k")).isEqualTo(bytes("1"));
+    }
+
     /// A copy that cannot vouch for the owner epoch of the claim record (it holds the record, keeps no epoch history) cannot validate a checkpoint
     /// recorded elsewhere: it is discarded, whatever the digest says. The snapshot lacks `j`, so a seeded fold is observably wrong.
     @Test
@@ -393,6 +477,47 @@ class EntityCommittedReadTest {
         fold.apply(0, offset, EntityLogRecord.decode(record).unwrap());
     }
 
+    private void applyRecord(EntityLogRecord record) {
+        fold.apply(0, substrate.appendRaw(record.encode()), record);
+    }
+
+    private static EntityLogRecord upsert(String key, int value) {
+        return EntityLogRecord.upsert(key, bytes(String.valueOf(value)));
+    }
+
+    private static byte[] bytes(String text) {
+        return text.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private void saveCandidate() {
+        var candidate = fold.checkpointCandidate(0, -1L).unwrap();
+
+        assertThat(candidate.throughOffset()).as("control: the claim is below the uncommitted record").isEqualTo(0L);
+        substrate.saveCheckpoint(KEYSPACE, 0, candidate.throughOffset(), candidate.snapshot(), candidate.lineage()).await();
+    }
+
+    /// The failover: the uncommitted record at offset 1 is gone, the successor's own record takes the offset and commits, and a fresh fold (another
+    /// node's) restores from the saved checkpoint.
+    private void assertSuccessorHoldsOnlyItsOwnRecords() {
+        substrate.cutTo(0L);
+        substrate.appendRaw(upsert("successor", 3).encode());
+        substrate.commitThrough(1L);
+        var successor = EntityFold.entityFold(KEYSPACE, substrate);
+
+        assertThat(successor.ready(0).await().isSuccess()).isTrue();
+        assertThat(successor.get(0, "kept").isPresent()).as("control: the committed record").isTrue();
+        assertThat(successor.get(0, "successor").isPresent()).as("control: the record that took offset 1").isTrue();
+        assertThat(successor.get(0, "replaced").isPresent()).as("the replaced record's effect must not survive in the restored state").isFalse();
+    }
+
+    private EntityFoldSnapshot.FoldedState checkpointedContents() {
+        return EntityFoldSnapshot.decode(fold.checkpointCandidate(0, -1L).unwrap().snapshot()).unwrap();
+    }
+
+    private Option<String> checkpointedState(String key) {
+        return Option.option(checkpointedContents().state().get(key)).map(value -> new String(value, StandardCharsets.UTF_8));
+    }
+
     private static final class CommitGatedSubstrate implements EntityLogSubstrate {
         private final List<byte[]> log = new CopyOnWriteArrayList<>();
         private final List<Waiter> waiters = new CopyOnWriteArrayList<>();
@@ -417,6 +542,8 @@ class EntityCommittedReadTest {
             return cutGeneration;
         }
 
+        /// The record lands in the log and no peer acknowledges it, as the real substrate reports an owner whose peers are gone.
+        volatile boolean barrierUnmet;
         volatile boolean cutDuringNextRead;
         volatile boolean blockNextRead;
         volatile long earliestRetained;
@@ -477,7 +604,11 @@ class EntityCommittedReadTest {
 
         @Override
         public Promise<Long> append(String keyspace, int partition, byte[] record) {
-            return Promise.success(appendRaw(record));
+            var offset = appendRaw(record);
+
+            return barrierUnmet
+                   ? new EntityLogError.ReplicationBarrierUnmet(keyspace, partition, offset, 2, Causes.cause("no peer acknowledged")).promise()
+                   : Promise.success(offset);
         }
 
         @Override
