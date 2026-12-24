@@ -227,17 +227,20 @@ type carrying an anchor, or one with the use-case shape.
   `javax.persistence`/`servlet`, Jackson, jOOQ, Hibernate, Reactor, Micrometer and `org.pragmatica.aether.resource`.
   The reference is judged, not the import; an on-demand import of a listed package is flagged.
 - `JBCT-IO-02`: `lift(...)` occurs only in I/O code.
-- `JBCT-IO-03`: a method of I/O code composes no steps: no `flatMap`, `andThen`, `flatMapWith` or fork-join on the
-  chain it returns. One operation followed by transforms (`lift(..).map(..).mapError(..)`) is a leaf. A single
-  `flatMap` counts, also one that only parses the result of a `lift`.
+- `JBCT-IO-03`: a method of I/O code composes no steps. It is flagged when the chain it returns has a second step:
+  another `lift` or a call on an injected dependency after a `flatMap`, `andThen` or `flatMapWith`, or a fork-join.
+  One operation is a leaf, with its transforms and with the parsing of its own raw result
+  (`lift(..).flatMap(this::parse)`).
 - `JBCT-IO-04`: a use case or value object names an `io` type but never calls its factories: no static call,
   constructor or method reference on it.
 
 `JBCT-IO-01` replaces `JBCT-MIX-01` and `JBCT-IO-02` replaces `JBCT-ARCH-02`. A `[lint.rules]` key naming a
 replaced rule refuses the load; an `@SuppressWarnings` naming one suppresses nothing.
 
-**Known limits.** The rules are syntax-only. `JBCT-IO-03` reads only the returned chain: not a local or field
-initializer, a lambda argument, or a ternary or switch branch. `JBCT-IO-04` does not see a type bound by an on-demand import, a
+**Known limits.** The rules are syntax-only. `JBCT-IO-03` does not flag what syntax cannot tell: a step behind
+`this::helper`, an unqualified or static call, a call on the value flowing through the chain or on a local, a
+zero-argument call in a later step, a composition that is not on the returned chain, or a stream pipeline. A held codec
+or mapper counts as a dependency, so a later step calling it is flagged. `JBCT-IO-04` does not see a type bound by an on-demand import, a
 static on-demand import, or a call with explicit type arguments.
 
 ### Architecture / layering rules
