@@ -15,8 +15,8 @@ import org.pragmatica.lang.Option;
 
 /// The log of a copy as its state machine knows it. **Offsets are inclusive**, as in [PartitionState.Owner]: `highOffset` is the last record held,
 /// `durableOffset` the last one durable here, each `lowOffset - 1` while the log holds none. `promisedOffset` is the highest record this copy
-/// ever acknowledged, -1 for none; it survives a discard of the log, and `history` is kept with it. Without the history nothing tells whether a
-/// later epoch replaced the promised records, and the copy counts them as lost.
+/// ever acknowledged that no later epoch replaced, -1 for none; it survives a discard of the log, and `history` is kept with it. Without the
+/// history nothing tells whether a later epoch replaced the promised records, and the copy counts them as lost.
 ///
 /// `history` holds the epoch starts the log was last aligned to. Every record held belongs to the last epoch of `history` that starts at or
 /// below it, so the epoch of a record is read from here and not stored per record. A record below the first start has no known epoch.

@@ -84,8 +84,10 @@ public sealed interface PartitionEffect {
         }
     }
 
-    /// Tell owner `to` that this copy is durable up to `durableOffset`. Before it sends, the executor makes `promisedOffset` durable with `epoch`
-    /// as the promise of this copy: after a restart, a log that ends below the promise is how the copy knows that it lost records.
+    /// Tell owner `to` that this copy is durable up to `durableOffset`.
+    /// Before it sends, the executor makes `promisedOffset` durable together with `epoch` and the history of the log, in one write; after a
+    /// restart the log is built with that history. A log that then ends below the promise is how the copy knows that it lost records; with
+    /// a history taken from the surviving records, the promise would be cut to their end without a report.
     ///
     /// The executor stores the promise as given, never the maximum of it and the stored one: an alignment lowers it rightly. It is above
     /// `durableOffset` when the copy was refilled and is not yet back at what it once acknowledged.
