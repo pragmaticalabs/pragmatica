@@ -136,13 +136,33 @@ final class ScriptedDrainHttp implements HttpOperations {
                               + (request.uri().getRawQuery() == null ? "" : "?" + request.uri().getRawQuery()));
 
         var path = request.uri().getPath();
+
+        if (deadHosts.contains(request.uri().getHost())) {
+            return respond(connectionRefused());
+        }
+
         var step = request.method().equals("POST")
                    ? postStep(path)
                    : path.startsWith("/api/v1/nodes/endpoint/")
                      ? endpointStep(path.substring("/api/v1/nodes/endpoint/".length()))
                      : nextLifecycleStep();
 
+        if ((request.method() + " " + path).equals(lastRequestOfDyingHost)) {
+            deadHosts.add(request.uri().getHost());
+        }
+
         return respond(step);
+    }
+
+    private final java.util.Set<String> deadHosts = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private volatile String lastRequestOfDyingHost = "";
+
+    /// The host that receives `request` (`METHOD /path`) answers it and refuses every connection from then on: the
+    /// management endpoint whose own node has just been drained, or has just died.
+    ScriptedDrainHttp withHostDyingAfter(String request) {
+        lastRequestOfDyingHost = request;
+
+        return this;
     }
 
     private Step shutdownResponse = new Step.Reply(200, "{\"success\":true,\"message\":\"ok\"}");
@@ -157,7 +177,23 @@ final class ScriptedDrainHttp implements HttpOperations {
     private Step postStep(String path) {
         return path.startsWith("/api/v1/nodes/drain/")
                ? nextDrainStep()
-               : shutdownResponse;
+               : nextShutdownStep();
+    }
+
+    private final List<Step> shutdownSequence = new CopyOnWriteArrayList<>();
+    private final AtomicInteger shutdownCalls = new AtomicInteger();
+
+    /// Successive answers to the shutdown POST; the last one repeats.
+    ScriptedDrainHttp withShutdownSequence(Step... steps) {
+        shutdownSequence.addAll(List.of(steps));
+
+        return this;
+    }
+
+    private Step nextShutdownStep() {
+        return shutdownSequence.isEmpty()
+               ? shutdownResponse
+               : shutdownSequence.get(Math.min(shutdownCalls.getAndIncrement(), shutdownSequence.size() - 1));
     }
 
     /// Successive answers to the drain POST; the last one repeats. Without a sequence every POST gets `drainResponse`.
@@ -190,6 +226,14 @@ final class ScriptedDrainHttp implements HttpOperations {
                               "{\"type\":\"urn:pragmatica:problem:refusal.budget-not-held\",\"title\":\"Conflict\",\"status\":409,"
                               + "\"detail\":\"Conflict: Disruption budget exceeded: draining " + nodeId
                               + " would leave 1 core-scoped operational nodes, minimum is 2 (role=core; worker drains bypass this guard)\","
+                              + "\"instance\":\"/api/v1/nodes/drain/" + nodeId + "\",\"requestId\":\"r-1\"}");
+    }
+
+    /// The drain of a node that is already draining (`NodeLifecycleRoutes#requireReadyState`): a 409 with no problem type.
+    static Step fromDrainingRefused(String nodeId) {
+        return new Step.Reply(409,
+                              "{\"type\":\"about:blank\",\"title\":\"Conflict\",\"status\":409,"
+                              + "\"detail\":\"Conflict: Cannot drain node " + nodeId + " from DRAINING (must be READY)\","
                               + "\"instance\":\"/api/v1/nodes/drain/" + nodeId + "\",\"requestId\":\"r-1\"}");
     }
 

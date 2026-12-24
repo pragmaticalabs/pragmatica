@@ -1,0 +1,4 @@
+### Fixed (2026-12-24 — #1876: `cluster destroy` lost every remaining node when its endpoint went down)
+- **Drain, departure poll and shutdown were sent to one management endpoint, so once that node halted the other nodes could not be drained or shut down.**
+- On a transport failure (no HTTP answer) these requests, and the node endpoint lookup, now move to the next node address recorded at bootstrap; an HTTP answer is never retried elsewhere. A drain or shutdown that may have been accepted before the failure, and is then refused, is judged by the node's lifecycle state: draining or gone leads to the departure wait. `[mechanism: one request object holds the endpoint list and is the only way destroy sends these requests]`
+- With no recorded addresses the serving node is still drained last and the warning still applies.
