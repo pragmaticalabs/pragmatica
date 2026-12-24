@@ -28,6 +28,8 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -36,6 +38,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -46,26 +50,29 @@ import static org.pragmatica.dht.DistributedDHTClient.distributedDHTClient;
 import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
-/// #3256: a node drains while a client keeps writing new keys, 100 a second, from before the drain until it has ended. Writers keep
-/// choosing the draining node, so every inventory re-read can find new keys, and the exit needs one that finds none it cannot rely
-/// on. Five real nodes (RF 3, W 2) over an in-process wire with a one-way delay; the push runs with its production tuning.
+/// #3256: a node drains while a client that never hears of the drain keeps writing, 100 writes a second (two new keys, one overwrite,
+/// one delete in every four), from before the drain until it has ended. The writer keeps choosing the draining node, so the drain
+/// ends only because that node refuses writes from the start of its push: its storage does not change after that. Five real nodes (RF 3, W 2) over an in-process wire with a one-way delay; the push runs with its production tuning.
 class DepartureDrainUnderWritesTest {
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, timeSpan(5).seconds());
     private static final TimeSpan WINDOW = timeSpan(30).seconds();
     private static final long WRITE_PERIOD_MS = 10;
     private static final int SEEDED = 500;
+    private static final byte[] OVERWRITTEN = key("overwritten");
     private static final NodeId DRAINER = new NodeId("node-0");
     private static final NodeId WRITER = new NodeId("node-1");
 
     private final Map<NodeId, Member> members = new ConcurrentHashMap<>();
     private final List<byte[]> acked = new CopyOnWriteArrayList<>();
+    private final List<byte[]> overwritten = new CopyOnWriteArrayList<>();
+    private final List<byte[]> deleted = new CopyOnWriteArrayList<>();
     private final List<Promise<?>> writes = new CopyOnWriteArrayList<>();
     private final ScheduledExecutorService wire = Executors.newSingleThreadScheduledExecutor();
     private final ScheduledExecutorService writer = Executors.newSingleThreadScheduledExecutor();
 
     private record Member(DHTNode node, DHTRebalancer rebalancer, DHTAntiEntropy antiEntropy, DistributedDHTClient client) {}
 
-    private record Drain(DeparturePushReport report, long millis, int writes) {}
+    private record Drain(DeparturePushReport report, long millis, int writes, int lateKeys) {}
 
     @AfterEach
     void stop() {
@@ -91,13 +98,22 @@ class DepartureDrainUnderWritesTest {
         assertCompleted(drainUnderWrites(timeSpan(20).millis()));
     }
 
+    @Test
+    @Timeout(90)
+    void drainUnderNewKeyWrites_hundredMillisecondWire_completesBeforeTheDeadline() {
+        assertCompleted(drainUnderWrites(timeSpan(100).millis()));
+    }
+
     private void assertCompleted(Drain drain) {
-        assertThat(drain.report().enumeratedKeys()).as("the drain met keys written after its first inventory: %s", drain)
+        assertThat(drain.lateKeys()).as("stored on the drainer after its push started: %s", drain).isZero();
+        assertThat(drain.report().enumeratedKeys()).as("the drain met keys the client wrote: %s", drain)
                                                    .isGreaterThan(seededOn(DRAINER));
         assertThat(drain.report().owed()).as("%s", drain).isZero();
         assertThat(drain.report().dataAtRisk()).as("%s", drain).isFalse();
         assertThat(drain.millis()).as("%s", drain).isLessThan(WINDOW.millis());
         assertThat(acked).as("every acknowledged write is on a node that stays").isNotEmpty().allMatch(this::heldByAStayingNode);
+        assertThat(overwritten).as("every acknowledged overwrite is on a node that stays").isNotEmpty().allMatch(this::overwrittenOnAStayingNode);
+        assertThat(deleted).as("every acknowledged delete is on a node that stays").isNotEmpty().allMatch(this::deletedOnAStayingNode);
     }
 
     private Drain drainUnderWrites(TimeSpan oneWay) {
@@ -108,11 +124,13 @@ class DepartureDrainUnderWritesTest {
         var before = writes.size();
         var start = System.nanoTime();
         var window = DepartureWindow.departureWindow(start + WINDOW.nanos());
-        var report = members.get(DRAINER).rebalancer()
-                            .pushOnDeparture(window, DeparturePushTuning.DEFAULT, () -> Set.of(DRAINER), (_, _) -> {})
-                            .await(WINDOW.plus(timeSpan(10).seconds()))
-                            .unwrap();
-        var drain = new Drain(report, (System.nanoTime() - start) / 1_000_000, writes.size() - before);
+        var push = members.get(DRAINER).rebalancer()
+                          .pushOnDeparture(window, DeparturePushTuning.DEFAULT, () -> Set.of(DRAINER), (_, _) -> {});
+        var atStart = storedOnTheDrainer();
+        var report = push.await(WINDOW.plus(timeSpan(10).seconds())).unwrap();
+        var late = storedOnTheDrainer();
+        late.removeAll(atStart);
+        var drain = new Drain(report, (System.nanoTime() - start) / 1_000_000, writes.size() - before, late.size());
         task.cancel(false);
         List.copyOf(writes).forEach(write -> write.await(timeSpan(10).seconds()));
         System.out.printf("DRAIN-UNDER-WRITES one-way %d ms: %s, seeded on the drainer %d%n", oneWay.millis(), drain, seededOn(DRAINER));
@@ -148,6 +166,9 @@ class DepartureDrainUnderWritesTest {
             case DHTMessage.PutRequest request ->
                 member.node().handlePutRequest(request, response -> transmit(request.sender(), response, oneWay));
             case DHTMessage.PutResponse response -> member.client().onPutResponse(response);
+            case DHTMessage.RemoveRequest request ->
+                member.node().handleRemoveRequest(request, response -> transmit(request.sender(), response, oneWay));
+            case DHTMessage.RemoveResponse response -> member.client().onRemoveResponse(response);
             case DHTMessage.ExistsRequest request ->
                 member.node().handleExistsRequest(request, response -> transmit(request.sender(), response, oneWay));
             case DHTMessage.ExistsResponse response -> {
@@ -161,8 +182,31 @@ class DepartureDrainUnderWritesTest {
     }
 
     private void writeNext() {
-        var key = key("written-" + writes.size());
-        writes.add(members.get(WRITER).client().put(key, key).onSuccess(_ -> acked.add(key)));
+        var next = writes.size();
+        var client = members.get(WRITER).client();
+
+        switch (next % 4) {
+            case 0 -> {
+                var key = key("seeded-" + next / 4 % (SEEDED / 2));
+                writes.add(client.put(key, OVERWRITTEN).onSuccess(_ -> overwritten.add(key)));
+            }
+            case 1 -> {
+                var key = key("seeded-" + (SEEDED / 2 + next / 4 % (SEEDED / 2)));
+                writes.add(client.remove(key).onSuccess(_ -> deleted.add(key)));
+            }
+            default -> {
+                var key = key("written-" + next);
+                writes.add(client.put(key, key).onSuccess(_ -> acked.add(key)));
+            }
+        }
+    }
+
+    /// Every entry the drainer stores, by key and version: an overwrite or a delete is a new entry too.
+    private Set<String> storedOnTheDrainer() {
+        return members.get(DRAINER).node().storage().stamps().await().unwrap()
+                      .stream()
+                      .map(stamp -> new String(stamp.key(), StandardCharsets.UTF_8) + "@" + stamp.version())
+                      .collect(Collectors.toCollection(HashSet::new));
     }
 
     private void seed(byte[] key) {
@@ -178,9 +222,23 @@ class DepartureDrainUnderWritesTest {
     }
 
     private boolean heldByAStayingNode(byte[] key) {
+        return onAStayingNode(key, entry -> !entry.tombstone());
+    }
+
+    private boolean overwrittenOnAStayingNode(byte[] key) {
+        return onAStayingNode(key, entry -> Arrays.equals(entry.value(), OVERWRITTEN));
+    }
+
+    private boolean deletedOnAStayingNode(byte[] key) {
+        return onAStayingNode(key, DHTMessage.KeyValue::tombstone);
+    }
+
+    private boolean onAStayingNode(byte[] key, Predicate<DHTMessage.KeyValue> expected) {
         return members.entrySet().stream()
                       .filter(member -> !member.getKey().equals(DRAINER))
-                      .anyMatch(member -> member.getValue().node().getLocal(key).await().or(Option.none()).isPresent());
+                      .anyMatch(member -> member.getValue().node().storage().getEntry(key).await().or(Option.none())
+                                                .filter(expected)
+                                                .isPresent());
     }
 
     private static byte[] key(String name) {
