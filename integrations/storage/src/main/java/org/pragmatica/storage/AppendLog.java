@@ -290,7 +290,8 @@ public final class AppendLog implements AutoCloseable {
     /// ([FileOps#createDirectoriesDurable]), and a log file this call CREATES has its directory forced
     /// before the log is returned. The group-commit `force(false)` covers the file's bytes, never the
     /// directory entry naming it, so without this a power loss after the first acked appends could lose
-    /// the whole file.
+    /// the whole file. A file that exists is forced again, then its directory, before the log is returned
+    /// (see "What each force covers").
     ///
     /// A storage instance's logs are opened through [StorageInstance#openLog]; this is the standalone
     /// entry for a reader of a known file (a verification or tool). Its truncation is seal-gated all
