@@ -8,7 +8,6 @@ import org.pragmatica.jbct.lint.Diagnostic;
 import org.pragmatica.jbct.lint.LintContext;
 import org.pragmatica.jbct.lint.cst.CstLintRule;
 import org.pragmatica.jbct.lint.cst.LintRule;
-import org.pragmatica.jbct.lint.cst.shape.MethodShapeClassifier;
 import org.pragmatica.jbct.parser.Cursor;
 
 import static org.pragmatica.jbct.parser.CstNodes.*;
@@ -16,12 +15,19 @@ import static org.pragmatica.jbct.parser.CstNodes.*;
 
 /// JBCT-IO-03: I/O code is leaves only (#2527).
 ///
-/// A method of I/O code ([IoCode]) that composes steps ([MethodShapeClassifier#composesSteps]: `flatMap`, `andThen`,
-/// `flatMapWith` or a fork-join on the returned chain) is flagged: the composition is business logic and belongs outside
-/// `io`. One operation followed by transforms (`lift(..).map(..).mapError(..)`) is a leaf. A single `flatMap` counts,
-/// also one that only parses the result of a `lift`. A factory returning a lambda is read by the lambda body. False
-/// negatives: a composition that is not on the returned chain (a local or a field initializer, a lambda argument, a
-/// ternary or switch branch).
+/// A method of I/O code ([IoCode]) whose returned chain composes two steps ([StepComposition]) is flagged: the
+/// composition is business logic and belongs outside `io`. One operation is a leaf, with its transforms
+/// (`lift(..).map(..).mapError(..)`) and with the parsing of its own raw result (`lift(..).flatMap(this::parse)`).
+///
+/// A step is a `lift` or a call on an injected dependency (a record component, an instance field, a parameter of a
+/// step factory); it is composed by a `flatMap`, `andThen` or `flatMapWith` after the first one, or by a fork-join
+/// (`Promise.all/allOrCancel/any`; `Result` and `Option` joins only when two operands are steps).
+///
+/// What syntax cannot tell is not flagged: a step behind `this::helper`, an unqualified or static call, a call on the
+/// value flowing through the chain or on a local; a zero-argument call in a later step (it reads like an accessor of a
+/// held value); a composition that is not on the returned chain (a local or a field initializer, the lambda of a
+/// transform, a ternary or switch branch); a stream pipeline. The other way round, a held codec or mapper is a
+/// dependency like any other, so a later step calling it counts.
 ///
 /// Business mode only, and only for a judged file ([IoCode]): test roots are not judged. Severity ships at ERROR.
 public class CstIoCompositionRule implements CstLintRule {
@@ -40,11 +46,15 @@ public class CstIoCompositionRule implements CstLintRule {
     @Override
     public Stream<Diagnostic> analyze(Cursor root, String source, LintContext ctx) {
         return IoCode.judged(root, source, ctx)
-                     .map(code -> findAllMethods(root).stream()
-                                                .filter(method -> code.covers(startLine(anchorOf(method))))
-                                                .filter(MethodShapeClassifier::composesSteps)
-                                                .map(method -> diagnostic(method, ctx)))
+                     .map(code -> composing(root, code, ctx))
                      .or(Stream.<Diagnostic> empty());
+    }
+
+    private static Stream<Diagnostic> composing(Cursor root, IoCode code, LintContext ctx) {
+        return findAllMethods(root).stream()
+                             .filter(method -> code.covers(startLine(anchorOf(method))))
+                             .filter(method -> StepComposition.composesSteps(root, method))
+                             .map(method -> diagnostic(method, ctx));
     }
 
     private static Diagnostic diagnostic(Cursor method, LintContext ctx) {

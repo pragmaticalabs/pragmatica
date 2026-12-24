@@ -116,8 +116,6 @@ public final class MethodShapeClassifier {
     /// (the spine feature that decided it), consumed by the census and the diagnostic detail text.
     public record ShapeVerdict(MethodShape shape, String reason) {}
 
-    private static final Set<String> DEPENDENT_STEP_LINKS = Set.of("flatMap", "andThen", "flatMapWith");
-
     /// Top-level links of a postfix call chain: the head expression text (`Promise.all`, `validate`,
     /// `raw.stream`) and the ordered names of the `.name(...)` method-call links along it. The
     /// `headInvoked` flag records whether the head itself is called (`foo(...)`), distinguishing a
@@ -244,14 +242,19 @@ public final class MethodShapeClassifier {
                          .map(verdict -> foldNestedPatternIntoMixed(methodMember, verdict));
     }
 
-    /// Whether the returned chain composes steps (#2527): a fork-join head, or a link that makes one step depend on
-    /// another (`flatMap`, `andThen`, `flatMapWith`). Transforms of one operation (`map`, `mapError`, ...) do not count,
-    /// and neither does a stream pipeline. A factory returning a lambda is read by the lambda body. Independent of the
-    /// verdict of [#classify], which counts transforms and reads a single `flatMap` as a leaf.
-    public static boolean composesSteps(Cursor methodMember) {
+    /// The returned chain of a method: the head expression and the post-ops that follow it, as source text in order.
+    /// `factory` tells that the method returns a lambda and the chain is the one of the lambda body.
+    public record ReturnedChain(String head, List<String> ops, boolean factory) {
+        public ReturnedChain {
+            ops = List.copyOf(ops);
+        }
+    }
+
+    /// The chain the method returns, none when its last statement is no call chain (a ternary, a switch, a value) or
+    /// the chain is a stream pipeline. Independent of the verdict of [#classify].
+    public static Option<ReturnedChain> returnedChain(Cursor methodMember) {
         return methodBody(methodMember).flatMap(MethodShapeClassifier::returnedExpression)
-                         .map(MethodShapeClassifier::composes)
-                         .or(false);
+                         .flatMap(expr -> chainOf(expr, false));
     }
 
     private static Option<Cursor> returnedExpression(Cursor body) {
@@ -262,24 +265,29 @@ public final class MethodShapeClassifier {
                : statementExpression(statements.getLast());
     }
 
-    private static boolean composes(Cursor expr) {
+    private static Option<ReturnedChain> chainOf(Cursor expr, boolean factory) {
         var node = significant(expr);
 
-        return node.kindIs(RuleKind.LAMBDA)
-               ? lambdaResult(node).map(MethodShapeClassifier::composes)
-                             .or(false)
-               : node.kindIs(RuleKind.POSTFIX) && composes(extractSpine(node));
+        if (node.kindIs(RuleKind.LAMBDA)) {
+            return lambdaResult(node).flatMap(result -> chainOf(result, true));
+        }
+
+        return node.kindIs(RuleKind.POSTFIX) && !isStreamPipeline(extractSpine(node))
+               ? Option.some(toReturnedChain(node, factory))
+               : Option.none();
+    }
+
+    private static ReturnedChain toReturnedChain(Cursor postfix, boolean factory) {
+        var texts = children(postfix).stream().map(child -> text(child).trim()).toList();
+
+        return new ReturnedChain(texts.getFirst(),
+                                 texts.subList(1, texts.size()),
+                                 factory);
     }
 
     private static Option<Cursor> lambdaResult(Cursor lambda) {
         return childByRule(lambda, RuleKind.BLOCK).flatMap(MethodShapeClassifier::returnedExpression)
                           .orElse(() -> lambdaBodyExpression(lambda));
-    }
-
-    private static boolean composes(Spine spine) {
-        return ! isStreamPipeline(spine) && (JOIN_HEAD.matcher(spine.headText()).matches() || spine.linkMethods()
-                                                                                                   .stream()
-                                                                                                   .anyMatch(DEPENDENT_STEP_LINKS::contains));
     }
 
     /// Phase 2 of MIXED (#448): a composition whose chain passes an INLINE LAMBDA carrying its own
@@ -835,7 +843,8 @@ public final class MethodShapeClassifier {
         return out;
     }
 
-    private static Set<String> paramNames(Cursor methodMember) {
+    /// The declared parameter names of a method.
+    public static Set<String> paramNames(Cursor methodMember) {
         return methodParams(methodMember).map(MethodShapeClassifier::collectParamNames)
                            .or(Set.of());
     }

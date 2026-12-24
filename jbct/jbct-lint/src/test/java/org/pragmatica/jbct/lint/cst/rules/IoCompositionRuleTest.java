@@ -15,9 +15,9 @@ class IoCompositionRuleTest {
     private static final String RULE_ID = "JBCT-IO-03";
     private static final String COMPOSING = """
         package %s;
-        class OrderGateway {
+        record OrderGateway(Reservations reservations, Payments payments) {
             Promise<Order> place(Request request) {
-                return validate(request).flatMap(this::reserve).flatMap(this::charge);
+                return validate(request).flatMap(reservations::reserve).flatMap(payments::charge);
             }
         }
         """;
@@ -54,12 +54,24 @@ class IoCompositionRuleTest {
 
     private static final String ADAPTER = """
         package com.acme.orders.io;
-        class OrderGateway {
+        record OrderGateway(OrderStore store, Config config) {
             Promise<Order> load(Request request) {
                 return Promise.lift(Cause::fromThrowable, () -> fetch(request))%s;
             }
         }
         """;
+
+    /// An adapter method of a gateway holding `store` and `config`, returning `chain`.
+    private static List<Integer> gateway(String chain) {
+        return lines("""
+            package com.acme.orders.io;
+            record OrderGateway(OrderStore store, Config config) {
+                Promise<Order> load(Request request) {
+                    return %s;
+                }
+            }
+            """.formatted(chain));
+    }
 
     @Test
     void oneOperationFollowedByTransforms_isClean() {
@@ -67,8 +79,72 @@ class IoCompositionRuleTest {
     }
 
     @Test
-    void oneDependentStepAfterAnOperation_isFlagged() {
-        assertEquals(List.of(3), lines(ADAPTER.formatted(".flatMap(this::store)")));
+    void parsingTheRawResultOfTheOneOperation_isClean() {
+        assertTrue(lines(ADAPTER.formatted(".flatMap(this::parse)")).isEmpty());
+        assertTrue(lines(ADAPTER.formatted(".flatMap(Order::order)")).isEmpty());
+        assertTrue(lines(ADAPTER.formatted(".flatMap(row -> row.toDomain())")).isEmpty());
+        assertTrue(lines(ADAPTER.formatted(".flatMap(row -> Money.money(row, config.currency()))")).isEmpty());
+        assertTrue(gateway("store.find(request.id()).flatMap(row -> parse(row))").isEmpty());
+    }
+
+    @Test
+    void secondLift_isFlagged() {
+        assertEquals(List.of(3),
+                     lines(ADAPTER.formatted(".flatMap(row -> Promise.lift(Cause::fromThrowable, () -> publish(row)))")));
+    }
+
+    @Test
+    void callOnADependencyAfterAnOperation_isFlagged() {
+        assertEquals(List.of(3), lines(ADAPTER.formatted(".flatMap(store::save)")));
+        assertEquals(List.of(3), lines(ADAPTER.formatted(".flatMap(row -> this.store.save(row))")));
+        assertEquals(List.of(3), lines(ADAPTER.formatted(".andThen(() -> store.commit(request))")));
+        assertEquals(List.of(3), lines(ADAPTER.formatted(".map(this::toOrder).flatMap(store)")));
+        assertEquals(List.of(3), gateway("store.find(request.id()).flatMap(store::refresh)"));
+    }
+
+    @Test
+    void oneDependencyCallAfterAValue_isClean() {
+        assertTrue(gateway("request.validated().flatMap(store::save)").isEmpty());
+        assertTrue(gateway("validate(request).map(Order::order).flatMap(store::save)").isEmpty());
+    }
+
+    @Test
+    void combinatorsOnHeldValues_areClean() {
+        assertTrue(lines("""
+            package com.acme.orders.io;
+            record Row(Option<String> name, Option<String> city) {
+                Option<Address> address() {
+                    return name.flatMap(n -> city.map(c -> Address.address(n, c)));
+                }
+            }
+            """).isEmpty());
+    }
+
+    @Test
+    void stepsSyntaxCannotTell_areNotFlagged() {
+        assertTrue(gateway("validate(request).flatMap(this::reserve).flatMap(this::charge)").isEmpty());
+        assertTrue(gateway("reserve(request).flatMap(Payments::charge)").isEmpty());
+        assertTrue(lines(ADAPTER.formatted(".flatMap(ignored -> store.count())")).isEmpty());
+    }
+
+    @Test
+    void instanceFieldOfAClass_isADependency() {
+        assertEquals(List.of(4), lines("""
+            package com.acme.orders.io;
+            class OrderGateway {
+                private final OrderStore store = null;
+                Promise<Order> load(Id id) {
+                    return store.find(id).flatMap(row -> store.confirm(row));
+                }
+            }
+            """));
+    }
+
+    @Test
+    void valueJoin_isFlagged_onlyWhenTwoOperandsAreSteps() {
+        assertEquals(List.of(3), gateway("Result.all(store.read(request), store.history(request)).map(Order::order)"));
+        assertTrue(gateway("Result.all(Email.email(request.email()), Name.name(request.name())).map(Order::order)").isEmpty());
+        assertTrue(gateway("Result.all(store.read(request), Name.name(request.name())).map(Order::order)").isEmpty());
     }
 
     @Test
