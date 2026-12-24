@@ -328,11 +328,11 @@ class EntityUpdateRetryTripwireTest {
 
         @Override
         public Promise<Unit> saveCheckpoint(String keyspace, int partition, long throughOffset, byte[] snapshot) {
-            return saveCheckpoint(keyspace, partition, throughOffset, snapshot, Option.none());
+            return saveCheckpoint(keyspace, partition, throughOffset, snapshot, Option.none(), cutGeneration(keyspace, partition));
         }
 
         @Override
-        public Promise<Unit> saveCheckpoint(String keyspace, int partition, long throughOffset, byte[] snapshot, Option<byte[]> lineage) {
+        public Promise<Unit> saveCheckpoint(String keyspace, int partition, long throughOffset, byte[] snapshot, Option<byte[]> lineage, long generation) {
             saved = Option.some(EntityCheckpoint.entityCheckpoint(throughOffset, snapshot, lineage));
 
             return Promise.unitPromise();
