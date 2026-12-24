@@ -28,8 +28,8 @@ import org.pragmatica.lang.Result;
 ///   never its log end: a durable record is not yet a committed one, and a sealed record is not cut any more.
 ///   Exception: [MemoryPartitionStorage] also seals a full chunk on append, without a committed offset, so a later cut
 ///   below that seal is refused with [PartitionStorageError.TruncateBelowSealed].
-/// - [#close] does not wait. The caller awaits the Promises of the seals, reclaims and cuts it started before it opens the
-///   partition again.
+/// - [#close] does not wait. The caller awaits the Promises of the seals, reclaims, cuts and restarts it started before it
+///   opens the partition again: a write or a delete of one still running can otherwise discard what the new opening holds.
 ///
 /// Synchronous members fail with a typed [PartitionStorageError] or a storage cause as `Result`; members that wait for a
 /// disk or a tier answer with `Promise`.

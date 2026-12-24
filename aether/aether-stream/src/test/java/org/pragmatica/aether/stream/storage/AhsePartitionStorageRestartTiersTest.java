@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.stream.storage;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.List;
+
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.storage.LocalDiskTier;
+import org.pragmatica.storage.MetadataStore;
+import org.pragmatica.storage.StorageInstance;
+import org.pragmatica.storage.StorageTier;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+import static org.pragmatica.aether.stream.storage.BlockFixtures.UID;
+import static org.pragmatica.aether.stream.storage.BlockFixtures.epoch;
+import static org.pragmatica.aether.stream.storage.StreamsFixture.PARTITION;
+import static org.pragmatica.lang.Option.some;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/// [AhsePartitionStorage#restartAt] over two durable tiers, one of which is lost after records were acknowledged on the restarted log.
+@Timeout(60)
+class AhsePartitionStorageRestartTiersTest {
+    private static final long START = 10L;
+    private static final OwnerEpoch OLD = epoch(5, 1);
+    private static final OwnerEpoch NEW = epoch(6, 1);
+
+    @TempDir
+    Path root;
+
+    /// The control: the restart's last anchor is on both tiers.
+    @Test
+    void aTierLostAfterARestartOnBoth_keepsTheAcknowledgedRecord() throws IOException {
+        restarted();
+        acknowledged();
+        delete("a");
+        assertAcknowledgedKept();
+    }
+
+    /// The stop came between the two tiers' writes of the restart's last anchor, so `behind` still says the log is being emptied.
+    @ParameterizedTest
+    @CsvSource({"b, a", "a, b"})
+    void aTierLostAfterARestartSettledOnItAlone_keepsTheAcknowledgedRecord(String behind, String lost) throws IOException {
+        restarted();
+        deleteNewestAnchor(behind);
+        assertThat(anchorOn(behind)).as("control: tier %s holds the first anchor", behind).isInstanceOf(PartitionAnchor.Restarting.class);
+        acknowledged();
+        delete(lost);
+        assertAcknowledgedKept();
+    }
+
+    private StorageInstance twoTiers() {
+        return StreamsInstance.streamsInstance("streams",
+                                               List.<StorageTier>of(tier("a"), tier("b")),
+                                               MetadataStore.inMemoryMetadataStore("streams"),
+                                               root.resolve("logs"))
+                              .unwrap()
+                              .storage();
+    }
+
+    private StorageTier tier(String name) {
+        return LocalDiskTier.localDiskTier(root.resolve(name), StreamsFixture.MAX_BYTES).unwrap().open().unwrap();
+    }
+
+    private PartitionAnchor anchorOn(String tier) {
+        var stored = tier(tier).latestAnchor(StreamNames.anchorName(UID, PARTITION).unwrap()).await().unwrap().unwrap();
+
+        return PartitionAnchorCodec.decode(stored.value()).unwrap();
+    }
+
+    private AhsePartitionStorage open() {
+        return AhsePartitionStorage.open(twoTiers(), UID, PARTITION).await().unwrap();
+    }
+
+    private void restarted() {
+        try (var storage = open()) {
+            storage.sync(append(storage, OLD, 5)).await().unwrap();
+            storage.seal(2L, 2L).await().unwrap();
+            storage.restartAt(START, some(OLD)).await().unwrap();
+        }
+    }
+
+    private void acknowledged() {
+        try (var storage = open()) {
+            assertThat(storage.bounds().highOffset()).isEqualTo(START);
+            storage.sync(append(storage, NEW, 1)).await().unwrap();
+        }
+    }
+
+    private void assertAcknowledgedKept() {
+        try (var storage = open()) {
+            assertThat(storage.bounds().highOffset()).as("high offset after the reopen").isEqualTo(START + 1);
+            assertThat(storage.read(START, 10, 1_000).await().unwrap().records()).extracting(StoredRecord::epoch).containsExactly(NEW);
+        }
+    }
+
+    /// Anchor files are named by the inverted version, so the newest one is first by name.
+    private void deleteNewestAnchor(String tier) throws IOException {
+        try (var files = Files.walk(root.resolve(tier).resolve("anchors"))) {
+            Files.delete(files.filter(Files::isRegularFile).min(Comparator.comparing(path -> path.getFileName().toString())).orElseThrow());
+        }
+    }
+
+    private void delete(String tier) throws IOException {
+        try (var files = Files.walk(root.resolve(tier))) {
+            for (var path : files.sorted(Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
+        }
+    }
+
+    private static long append(PartitionStorage storage, OwnerEpoch epoch, int count) {
+        var writeSeq = 0L;
+
+        for (var index = 0; index < count; index++) {
+            writeSeq = storage.append(epoch, 9_000L, new byte[]{42, 43}).unwrap().writeSeq();
+        }
+
+        return writeSeq;
+    }
+}

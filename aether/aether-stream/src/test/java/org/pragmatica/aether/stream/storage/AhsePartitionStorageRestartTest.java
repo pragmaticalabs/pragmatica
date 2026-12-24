@@ -4,9 +4,19 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.stream.storage;
 
+import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
@@ -18,6 +28,7 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.AppendLog;
 import org.pragmatica.storage.AppendLog.WalError;
+import org.pragmatica.storage.StorageInstance;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -33,6 +44,7 @@ import static org.pragmatica.aether.stream.storage.StreamsFixture.refOf;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertAll;
 
 /// What a durable partition holds after [AhsePartitionStorage#restartAt] when it is opened again, whichever durable step was the
 /// last one before the stop. Every test starts from offsets 0 to 4 under epoch (5, 1), 0 to 2 of them sealed. A second
@@ -91,7 +103,7 @@ class AhsePartitionStorageRestartTest {
             }
         };
 
-        /// Whether the next open has steps left to do, so that it writes an anchor.
+        /// Whether the anchor the next open finds says that the restart is unfinished.
         final boolean unfinished;
 
         Stop(boolean unfinished) {
@@ -174,8 +186,7 @@ class AhsePartitionStorageRestartTest {
 
         var opened = failing.tryOpen();
 
-        assertThat(opened.isFailure()).isEqualTo(stop.unfinished);
-        opened.onSuccess(AhsePartitionStorage::close);
+        assertThat(opened.isFailure()).isTrue();
         assertClosed(failing.log());
 
         assertUsableFrom(START, some(LAST));
@@ -266,6 +277,146 @@ class AhsePartitionStorageRestartTest {
         assertUsableFrom(START, some(LAST));
     }
 
+    /// close() called while the restart is inside its open of the log: it returns only after that open, and the log is closed.
+    @Test
+    void aCloseDuringTheReopenOfTheLog_waitsForIt_andClosesThatLog() {
+        var real = StreamsFixture.over(root).instance();
+        var opens = new AtomicInteger();
+        var closeReturnedInside = new AtomicBoolean();
+        var target = new AtomicReference<AhsePartitionStorage>();
+        var last = new AtomicReference<AppendLog>();
+        var instance = (StorageInstance) Proxy.newProxyInstance(StorageInstance.class.getClassLoader(),
+                                                                new Class<?>[]{StorageInstance.class},
+                                                                (_, method, args) -> {
+            var restartOpen = method.getName().equals("openLog") && opens.incrementAndGet() == 2;
+
+            if (restartOpen) {
+                var closer = Thread.ofPlatform().start(() -> target.get().close());
+
+                closer.join(500L);
+                closeReturnedInside.set(!closer.isAlive());
+            }
+
+            try {
+                var result = method.invoke(real, args);
+
+                if (restartOpen) {
+                    ((Result<?>) result).onSuccess(log -> last.set((AppendLog) log));
+                }
+                return result;
+            } catch (InvocationTargetException e) {
+                throw e.getCause();
+            }
+        });
+        var storage = filled(AhsePartitionStorage.open(instance, UID, PARTITION).await().unwrap());
+
+        target.set(storage);
+        storage.restartAt(START, some(LAST)).await();
+
+        assertThat(opens.get()).isEqualTo(2);
+        assertThat(closeReturnedInside.get()).as("close returned before the restart opened the log").isFalse();
+        assertClosed(last.get());
+    }
+
+    // ---- the anchor an open writes
+    /// The open that finishes a restart writes its anchor above the one it found.
+    @Test
+    void theOpenThatFinishesARestart_takesTheNextAnchorVersion() {
+        assertOpenWritesTheNextVersion(Stop.FIRST_ANCHOR_WRITTEN);
+    }
+
+    /// So does the open that finds a finished restart and no block: the anchor it found may be on some tiers only.
+    @Test
+    void theOpenAfterAFinishedRestart_writesTheAnchorAgain_atTheNextVersion() {
+        assertOpenWritesTheNextVersion(Stop.SECOND_ANCHOR_WRITTEN);
+    }
+
+    @Test
+    void anOpenThatFindsASealedBlock_orNoAnchor_writesNoAnchor() {
+        var first = StreamsFixture.over(root);
+
+        first.open().close();
+        assertThat(first.anchorVersions).as("no anchor").isEmpty();
+
+        filled(first).close();
+
+        var second = StreamsFixture.over(root);
+
+        second.open().close();
+        assertThat(second.anchorVersions).as("an anchor that names a block").isEmpty();
+    }
+
+    // ---- close and the block deletes
+    /// The next storage seals the same offsets, so its blocks have the names the old restart was about to delete.
+    @Test
+    void aCloseDuringTheBlockDeletesOfARestart_startsNoFurtherDelete_andTheNextStorageKeepsItsBlock() {
+        var fixture = StreamsFixture.over(root);
+        var storage = filled(fixture);
+        var eventsAtReturn = new AtomicInteger();
+
+        storage.seal(4L, 4L).await().unwrap();
+        fixture.beforeDelete = () -> {
+            fixture.beforeDelete = () -> {};
+            storage.close();
+
+            var next = fixture.open();
+
+            next.sync(appendFresh(next, RECORDS)).await().unwrap();
+            next.seal(2L, 2L).await().unwrap();
+            next.seal(4L, 4L).await().unwrap();
+            next.close();
+            eventsAtReturn.set(fixture.events.size());
+        };
+
+        var restarted = storage.restartAt(0L, none()).await();
+
+        assertAll(() -> assertThat(eventsAtReturn.get()).as("the hook ran").isPositive(),
+                  () -> assertThat(failureOf(restarted)).isInstanceOf(PartitionStorageError.Closed.class),
+                  () -> assertThat(fixture.events.subList(eventsAtReturn.get(), fixture.events.size())).as("events after the close")
+                                                                                                      .isEmpty(),
+                  () -> assertThat(fixture.instance()
+                                          .resolveRef(StreamNames.blockRefName(UID, PARTITION, 3L, 4L))
+                                          .isPresent()).as("the next storage's block 3-4 is still referenced").isTrue());
+    }
+
+    @Test
+    void aCloseDuringTheBlockDeletesOfAReclaim_startsNoFurtherDelete() {
+        var fixture = StreamsFixture.over(root);
+        var storage = filled(fixture);
+
+        storage.seal(4L, 4L).await().unwrap();
+        fixture.events.clear();
+        fixture.beforeDelete = storage::close;
+
+        assertThat(failureOf(storage.reclaimBefore(5L).await())).isInstanceOf(PartitionStorageError.Closed.class);
+        assertThat(fixture.events).containsExactly("putReclaimAnchor", refOf(0L, 2L));
+    }
+
+    // ---- damage in the old log
+    /// The control of the next test: open leaves damage below its tail-index hint in place.
+    @Test
+    void aLogWithADamagedRecord_opensAndTakesAppends_withoutARestart() throws IOException {
+        damaged().close();
+
+        try (var reopened = StreamsFixture.over(root).open()) {
+            assertThat(reopened.bounds().highOffset()).isEqualTo(64L);
+            reopened.sync(appendAs(OLD, reopened, 1)).await().unwrap();
+        }
+    }
+
+    @Test
+    void aLogWithADamagedRecord_canBeRestarted_andOpenedAfterwards() throws IOException {
+        var storage = damaged();
+        var first = storage.restartAt(START, some(LAST)).await();
+        var second = storage.restartAt(START, some(LAST)).await();
+
+        storage.close();
+
+        assertAll(() -> assertThat(first).as("restart").isEqualTo(Result.success(START)),
+                  () -> assertThat(second).as("second restart").isEqualTo(Result.success(START)),
+                  () -> assertUsableFrom(START, some(LAST)));
+    }
+
     @Test
     void aTailReadOvertakenBeforeItsScan_isRefused() {
         assertTailReadRefused(AhsePartitionStorage::tailWindowProbe);
@@ -274,6 +425,38 @@ class AhsePartitionStorageRestartTest {
     @Test
     void aTailReadOvertakenBetweenItsScanAndTheEpochs_isRefused() {
         assertTailReadRefused(AhsePartitionStorage::epochWindowProbe);
+    }
+
+    /// A tail read whose scan is over when a restart has begun and not ended is refused.
+    @Test
+    void aTailReadOvertakenByARunningRestart_isRefused() {
+        var fixture = StreamsFixture.over(root);
+
+        try (var storage = filled(fixture)) {
+            var began = Promise.<Unit> promise();
+            var held = Promise.<Unit> promise();
+            var entered = new AtomicBoolean();
+            var restart = new AtomicReference<Promise<Long>>();
+
+            storage.epochWindowProbe(() -> {
+                if (entered.compareAndSet(false, true)) {
+                    fixture.anchorOverride = () -> {
+                        began.succeed(Unit.unit());
+                        return held;
+                    };
+                    restart.set(storage.restartAt(START, some(LAST)));
+                    began.await().unwrap();
+                }
+                return Result.unitResult();
+            });
+
+            var read = storage.read(3L, 10, 1_000).await();
+
+            fixture.anchorOverride = null;
+            held.succeed(Unit.unit());
+            restart.get().await().unwrap();
+            assertThat(failureOf(read)).isInstanceOf(WalError.CutRaced.class);
+        }
     }
 
     /// A block is found by its content, so a read that began before the restart is answered as of its beginning: old records under
@@ -329,7 +512,10 @@ class AhsePartitionStorageRestartTest {
 
     // ---- steps
     private static AhsePartitionStorage filled(StreamsFixture fixture) {
-        var storage = fixture.open();
+        return filled(fixture.open());
+    }
+
+    private static AhsePartitionStorage filled(AhsePartitionStorage storage) {
         var writeSeq = 0L;
 
         for (var index = 0; index < RECORDS; index++) {
@@ -341,7 +527,31 @@ class AhsePartitionStorageRestartTest {
         return storage;
     }
 
-    private void stopped(Stop stop) {
+    /// 64 synced records of 256 KiB, reopened, with bytes changed inside record 1.
+    private AhsePartitionStorage damaged() throws IOException {
+        try (var storage = StreamsFixture.over(root).open()) {
+            var writeSeq = 0L;
+
+            for (var index = 0; index < 64; index++) {
+                writeSeq = storage.append(OLD, 1L, new byte[256 * 1024]).unwrap().writeSeq();
+            }
+            storage.sync(writeSeq).await().unwrap();
+        }
+
+        try (var channel = FileChannel.open(largestFile(root.resolve("logs")), StandardOpenOption.WRITE)) {
+            channel.write(ByteBuffer.wrap(new byte[]{1, 2, 3}), 256 * 1024 + 1000L);
+        }
+
+        return StreamsFixture.over(root).open();
+    }
+
+    private static Path largestFile(Path directory) throws IOException {
+        try (var files = Files.walk(directory)) {
+            return files.filter(Files::isRegularFile).max(Comparator.comparingLong(path -> path.toFile().length())).orElseThrow();
+        }
+    }
+
+    private StreamsFixture stopped(Stop stop) {
         var fixture = StreamsFixture.over(root);
         var storage = filled(fixture);
 
@@ -349,6 +559,7 @@ class AhsePartitionStorageRestartTest {
         assertThat(storage.restartAt(START, some(LAST)).await().isFailure()).isTrue();
         storage.close();
         stop.afterClose(fixture);
+        return fixture;
     }
 
     /// Runs `action` before the `count`-th anchor write from now reaches the instance or its override.
@@ -370,10 +581,14 @@ class AhsePartitionStorageRestartTest {
     }
 
     private static long appendFresh(PartitionStorage storage, int count) {
+        return appendAs(LAST, storage, count);
+    }
+
+    private static long appendAs(OwnerEpoch epoch, PartitionStorage storage, int count) {
         var writeSeq = 0L;
 
         for (var index = 0; index < count; index++) {
-            writeSeq = storage.append(LAST, 9_000L, FRESH).unwrap().writeSeq();
+            writeSeq = storage.append(epoch, 9_000L, FRESH).unwrap().writeSeq();
         }
 
         return writeSeq;
@@ -404,6 +619,14 @@ class AhsePartitionStorageRestartTest {
     }
 
     // ---- observations
+    private void assertOpenWritesTheNextVersion(Stop stop) {
+        var found = stopped(stop).anchorVersions.getLast();
+        var next = StreamsFixture.over(root);
+
+        next.open().close();
+        assertThat(next.anchorVersions).containsExactly(found + 1);
+    }
+
     /// Opens the partition as a new process, finds it empty at `start`, appends there, and finds that record after one more open.
     private void assertUsableFrom(long start, Option<OwnerEpoch> lastEpoch) {
         try (var reopened = StreamsFixture.over(root).open()) {

@@ -528,14 +528,22 @@ public final class AhsePartitionStorage implements PartitionStorage {
 
     /// The anchor first, then the blocks: no anchor, durable or in memory, names a block once `deleteRef` is running for it.
     private Promise<Long> dropped(SealedExtent current, Reclaim plan) {
-        return writeAnchor(current, plan.remaining(), plan.lowFloor()).flatMap(published -> deleteAll(storage,
-                                                                                                      plan.dropped()).map(_ -> published.lowOffset()));
+        return writeAnchor(current, plan.remaining(), plan.lowFloor()).flatMap(published -> deleteAll(plan.dropped(),
+                                                                                                      this::deleteWhileOpen).map(_ -> published.lowOffset()));
     }
 
-    private static Promise<Unit> deleteAll(StorageInstance storage, List<BlockIndexEntry> dropped) {
-        return Promise.allOf(dropped.stream().map(entry -> storage.deleteRef(entry.refName())).toList()).flatMap(results -> Result.allOf(results.stream())
-                                                                                                                                  .mapToUnit()
-                                                                                                                                  .async());
+    private static Promise<Unit> deleteAll(List<BlockIndexEntry> dropped, Fn1<Promise<Unit>, BlockIndexEntry> delete) {
+        return Promise.allOf(dropped.stream().map(delete::apply).toList()).flatMap(results -> Result.allOf(results.stream())
+                                                                                                    .mapToUnit()
+                                                                                                    .async());
+    }
+
+    /// `closed` is looked at before each delete, because a block name is only the partition and the offsets: a storage that opened the
+    /// partition after [#close] may have sealed the same offsets again. A delete that passed the look just before the close still
+    /// runs, so the caller's rule in [PartitionStorage] is what keeps such a block. A delete left out by a restart is done by the next
+    /// open; one left out by a reclaim leaves an unnamed block behind, as a crash there does.
+    private Promise<Unit> deleteWhileOpen(BlockIndexEntry entry) {
+        return whenOpen(() -> storage.deleteRef(entry.refName()));
     }
 
     // ---- restart
@@ -602,7 +610,7 @@ public final class AhsePartitionStorage implements PartitionStorage {
 
     /// `next` is closed in a dependent step of the chain, so that a caller who restarts again finds the file free.
     private Promise<Long> restartedOn(AppendLog next, AnchorBlockIndex discarded, LogStart start) {
-        return emptied(storage, next, discarded, start).flatMap(_ -> concluded(start))
+        return emptied(next, discarded, start, this::deleteWhileOpen).flatMap(_ -> concluded(start))
                       .map(extent -> restarted(next, extent))
                       .mapError(cause -> closedAfter(next, cause));
     }
@@ -612,11 +620,11 @@ public final class AhsePartitionStorage implements PartitionStorage {
 
         return putAnchor(version,
                          Settled.settled(AnchorBlockIndex.empty(), start.lowOffset())).map(_ -> emptyExtent(version,
-                                                                                                            start));
+                                                                                                            start.lowOffset()));
     }
 
-    private static SealedExtent emptyExtent(long version, LogStart start) {
-        return SealedExtent.sealedExtent(AnchorBlockIndex.empty(), version, start.lowOffset());
+    private static SealedExtent emptyExtent(long version, long lowFloor) {
+        return SealedExtent.sealedExtent(AnchorBlockIndex.empty(), version, lowFloor);
     }
 
     private long restarted(AppendLog next, SealedExtent extent) {
@@ -636,17 +644,17 @@ public final class AhsePartitionStorage implements PartitionStorage {
 
     /// The steps between the two anchors. Each can run again after a crash or a failure: an empty log is cut to empty, which also
     /// empties the epoch history the next step writes, and deleting an absent reference succeeds.
-    private static Promise<Unit> emptied(StorageInstance storage,
-                                         AppendLog log,
+    private static Promise<Unit> emptied(AppendLog log,
                                          AnchorBlockIndex discarded,
-                                         LogStart start) {
+                                         LogStart start,
+                                         Fn1<Promise<Unit>, BlockIndexEntry> delete) {
         return log.truncateSuffix(NOTHING)
                   .flatMap(_ -> start.lastEpoch()
                                      .fold(Result::unitResult,
                                            epoch -> epochBefore(log, start, epoch)))
                   .async()
-                  .flatMap(_ -> deleteAll(storage,
-                                          discarded.entries()));
+                  .flatMap(_ -> deleteAll(discarded.entries(),
+                                          delete));
     }
 
     private static Result<Unit> epochBefore(AppendLog log, LogStart start, OwnerEpoch epoch) {
@@ -893,6 +901,10 @@ public final class AhsePartitionStorage implements PartitionStorage {
     private static Promise<SealedExtent> extentOf(StorageInstance storage, Opened opened, Anchored anchored) {
         return switch (anchored.anchor()) {
             case IndexOnly(var index) -> indexOnlyExtent(opened.log(), index, anchored.version()).async();
+            case Settled(var index, var lowFloor) when index.entries().isEmpty() -> settledEmpty(storage,
+                                                                                                 opened,
+                                                                                                 lowFloor,
+                                                                                                 anchored.version() + 1);
             case Settled(var index, var lowFloor) -> Promise.success(SealedExtent.sealedExtent(index,
                                                                                                anchored.version(),
                                                                                                lowFloor));
@@ -907,18 +919,31 @@ public final class AhsePartitionStorage implements PartitionStorage {
                                                   AnchorBlockIndex discarded,
                                                   LogStart start,
                                                   long version) {
-        return emptied(storage,
-                       opened.log(),
+        return emptied(opened.log(),
                        discarded,
-                       start).flatMap(_ -> settledAnchor(start).async())
-                      .flatMap(bytes -> storage.putReclaimAnchor(opened.anchorName(),
-                                                                 version,
-                                                                 bytes))
-                      .map(_ -> emptyExtent(version, start));
+                       start,
+                       entry -> storage.deleteRef(entry.refName())).flatMap(_ -> settledEmpty(storage,
+                                                                                              opened,
+                                                                                              start.lowOffset(),
+                                                                                              version));
     }
 
-    private static Result<byte[]> settledAnchor(LogStart start) {
-        return PartitionAnchorCodec.encode(Settled.settled(AnchorBlockIndex.empty(), start.lowOffset()));
+    /// Writes the anchor of a partition without a sealed block on every durable tier, before the open answers; a failure fails the
+    /// open. An open that finds such an anchor writes it again: a stop inside a restart's last write leaves it on some tiers only,
+    /// over a tier that still says the log is being emptied. Were that tier the only one left later, an open would discard what was
+    /// acknowledged since. An anchor that names a block needs no second write: it was written after an open or a restart that had put
+    /// a settled anchor on every tier. Of the reclaim class, because a full volume must not keep a partition from being opened.
+    private static Promise<SealedExtent> settledEmpty(StorageInstance storage,
+                                                      Opened opened,
+                                                      long lowFloor,
+                                                      long version) {
+        return PartitionAnchorCodec.encode(Settled.settled(AnchorBlockIndex.empty(),
+                                                           lowFloor))
+                                   .async()
+                                   .flatMap(bytes -> storage.putReclaimAnchor(opened.anchorName(),
+                                                                              version,
+                                                                              bytes))
+                                   .map(_ -> emptyExtent(version, lowFloor));
     }
 
     /// An anchor without a floor, or none: with no block indexed the lowest readable offset is where the log's first record is (0 for
