@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -232,12 +233,13 @@ class AetherSchemaManagerResumeTest {
         }
 
         /// (e) THE REGRESSION. The claim is resolved immediately after bootstrap and BEFORE
-        /// `queryApplied`, so a refused claim leaves the history table completely untouched: no
-        /// migration statement runs, no history row is written, and the history table is not even
+        /// `queryApplied`, so a refused claim adds, changes or removes no migration entry: no
+        /// migration statement runs, no history row is written, and the applied history is not even
         /// READ. Recording reads as well as writes is what makes this pin the ORDERING — moving the
-        /// claim after `queryApplied` still writes no rows, but it does read.
+        /// claim after `queryApplied` still writes no rows, but it does read. Bootstrap itself may
+        /// change the table's layout first (#2636), by the statements in `BOOTSTRAP_STATEMENTS`.
         @Test
-        void migrate_touchesNoHistory_whenClaimIsRefused() {
+        void migrate_addsChangesOrRemovesNoMigrationEntry_whenClaimIsRefused() {
             var connector = new FakeHistoryConnector(DatabaseType.POSTGRESQL);
             connector.seedOwner(OWNER_BASE);
 
@@ -322,9 +324,10 @@ class AetherSchemaManagerResumeTest {
     /// calls and both the resume gate and the claim gate can be exercised end-to-end.
     ///
     /// Every NON-DDL statement against the history table (reads included) is recorded in
-    /// `historyAccesses`, which is what lets a refused claim be pinned as "the history table was not
-    /// touched at all" — not merely "no rows were written". Bootstrap's `CREATE`/`ALTER` are excluded
-    /// because they precede the claim by construction.
+    /// `historyAccesses`, which is what lets a refused claim be pinned as "no migration entry was read
+    /// or written" — not merely "no rows were written". Bootstrap's `CREATE`/`ALTER` and the exact
+    /// statements in `BOOTSTRAP_STATEMENTS` are excluded because they precede the claim by
+    /// construction.
     private static final class FakeHistoryConnector implements SqlConnector {
         /// FDB-2a (#2591): one logical session that answers the real runner's fence statements ([FakeMigrationFence]).
         @Override
@@ -335,6 +338,27 @@ class AetherSchemaManagerResumeTest {
         private static final String HISTORY_TABLE = "aether_schema_history";
         private static final String META_TABLE = "aether_schema_history_meta";
         private static final String OWNER_TABLE = "aether_schema_owner";
+
+        /// Names each unnamed repeatable row by its own script (#2636).
+        private static final String NAME_REPEATABLE_ROWS =
+            "UPDATE aether_schema_history SET script_key = script WHERE type = 'REPEATABLE' AND script_key = '-'";
+
+        /// What the layout change reads and writes before the claim: the recorded script names (checked
+        /// against the key's limit), their naming, and catalog probes for the columns and the key.
+        private static final Set<String> BOOTSTRAP_STATEMENTS = Set.of(
+            "SELECT script FROM aether_schema_history WHERE type = 'REPEATABLE'",
+            NAME_REPEATABLE_ROWS,
+            columnProbe("status"),
+            columnProbe("statements_completed"),
+            columnProbe("script_key"),
+            "SELECT c.conname AS constraint_name, (SELECT COUNT(*) FROM pg_attribute a WHERE a.attrelid = c.conrelid "
+            + "AND a.attnum = ANY (c.conkey) AND a.attname = 'script_key') AS keyed FROM pg_constraint c "
+            + "WHERE c.conrelid = to_regclass('aether_schema_history') AND c.contype = 'p'");
+
+        private static String columnProbe(String column) {
+            return "SELECT COUNT(*) AS present FROM pg_attribute WHERE attrelid = to_regclass('aether_schema_history') "
+                   + "AND attname = '" + column + "' AND NOT attisdropped";
+        }
 
         private final DatabaseConnectorConfig config;
         private final Map<Integer, HistoryRow> historyRows = new HashMap<>();
@@ -474,7 +498,7 @@ class AetherSchemaManagerResumeTest {
         /// the ownership claim by construction and are therefore excluded — what the refusal test
         /// pins is that NOTHING reads or writes the history table once the claim is refused.
         private void recordHistoryAccess(String upper, String sql) {
-            if (!upper.startsWith("CREATE") && !upper.startsWith("ALTER")) {
+            if (!upper.startsWith("CREATE") && !upper.startsWith("ALTER") && !BOOTSTRAP_STATEMENTS.contains(sql)) {
                 historyAccesses.add(sql);
             }
         }
@@ -488,7 +512,7 @@ class AetherSchemaManagerResumeTest {
         }
 
         private Promise<Integer> applyHistoryUpdate(String upper, Object[] params) {
-            if (upper.startsWith("CREATE") || upper.startsWith("ALTER")) {
+            if (upper.startsWith("CREATE") || upper.startsWith("ALTER") || upper.equals(NAME_REPEATABLE_ROWS.toUpperCase(Locale.ROOT))) {
                 return Promise.success(0);
             }
 

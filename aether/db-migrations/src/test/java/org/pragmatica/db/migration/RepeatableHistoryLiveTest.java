@@ -338,6 +338,58 @@ class RepeatableHistoryLiveTest {
             assertEvolved();
         }
 
+        /// The table's layout changes before ownership is checked, so a refused blueprint still changes an old table:
+        /// every old column of every row stays, `script_key` is filled, and the owner's next migration runs.
+        @Test
+        void migrate_refusedBlueprint_leavesEveryEntryAsItWas() throws SQLException {
+            var first = mark("V1__first.sql", "v1");
+            var kept = mark("R__a.sql", "a");
+
+            oldTable(2, first, kept);
+            execute("CREATE TABLE aether_schema_owner (blueprint_base VARCHAR(256) NOT NULL)");
+            execute("INSERT INTO aether_schema_owner VALUES ('owner-app')");
+            var before = entries();
+            String outcome = migrate(List.of(mark("R__b.sql", "b"))).fold(cause -> cause.message(), Object::toString);
+
+            assertThat(outcome).contains("owner-app").contains("repeatable-test");
+            assertThat(entries()).hasSize(2).isEqualTo(before);
+            assertEvolved();
+            assertThat(marks("b")).isZero();
+            assertApplied(SchemaMigrations.schemaMigrations(timeSpan(60).seconds())
+                                          .migrate("repeatables",
+                                                   List.of(first, kept, mark("R__b.sql", "b")),
+                                                   connector(),
+                                                   "node",
+                                                   "owner-app")
+                                          .await(),
+                          1);
+            assertThat(marks("b")).isEqualTo(1);
+            assertThat(entries()).hasSize(3).containsAll(before);
+        }
+
+        /// Every column the old layout had, one line per history row.
+        private List<String> entries() throws SQLException {
+            try (var connection = open(database);
+                 var statement = connection.createStatement();
+                 var rows = statement.executeQuery("SELECT version, type, description, script, checksum, applied_by, "
+                                                  + "applied_at, execution_ms, status, statements_completed "
+                                                  + "FROM aether_schema_history ORDER BY version, type, script")) {
+                var entries = new ArrayList<String>();
+
+                while (rows.next()) {
+                    var line = new StringBuilder();
+
+                    for (var column = 1; column <= 10; column++) {
+                        line.append(rows.getString(column)).append('|');
+                    }
+
+                    entries.add(line.toString());
+                }
+
+                return entries;
+            }
+        }
+
         /// A recorded name the key cannot hold is refused before the table is touched.
         @Test
         void migrate_recordedNameOverTheKeyLimit_isRefusedBeforeAnyChange() throws SQLException {

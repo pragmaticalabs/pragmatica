@@ -346,7 +346,7 @@ public sealed interface SchemaError extends Cause {
     /// one per physical database — both blueprints would then interleave unrelated version sequences
     /// in a single shared history. The claim is therefore recorded IN the database being migrated
     /// ([org.pragmatica.db.migration.SchemaHistoryEvolution#OWNER_TABLE]) and read before any migration is applied, so a refused
-    /// claim writes nothing at all.
+    /// claim adds, changes or removes no migration entry.
     ///
     /// Compared on `ArtifactBase` (`group:artifact`, version stripped), exactly like the publish-time
     /// gate: republishing `my-app:1.0.1` over rows written by `my-app:1.0.0` is the same owner
