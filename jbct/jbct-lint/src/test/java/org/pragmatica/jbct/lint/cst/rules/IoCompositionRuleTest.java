@@ -52,13 +52,44 @@ class IoCompositionRuleTest {
             """));
     }
 
+    private static final String ADAPTER = """
+        package com.acme.orders.io;
+        class OrderGateway {
+            Promise<Order> load(Request request) {
+                return Promise.lift(Cause::fromThrowable, () -> fetch(request))%s;
+            }
+        }
+        """;
+
     @Test
-    void leafWithOneTransformation_isClean() {
-        assertTrue(lines("""
+    void oneOperationFollowedByTransforms_isClean() {
+        assertTrue(lines(ADAPTER.formatted(".map(this::toOrder).mapError(this::toCause)")).isEmpty());
+    }
+
+    @Test
+    void oneDependentStepAfterAnOperation_isFlagged() {
+        assertEquals(List.of(3), lines(ADAPTER.formatted(".flatMap(this::store)")));
+    }
+
+    @Test
+    void forkJoinFollowedByTransforms_isFlagged() {
+        assertEquals(List.of(3), lines("""
             package com.acme.orders.io;
             class OrderGateway {
                 Promise<Order> load(Request request) {
-                    return Promise.lift(Cause::fromThrowable, () -> fetch(request)).map(this::toOrder);
+                    return Promise.all(loadHeader(request), loadItems(request)).map(Order::order).mapError(this::toCause);
+                }
+            }
+            """));
+    }
+
+    @Test
+    void streamFlatMap_isClean() {
+        assertTrue(lines("""
+            package com.acme.orders.io;
+            class OrderGateway {
+                List<Item> items(List<Order> orders) {
+                    return orders.stream().flatMap(Order::items).toList();
                 }
             }
             """).isEmpty());
