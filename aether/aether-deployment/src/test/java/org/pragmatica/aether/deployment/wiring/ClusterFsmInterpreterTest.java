@@ -574,8 +574,8 @@ class ClusterFsmInterpreterTest {
             assertThat(rig.interpreter.deliver(new ClusterInput.Flush())).isFalse();
         }
 
-        /// Inputs queued ahead of the `Close` marker are still stepped, and what they emit does not leave. The FSM collects its writes and submits
-        /// them at a `Flush`, so the queue holds the target and the flush.
+        /// Inputs queued ahead of the `Close` marker are still stepped, and what they emit does not leave. The FSM derives the goals of a target at a
+        /// `Reconcile` and submits them at a `Flush`; it would enqueue both behind the marker, so the queue holds them ahead of it.
         @Test
         void anInputStepped_afterCloseWasRequested_submitsNothing() throws InterruptedException {
             var rig = new ClusterRig();
@@ -589,6 +589,7 @@ class ClusterFsmInterpreterTest {
             var puts = rig.countOf("KvPut");
 
             rig.target(ORDERS, 2);
+            rig.interpreter.deliver(new ClusterInput.Reconcile());
             rig.interpreter.deliver(new ClusterInput.Flush());
             var closing = Thread.ofVirtual().start(rig::close);
             rig.awaitThat(rig.interpreter::closeRequested);
