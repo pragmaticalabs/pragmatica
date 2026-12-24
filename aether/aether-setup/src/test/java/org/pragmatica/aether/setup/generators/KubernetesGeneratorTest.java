@@ -20,6 +20,15 @@ import static org.assertj.core.api.Assertions.fail;
 /// tag) rather than the stale hard-coded `ghcr.io/siy/aether-node:latest` it emitted before — the
 /// K8s sibling of the S4 default-image fix.
 class KubernetesGeneratorTest {
+    @Test
+    void generate_permissionChangeRefused_failsNamingTheScripts(@TempDir Path tempDir) {
+        RefusedPermissions.assertGenerationFails(new KubernetesGenerator(),
+                                                 AetherConfig.aetherConfig(Environment.KUBERNETES),
+                                                 tempDir,
+                                                 "apply.sh",
+                                                 "delete.sh");
+    }
+
     /// JEP 519: the ConfigMap's JAVA_OPTS default starts with the flag, so an operator's later
     /// `-XX:-UseCompactObjectHeaders` in the same variable turns it off.
     @Test

@@ -26,6 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static org.pragmatica.lang.Option.option;
+import static org.pragmatica.lang.Result.success;
 import static org.pragmatica.lang.Result.unitResult;
 
 
@@ -99,7 +100,7 @@ public final class TopologyCollector {
         return unitResult();
     }
 
-    public ClusterTopology snapshot() {
+    public Result<ClusterTopology> snapshot() {
         var topology = option(topologyManager.get());
         var leader = option(leaderManager.get());
         var rows = option(sliceRows.get());
@@ -107,7 +108,7 @@ public final class TopologyCollector {
         if (topology.isEmpty()) {
             log.trace("TopologyManager not set, returning empty topology");
 
-            return ClusterTopology.EMPTY;
+            return success(ClusterTopology.EMPTY);
         }
 
         Option<String> leaderId = leader.flatMap(LeaderManager::leader).map(NodeId::id);
@@ -118,7 +119,13 @@ public final class TopologyCollector {
         int quorumSize = topology.map(TopologyManager::quorumSize).or(0);
         boolean hasQuorum = healthyCount >= quorumSize;
 
-        return new ClusterTopology(totalNodes, healthyCount, quorumSize, hasQuorum, leaderId, nodeInfos, sliceInfos);
+        return success(new ClusterTopology(totalNodes,
+                                           healthyCount,
+                                           quorumSize,
+                                           hasQuorum,
+                                           leaderId,
+                                           nodeInfos,
+                                           sliceInfos));
     }
 
     private void registerSelf(TopologyManager m) {
