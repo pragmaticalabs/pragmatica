@@ -22,6 +22,8 @@ import java.util.function.Supplier;
 import java.util.stream.LongStream;
 
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.aether.stream.storage.LogMark.CatchUpUnfinished;
+import org.pragmatica.aether.stream.storage.LogMark.Unrecognized;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -60,6 +62,7 @@ class AhsePartitionStorageRestartTest {
     private static final OwnerEpoch LAST = epoch(4, 2);
     /// The epoch of the committed start that orders the restarts here.
     private static final OwnerEpoch ORDERED_BY = epoch(9, 3);
+    private static final Option<LogMark> MARKED = some(CatchUpUnfinished.catchUpUnfinished(ORDERED_BY));
     private static final byte[] FRESH = {42, 43};
     private static final Cause DOWN = Causes.cause("tier down");
 
@@ -320,6 +323,130 @@ class AhsePartitionStorageRestartTest {
         assertThat(opens.get()).isEqualTo(2);
         assertThat(closeReturnedInside.get()).as("close returned before the restart opened the log").isFalse();
         assertClosed(last.get());
+    }
+
+    // ---- the mark
+    /// Wherever a restart stops, the storage it failed on says that the log is marked, and so does every later opening.
+    @ParameterizedTest
+    @EnumSource
+    void aStoppedRestart_isMarked_andStaysMarkedAcrossReopens(Stop stop) {
+        var fixture = StreamsFixture.over(root);
+
+        try (var storage = filled(fixture)) {
+            stop.arrange(fixture);
+            assertThat(storage.restartAt(START, some(LAST), ORDERED_BY).await().isFailure()).isTrue();
+            assertThat(storage.mark()).as("on the failed storage").isEqualTo(MARKED);
+        }
+        stop.afterClose(fixture);
+
+        assertMarkAfterReopen("the first open", MARKED);
+        assertMarkAfterReopen("the second open", MARKED);
+    }
+
+    /// A seal and a reclaim write the anchor anew: neither drops the mark, with a block indexed or none.
+    @Test
+    void aSealAndAReclaim_keepTheMark() {
+        restarted();
+
+        try (var storage = StreamsFixture.over(root).open()) {
+            storage.sync(appendFresh(storage, 2)).await().unwrap();
+            storage.seal(START + 1, START + 1).await().unwrap();
+            assertThat(storage.mark()).as("after a seal").isEqualTo(MARKED);
+        }
+        assertMarkAfterReopen("after a seal", MARKED);
+
+        try (var storage = StreamsFixture.over(root).open()) {
+            assertThat(storage.reclaimBefore(START + 2).await().unwrap()).isEqualTo(START + 2);
+            assertThat(storage.mark()).as("after a reclaim").isEqualTo(MARKED);
+        }
+        assertMarkAfterReopen("after a reclaim", MARKED);
+    }
+
+    @Test
+    void aFinishedCatchUp_removesTheMark_acrossReopens_andKeepsTheRecords() {
+        restarted();
+
+        try (var storage = StreamsFixture.over(root).open()) {
+            storage.sync(appendFresh(storage, 2)).await().unwrap();
+            storage.catchUpFinished().await().unwrap();
+        }
+        assertMarkAfterReopen("the first open", none());
+        assertMarkAfterReopen("the second open", none());
+
+        try (var storage = StreamsFixture.over(root).open()) {
+            assertThat(offsetsFrom(storage, START)).containsExactly(START, START + 1);
+        }
+    }
+
+    @Test
+    void aRemovalThatWasNotWritten_leavesTheMark() {
+        restarted();
+
+        var fixture = StreamsFixture.over(root);
+
+        try (var storage = fixture.open()) {
+            fixture.anchorOverride = DOWN::promise;
+            assertThat(storage.catchUpFinished().await().isFailure()).isTrue();
+            assertThat(storage.mark()).isEqualTo(MARKED);
+        }
+        assertMarkAfterReopen("after the failure", MARKED);
+    }
+
+    /// The removal reached the disk and its answer was lost: the storage still says marked, and its next anchor write says it again.
+    @Test
+    void aRemovalWhoseAnswerWasLost_isTakenBackByTheNextAnchorWrite() {
+        restarted();
+
+        var fixture = StreamsFixture.over(root);
+
+        try (var storage = fixture.open()) {
+            storage.sync(appendFresh(storage, 2)).await().unwrap();
+            fixture.anchorAnswerLost = true;
+            assertThat(storage.catchUpFinished().await().isFailure()).isTrue();
+            assertThat(storage.mark()).isEqualTo(MARKED);
+
+            healed(fixture);
+            storage.seal(START + 1, START + 1).await().unwrap();
+            assertThat(fixture.anchorVersions).doesNotHaveDuplicates().isSorted();
+        }
+        assertMarkAfterReopen("after the seal", MARKED);
+    }
+
+    @Test
+    void anUnfinishedRestart_refusesToFinishItsCatchUp() {
+        var fixture = StreamsFixture.over(root);
+
+        try (var storage = filled(fixture)) {
+            fixture.anchorAnswerLost = true;
+            assertThat(storage.restartAt(START, some(LAST), ORDERED_BY).await().isFailure()).isTrue();
+            healed(fixture);
+
+            assertUnfinished(storage.catchUpFinished().await());
+            assertThat(storage.mark()).isEqualTo(MARKED);
+        }
+    }
+
+    /// A mark of a later build: the log is marked, the mark outlives what this build writes, and only a restart replaces it.
+    @Test
+    void aMarkThisBuildDoesNotKnow_isKept_andOnlyARestartReplacesIt() {
+        var unknown = Option.<LogMark> some(Unrecognized.unrecognized(new byte[]{2, 1, 5}));
+
+        writeAnchorAfterRestart(PartitionAnchor.Settled.settled(AnchorBlockIndex.empty(), START, unknown));
+
+        try (var storage = StreamsFixture.over(root).open()) {
+            assertThat(storage.mark()).isEqualTo(unknown);
+            assertThat(failureOf(storage.catchUpFinished().await())).isInstanceOf(PartitionStorageError.MarkUnrecognized.class);
+
+            storage.sync(appendFresh(storage, 2)).await().unwrap();
+            storage.seal(START + 1, START + 1).await().unwrap();
+        }
+        assertMarkAfterReopen("after a seal", unknown);
+
+        try (var storage = StreamsFixture.over(root).open()) {
+            storage.restartAt(START, some(LAST), ORDERED_BY).await().unwrap();
+            assertThat(storage.mark()).isEqualTo(MARKED);
+        }
+        assertMarkAfterReopen("after a restart", MARKED);
     }
 
     // ---- the anchor an open writes
@@ -609,6 +736,34 @@ class AhsePartitionStorageRestartTest {
                 action.run();
             }
         };
+    }
+
+    private StreamsFixture restarted() {
+        var fixture = StreamsFixture.over(root);
+
+        try (var storage = filled(fixture)) {
+            storage.restartAt(START, some(LAST), ORDERED_BY).await().unwrap();
+        }
+        return fixture;
+    }
+
+    private void writeAnchorAfterRestart(PartitionAnchor anchor) {
+        var fixture = restarted();
+
+        StreamNames.anchorName(UID, PARTITION)
+                   .async()
+                   .flatMap(name -> fixture.instance()
+                                           .putReclaimAnchor(name,
+                                                             fixture.anchorVersions.getLast() + 1,
+                                                             PartitionAnchorCodec.encode(anchor).unwrap()))
+                   .await()
+                   .unwrap();
+    }
+
+    private void assertMarkAfterReopen(String when, Option<LogMark> expected) {
+        try (var storage = StreamsFixture.over(root).open()) {
+            assertThat(storage.mark()).as(when).isEqualTo(expected);
+        }
     }
 
     private static void healed(StreamsFixture fixture) {

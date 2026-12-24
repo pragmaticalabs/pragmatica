@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.List;
 
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.aether.stream.storage.LogMark.CatchUpUnfinished;
 import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.Timeout;
@@ -213,6 +214,63 @@ class RestartAtContractTest {
         storage.close();
 
         assertThat(failureOf(storage.restartAt(10L, some(NEW), ORDERED_BY).await())).isInstanceOf(PartitionStorageError.Closed.class);
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void aRestart_marksTheLog_untilItsCatchUpIsDeclaredFinished(Kind kind) {
+        try (var storage = kind.filled(root)) {
+            assertThat(storage.mark()).as("a log never restarted").isEqualTo(none());
+
+            restart(storage, 10L, some(NEW));
+            assertThat(storage.mark()).isEqualTo(some(CatchUpUnfinished.catchUpUnfinished(ORDERED_BY)));
+
+            append(storage, NEW);
+            assertThat(storage.mark()).as("after an append").isEqualTo(some(CatchUpUnfinished.catchUpUnfinished(ORDERED_BY)));
+
+            storage.catchUpFinished().await().unwrap();
+            assertThat(storage.mark()).as("after the catch-up").isEqualTo(none());
+            assertThat(offsetsFrom(storage, 10L)).containsExactly(10L);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void aSecondRestart_replacesTheMark(Kind kind) {
+        try (var storage = kind.filled(root)) {
+            restart(storage, 10L, some(NEW));
+            storage.restartAt(20L, some(NEW), epoch(11, 1)).await().unwrap();
+
+            assertThat(storage.mark()).isEqualTo(some(CatchUpUnfinished.catchUpUnfinished(epoch(11, 1))));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void aLogWithoutAMark_acceptsThatItsCatchUpIsFinished_andKeepsItsRecords(Kind kind) {
+        try (var storage = kind.filled(root)) {
+            var before = storage.bounds();
+
+            storage.catchUpFinished().await().unwrap();
+
+            assertThat(storage.mark()).isEqualTo(none());
+            assertThat(storage.bounds()).isEqualTo(before);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void aRefusedStart_andAClosedStorage_leaveTheMarkAlone(Kind kind) {
+        var storage = kind.filled(root);
+
+        assertThat(storage.restartAt(-1L, none(), ORDERED_BY).await().isFailure()).isTrue();
+        assertThat(storage.mark()).isEqualTo(none());
+
+        restart(storage, 10L, some(NEW));
+        storage.close();
+
+        assertThat(failureOf(storage.catchUpFinished().await())).isInstanceOf(PartitionStorageError.Closed.class);
+        assertThat(storage.mark()).isEqualTo(some(CatchUpUnfinished.catchUpUnfinished(ORDERED_BY)));
     }
 
     private static PartitionStorage written(PartitionStorage storage) {
