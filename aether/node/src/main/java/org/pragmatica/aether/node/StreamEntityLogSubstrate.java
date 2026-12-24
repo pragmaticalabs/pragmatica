@@ -767,9 +767,11 @@ public final class StreamEntityLogSubstrate implements EntityLogSubstrate {
                                                         ClaimedBlock.claimedBlock(blockId, throughOffset)));
     }
 
-    /// The life of the log enforced on this node: the incarnation of its committed config, none while there is none.
+    /// The life of the log this node holds: the incarnation of its entry, none while it holds none. Not only a committed one: an entry
+    /// created here counts as committed once its config is applied here, which can be after a save has started, and its incarnation is
+    /// the same before and after.
     private Option<Long> lifeOf(String keyspace) {
-        return partitionManager.enforcedCommittedConfig(EntityPartitionArc.arcName(keyspace))
+        return partitionManager.enforcedConfig(EntityPartitionArc.arcName(keyspace))
                                .map(StreamConfig::incarnation);
     }
 
