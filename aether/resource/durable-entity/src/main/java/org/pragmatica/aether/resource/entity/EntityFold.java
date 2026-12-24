@@ -3,9 +3,11 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.resource.entity;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.ConcurrentSkipListSet;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -148,6 +150,28 @@ final class EntityFold {
         /// reads the state directly and ignores this map. Entries leave when a read finds them committed, or in the sweep that
         /// runs whenever the map outgrows [#PENDING_SWEEP_AT], so the map tracks the unacknowledged window, not every key.
         private final ConcurrentHashMap<String, Long> pending = new ConcurrentHashMap<>();
+        /// #3445: per offset applied while NOT yet committed, what its key held just before. [#encodedThrough] rolls these back, so a
+        /// checkpoint holds nothing a failover may still replace. An entry leaves once its offset commits ([#forgetCommittedImages]).
+        private final ConcurrentSkipListMap<Long, BeforeImage> beforeImages = new ConcurrentSkipListMap<>();
+    }
+
+    /// Everything one record can change — every op touches exactly one key — as it was before that record: the key's state and its timers.
+    private record BeforeImage(String key, Option<byte[]> state, Map<String, PendingTimer> timers) {
+        private static BeforeImage beforeImage(FoldedPartition data, String key) {
+            return new BeforeImage(key,
+                                   Option.option(data.state.get(key)),
+                                   Option.option(data.timers.get(key)).map(Map::copyOf).or(Map.of()));
+        }
+
+        @Contract
+        private void restoreInto(Map<String, byte[]> stateCopy, Map<String, Map<String, PendingTimer>> timersCopy) {
+            state.onPresent(value -> stateCopy.put(key, value)).onEmpty(() -> stateCopy.remove(key));
+            if (timers.isEmpty()) {
+                timersCopy.remove(key);
+            } else {
+                timersCopy.put(key, timers);
+            }
+        }
     }
 
     /// Resolve once `partition` is serving. Callers gate every read and write on this.
@@ -250,6 +274,29 @@ final class EntityFold {
         }
     }
 
+    /// Apply `record`, first keeping what its key held when the log has not committed `offset` yet (#3445). Every apply path goes through here.
+    ///
+    /// The image is recorded BEFORE the state is written: a checkpoint copies the contents first and reads the images after, so a write its copy
+    /// saw always has its image there, unless the offset has committed since, in which case the write may stay. `putIfAbsent`, because catch-up can
+    /// meet an offset the append path is applying at the same moment: the first image is the one from before the record.
+    private Result<Unit> applyTracked(int partition, FoldedPartition data, EntityLogRecord record, long offset) {
+        if (offset > forgetCommittedImages(partition, data)) {
+            data.beforeImages.putIfAbsent(offset,
+                                          BeforeImage.beforeImage(data, record.key()));
+        }
+
+        return applyToState(data, record);
+    }
+
+    /// Drop the images of offsets that have committed, so the map tracks the unacknowledged window; answers the committed position it used.
+    private long forgetCommittedImages(int partition, FoldedPartition data) {
+        var committed = substrate.committedOffset(keyspace, partition);
+
+        data.beforeImages.headMap(committed, true).clear();
+
+        return committed;
+    }
+
     /// The state of `key` a CLIENT read may see (#2087): only what the log has committed. A key whose newest applied record is
     /// still above the committed position waits, bounded by [EntityLogSubstrate#commitWait], for that record to commit and is
     /// then answered; if it does not commit in time the read fails [EntityLogError.NotYetCommitted] (transient) rather than
@@ -349,7 +396,7 @@ final class EntityFold {
     void apply(int partition, long offset, EntityLogRecord record) {
         var data = publishedFold(partition);
 
-        applyInKeyOrder(data, record, offset).onSuccess(_ -> advanceApplied(data, offset))
+        applyInKeyOrder(partition, data, record, offset).onSuccess(_ -> advanceApplied(data, offset))
                        .onSuccess(_ -> forgetCovered(data,
                                                      record.key(),
                                                      offset))
@@ -380,11 +427,11 @@ final class EntityFold {
     /// Catch-up writes no per-key entry, so the watermark is what refuses a stale apply of an offset
     /// catch-up has already applied, and what lets [#forgetCovered] drop an entry once the watermark
     /// covers it.
-    private static Result<Unit> applyInKeyOrder(FoldedPartition data, EntityLogRecord record, long offset) {
+    private Result<Unit> applyInKeyOrder(int partition, FoldedPartition data, EntityLogRecord record, long offset) {
         var outcome = new AtomicReference<>(Result.unitResult());
 
         data.keyApplied.compute(record.key(),
-                                (_, applied) -> applyUnlessSuperseded(data, record, offset, applied, outcome));
+                                (_, applied) -> applyUnlessSuperseded(partition, data, record, offset, applied, outcome));
 
         return outcome.get();
     }
@@ -393,16 +440,17 @@ final class EntityFold {
     /// previous value unchanged — `null` when there was none, which leaves the key absent, per the
     /// `ConcurrentHashMap#compute` contract. A failed apply leaves the entry as it was.
     @NullReturn
-    private static Long applyUnlessSuperseded(FoldedPartition data,
-                                              EntityLogRecord record,
-                                              long offset,
-                                              Long applied,
-                                              AtomicReference<Result<Unit>> outcome) {
+    private Long applyUnlessSuperseded(int partition,
+                                       FoldedPartition data,
+                                       EntityLogRecord record,
+                                       long offset,
+                                       Long applied,
+                                       AtomicReference<Result<Unit>> outcome) {
         if (isSuperseded(data, offset, Option.option(applied))) {
             return applied;
         }
 
-        outcome.set(applyToState(data, record));
+        outcome.set(applyTracked(partition, data, record, offset));
 
         return outcome.get()
                       .isSuccess()
@@ -429,6 +477,11 @@ final class EntityFold {
     /// Package-private test hook (#2087): how many keys are tracked as holding a record the log has not committed.
     int pendingKeys(int partition) {
         return publishedFold(partition).pending.size();
+    }
+
+    /// Package-private test hook (#3445): how many uncommitted offsets have their before-image kept.
+    int keptBeforeImages(int partition) {
+        return publishedFold(partition).beforeImages.size();
     }
 
     /// Package-private test hook: how many keys hold a per-key offset above the watermark.
@@ -567,8 +620,8 @@ final class EntityFold {
         return committedClaim(partition, data);
     }
 
-    /// A checkpoint may claim only COMMITTED offsets (#2087): the contents may run ahead of the claim (replay is idempotent), but a
-    /// claim above the committed position would pin retention above records a failover may still replace.
+    /// A checkpoint may claim only COMMITTED offsets (#2087): a claim above the committed position would pin retention above records a failover
+    /// may still replace. The contents are held to the same line by [#encodedThrough] (#3445).
     private long committedClaim(int partition, FoldedPartition data) {
         if (!isCurrent(partition, data)) {
             return -1L;
@@ -580,7 +633,7 @@ final class EntityFold {
     /// The two halves of a checkpoint, both read from ONE published fold.
     ///
     /// @param throughOffset the offset the checkpoint may claim
-    /// @param snapshot      the encoded contents, folded at or beyond that offset
+    /// @param snapshot      the encoded contents: every record through that offset, and beyond it only records the log has committed
     record CheckpointCandidate(long throughOffset, byte[] snapshot, Option<byte[]> lineage) {}
 
     /// A checkpoint for `partition` that claims MORE than `notAbove`, or [Option#none] when there is none —
@@ -603,8 +656,10 @@ final class EntityFold {
     ///
     /// Within one instance the skew can only run the safe way: [#drain] settles the watermark first and the
     /// contents are read after, so the snapshot is at or AHEAD of the offset it is filed under. Recovery
-    /// handles that direction, because replaying a record already present in the snapshot is idempotent for
-    /// every op.
+    /// handles that direction for a record that STAYS in the log, because replaying a record already present
+    /// in the snapshot is idempotent for every op. It does not handle a record a failover REPLACED: replaying
+    /// the replacement undoes nothing. So records above the claim that were not committed when applied are
+    /// rolled back out of the contents ([#encodedThrough], #3445), and only committed ones may run ahead.
     ///
     /// It also sweeps the per-key offsets the settled watermark now covers — the entries of offsets that
     /// PARKED when applied, which [#forgetCovered] could not drop at the time. Periodic like the re-drain,
@@ -616,6 +671,7 @@ final class EntityFold {
         var through = data.appliedThrough.get();
 
         data.keyApplied.values().removeIf(applied -> applied <= through);
+        forgetCommittedImages(partition, data);
         var claim = committedClaim(partition, data);
 
         return claim < 0L || claim <= notAbove
@@ -626,7 +682,7 @@ final class EntityFold {
     /// The candidate for `claim`: the encoded contents and the lineage of the log record at `claim`, read together. A cut between the two would pair
     /// contents folded from the removed records with the new lineage's identity, so the fold must still be the current one afterwards.
     private Option<CheckpointCandidate> candidate(int partition, FoldedPartition data, long claim) {
-        var snapshot = encodedFold(data);
+        var snapshot = encodedThrough(data, claim);
         var lineage = substrate.lineageAt(keyspace, partition, claim);
 
         return isCurrent(partition, data)
@@ -863,10 +919,10 @@ final class EntityFold {
 
         for (var raw : records) {
             var applyAt = offset;
-            var applied = EntityLogRecord.decode(raw).flatMap(record -> applyCaughtUp(data, record, applyAt).onSuccess(_ -> notePending(partition,
-                                                                                                                                        data,
-                                                                                                                                        record.key(),
-                                                                                                                                        applyAt)));
+            var applied = EntityLogRecord.decode(raw).flatMap(record -> applyCaughtUp(partition, data, record, applyAt).onSuccess(_ -> notePending(partition,
+                                                                                                                                                   data,
+                                                                                                                                                   record.key(),
+                                                                                                                                                   applyAt)));
 
             if (applied instanceof Result.Failure<Unit>(var cause)) {
                 return new EntityLogError.FoldFailed(keyspace, partition, cause).result();
@@ -892,9 +948,9 @@ final class EntityFold {
     /// refuses the gate. Catch-up needs no per-key check of its own: it applies in log order from the
     /// watermark and accounts each offset as it goes, and that watermark is what the append-path guard
     /// re-checks, so a late append-path apply cannot land over what catch-up wrote.
-    private static Result<Unit> applyCaughtUp(FoldedPartition data, EntityLogRecord record, long offset) {
+    private Result<Unit> applyCaughtUp(int partition, FoldedPartition data, EntityLogRecord record, long offset) {
         return offset > data.appliedThrough.get() && !data.appliedAhead.remove(offset)
-               ? applyToState(data, record).onSuccess(_ -> account(data, offset))
+               ? applyTracked(partition, data, record, offset).onSuccess(_ -> account(data, offset))
                : success(account(data, offset));
     }
 
@@ -904,14 +960,29 @@ final class EntityFold {
         return unit();
     }
 
-    /// The encoded fold of `partition`, for a checkpoint at [#checkpointableThrough]. A caller writing a
-    /// checkpoint wants [#checkpointCandidate] instead, which reads both halves from one instance.
+    /// The encoded fold of `partition` as applied, uncommitted records included. A caller writing a checkpoint
+    /// wants [#checkpointCandidate] instead, which reads both halves from one instance and leaves those out.
     byte[] snapshot(int partition) {
         return encodedFold(publishedFold(partition));
     }
 
     private static byte[] encodedFold(FoldedPartition data) {
         return EntityFoldSnapshot.encode(Map.copyOf(data.state), timersSnapshot(data));
+    }
+
+    /// The encoded contents for a checkpoint claiming `claim` (#3445): the fold with every record above the claim that was uncommitted when applied
+    /// rolled back, newest first, so each key ends as it was before its OLDEST such record. The copy is taken before the images are read; see
+    /// [#applyTracked] for why that order is what makes it safe beside a concurrent apply. The live fold is not touched.
+    private static byte[] encodedThrough(FoldedPartition data, long claim) {
+        var state = new HashMap<>(data.state);
+        var timers = new HashMap<>(timersSnapshot(data));
+
+        data.beforeImages.tailMap(claim, false)
+                         .descendingMap()
+                         .values()
+                         .forEach(image -> image.restoreInto(state, timers));
+
+        return EntityFoldSnapshot.encode(state, timers);
     }
 
     /// Keys whose timers have all fired or been cancelled keep an empty inner map (see [FoldedPartition]);
@@ -1162,10 +1233,13 @@ final class EntityFold {
 
         for (var raw : records) {
             var applyAt = offset;
-            var applied = EntityLogRecord.decode(raw).flatMap(record -> applyReplayed(building, record, applyAt).onSuccess(_ -> notePending(partition,
-                                                                                                                                            building,
-                                                                                                                                            record.key(),
-                                                                                                                                            applyAt)));
+            var applied = EntityLogRecord.decode(raw).flatMap(record -> applyReplayed(partition,
+                                                                                      building,
+                                                                                      record,
+                                                                                      applyAt).onSuccess(_ -> notePending(partition,
+                                                                                                                          building,
+                                                                                                                          record.key(),
+                                                                                                                          applyAt)));
 
             if (applied instanceof Result.Failure<Unit>(var cause)) {
                 return new EntityLogError.FoldFailed(keyspace, partition, cause).result();
@@ -1269,8 +1343,8 @@ final class EntityFold {
     /// out-of-order parking that [#advanceApplied] handles cannot arise here. The watermark advances only
     /// on a SUCCESSFUL apply, so a payload this build cannot parse fails the fold at the offset it was
     /// met rather than being counted as folded.
-    private static Result<Unit> applyReplayed(FoldedPartition building, EntityLogRecord record, long offset) {
-        return applyToState(building, record).onSuccess(_ -> building.appliedThrough.set(offset));
+    private Result<Unit> applyReplayed(int partition, FoldedPartition building, EntityLogRecord record, long offset) {
+        return applyTracked(partition, building, record, offset).onSuccess(_ -> building.appliedThrough.set(offset));
     }
 
     /// A read that returns nothing while offsets below `head` are still outstanding means the log stopped

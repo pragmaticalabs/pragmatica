@@ -157,7 +157,11 @@ either its own id or an empty volume. The volume, the id file and `wal_path` are
    [whole-cluster restart](backup-recovery.md). Keeping the files does not by itself make old stream records readable
    again: see the data-plane limits in that runbook.
 
-Upgrade by rolling replacement, not by restarting nodes. A node id never returns: stopping a node,
+**Before GA, upgrade between builds by stopping every node and then starting every node**
+([How to upgrade before GA](../../reference/versioning-and-compatibility.md#how-to-upgrade-before-ga)). The rolling
+replacement below keeps old and new nodes in one cluster, which is not supported before GA.
+
+From GA: upgrade by rolling replacement, not by restarting nodes. A node id never returns: stopping a node,
 copying a new jar over it and starting it again under the same id is refused by the cluster (fresh
 boot token). Each node is replaced under a **new** NodeId, one at a time:
 
