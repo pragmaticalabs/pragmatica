@@ -77,9 +77,15 @@ class AppendLogForceOrderTest {
         assertThat(wal.durableOffset()).isEqualTo(durable);
         wal.commit(pending).await().onSuccess(_ -> fail("a record in the unforced file must not be acknowledged"));
         wal.append(RECORDS + 1, payload(), 1L).await().onSuccess(_ -> fail("appends are refused"));
-        assertThat(wal.readRange(150L, 3, 0L, AppendLog.NO_HELD_BOUND).unwrap().records()).extracting(AppendLog.WalRecord::offset)
-                  .containsExactly(150L, 151L, 152L);
         wal.close();
+        AppendLog.forceSeam = original;
+        var reopened = AppendLog.open(dir.resolve("p.wal")).unwrap();
+
+        assertThat(reopened.lastOffset()).as("every acknowledged record is still there")
+                  .isGreaterThanOrEqualTo(RECORDS - 1L);
+        assertThat(reopened.readRange(150L, 3, 0L, AppendLog.NO_HELD_BOUND).unwrap().records()).extracting(AppendLog.WalRecord::offset)
+                  .containsExactly(150L, 151L, 152L);
+        reopened.close();
     }
 
     @Test

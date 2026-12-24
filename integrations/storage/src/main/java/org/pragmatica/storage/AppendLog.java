@@ -2166,8 +2166,8 @@ public final class AppendLog implements AutoCloseable {
     /// The rename is durable only once the directory is forced, and it must be before the first append into the new file can
     /// be acknowledged: the caller holds `writeLock` and `syncLock`. A failed force fail-stops, as a failed reopen does: the
     /// path names the new file while the disk may still name the old one, and a retried force can report success without
-    /// writing what the failed one lost. The channel stays on the old file, which holds every record, and the synced marks
-    /// do not move, so a pending commit is refused.
+    /// writing what the failed one lost. The synced marks do not move, so a pending commit is refused. Both files hold every
+    /// acknowledged record above the compaction point.
     private Result<Unit> renameDurably() {
         return renameTempOverFile().flatMap(_ -> forceEntry().onFailure(this::failStop));
     }
