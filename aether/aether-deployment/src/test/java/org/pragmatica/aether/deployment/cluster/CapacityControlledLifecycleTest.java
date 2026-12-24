@@ -1562,6 +1562,35 @@ class CapacityControlledLifecycleTest {
         assertThat(byIdReads).isEmpty();
     }
 
+    /// #2146 is about OBSERVED reservations: with any other one, or none, the clear has nothing to release and asks the provider nothing, so a provider that is
+    /// down does not refuse the operator's clear.
+    @Test
+    void operatorClear_withoutAnObservedReservation_succeedsWithoutAProviderCall() {
+        initialize(UNOBSERVED_PHASES.size());
+        queryFailures.add("absent");
+
+        lifecycle.releaseAfterOperatorClear(new NodeId("absent"), EAST).await().unwrap();
+
+        for (var phase : UNOBSERVED_PHASES) {
+            var node = "node-" + phase;
+            seedReservation(node, new AetherValue.CapacityReservationValue("east", "binding", "core", phase));
+            queryFailures.add(node);
+            var before = ledger();
+
+            lifecycle.releaseAfterOperatorClear(new NodeId(node), EAST).await().unwrap();
+
+            assertThat(phaseOf(node)).as("kept, %s", phase).isEqualTo(phase);
+            assertThat(ledger()).as("nothing is released, %s", phase).isEqualTo(before);
+        }
+
+        assertThat(lookups).hasValue(0);
+        assertThat(byIdReads).isEmpty();
+    }
+
+    private static final List<AetherValue.CapacityReservationPhase> UNOBSERVED_PHASES = List.of(AetherValue.CapacityReservationPhase.DISPATCHED,
+                                                                                                 AetherValue.CapacityReservationPhase.UNKNOWN,
+                                                                                                 AetherValue.CapacityReservationPhase.RELEASED);
+
     private static final List<String> EXTERNAL_BINDINGS = List.of("", CapacityControlledLifecycle.UNCOUNTED_BINDING);
 
     /// An OBSERVED reservation of a node the operator started.
