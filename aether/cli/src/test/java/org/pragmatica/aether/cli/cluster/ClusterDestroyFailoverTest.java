@@ -25,6 +25,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import static org.pragmatica.aether.cli.cluster.ScriptedDrainHttp.connectionRefused;
 import static org.pragmatica.aether.cli.cluster.ScriptedDrainHttp.connectionReset;
 import static org.pragmatica.aether.cli.cluster.ScriptedDrainHttp.drainAccepted;
 import static org.pragmatica.aether.cli.cluster.ScriptedDrainHttp.fromDrainingRefused;
@@ -127,7 +128,7 @@ class ClusterDestroyFailoverTest {
     /// The red input: the endpoint refuses connections after its own node drains.
     @Test
     void destroy_endpointHaltsAfterItsOwnNodeDrains_theOthersAreDrainedThroughASibling() {
-        var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withHostDyingAfter("POST /api/v1/nodes/drain/" + A);
+        var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("failover", A, B, C).withHostDyingAfter("POST /api/v1/nodes/drain/" + A);
         var code = destroy(http, A, B, C);
 
         assertThat(code).isEqualTo(ExitCode.SUCCESS);
@@ -142,7 +143,7 @@ class ClusterDestroyFailoverTest {
 
     @Test
     void destroy_endpointDiesBeforeTheShutdowns_theyAreSentThroughASibling() {
-        var http = new ScriptedDrainHttp(otherConflict(A), notFound(A)).withHostDyingAfter("POST /api/v1/nodes/drain/" + C);
+        var http = new ScriptedDrainHttp(otherConflict(A), notFound(A)).withCluster("failover", A, B, C).withHostDyingAfter("POST /api/v1/nodes/drain/" + C);
 
         destroy(http, A, B, C);
         for (var node : List.of(A, B, C)) {
@@ -154,7 +155,7 @@ class ClusterDestroyFailoverTest {
     /// not by waiting for the sibling now in use to refuse connections.
     @Test
     void destroy_endpointLostBeforeTheServingNodesDrain_waitsThroughTheCluster() {
-        var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withTransportAddress(A, "10.0.0.1:6000")
+        var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("failover", A, B, C).withTransportAddress(A, "10.0.0.1:6000")
                                                                        .withTransportAddress(B, "10.0.0.2:6000")
                                                                        .withTransportAddress(C, "10.0.0.3:6000")
                                                                        .withHostDyingAfter("POST /api/v1/nodes/drain/" + C);
@@ -169,7 +170,7 @@ class ClusterDestroyFailoverTest {
     /// the departure wait.
     @Test
     void destroy_drainTimedOutAfterBeingAccepted_theRefusedRetryLeadsToTheDepartureWait() {
-        var http = new ScriptedDrainHttp(drainAccepted(A), lifecycle(A, "DRAINING"), notFound(A)).withDrainSequence(timedOut(),
+        var http = new ScriptedDrainHttp(drainAccepted(A), lifecycle(A, "DRAINING"), notFound(A)).withCluster("failover", A, B, C).withDrainSequence(timedOut(),
                                                                                                                     fromDrainingRefused(A));
         var code = destroy(http, A);
 
@@ -180,7 +181,7 @@ class ClusterDestroyFailoverTest {
 
     @Test
     void destroy_retryRefusedAndTheNodeIsStillReady_isAFailure() {
-        var http = new ScriptedDrainHttp(drainAccepted(A), lifecycle(A, "READY")).withDrainSequence(connectionReset(),
+        var http = new ScriptedDrainHttp(drainAccepted(A), lifecycle(A, "READY")).withCluster("failover", A, B, C).withDrainSequence(connectionReset(),
                                                                                                     otherConflict(A));
 
         assertThat(destroy(http, A)).isEqualTo(ExitCode.ERROR);
@@ -188,7 +189,7 @@ class ClusterDestroyFailoverTest {
 
     @Test
     void destroy_shutdownTimedOutAfterBeingAccepted_theRefusedRetryIsNotAFailure() {
-        var http = new ScriptedDrainHttp(otherConflict(A), notFound(A)).withShutdownSequence(timedOut(), serverError());
+        var http = new ScriptedDrainHttp(otherConflict(A), notFound(A)).withCluster("failover", A, B, C).withShutdownSequence(timedOut(), serverError());
 
         destroy(http, A);
         assertThat(stderr()).contains("1 of 1 drain operations failed").doesNotContain("shutdown operations failed");
@@ -202,5 +203,95 @@ class ClusterDestroyFailoverTest {
 
         destroy(http, A, B);
         assertThat(http.requestUris()).allMatch(line -> line.contains("//10.0.0.1:8080/"));
+    }
+
+    /// A recorded address can be taken over by something else. Its 404 says nothing about the node: it is skipped and
+    /// the departure is read from the next node.
+    @Test
+    void destroy_staleAddressAnswering404_isNotReadAsTheNodesDeparture() {
+        var http = new ScriptedDrainHttp(drainAccepted(A), lifecycle(A, "DRAINING"), notFound(A)).withCluster("failover", A)
+                                                                                                 .withHostAnswering("10.0.0.2", new ScriptedDrainHttp.Step.Reply(404, "<html>nginx</html>"))
+                                                                                                 .withHostDyingAfter("POST /api/v1/nodes/drain/" + A);
+
+        assertThat(destroy(http, A)).isEqualTo(ExitCode.SUCCESS);
+        assertThat(sentTo(http, "10.0.0.2", "GET /api/v1/nodes/lifecycle/" + A)).isEmpty();
+        assertThat(sentTo(http, "10.0.0.3", "GET /api/v1/nodes/lifecycle/" + A)).hasSize(2);
+    }
+
+    @Test
+    void destroy_staleAddressAnsweringAnotherStatus_isSkippedForTheSiblingBehindIt() {
+        var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("failover", A, B)
+                                                                       .withHostAnswering("10.0.0.2", serverError())
+                                                                       .withHostDyingAfter("POST /api/v1/nodes/drain/" + A);
+
+        assertThat(destroy(http, A, B)).isEqualTo(ExitCode.SUCCESS);
+        assertThat(http.requestUris()).noneMatch(line -> line.startsWith("POST http://10.0.0.2:8080/"));
+        assertThat(sentTo(http, "10.0.0.3", "POST /api/v1/nodes/drain/" + B)).hasSize(1);
+    }
+
+    /// Node ids repeat between clusters bootstrapped from one template, so the cluster name decides.
+    @Test
+    void destroy_addressNowServingAnotherClusterWithTheSameNodeIds_isNeverSentACommand() {
+        var http = new ScriptedDrainHttp(otherConflict(A), notFound(A)).withCluster("failover", A, B)
+                                                                       .withHostCluster("10.0.0.2", "other", A, B)
+                                                                       .withHostDyingAfter("POST /api/v1/nodes/drain/" + A);
+
+        destroy(http, A, B);
+        assertThat(http.requestUris()).noneMatch(line -> line.startsWith("POST http://10.0.0.2:8080/"));
+        assertThat(sentTo(http, "10.0.0.3", "POST /api/v1/nodes/drain/" + B)).hasSize(1);
+    }
+
+    @Test
+    void destroy_addressListingNoneOfTheEnumeratedNodes_isNeverSentACommand() {
+        var http = new ScriptedDrainHttp(otherConflict(A), notFound(A)).withCluster("failover", A, B)
+                                                                       .withHostCluster("10.0.0.2", "failover", "stranger")
+                                                                       .withHostCluster("10.0.0.3", "failover")
+                                                                       .withHostDyingAfter("POST /api/v1/nodes/drain/" + A);
+
+        assertThat(destroy(http, A, B)).isEqualTo(ExitCode.ERROR);
+        assertThat(http.requestUris()).filteredOn(line -> line.startsWith("POST "))
+                  .allMatch(line -> line.contains("//10.0.0.1:8080/"));
+    }
+
+    /// The drain was sent once without an answer and the retry was refused; the node is gone, which does not say that
+    /// it was drained.
+    @Test
+    void destroy_nodeGoneAfterADrainOfUnknownAcceptance_isReportedDepartedNotDrained() {
+        var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("failover", A)
+                                                                       .withDrainSequence(connectionReset(), serverError());
+
+        assertThat(destroy(http, A)).isEqualTo(ExitCode.SUCCESS);
+        assertThat(stdout()).contains("Node " + A + " departed.")
+                  .doesNotContain("Node " + A + " drained.")
+                  .contains("Outcome: drained 0, departed 1 (drain not confirmed), held for quorum 0, failed 0");
+    }
+
+    /// DRAINING is what an earlier drain leaves too, so it does not show that a shutdown sent without an answer was
+    /// accepted.
+    @Test
+    void destroy_shutdownRefusedOnRetryWhileTheNodeStillDrains_isUnconfirmed() {
+        var http = new ScriptedDrainHttp(fromDrainingRefused(A), lifecycle(A, "DRAINING")).withCluster("failover", A)
+                                                                                          .withShutdownSequence(timedOut(), serverError());
+
+        assertThat(destroy(http, A)).isEqualTo(ExitCode.ERROR);
+        assertThat(stderr()).contains("1 of 1 shutdown operations failed")
+                  .contains("unconfirmed");
+    }
+
+    @Test
+    void destroy_servingNodeUnidentifiedWithSiblings_doesNotPredictFailedRequests() {
+        var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("failover", A, B);
+
+        destroy(http, A, B);
+        assertThat(stderr()).doesNotContain("requests can then fail");
+    }
+
+    /// A refused connection proves the first attempt never left, so a refused retry is not explained by it.
+    @Test
+    void destroy_retryRefusedAfterARefusedConnection_isAFailure() {
+        var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("failover", A)
+                                                                       .withDrainSequence(connectionRefused(), serverError());
+
+        assertThat(destroy(http, A)).isEqualTo(ExitCode.ERROR);
     }
 }

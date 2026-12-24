@@ -98,6 +98,79 @@ final class ScriptedDrainHttp implements HttpOperations {
         return this;
     }
 
+    private static final String LISTING = "/api/v1/nodes/lifecycle";
+    private static final String STATUS = "/api/v1/cluster/status";
+    private final Map<String, Membership> hostMemberships = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Step> hostAnswers = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile Membership membership;
+
+    /// What a node answers when asked who it belongs to: `ClusterStatusResponse.clusterName` on the status route and
+    /// the node ids on the lifecycle listing.
+    private record Membership(String clusterName, List<String> nodeIds) {
+        Step listing() {
+            return new Step.Reply(200,
+                                  nodeIds.stream()
+                                         .map(id -> "{\"nodeId\":\"" + id + "\",\"state\":\"READY\"}")
+                                         .collect(java.util.stream.Collectors.joining(",", "[", "]")));
+        }
+
+        Step status() {
+            return new Step.Reply(200, "{\"clusterName\":\"" + clusterName + "\"}");
+        }
+    }
+
+    /// Every host is a member of `clusterName` holding `nodeIds`, unless [#withHostCluster] says otherwise. Without
+    /// either, the listing and status routes consume the lifecycle script like any other GET.
+    ScriptedDrainHttp withCluster(String clusterName, String... nodeIds) {
+        membership = new Membership(clusterName, List.of(nodeIds));
+
+        return this;
+    }
+
+    /// `host` belongs to this cluster instead of the one [#withCluster] names.
+    ScriptedDrainHttp withHostCluster(String host, String clusterName, String... nodeIds) {
+        hostMemberships.put(host, new Membership(clusterName, List.of(nodeIds)));
+
+        return this;
+    }
+
+    /// `host` is not a node at all: whatever it is asked, it answers `step`.
+    ScriptedDrainHttp withHostAnswering(String host, Step step) {
+        hostAnswers.put(host, step);
+
+        return this;
+    }
+
+    private Step getStep(String host, String path) {
+        var member = hostMemberships.getOrDefault(host, membership);
+
+        if (member != null && path.equals(LISTING)) {
+            return member.listing();
+        }
+
+        if (member != null && path.equals(STATUS)) {
+            return member.status();
+        }
+
+        return path.startsWith("/api/v1/nodes/endpoint/")
+               ? endpointStep(path.substring("/api/v1/nodes/endpoint/".length()))
+               : nextLifecycleStep();
+    }
+
+    private Step answer(HttpRequest request) {
+        var host = request.uri().getHost();
+        var path = request.uri().getPath();
+        var fixed = hostAnswers.get(host);
+
+        if (fixed != null) {
+            return fixed;
+        }
+
+        return request.method().equals("POST")
+               ? postStep(path)
+               : getStep(host, path);
+    }
+
     /// Node ids in the order their drain was requested.
     List<String> drainOrder() {
         return requests.stream()
@@ -141,11 +214,7 @@ final class ScriptedDrainHttp implements HttpOperations {
             return respond(connectionRefused());
         }
 
-        var step = request.method().equals("POST")
-                   ? postStep(path)
-                   : path.startsWith("/api/v1/nodes/endpoint/")
-                     ? endpointStep(path.substring("/api/v1/nodes/endpoint/".length()))
-                     : nextLifecycleStep();
+        var step = answer(request);
 
         if ((request.method() + " " + path).equals(lastRequestOfDyingHost)) {
             deadHosts.add(request.uri().getHost());
