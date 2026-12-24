@@ -67,6 +67,7 @@ class EmberVoterReplacementEndStateTest {
 
     private final Promise<Unit> createGate = Promise.promise();
     private final AtomicInteger createsRequested = new AtomicInteger();
+    private final Queue<String> created = new ConcurrentLinkedQueue<>();
     private final Queue<String> reapedWhileVoter = new ConcurrentLinkedQueue<>();
     private EmberCluster cluster;
 
@@ -85,10 +86,11 @@ class EmberVoterReplacementEndStateTest {
         var victim = declareAVoterDead();
 
         assertSeatKeptAndNotReaped(victim, REFUSAL_WINDOW);
-        createGate.succeed(Unit.unit());
+        releaseTheReplacement();
 
         assertSettlesAtTarget();
         assertThat(nodeIds()).as("the dead voter is gone").doesNotContain(victim.self());
+        assertThat(nodeIds().stream().map(NodeId::id)).as("the replacement %s holds its place", created).containsAnyElementsOf(created);
     }
 
     @Test
@@ -101,7 +103,7 @@ class EmberVoterReplacementEndStateTest {
         PollUntil.pollUntil(() -> stateOn(leaderOtherThan(victim), victim), "Member"::equals, RETURN_BOUND, POLL)
                  .assertMet("the leader counts the falsely declared voter as a member again");
         assertThat(nodeIds()).as("the voter came back before its replacement was created").hasSize(SIZE).contains(victim.self());
-        createGate.succeed(Unit.unit());
+        releaseTheReplacement();
 
         assertSettlesAtTarget();
     }
@@ -148,6 +150,12 @@ class EmberVoterReplacementEndStateTest {
                                 .isFalse();
     }
 
+    /// The target holds until the replacement boots, so the end state is read only after the provider has really created it.
+    private void releaseTheReplacement() {
+        createGate.succeed(Unit.unit());
+        PollUntil.pollUntil(created::size, count -> count > 0, VERDICT_BOUND, POLL).assertMet("the provider creates the replacement");
+    }
+
     private void assertSettlesAtTarget() {
         PollUntil.pollUntil(this::settledAtTarget, Boolean::booleanValue, SETTLE_BOUND, POLL)
                  .assertMet("target voters and target nodes; " + picture());
@@ -173,7 +181,7 @@ class EmberVoterReplacementEndStateTest {
                                                  .stream()
                                                  .collect(Collectors.toMap(node -> node.self().id(), EmberVoterReplacementEndStateTest::votersOn));
 
-        return "installed voters by node: " + voters + "; creates requested: " + createsRequested.get();
+        return "installed voters by node: " + voters + "; creates requested: " + createsRequested.get() + "; created: " + created;
     }
 
     private Set<NodeId> nodeIds() {
@@ -212,7 +220,8 @@ class EmberVoterReplacementEndStateTest {
         public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
             createsRequested.incrementAndGet();
 
-            return createGate.flatMap(_ -> delegate.createFrom(request));
+            return createGate.flatMap(_ -> delegate.createFrom(request))
+                             .onSuccess(instance -> created.add(instance.id().value()));
         }
 
         @Override
