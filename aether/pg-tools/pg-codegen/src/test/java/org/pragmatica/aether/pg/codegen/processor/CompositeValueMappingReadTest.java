@@ -119,9 +119,93 @@ class CompositeValueMappingReadTest {
     @TempDir
     Path tempDir;
 
+    private static final String LABEL = """
+        package vo;
+
+        import org.pragmatica.lang.Result;
+        import org.pragmatica.lang.vo.ValueMapping;
+
+        public record Label(String value) {
+            public static Result<Label> label(String value) {
+                return Result.success(new Label(value));
+            }
+
+            public static ValueMapping<Label, String> valueMapping() {
+                return ValueMapping.valueMapping(Label::value, Label::label);
+            }
+        }
+        """;
+
+    private static final String SEAL = """
+        package vo;
+
+        import org.pragmatica.lang.Result;
+        import org.pragmatica.lang.vo.ValueMapping;
+
+        public record Seal(byte[] value) {
+            public static Result<Seal> seal(byte[] value) {
+                return Result.success(new Seal(value));
+            }
+
+            public static ValueMapping<Seal, byte[]> valueMapping() {
+                return ValueMapping.valueMapping(Seal::value, Seal::seal);
+            }
+        }
+        """;
+
+    private static final String HIDDEN_COLUMNS = """
+        package vo;
+
+        import org.pragmatica.lang.Result;
+        import org.pragmatica.lang.vo.ValueMapping;
+
+        public record Hidden(int x) {
+            record Columns(int x) {
+                public static Columns columns(int x) {
+                    return new Columns(x);
+                }
+            }
+
+            public static ValueMapping<Hidden, Columns> valueMapping() {
+                return ValueMapping.valueMapping(value -> Columns.columns(value.x()),
+                                                 columns -> Result.success(new Hidden(columns.x())));
+            }
+        }
+        """;
+
+    private static final String HIDDEN_FACTORY = """
+        package vo;
+
+        import org.pragmatica.lang.Result;
+        import org.pragmatica.lang.vo.ValueMapping;
+
+        public record Shy(int x) {
+            public record Columns(int x) {
+                static Columns columns(int x) {
+                    return new Columns(x);
+                }
+            }
+
+            public static ValueMapping<Shy, Columns> valueMapping() {
+                return ValueMapping.valueMapping(value -> Columns.columns(value.x()),
+                                                 columns -> Result.success(new Shy(columns.x())));
+            }
+        }
+        """;
+
     @Nested
     class WholeResult {
         private static final String MONEY_QUERY = "@Query(\"SELECT price_amount AS amount, price_currency AS currency FROM offers\") ";
+
+        // `Option` on the method result means there may be no row; a row that exists is read strictly.
+        @Test
+        void optionResult_readsAPresentRowStrictly() throws Exception {
+            var value = decode("",
+                               MONEY_QUERY + "Promise<Option<Money>> price();",
+                               row("amount", null, "currency", null));
+
+            assertThat(value.isFailure()).isTrue();
+        }
 
         @Test
         void single_readsUnprefixedColumns() throws Exception {
@@ -235,6 +319,15 @@ class CompositeValueMappingReadTest {
             assertFailureMentions(decode(record, query, row("tag_name", null, "tag_digest", new byte[]{1})), "tag");
             assertFailureMentions(decode(record, query, row("tag_name", "a", "tag_digest", null)), "tag");
         }
+
+        @Test
+        void valueObjectPartsOverStringAndBytes_acceptEmptyAndRefuseNull() throws Exception {
+            var query = "@Query(\"SELECT tag_name AS name, tag_digest AS seal FROM tags\") Promise<Badge> badge();";
+
+            assertThat(decode("", query, row("name", "", "seal", new byte[0])).isSuccess()).isTrue();
+            assertFailureMentions(decode("", query, row("name", null, "seal", new byte[0])), "badge");
+            assertFailureMentions(decode("", query, row("name", "", "seal", null)), "badge");
+        }
     }
 
     @Nested
@@ -300,6 +393,37 @@ class CompositeValueMappingReadTest {
             refused(rowRecord("Row", "Money price, java.math.BigDecimal priceAmount"),
                     "@Query(\"SELECT * FROM offers\") Promise<Row> row();",
                     "price_amount");
+        }
+
+        @Test
+        void primitiveArrayPart() throws Exception {
+            refused("", "@Query(\"SELECT 1 AS codes\") Promise<Codes> codes();", "Component 'codes'");
+        }
+
+        @Test
+        void arrayOfCompositePart() throws Exception {
+            refused("", "@Query(\"SELECT 1 AS prices\") Promise<Prices> prices();", "Component 'prices'");
+        }
+
+        @Test
+        void twoPartsOfAReturnedCompositeFillingOneColumn() throws Exception {
+            refused("", "@Query(\"SELECT 1 AS a_b\") Promise<Twin> twin();", "value for column 'a_b'");
+        }
+
+        @Test
+        void columnsRecordInvisibleToTheRepository() throws Exception {
+            refused("", "@Query(\"SELECT 1 AS x\") Promise<Hidden> hidden();", "is not accessible");
+        }
+
+        @Test
+        void columnsFactoryInvisibleToTheRepository() throws Exception {
+            refused("", "@Query(\"SELECT 1 AS x\") Promise<Shy> shy();", "is not accessible");
+        }
+
+        // The per-column nullability rule applies to each part: an `Option` part cannot read a NOT NULL column.
+        @Test
+        void optionPartOnANotNullColumn() throws Exception {
+            refused(rowRecord("Row", "Loose span"), "@Query(\"SELECT * FROM spans\") Promise<Row> row();", "span_low");
         }
 
         @Test
@@ -431,6 +555,24 @@ class CompositeValueMappingReadTest {
                              TAG,
                              "vo/Span.java",
                              SPAN);
+        var shapes = Map.of("vo/Label.java",
+                            LABEL,
+                            "vo/Seal.java",
+                            SEAL,
+                            "vo/Badge.java",
+                            CompositeValueMappingBindTest.composite("Badge", "Label name, Seal seal", "name, seal"),
+                            "vo/Codes.java",
+                            CompositeValueMappingBindTest.composite("Codes", "int[] codes", "codes"),
+                            "vo/Prices.java",
+                            CompositeValueMappingBindTest.composite("Prices", "Money[] prices", "prices"),
+                            "vo/Twin.java",
+                            CompositeValueMappingBindTest.composite("Twin", "int aB, int a_b", "aB, a_b"),
+                            "vo/Loose.java",
+                            CompositeValueMappingBindTest.composite("Loose", "Option<Integer> low", "low"),
+                            "vo/Hidden.java",
+                            HIDDEN_COLUMNS,
+                            "vo/Shy.java",
+                            HIDDEN_FACTORY);
         var more = Map.of("vo/Solo.java",
                           SOLO,
                           "vo/Bare.java",
@@ -440,7 +582,7 @@ class CompositeValueMappingReadTest {
                           "test/OfferRepo.java",
                           repo);
 
-        return compileAndCompileGenerated(Stream.of(sources, more)
+        return compileAndCompileGenerated(Stream.of(sources, more, shapes)
                                                 .flatMap(map -> map.entrySet()
                                                                    .stream())
                                                 .map(entry -> new TestCompilationHelper.SourceEntry(entry.getKey(),
