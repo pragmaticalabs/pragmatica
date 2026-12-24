@@ -129,8 +129,8 @@ public sealed interface BootstrapAdminKeyLeg {
     private static Promise<Option<String>> leaveAsStored() {
         LOG.warn("Bootstrap admin key: the stored API key records include no valid ADMIN key, and a stored record is final, "
                 + "so no key is created. To get back in, declare an API key with role ADMIN (authorization_role = \"ADMIN\") "
-                + "under [app-http.api-keys] in the configuration file of EVERY node: replace the nodes one at a time, or restart "
-                + "the whole cluster and restore. Then create a new ADMIN key via /api/v1/cluster/keys. While only some nodes "
+                + "under [app-http.api-keys] in the configuration file of EVERY node: replace the nodes one at a time (takes a "
+                + "valid key with role OPERATOR), or restart the whole cluster and restore. Then create a new ADMIN key via /api/v1/cluster/keys. While only some nodes "
                 + "have the entry, requests with that key are refused at times.");
 
         return Promise.success(Option.none());
