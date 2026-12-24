@@ -78,7 +78,7 @@ class LifecycleAwaitTest {
         assertThat(value).isEqualTo("msrc-6");
     }
 
-    /// A bind collision names its port and points at the fixed test-port blocks, so a future CI red is attributed in
+    /// A bind collision names its port and points at the port allocation, so a future CI red is attributed in
     /// one read; every other failure carries no such pointer (the control: a pointer on every failure is noise).
     @Test
     void aBindCollision_namesThePortAndTheFixedBlockGate_andOtherFailuresDoNot() {
