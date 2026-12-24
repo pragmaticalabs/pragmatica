@@ -7,12 +7,14 @@ import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 
+import org.pragmatica.aether.cli.cluster.CreatedResource.ProvisionedVm;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.http.HttpOperations;
@@ -126,6 +128,24 @@ class ClusterDestroyFailoverTest {
                                                              CLUSTER,
                                                              List.of(nodes))
                                           .fold(cause -> - 1, code -> code);
+    }
+
+    private static int performForcedDestroy(ScriptedDrainHttp http) {
+        var command = new ClusterDestroyCommand();
+
+        command.setForceUndrained(true);
+
+        return perform(command, http);
+    }
+
+    private static int perform(ClusterDestroyCommand command, ScriptedDrainHttp http) {
+        ClusterHttpClient.HTTP_OPS_REF.set(http);
+        var registry = ClusterRegistry.clusterRegistry(Path.of("unused-in-test.toml"), none(), List.of());
+
+        return command.performDestruction(registry,
+                                          CLUSTER,
+                                          success(PRIMARY))
+                      .fold(cause -> - 1, code -> code);
     }
 
     private static int performDestroy(ScriptedDrainHttp http) {
@@ -376,5 +396,42 @@ class ClusterDestroyFailoverTest {
         assertThat(http.requestUris()).noneMatch(line -> line.startsWith("POST "));
         assertThat(providerCalls).hasValue(0);
         assertThat(stderr()).contains("http://10.0.0.1:8080: it names no cluster");
+    }
+
+    /// `--force-undrained` over an identity refusal: what a provider is asked to delete comes from this cluster's own
+    /// ledger. The address answers as another cluster and lists its own nodes; none of them reaches a call of any kind.
+    @Test
+    void destroy_forcedAfterAnotherClusterAnswered_deletesFromThisClustersLedgerOnly() {
+        var ledger = BootstrapState.initialState(CLUSTER, "h", "now")
+                                   .withResource(ProvisionedVm.provisionedVm("hetzner", "vm-mine", "core-source", "core"));
+        var handed = new ArrayList<BootstrapState>();
+        var named = new ArrayList<ClusterName>();
+
+        ClusterDestroyCommand.stateLoader = name -> success(some(ledger));
+        ClusterDestroyCommand.resourceCleaner = state -> handed(handed, state);
+        ClusterDestroyCommand.sshKeySweeper = (state, name) -> handed(handed, state).onSuccess(_ -> named.add(name));
+        ClusterDestroyCommand.vmSweeper = (state, name) -> handed(handed, state).onSuccess(_ -> named.add(name));
+        var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("other", "foreign-a", "foreign-b");
+
+        assertThat(performForcedDestroy(http)).isEqualTo(ExitCode.SUCCESS);
+        assertThat(http.requestUris()).noneMatch(line -> line.startsWith("POST ") || line.contains("foreign-"));
+        assertThat(handed).isNotEmpty()
+                  .containsOnly(ledger);
+        assertThat(named).containsOnly(CLUSTER);
+    }
+
+    @Test
+    void destroy_forcedAfterAnotherClusterAnswered_saysTheNameWasNotConfirmedAndNothingWasDrained() {
+        var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("other", A, B);
+
+        assertThat(performForcedDestroy(http)).isEqualTo(ExitCode.SUCCESS);
+        assertThat(stdout()).contains("The cluster did not confirm its name 'failover'")
+                  .contains("NOTHING was drained");
+    }
+
+    private static Result<Unit> handed(List<BootstrapState> handed, BootstrapState state) {
+        handed.add(state);
+
+        return Result.unitResult();
     }
 }

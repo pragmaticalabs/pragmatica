@@ -15,6 +15,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.portbind.HeldPort;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -29,12 +30,14 @@ class ClusterUpgradeWaitFailoverTest {
 
     private HttpServer server;
     private final AtomicInteger firstNodeAnswers = new AtomicInteger();
+    private volatile String otherHostCluster = "mine";
 
     @BeforeEach
     void start() throws Exception {
         server = HeldPort.httpServer();
         server.createContext("/api/v1/upgrade/status", this::status);
         server.createContext("/api/v1/cluster/topology", this::topology);
+        server.createContext("/api/v1/cluster/status", this::clusterStatus);
         server.start();
         ClusterHttpClient.setEndpointOverride("http://127.0.0.1:" + server.getAddress().getPort());
     }
@@ -57,6 +60,12 @@ class ClusterUpgradeWaitFailoverTest {
         }
     }
 
+    private void clusterStatus(HttpExchange exchange) throws java.io.IOException {
+        var host = exchange.getRequestHeaders().getFirst("Host");
+
+        reply(exchange, "{\"clusterName\":\"" + (host.startsWith("localhost") ? otherHostCluster : "mine") + "\"}");
+    }
+
     private void topology(HttpExchange exchange) throws java.io.IOException {
         reply(exchange, "{\"nodeDetails\":[{\"nodeId\":\"a\",\"health\":\"CONNECTED\",\"address\":\"127.0.0.1:6000\"},"
                         + "{\"nodeId\":\"b\",\"health\":\"CONNECTED\",\"address\":\"localhost:6000\"}]}");
@@ -77,5 +86,16 @@ class ClusterUpgradeWaitFailoverTest {
 
         assertThat(firstNodeAnswers.get()).as("CONTROL: the endpoint node answered once and was then gone").isGreaterThanOrEqualTo(2);
         assertThat(exit).isZero();
+    }
+
+    /// A listed member's address may since serve another cluster; that cluster's finished run is not this one's.
+    @Test
+    void wait_whenTheListedMemberNowServesAnotherCluster_doesNotReportItsRunAsThisOne() {
+        otherHostCluster = "other";
+
+        var exit = new ClusterUpgradeCommand().awaitRun(12_000L);
+
+        assertThat(firstNodeAnswers.get()).as("CONTROL: the endpoint node answered once and was then gone").isGreaterThanOrEqualTo(2);
+        assertThat(exit).isEqualTo(ExitCode.TIMEOUT);
     }
 }
