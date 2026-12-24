@@ -46,6 +46,7 @@ import org.pragmatica.testing.Pause;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.aether.stream.StreamConsumerRuntime.streamConsumerRuntime;
 import static org.pragmatica.aether.stream.StreamPartitionManager.streamPartitionManager;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -1667,7 +1668,95 @@ class StreamConsumerRuntimeTest {
                       .isLessThan(1000L);
         }
 
-        /// #654 round 2: the documented contract for [ConsumerRuntimeState#awaitFinalCursorCommits] is
+        /// #4259: the stop's flush runs before the router quiesces and the detaches after it: those must neither commit again nor wait.
+        @Test
+        void flushCursors_settlesAtItsBound_andTheLaterDetachesNeitherCommitNorWait() {
+            createTestStream("orders");
+            var commits = new CopyOnWriteArrayList<Long>();
+            var observedRuntime = streamConsumerRuntime(manager, DeadLetterHandler.deadLetterHandler(), recording(commits, Promise.promise()));
+
+            for (var group : List.of("unsubscribed", "closed")) {
+                observedRuntime.subscribe("orders", 0, ConsumerConfig.consumerConfig(group), (_, _, _) -> Promise.unitPromise());
+            }
+
+            var flushMs = elapsedMs(() -> observedRuntime.flushCursors(timeSpan(3).seconds()).await());
+
+            assertThat(flushMs).describedAs("the flush of commits that never settle ends at its bound").isBetween(2_800L, 4_500L);
+            assertThat(commits).describedAs("one final commit per consumer").hasSize(2);
+            assertThat(observedRuntime.cursorCommitFailureCount()).describedAs("each open commit is counted at the bound").isEqualTo(2L);
+
+            var detachMs = elapsedMs(() -> {
+                observedRuntime.unsubscribe("orders", 0, "unsubscribed");
+                observedRuntime.close();
+            });
+
+            assertThat(detachMs).describedAs("the later detaches wait for nothing").isLessThan(1_000L);
+            assertThat(commits).describedAs("the later detaches commit nothing").hasSize(2);
+            assertThat(observedRuntime.cursorCommitFailureCount()).isEqualTo(2L);
+        }
+
+        /// #4259: at-least-once: the event whose handler outlives the flush is not committed, and nothing behind it is delivered.
+        @Test
+        void flushCursors_leavesARunningHandlersEventUncommitted_andDeliversNothingAfterIt() throws InterruptedException {
+            createTestStream("orders");
+            var commits = new CopyOnWriteArrayList<Long>();
+            var delivered = new CopyOnWriteArrayList<Long>();
+            var started = new CountDownLatch(1);
+            Promise<Unit> running = Promise.promise();
+            var observedRuntime = streamConsumerRuntime(manager,
+                                                        DeadLetterHandler.deadLetterHandler(),
+                                                        recording(commits, Promise.success(CommitOutcome.persisted())));
+
+            manager.publishLocal("orders", 0, "event-0".getBytes(UTF_8), 1000L);
+            manager.publishLocal("orders", 0, "event-1".getBytes(UTF_8), 1001L);
+            observedRuntime.subscribe("orders",
+                                      0,
+                                      ConsumerConfig.consumerConfig("group-1"),
+                                      (offset, _, _) -> {
+                                          delivered.add(offset);
+                                          started.countDown();
+
+                                          return running;
+                                      });
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(observedRuntime.flushCursors(timeSpan(3).seconds()).await().isSuccess()).isTrue();
+            assertThat(commits).describedAs("the cursor is committed before the running event").containsExactly(0L);
+
+            running.succeed(Unit.unit());
+            manager.publishLocal("orders", 0, "event-2".getBytes(UTF_8), 1002L);
+            Thread.sleep(300);
+
+            assertThat(delivered).describedAs("no event is delivered after the flush").containsExactly(0L);
+            observedRuntime.close();
+            assertThat(commits).describedAs("the close does not commit the late event").containsExactly(0L);
+            assertThat(observedRuntime.cursorCommitFailureCount()).isZero();
+        }
+
+        private static long elapsedMs(Runnable action) {
+            var start = System.nanoTime();
+
+            action.run();
+
+            return (System.nanoTime() - start) / 1_000_000;
+        }
+
+        private static ConsumerCursorStore recording(List<Long> commits, Promise<CommitOutcome> outcome) {
+            return new ConsumerCursorStore() {
+                @Override
+                public Promise<CommitOutcome> commit(String consumerGroup, String streamName, int partition, long offset) {
+                    commits.add(offset);
+
+                    return outcome;
+                }
+
+                @Override
+                public Promise<Option<Long>> fetch(String consumerGroup, String streamName, int partition) {
+                    return Promise.success(none());
+                }
+            };
+        }
+
+        /// #654 round 2: the documented contract for [ConsumerRuntimeState#finalCommitsSettled] is
         /// that a commit still unresolved when the shutdown bound expires counts as failed for THIS
         /// shutdown immediately — not only if/when it eventually resolves. The count therefore reaches
         /// 1 the instant `close()` returns, before `pending` is ever settled.

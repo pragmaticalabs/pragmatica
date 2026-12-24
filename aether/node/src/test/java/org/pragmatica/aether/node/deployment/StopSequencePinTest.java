@@ -33,8 +33,9 @@ class StopSequencePinTest {
     private static final Path WIRING_SOURCE = Path.of("src", "main", "java", "org", "pragmatica", "aether", "node", "deployment", "DeploymentWiring.java");
     private static final Pattern QUIESCE = Pattern.compile("(?:::|\\.)quiesce\\b");
     private static final Pattern THROUGH_THE_WIRING = Pattern.compile("deploymentWiring\\s*\\.leaveQuorum\\(\\s*DEPLOYMENT_DRAIN_STOP_BOUND\\s*,\\s*\\(\\)\\s*->\\s*router\\.route\\(ClusterStateNotification\\.passive\\(\\)\\)\\s*,"
-                                                                      + "\\s*\\(\\)\\s*->\\s*leaderDeactivation\\s*\\.delivered\\(\\s*reactors\\.executor\\(\"LeaderManager\"\\)\\s*,"
-                                                                      + "\\s*LEADER_DEACTIVATION_BOUND\\s*\\)\\s*,\\s*router::quiesce\\s*\\)");
+                                                                      + "\\s*\\(\\)\\s*->\\s*Promise\\.all\\(\\s*leaderDeactivation\\s*\\.delivered\\(\\s*reactors\\.executor\\(\"LeaderManager\"\\)\\s*,"
+                                                                      + "\\s*LEADER_DEACTIVATION_BOUND\\s*\\)\\s*,\\s*streamConsumerRuntime\\.flushCursors\\(CONSUMER_CURSOR_STOP_FLUSH_BOUND\\)\\s*\\)"
+                                                                      + "\\s*\\.map\\(\\(_, _\\) -> Unit\\.unit\\(\\)\\)\\s*,\\s*router::quiesce\\s*\\)");
     private static final Pattern INSTALLED = Pattern.compile("leaderManager\\(\\)\\s*\\.installReactExecutor\\(reactors\\.executor\\(\"LeaderManager\"\\)\\)");
     private static final Pattern LEADER_EXECUTOR = Pattern.compile("reactors\\.executor\\(\"LeaderManager\"\\)");
     private static final Pattern RECORDED = Pattern.compile("MessageRouter\\.Entry\\.route\\(LeaderNotification\\.LeaderChange\\.class,\\s*leaderDeactivation::onLeaderChange\\)");
@@ -55,7 +56,8 @@ class StopSequencePinTest {
                                                                "backupCoordinatorStop.run();",
                                                                "var backupFlushed = ",
                                                                "deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND, () -> router.route(ClusterStateNotification.passive()),",
-                                                               "() -> leaderDeactivation.delivered(",
+                                                               "() -> Promise.all(leaderDeactivation.delivered(",
+                                                               "streamConsumerRuntime.flushCursors(CONSUMER_CURSOR_STOP_FLUSH_BOUND))",
                                                                "router::quiesce);",
                                                                "return NodeStopSequence.run(NodeStopSequence.Steps.steps(() -> quorumLeft,",
                                                                "this::stopDeploymentWiring,",
@@ -280,7 +282,7 @@ class StopSequencePinTest {
 
     @Test
     void theSanctionedForm_isRecognised() {
-        var scan = scan("deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND, () -> router.route(ClusterStateNotification.passive()),\n () -> leaderDeactivation.delivered(reactors.executor(\"LeaderManager\"),\n LEADER_DEACTIVATION_BOUND),\n router::quiesce);");
+        var scan = scan("deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND, () -> router.route(ClusterStateNotification.passive()),\n () -> Promise.all(leaderDeactivation.delivered(reactors.executor(\"LeaderManager\"),\n LEADER_DEACTIVATION_BOUND),\n streamConsumerRuntime.flushCursors(CONSUMER_CURSOR_STOP_FLUSH_BOUND))\n .map((_, _) -> Unit.unit()),\n router::quiesce);");
 
         assertThat(scan.sanctioned()).isEqualTo(1L);
         assertThat(scan.quiesces()).isEqualTo(1L);
@@ -290,6 +292,12 @@ class StopSequencePinTest {
     void anUnboundedOrPreMadeWait_isNotTheSanctionedForm() {
         assertThat(scan("deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND, () -> router.route(ClusterStateNotification.passive()),\n Promise::unitPromise,\n router::quiesce);").sanctioned()).isZero();
         assertThat(scan("deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND, () -> router.route(ClusterStateNotification.passive()),\n () -> reactors.executor(\"LeaderManager\").drained(),\n router::quiesce);").sanctioned()).isZero();
+    }
+
+    /// #4259: a quiesced router carries no consensus write, so a stop that does not flush the consumers' cursors before it loses them.
+    @Test
+    void aLeaveWithoutTheConsumersCursorFlush_isNotTheSanctionedForm() {
+        assertThat(scan("deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND, () -> router.route(ClusterStateNotification.passive()),\n () -> leaderDeactivation.delivered(reactors.executor(\"LeaderManager\"),\n LEADER_DEACTIVATION_BOUND),\n router::quiesce);").sanctioned()).isZero();
     }
 
     private static String skeleton(String planted) {

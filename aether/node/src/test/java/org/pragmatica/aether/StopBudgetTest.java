@@ -37,7 +37,7 @@ class StopBudgetTest {
     @Test
     void stopBudget_coversTheSumOfTheEnumeratedBounds_withTheLeaveWiringCloseAndSealerBesideTheBackupFlushAndReap() {
         var backup = AetherNode.BACKUP_STOP_FLUSH_BOUND.millis() + AetherNode.BACKUP_STOP_REAP_BOUND.millis();
-        var leave = Math.max(AetherNode.LEADER_DEACTIVATION_BOUND.millis(), AetherNode.DEPLOYMENT_DRAIN_STOP_BOUND.millis())
+        var leave = quorumLeaveMillis()
                     + AetherNode.DEPLOYMENT_WIRING_STOP_BOUND.millis()
                     + Math.max(AetherNode.SEALER_STOP_FLUSH_BOUND.millis(), AetherNode.COMPONENT_TEARDOWN_STOP_BOUND.millis());
         var beside = Math.max(backup, leave);
@@ -51,6 +51,19 @@ class StopBudgetTest {
                                                    .isGreaterThanOrEqualTo(beside + sequential);
     }
 
+    /// The three waits the router quiesce stands behind, beside each other.
+    private static long quorumLeaveMillis() {
+        return Math.max(AetherNode.LEADER_DEACTIVATION_BOUND.millis(),
+                        Math.max(AetherNode.DEPLOYMENT_DRAIN_STOP_BOUND.millis(), AetherNode.CONSUMER_CURSOR_STOP_FLUSH_BOUND.millis()));
+    }
+
+    /// #4259: beside the node's drain, so the consumers' final cursor commits lengthen no stop. A longer bound would.
+    @Test
+    void consumerCursorFlushBound_isThreeSeconds_andTheBudgetStaysTwentyEight() {
+        assertThat(AetherNode.CONSUMER_CURSOR_STOP_FLUSH_BOUND).isEqualTo(timeSpan(3).seconds());
+        assertThat(AetherNode.STOP_BUDGET.millis()).isEqualTo(timeSpan(28).seconds().millis());
+    }
+
     /// The backup flush is the crash-survival path (C-4232-1): no fit of the budget shortens it.
     @Test
     void backupFlushBound_staysTenSeconds() {
@@ -62,7 +75,7 @@ class StopBudgetTest {
     @Test
     void deploymentWiringBound_costsNoBudget_whileTheLeaveBranchFitsTheBackupBranch() {
         var backup = AetherNode.BACKUP_STOP_FLUSH_BOUND.millis() + AetherNode.BACKUP_STOP_REAP_BOUND.millis();
-        var leave = Math.max(AetherNode.LEADER_DEACTIVATION_BOUND.millis(), AetherNode.DEPLOYMENT_DRAIN_STOP_BOUND.millis())
+        var leave = quorumLeaveMillis()
                     + AetherNode.DEPLOYMENT_WIRING_STOP_BOUND.millis()
                     + Math.max(AetherNode.SEALER_STOP_FLUSH_BOUND.millis(), AetherNode.COMPONENT_TEARDOWN_STOP_BOUND.millis());
 
@@ -90,6 +103,7 @@ class StopBudgetTest {
         var known = List.of("BACKUP_STOP_FLUSH_BOUND",
                             "BACKUP_STOP_REAP_BOUND",
                             "DEPLOYMENT_DRAIN_STOP_BOUND",
+                            "CONSUMER_CURSOR_STOP_FLUSH_BOUND",
                             "DEPLOYMENT_WIRING_STOP_BOUND",
                             "SEALER_STOP_FLUSH_BOUND",
                             "COMPONENT_TEARDOWN_STOP_BOUND",

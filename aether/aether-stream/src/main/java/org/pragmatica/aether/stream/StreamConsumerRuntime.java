@@ -17,6 +17,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.pragmatica.lang.Option.none;
@@ -29,7 +30,8 @@ public interface StreamConsumerRuntime extends AutoCloseable {
     /// call it from a plain statement. `void` is the JDK's contract here, not a choice, hence
     /// [`Contract`].
     ///
-    /// Closing flushes every consumer's cursor before removing push listeners; each flush first waits, up to
+    /// After [#flushCursors] this only detaches what is left: it commits nothing and waits for nothing. Without one,
+    /// closing flushes every consumer's cursor before removing push listeners; each flush first waits, up to
     /// one second, for a delivery in flight to advance the cursor, so an event whose handler completed is not
     /// redelivered (#1403). That flush is
     /// `ConsumerCursorStore.commit(...)` — a `Promise<CommitOutcome>` consensus write that can fail, or simply
@@ -61,6 +63,13 @@ public interface StreamConsumerRuntime extends AutoCloseable {
     @Override
     void close();
 
+    /// #4259: the first half of [#close], for an orderly node stop: it runs while the router still carries a consensus write, which
+    /// [#close] no longer can. Every consumer stops taking events and new subscriptions are refused, then each cursor is committed once; a
+    /// later [#unsubscribe] or [#close] does not commit it again. The consumers stay registered until then. The returned promise never
+    /// fails and settles within `bound`: a commit still open at the bound is counted in [#cursorCommitFailureCount] and logged, per
+    /// consumer. A handler still running keeps its event uncommitted, so that event is delivered again (at-least-once). A second call,
+    /// or one after [#close], settles at once.
+    Promise<Unit> flushCursors(TimeSpan bound);
     /// Client-driven subscription: reaped once idle past the consumer timeout.
     /// Equivalent to [#subscribe] with [IdlePolicy#REAP_WHEN_IDLE].
     Result<Unit> subscribe(String streamName, int partition, ConsumerConfig config, ConsumerCallback callback);

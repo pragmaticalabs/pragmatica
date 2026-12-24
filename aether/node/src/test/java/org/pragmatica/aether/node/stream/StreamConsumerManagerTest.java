@@ -66,6 +66,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.type.TypeToken;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
@@ -2736,6 +2737,11 @@ class StreamConsumerManagerTest {
         }
 
         @Override
+        public Promise<Unit> flushCursors(TimeSpan bound) {
+            return Promise.unitPromise();
+        }
+
+        @Override
         public void close() {}
     }
 
@@ -3220,6 +3226,11 @@ class StreamConsumerManagerTest {
             @Override
             public long cursorCommitFailureCount() {
                 return 0;
+            }
+
+            @Override
+            public Promise<Unit> flushCursors(TimeSpan bound) {
+                return Promise.unitPromise();
             }
 
             @Override
