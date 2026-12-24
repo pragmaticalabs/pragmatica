@@ -36,6 +36,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
+import org.pragmatica.aether.slice.kvstore.OpenApply;
 import org.pragmatica.aether.slice.kvstore.SliceOwnership;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.lang.Option;
@@ -891,12 +892,10 @@ public sealed interface Blueprints {
     }
 
     // -- step 2: the intake re-drive (R-4.1.4, NT-83) ----------------------------------------------------------------
-    /// R-2.7: an apply is open while its record exists and no terminal outcome for that attempt is committed.
+    /// R-2.7: [OpenApply#isOpen] over the mirror. Between the notification of an apply record and that of its blueprint, one publish batch,
+    /// the record is not open.
     static boolean isOpen(ClusterModel m, BlueprintId id, DeploymentApplyValue apply) {
-        return m.outcomes.get(id)
-                         .filter(outcome -> outcome.describesAttempt(apply.attemptId()))
-                         .map(outcome -> outcome.status() == DeploymentOutcomeStatus.IN_PROGRESS)
-                         .or(true);
+        return OpenApply.isOpen(m.blueprints.get(id), apply, m.outcomes.get(id));
     }
 
     /// An open apply whose blueprint is committed but whose targets are not all committed gets C4's batch again, at most

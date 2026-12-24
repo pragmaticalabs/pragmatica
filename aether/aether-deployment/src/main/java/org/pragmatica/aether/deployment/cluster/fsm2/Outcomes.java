@@ -70,7 +70,7 @@ public sealed interface Outcomes {
                                             .map(value -> !value.registerOnly())
                                             .or(false))
                   .filter(id -> m.applies.get(id)
-                                         .map(apply -> Blueprints.isOpen(m, id, apply) && attemptOf(m, id).equals(apply.attemptId()))
+                                         .map(apply -> Blueprints.isOpen(m, id, apply))
                                          .or(false))
                   .sorted(Comparator.comparing(BlueprintId::asString))
                   .toList();
