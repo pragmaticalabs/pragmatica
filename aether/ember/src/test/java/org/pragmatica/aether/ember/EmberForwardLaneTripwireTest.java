@@ -54,9 +54,9 @@ import static org.pragmatica.aether.ember.StreamTripwireSupport.sleepQuietly;
 /// drained before the small sends would show nothing; the report records how many rounds dropped.
 ///
 /// A round ends when what it sent has arrived, not after a fixed time: the lane is one ordered stream, so a catch-up write
-/// that is slow to drain (a cold connection, a loaded host) holds back everything behind it, and a fixed wait then counts
-/// it in the next round, whose own sends find the lane still unwritable. Each round also starts by waiting until the lane
-/// accepts a send, so the big write of the round is not refused by what the round before left behind.
+/// that is slow to drain (a loaded host) holds back everything behind it, and a fixed wait then finds nothing delivered.
+/// The round then waits until the lane accepts a send again, so the next one does not start on an unwritable lane. The
+/// first round starts on the cluster as booted.
 ///
 /// **Attribution (v-2205 F-C05).** The drops are NOT shown to come from Netty's 64 KiB watermark. Evidence: raising the FORWARD
 /// stream's write-buffer watermark to 32/64 MiB left the tripwire GREEN (`drops=48, smallReceived=52`, 90 "lane FORWARD
@@ -92,7 +92,7 @@ class EmberForwardLaneTripwireTest {
         StreamTripwireSupport.deleteTree(dataDir);
     }
 
-    private record Round(long drops, long smallAccepted, long smallReceived, long bigReceived, long deliveryMillis) {}
+    private record Round(long drops, boolean bigAccepted, long smallAccepted, long smallReceived, long bigReceived, long deliveryMillis) {}
 
     @Test
     @Timeout(600)
@@ -144,16 +144,14 @@ class EmberForwardLaneTripwireTest {
         var network = StreamTripwireSupport.component(sender, "clusterNode", RabiaNode.class).network();
         var target = receiver.self();
 
-        StreamTripwireSupport.awaitUntil(() -> accepted(network.send(target, small(PROBE_STREAM, sender.self(), 0))),
-                                         DELIVERY_BOUND_MS,
-                                         "the lane accepts a send before the round starts");
         smallReceived.set(0);
         bigReceived.set(0);
         var dropsBefore = sender.transportMetrics().get(DROPS).longValue();
         var startedNanos = System.nanoTime();
         var smallAccepted = 0L;
 
-        network.send(target, bigCatchup(sender.self()));
+        var bigAccepted = accepted(network.send(target, bigCatchup(sender.self())));
+
         for (var i = 0; i < SMALL_MESSAGES; i++) {
             smallAccepted += accepted(network.send(target, small(GHOST_STREAM, sender.self(), i)))
                              ? 1
@@ -165,12 +163,14 @@ class EmberForwardLaneTripwireTest {
         var expected = smallAccepted;
 
         awaitDelivery(() -> bigReceived.get() >= 1 && smallReceived.get() >= expected);
+        var deliveryMillis = (System.nanoTime() - startedNanos) / 1_000_000L;
+        var round = new Round(drops, bigAccepted, smallAccepted, smallReceived.get(), bigReceived.get(), deliveryMillis);
+        // The lane can stay unwritable for a moment after the last arrival; the next round must not start on it.
+        StreamTripwireSupport.awaitUntil(() -> accepted(network.send(target, small(PROBE_STREAM, sender.self(), 0))),
+                                         DELIVERY_BOUND_MS,
+                                         "the lane accepts a send again after the round");
 
-        return new Round(drops,
-                         smallAccepted,
-                         smallReceived.get(),
-                         bigReceived.get(),
-                         (System.nanoTime() - startedNanos) / 1_000_000L);
+        return round;
     }
 
     private static boolean accepted(Promise<WriteOutcome> send) {
