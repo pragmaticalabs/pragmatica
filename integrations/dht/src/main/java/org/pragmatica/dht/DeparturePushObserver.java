@@ -39,7 +39,8 @@ public interface DeparturePushObserver {
     void onIncomplete(int keysAtRisk, List<String> sampleKeys);
 
     /// Sole-copy keys (no node that is not leaving is known to hold them) are not yet acknowledged by any target (#2034).
-    /// Called at most once per push. `count` 0 means the inventory could not be enumerated before the drain deadline: the at-risk set is unknown.
+    /// Called at most once per push. `count` 0 means the inventory could not be enumerated before the drain deadline: the
+    /// at-risk set is unknown.
     ///
     /// @param count      sole-copy keys not yet acknowledged, or 0 when the inventory is unknown
     /// @param sampleKeys bounded first-N sample of those keys (hex-encoded)
