@@ -447,7 +447,7 @@ class BlueprintApplyRecordTest {
         return node;
     }
 
-    private Result<ExpandedBlueprint> publish(Node node) {
+    private Result<PublishedBlueprint> publish(Node node) {
         return BlueprintService.blueprintService(node, store, repository, true).publish(DSL).await();
     }
 
