@@ -6,9 +6,11 @@ package org.pragmatica.aether.node;
 
 import java.lang.reflect.Method;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 
+import org.pragmatica.aether.api.ClusterEventAggregator;
 import org.pragmatica.aether.config.AppHttpConfig;
 import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.aether.config.SliceConfig;
@@ -38,6 +40,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.lang.utils.Causes.cause;
 import static org.pragmatica.net.tcp.NodeAddress.nodeAddress;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.fail;
 
 
@@ -52,6 +55,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 class SchemaOrchestratorWarningSinkWiringTest {
     private static final String HELD_CODE = "schema-migration-fence-held";
     private static final String DATASOURCE = "database.wiring";
+    private static final Duration DELIVERY_BOUND = Duration.ofSeconds(30);
 
     @TempDir
     Path tempDir;
@@ -78,10 +82,13 @@ class SchemaOrchestratorWarningSinkWiringTest {
                          .onFailure(cause -> fail("boot must succeed: " + cause.message()))
                          .unwrap();
         raiseFenceHeld(node.schemaOrchestrator());
-        assertThat(RaisedWarnings.raised(node.eventAggregator(),
-                                         HELD_CODE,
-                                         DATASOURCE)).as("the orchestrator's sink is the node's operator-warning sink; raised codes: %s",
-                                                         RaisedWarnings.codesRaised(node.eventAggregator()))
+        // The node's sink hands the warning to its own thread, so delivery is awaited.
+        await().atMost(DELIVERY_BOUND).untilAsserted(() -> assertHeldRaised(node.eventAggregator()));
+    }
+
+    private static void assertHeldRaised(ClusterEventAggregator aggregator) {
+        assertThat(RaisedWarnings.raised(aggregator, HELD_CODE, DATASOURCE)).as("the orchestrator's sink is the node's operator-warning sink; raised codes: %s",
+                                                                                RaisedWarnings.codesRaised(aggregator))
                   .isTrue();
     }
 
