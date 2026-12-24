@@ -28,6 +28,8 @@ import org.pragmatica.aether.node.NodeCodecs;
 import org.pragmatica.aether.node.ReplaceWriteCheck;
 import org.pragmatica.aether.node.backup.BackupRestoreCoordinator.RestoreError.Blocked.Step;
 import org.pragmatica.aether.node.backup.BackupWarning.Code;
+import org.pragmatica.aether.slice.ConsistencyMode;
+import org.pragmatica.aether.slice.StreamCompression;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.CommunityKey;
@@ -35,6 +37,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterIncarnationKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentEngineKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GossipKeyRotationKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamSettings;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreOutcome;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreValue;
@@ -62,9 +65,9 @@ import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
 import org.pragmatica.aether.slice.kvstore.CommunityState;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec.BackupHeader;
 import org.pragmatica.aether.slice.kvstore.StorageId;
-import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -2212,14 +2215,16 @@ class BackupRestoreCoordinatorTest {
         }
 
         private static StreamDefValue definition(int partitions, StreamLifecycleState state) {
-            return StreamDefValue.streamDefValue(ResourceAddress.resourceAddress("orders", "events", "1.0.0").unwrap(),
+            return StreamDefValue.streamDefValue(StreamAddress.streamAddress("orders:events:1.0.0").unwrap(),
                                                  partitions,
                                                  3,
                                                  2,
                                                  "streams",
                                                  RetentionPolicy.retentionPolicy(Option.none(), Option.none(), Option.some(100L), false, RetentionCombinator.ANY),
                                                  state,
-                                                 1_700_000_000_000L);
+                                                 1_700_000_000_000L,
+                                                 7L,
+                                                 StreamSettings.streamSettings(1_048_576L, ConsistencyMode.EVENTUAL, StreamCompression.NONE, Option.none(), Option.none()));
         }
 
         private void restore(AetherValue.Streams.PartitionMetaValue value) {

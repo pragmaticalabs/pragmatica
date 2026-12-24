@@ -3,11 +3,15 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.slice.kvstore;
 
+import org.pragmatica.aether.slice.ConsistencyMode;
+import org.pragmatica.aether.slice.StreamCompression;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionCombinator;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionPolicy;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamDefValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamLifecycleState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamSettings;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
+import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -20,13 +24,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// refusal is paired with the legal twin that differs from it in one component.
 class StreamsStreamDefValueGuardTest {
     private static final long CREATED = 1_700_000_000_000L;
+    private static final long INCARNATION = 7L;
     private StreamsKvHarness kv;
-    private ResourceAddress address;
+    private StreamAddress address;
 
     @BeforeEach
     void setUp() {
         kv = new StreamsKvHarness();
-        address = ResourceAddress.resourceAddress("orders", "events", "1.0.0").unwrap();
+        address = StreamAddress.streamAddress("orders:events:1.0.0").unwrap();
     }
 
     private StreamDefValue def(int partitions, int rf, int cf, String instance, StreamLifecycleState state) {
@@ -36,7 +41,24 @@ class StreamsStreamDefValueGuardTest {
     private StreamDefValue def(int partitions, int rf, int cf, String instance, StreamLifecycleState state, long maxCount) {
         var retention = RetentionPolicy.retentionPolicy(Option.none(), Option.none(), Option.some(maxCount), false, RetentionCombinator.ANY);
 
-        return StreamDefValue.streamDefValue(address, partitions, rf, cf, instance, retention, state, CREATED);
+        return StreamDefValue.streamDefValue(address, partitions, rf, cf, instance, retention, state, CREATED, INCARNATION, settings(1_048_576L));
+    }
+
+    private static StreamSettings settings(long maxEventSizeBytes) {
+        return StreamSettings.streamSettings(maxEventSizeBytes, ConsistencyMode.EVENTUAL, StreamCompression.NONE, Option.none(), Option.none());
+    }
+
+    private static StreamDefValue with(StreamDefValue from, long incarnation, StreamSettings settings) {
+        return StreamDefValue.streamDefValue(from.address(),
+                                             from.partitions(),
+                                             from.rf(),
+                                             from.cf(),
+                                             from.storageInstance(),
+                                             from.retention(),
+                                             from.state(),
+                                             from.createdAtMs(),
+                                             incarnation,
+                                             settings);
     }
 
     private StreamDefValue active() {
@@ -69,6 +91,23 @@ class StreamsStreamDefValueGuardTest {
 
         assertRefused(from, def(8, 3, 2, "streams", StreamLifecycleState.ACTIVE), "partitions 4 -> 8");
         assertRefused(from, def(2, 3, 2, "streams", StreamLifecycleState.ACTIVE), "partitions 4 -> 2");
+    }
+
+    @Test
+    void incarnationChange_isRefused() {
+        var from = active();
+
+        assertRefused(from, with(from, INCARNATION + 1, from.settings()), "incarnation 7 -> 8");
+        assertRefused(from, with(from, INCARNATION - 1, from.settings()), "incarnation 7 -> 6");
+    }
+
+    @Test
+    void settingsChange_ofTheSameIncarnation_isAdmitted() {
+        var from = active();
+        var to = with(from, INCARNATION, settings(4_096L));
+
+        assertThat(kv.step(Option.some(from), to)).as("maxEventSizeBytes 1048576 -> 4096").isTrue();
+        assertThat(kv.stored()).as("the new settings are committed").isEqualTo(to);
     }
 
     @Test

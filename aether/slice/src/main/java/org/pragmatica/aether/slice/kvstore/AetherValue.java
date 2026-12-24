@@ -22,15 +22,19 @@ import java.util.stream.IntStream;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
+import org.pragmatica.aether.slice.ConsistencyMode;
 import org.pragmatica.aether.slice.ExecutionMode;
 import org.pragmatica.aether.slice.SliceLoadingFailure;
 import org.pragmatica.aether.slice.SliceLoadingFailure.Unrecognised;
 import org.pragmatica.aether.slice.SliceState;
+import org.pragmatica.aether.slice.StreamCompression;
 import org.pragmatica.aether.slice.StreamConfig;
 import org.pragmatica.aether.slice.StreamConfigChange;
+import org.pragmatica.aether.slice.StreamDeclaration;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.aether.slice.stream.StreamRegistryEntry;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
@@ -5880,31 +5884,62 @@ public sealed interface AetherValue {
             }
         }
 
-        /// The authoritative configuration and lifecycle of one stream (spec 3.2, `StreamDefKey`). `cf` is the REQUESTED confirmation factor; each
+        /// The settings of a stream a redeploy may replace, copied from its [StreamConfig]. `encryptionKeyId` NAMES the key records are encrypted
+        /// with; the key itself is never stored here.
+        @Codec
+        record StreamSettings(long maxEventSizeBytes,
+                              ConsistencyMode consistencyMode,
+                              StreamCompression compression,
+                              Option<String> encryptionKeyId,
+                              Option<StreamDeclaration> declaration) {
+            public static StreamSettings streamSettings(long maxEventSizeBytes,
+                                                        ConsistencyMode consistencyMode,
+                                                        StreamCompression compression,
+                                                        Option<String> encryptionKeyId,
+                                                        Option<StreamDeclaration> declaration) {
+                return new StreamSettings(maxEventSizeBytes, consistencyMode, compression, encryptionKeyId, declaration);
+            }
+        }
+
+        /// The authoritative configuration and lifecycle of one stream (spec 3.2, `StreamDefKey`). `incarnation` is that of the [StreamConfig] the
+        /// definition is derived from: a stream deleted and created again under the same address has another one, and another definition. `cf` is the REQUESTED confirmation factor; each
         /// partition's effective one is `PartitionMetaValue.cf` (A-STR-1 Q8). [LeaderAuthorized] and [TransitionFenced]: durability only
         /// increases (#1883), decided by [#admitsFrom], the one enforcer.
-        record StreamDefValue(ResourceAddress address,
+        record StreamDefValue(StreamAddress address,
                               int partitions,
                               int rf,
                               int cf,
                               String storageInstance,
                               RetentionPolicy retention,
                               StreamLifecycleState state,
-                              long createdAtMs) implements AetherValue, LeaderAuthorized, TransitionFenced {
-            public static StreamDefValue streamDefValue(ResourceAddress address,
+                              long createdAtMs,
+                              long incarnation,
+                              StreamSettings settings) implements AetherValue, LeaderAuthorized, TransitionFenced {
+            public static StreamDefValue streamDefValue(StreamAddress address,
                                                         int partitions,
                                                         int rf,
                                                         int cf,
                                                         String storageInstance,
                                                         RetentionPolicy retention,
                                                         StreamLifecycleState state,
-                                                        long createdAtMs) {
-                return new StreamDefValue(address, partitions, rf, cf, storageInstance, retention, state, createdAtMs);
+                                                        long createdAtMs,
+                                                        long incarnation,
+                                                        StreamSettings settings) {
+                return new StreamDefValue(address,
+                                          partitions,
+                                          rf,
+                                          cf,
+                                          storageInstance,
+                                          retention,
+                                          state,
+                                          createdAtMs,
+                                          incarnation,
+                                          settings);
             }
 
             /// A first write is a step from nothing: an active stream with a positive shape. Any later write may raise `rf` and `cf`, change the
-            /// retention and tombstone the stream, and changes nothing else: `partitions`, `storageInstance`, `address` and `createdAtMs` are the
-            /// stream's identity, and a tombstoned stream stays tombstoned. A committed value of another type cannot sit under the key; it is read
+            /// retention and the settings and tombstone the stream, and changes nothing else: `partitions`, `storageInstance`, `address`,
+            /// `createdAtMs` and `incarnation` are the stream's identity, and a tombstoned stream stays tombstoned. A committed value of another type cannot sit under the key; it is read
             /// as no value.
             @Override
             public boolean admitsFrom(Option<Object> committed) {
@@ -5941,7 +5976,8 @@ public sealed interface AetherValue {
                        && partitions == from.partitions
                        && storageInstance.equals(from.storageInstance)
                        && address.equals(from.address)
-                       && createdAtMs == from.createdAtMs;
+                       && createdAtMs == from.createdAtMs
+                       && incarnation == from.incarnation;
             }
         }
 
