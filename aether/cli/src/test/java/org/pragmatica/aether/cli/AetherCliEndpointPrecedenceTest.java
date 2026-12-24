@@ -607,6 +607,59 @@ class AetherCliEndpointPrecedenceTest {
         assertRefused(output, state, "--connect", "--cluster other", "two targets");
     }
 
+    /// `--config` is read when a session is started and never again: a line that carries one would act on the session's
+    /// cluster with the file ignored.
+    @Test
+    void repl_destroyLineWithConfig_isRefusedBeforeAnythingIsSent() throws Exception {
+        assertLineConfigRefused("--config %s cluster destroy --yes --keep-resources");
+    }
+
+    @Test
+    void repl_rotateKeyLineWithConfig_isRefusedBeforeAnythingIsSent() throws Exception {
+        assertLineConfigRefused("--config %s cluster rotate-key");
+    }
+
+    /// No command reads a line's `--config`, the read-only ones included, in either spelling.
+    @Test
+    void repl_readLineWithConfig_isRefusedBeforeAnythingIsSent() throws Exception {
+        assertLineConfigRefused("--config=%s status");
+    }
+
+    @Test
+    void repl_sessionStartedWithConfig_refusesALineConfigToo() throws Exception {
+        writeRegistry("fresh");
+        addCluster("other", explicit);
+        var lineConfig = Files.move(writeConfig(variable), home.resolve("line.toml"));
+        var sessionConfig = writeConfig(explicit);
+        var state = stateWithSavedKeys();
+        var output = runRepl("--config " + lineConfig + " cluster destroy --yes --keep-resources --cluster other\nexit\n",
+                             "--config",
+                             sessionConfig.toString());
+
+        assertRefused(output, state, "--config " + lineConfig, "Nothing was changed and nothing was sent");
+    }
+
+    /// The positive control of the refusals above: the same lines without `--config` reach their commands.
+    @Test
+    void repl_linesWithoutConfig_reachTheCommand() throws Exception {
+        writeRegistry("fresh");
+        var output = runRepl("cluster rotate-key\ncluster destroy --yes --keep-resources\nexit\n");
+
+        assertThat(output).doesNotContain("--config");
+        assertThat(contextRequests).anyMatch(request -> request.contains("/cluster/keys"));
+        assertThat(keyFile("fresh")).exists();
+        assertThat(aetherState().get("clusters.toml")).doesNotContain("[clusters.fresh]");
+    }
+
+    private void assertLineConfigRefused(String line) throws Exception {
+        writeRegistry("fresh");
+        var config = writeConfig(explicit);
+        var state = stateWithSavedKeys();
+        var output = runRepl(line.formatted(config) + "\nexit\n");
+
+        assertRefused(output, state, "--config " + config, "Nothing was changed and nothing was sent");
+    }
+
     /// Refused means refused: no listener heard anything, the registry and the saved keys are as they were and no key
     /// was printed.
     private void assertRefused(String output, Map<String, String> state, String... named) throws IOException {
