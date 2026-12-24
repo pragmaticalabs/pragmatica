@@ -97,7 +97,7 @@ class StreamsAllValuesRoundTripTest {
                          new Row("GroupAssignment", GroupAssignment.groupAssignment(NODE)),
                          new Row("ConsumerGroupValue", ConsumerGroupValue.consumerGroupValue(4L, assignments, GroupKind.DECLARATIVE)),
                          new Row("CheckpointBlockId", blockId),
-                         new Row("EntityCheckpointValue", EntityCheckpointValue.entityCheckpointValue(12L, blockId, 99L)),
+                         new Row("EntityCheckpointValue", EntityCheckpointValue.entityCheckpointValue(12L, E, blockId, 99L)),
                          new Row("StreamHolderValue", StreamHolderValue.streamHolderValue(5L, 6L, Option.some("boot-1"))));
     }
 

@@ -3684,7 +3684,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         }
 
         /// The durable fold checkpoint of one entity partition (spec 3.2), whose value is [AetherValue.Streams.EntityCheckpointValue]. Cluster
-        /// state, backed up. No key marker: the value is `MonotonicFenced`, so the fence is the value's.
+        /// state, backed up. No key marker: the value is `ScopedMonotonic`, so the fence is the value's.
         record EntityCheckpointKey(StreamUid uid, int partition) implements ClusterStateKey {
             private static final String PREFIX = ROOT + "entity-checkpoint/";
 
