@@ -27,6 +27,7 @@ import org.pragmatica.aether.slice.SliceLoadingFailure;
 import org.pragmatica.aether.slice.SliceLoadingFailure.Unrecognised;
 import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.StreamConfig;
+import org.pragmatica.aether.slice.StreamConfigChange;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
@@ -3710,7 +3711,11 @@ public sealed interface AetherValue {
     /// #1278: fenced on the stream's incarnation ([IncarnationFenced]), so while a life of the name is committed no
     /// other life can commit over it — concurrent first creates resolve first-wins, and a recreate commits only after
     /// the removal of the old life has applied.
-    record StreamConfigValue(StreamConfig config, long createdAt) implements AetherValue, IncarnationFenced, AssignmentTokenBearing {
+    ///
+    /// #3564: also [TransitionFenced], for the writes the life fence admits (the same life, or a committed incarnation of 0): a
+    /// config that changes a setting fixed for the life of a stream ([StreamConfigChange#refusedChange]) is refused, whoever
+    /// writes it. So a node that holds the stream and a node that first sees it from the committed value enforce the same ones.
+    record StreamConfigValue(StreamConfig config, long createdAt) implements AetherValue, IncarnationFenced, TransitionFenced, AssignmentTokenBearing {
         @Override
         public long fenceIncarnation() {
             return config.incarnation();
@@ -3720,6 +3725,28 @@ public sealed interface AetherValue {
         @Override
         public Object guardToken() {
             return config.incarnation();
+        }
+
+        /// A first write is always admitted. A committed value of another type cannot sit under the key; it is read as no value.
+        @Override
+        public boolean admitsFrom(Option<Object> committed) {
+            return committed.filter(StreamConfigValue.class::isInstance)
+                            .map(StreamConfigValue.class::cast)
+                            .flatMap(stored -> StreamConfigChange.refusedChange(stored.config(),
+                                                                                config))
+                            .isEmpty();
+        }
+
+        /// A stream may be destroyed in any state.
+        @Override
+        public boolean admitsRemoval() {
+            return true;
+        }
+
+        /// Every config is a legal first write, so a restore needs no exception.
+        @Override
+        public Option<Cause> restoreRefusal() {
+            return Option.none();
         }
 
         public static StreamConfigValue streamConfigValue(StreamConfig config) {

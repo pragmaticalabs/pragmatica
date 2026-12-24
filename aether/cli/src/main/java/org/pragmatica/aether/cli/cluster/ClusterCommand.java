@@ -6,6 +6,9 @@ package org.pragmatica.aether.cli.cluster;
 import org.pragmatica.aether.cli.AetherCli;
 import org.pragmatica.aether.cli.OutputOptions;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
@@ -19,6 +22,18 @@ public class ClusterCommand implements Runnable {
 
     OutputOptions outputOptions() {
         return parent.outputOptions();
+    }
+
+    /// The one check of the commands that work on a registered cluster ([TargetConflict]).
+    Result<Unit> requireOneTarget(Option<String> cluster) {
+        return TargetConflict.requireOneTarget(parent.connectAddress(), AetherCli.endpointVariable(), cluster);
+    }
+
+    /// For the commands where a given `--config` must not be ignored: `rotate-key`, which files what it gets back under a
+    /// registered cluster, and `destroy`, which cannot be undone. A `--config` address must be the one registered for
+    /// `--cluster`, and alone it is refused.
+    Result<Unit> requireConfigAgrees(Option<String> cluster) {
+        return TargetConflict.requireConfigAgrees(parent.configAddress(), cluster);
     }
 
     @Contract

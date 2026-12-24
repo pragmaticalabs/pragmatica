@@ -225,9 +225,10 @@ public sealed interface OperationalEvent extends Message.Local {
         }
     }
 
-    /// #1883: a committed config lowered a running stream's confirmation factor, which is not applied online
-    /// (durability only increases), so the stream keeps enforcing `effectiveConfirmationFactor`
-    /// ([ClusterEvent.StreamConfigChangeNotApplied]). A point event: no resolved pair.
+    /// #1883: a committed config names other replication factors (higher or lower) or another partition count than a
+    /// running stream enforces, and is not applied: neither changes on an existing stream (#3564), so the stream keeps
+    /// enforcing `effectiveConfirmationFactor` ([ClusterEvent.StreamConfigChangeNotApplied]). A point event: no
+    /// resolved pair.
     record StreamConfigChangeNotApplied(String stream,
                                         int requestedConfirmationFactor,
                                         int effectiveConfirmationFactor,

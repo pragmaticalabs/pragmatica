@@ -433,7 +433,8 @@ class FalseDeathWorkerCatchUpTest {
                                                        true,
                                                        new SimpleMeterRegistry(),
                                                        openGuard(),
-                                                       new DeploymentWiring.Node(SELF, () -> 0L, () -> false, AdmissionSeam.admissionSeam(_ -> 0L, _ -> 0L)));
+                                                       new DeploymentWiring.Node(SELF, () -> 0L, () -> false, AdmissionSeam.admissionSeam(_ -> 0L, _ -> 0L)),
+                                                       () -> {});
 
         manager = NodeDeploymentManager.nodeDeploymentManagerFromSnapshot(SELF,
                                                                            new NodeAddress("", 0),

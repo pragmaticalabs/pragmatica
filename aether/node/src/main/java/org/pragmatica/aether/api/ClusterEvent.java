@@ -433,7 +433,9 @@ public sealed interface ClusterEvent permits ClusterEvent.NodeJoined, ClusterEve
     /// Owner-gated like its breach counterpart, for the same derived-fact reason.
     ///
     /// `details` carries `metric`, `nodeId`, `value`, `clearedFrom` (the severity being left) and
-    /// `clearPoint` (the hysteresis-adjusted value the metric fell below).
+    /// `clearPoint` (the hysteresis-adjusted value the metric fell below). When the alert ended because its
+    /// threshold was removed, `value` is the value at the raise, `reason` is `threshold_removed` and there is no
+    /// `clearPoint` (#4061).
     record ThresholdCleared(HlcTimestamp at, Severity severity, String summary, Map<String, String> details) implements ClusterEvent {
         @Override
         public ClusterEvent withDetail(String key, String value) {
@@ -532,8 +534,9 @@ public sealed interface ClusterEvent permits ClusterEvent.NodeJoined, ClusterEve
         }
     }
 
-    /// #1883: a committed config lowered a running stream's confirmation factor, which is not applied online
-    /// (durability only increases), so the stream keeps enforcing the higher factor. A point event; no resolved pair.
+    /// #1883: a committed config names other replication factors (higher or lower) or another partition count than a
+    /// running stream enforces, and is not applied: neither changes on an existing stream (#3564), so the stream keeps
+    /// enforcing what it has. A point event; no resolved pair.
     /// `details`: `stream`, `requestedConfirmationFactor`, `effectiveConfirmationFactor`, `reason`.
     record StreamConfigChangeNotApplied(HlcTimestamp at,
                                         Severity severity,
