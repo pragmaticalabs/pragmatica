@@ -31,6 +31,7 @@ import org.pragmatica.serialization.Serializer;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -100,6 +101,80 @@ class StreamConcurrentCreateTest {
         assertThat(node.puts).isEqualTo(1);
     }
 
+    @Test
+    void destroyStream_removesTheConfig_whenANewerRepublishOfTheDestroyedLifeCommittedFirst() {
+        createOwnLife();
+        node.raceWith(_ -> put(committedConfig()));
+
+        manager.destroyStream(STREAM)
+               .onFailure(cause -> fail(cause.message()));
+        awaitSettled(manager);
+        assertThat(node.refusals).isEqualTo(1);
+        assertThat(node.removes).isEqualTo(2);
+        assertThat(committedLife()).as("the destroyed life is not left committed").isEqualTo(-1L);
+    }
+
+    @Test
+    void destroyStream_leavesAnotherLife_thatCommittedFirst() {
+        createOwnLife();
+        node.raceWithAll(List.of(new KVCommand.Remove<>(KEY), put(config().withIncarnation(OTHER_LIFE))));
+
+        manager.destroyStream(STREAM)
+               .onFailure(cause -> fail(cause.message()));
+        awaitSettled(manager);
+        assertThat(node.refusals).isEqualTo(1);
+        assertThat(node.removes).isEqualTo(1);
+        assertThat(committedLife()).as("a life created after the destroyed one is never removed").isEqualTo(OTHER_LIFE);
+    }
+
+    @Test
+    void destroyUnmaterialized_removesTheAppliedLife_whenItsNewerRepublishCommittedFirst() {
+        createOwnLife();
+        node.raceWith(_ -> put(committedConfig()));
+
+        manager.destroyUnmaterialized(STREAM);
+        awaitSettled(manager);
+        assertThat(node.removes).isEqualTo(2);
+        assertThat(committedLife()).isEqualTo(-1L);
+    }
+
+    /// This node never applied the config, so after the refusal it cannot tell whether the committed life is the one to destroy.
+    @Test
+    void destroyUnmaterialized_leavesTheCommittedLife_whenThisNodeNeverAppliedOne() {
+        createOwnLife();
+        var life = committedLife();
+        var bare = streamPartitionManager(Long.MAX_VALUE, node);
+
+        node.raceWith(_ -> put(committedConfig()));
+        bare.destroyUnmaterialized(STREAM);
+        awaitSettled(bare);
+        bare.close();
+        assertThat(node.removes).isEqualTo(1);
+        assertThat(committedLife()).isEqualTo(life);
+    }
+
+    private void createOwnLife() {
+        manager.createStream(config())
+               .onFailure(cause -> fail("premise: " + cause.message()));
+        assertThat(committedLife()).as("premise").isNotEqualTo(-1L);
+    }
+
+    private StreamConfig committedConfig() {
+        return store.getTyped(KEY, StreamConfigValue.class)
+                    .map(StreamConfigValue::config)
+                    .unwrap();
+    }
+
+    /// The removal is submitted beside the answer of the destroy.
+    private static void awaitSettled(StreamPartitionManager destroyer) {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+
+        while (destroyer.commitLaneCount() > 0 && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        assertThat(destroyer.commitLaneCount()).as("the removal has settled").isZero();
+    }
+
     private long committedLife() {
         return store.getTyped(KEY, StreamConfigValue.class)
                     .map(value -> value.config().incarnation())
@@ -138,10 +213,11 @@ class StreamConcurrentCreateTest {
     /// Both nodes mint before either write is decided: this node's first `Put` is the older one, and consensus orders it last.
     private static final class RacedNode implements ClusterNode<KVCommand<AetherKey>> {
         private final KVStore<AetherKey, AetherValue> store;
-        private UnaryOperator<KVCommand<AetherKey>> rival = own -> own;
+        private Function<KVCommand<AetherKey>, List<KVCommand<AetherKey>>> rival = List::of;
         private boolean raced = true;
         private long slot;
         private int puts;
+        private int removes;
         private int refusals;
 
         RacedNode(KVStore<AetherKey, AetherValue> store) {
@@ -149,7 +225,12 @@ class StreamConcurrentCreateTest {
         }
 
         void raceWith(UnaryOperator<KVCommand<AetherKey>> newer) {
-            rival = newer;
+            rival = own -> List.of(newer.apply(own));
+            raced = false;
+        }
+
+        void raceWithAll(List<KVCommand<AetherKey>> newer) {
+            rival = _ -> newer;
             raced = false;
         }
 
@@ -163,6 +244,11 @@ class StreamConcurrentCreateTest {
                 commitRivalOnce(commands.getFirst());
             }
 
+            if (commands.getFirst() instanceof KVCommand.Remove<?>) {
+                removes++;
+                commitRivalOnce(commands.getFirst());
+            }
+
             return (Promise<List<R>>) (Promise<?>) store.<Object> applyCommitted(own, ++slot)
                                                         .onFailure(_ -> refusals++)
                                                         .async();
@@ -171,9 +257,14 @@ class StreamConcurrentCreateTest {
         private void commitRivalOnce(KVCommand<AetherKey> own) {
             if (!raced) {
                 raced = true;
-                store.<Object> applyCommitted(store.createBatch(List.of(rival.apply(own))), ++slot)
-                     .onFailure(cause -> fail("the other node's write must be applied: " + cause.message()));
+                rival.apply(own)
+                     .forEach(this::commitRival);
             }
+        }
+
+        private void commitRival(KVCommand<AetherKey> newer) {
+            store.<Object> applyCommitted(store.createBatch(List.of(newer)), ++slot)
+                 .onFailure(cause -> fail("the other node's write must be applied: " + cause.message()));
         }
 
         @Override
