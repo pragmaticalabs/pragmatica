@@ -48,7 +48,8 @@
                 <artifactId>maven-plugin-plugin</artifactId>
                 <configuration><goalPrefix>terra</goalPrefix></configuration>
                 <executions>
-                    <execution><id>default-descriptor</id><phase>process-classes</phase></execution>
+                    <!-- compile, not the default process-classes: the reactor runs this plugin, so a bare `mvn compile` needs plugin.xml (#827) -->
+                    <execution><id>default-descriptor</id><phase>compile</phase></execution>
                 </executions>
             </plugin>
         </plugins>
