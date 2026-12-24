@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.api.ManagementServerError;
@@ -703,7 +704,8 @@ public final class SliceRoutes implements RouteSource {
                : Result.unitResult();
     }
 
-    /// The first write of a slice's target: expects it absent, witnessed by every committed blueprint declaring the slice.
+    /// The first write of a slice's target: expects it absent, witnessed by every committed blueprint declaring the slice. Refused when these are
+    /// not versions of one blueprint.
     private static Result<TargetWrite> createWrite(KVStore<AetherKey, AetherValue> store,
                                                    SliceTargetKey key,
                                                    Artifact artifact,
@@ -715,29 +717,48 @@ public final class SliceRoutes implements RouteSource {
             return NOT_IN_BLUEPRINT.result();
         }
 
-        var created = SliceTargetValue.sliceTargetValue(artifact.version(),
-                                                        instances,
-                                                        SliceTargetValue.defaultMinInstances(instances),
-                                                        ownerAmong(declarers))
-                                      .withPlacement(placement.or("CORE_ONLY"));
-
-        return Result.success(new TargetWrite(new Mutation<>(key, Option.none(), Option.some(created)),
-                                              declarers));
+        return ownerAmong(declarers).toResult(severalOwners(artifact.base(),
+                                                            declarers))
+                         .map(owner -> SliceTargetValue.sliceTargetValue(artifact.version(),
+                                                                         instances,
+                                                                         SliceTargetValue.defaultMinInstances(instances),
+                                                                         Option.some(owner))
+                                                       .withPlacement(placement.or("CORE_ONLY")))
+                         .map(created -> new TargetWrite(new Mutation<>(key,
+                                                                        Option.none(),
+                                                                        Option.some(created)),
+                                                         declarers));
     }
 
-    /// #4395: the declaring blueprint owns the slice. Records of several blueprints (a store written before a publish was refused for it) name
-    /// no owner, and versions of one blueprint are the same owner.
+    /// #4395: the declaring blueprint owns the slice, and versions of one blueprint are the same owner. None when several blueprints declare it
+    /// (a store written before a publish was refused for it, or blueprints that are only registered).
     private static Option<BlueprintId> ownerAmong(List<ReadWitness<AetherKey>> declarers) {
-        var ids = declarers.stream()
-                           .map(ReadWitness::key)
-                           .filter(AppBlueprintKey.class::isInstance)
-                           .map(AppBlueprintKey.class::cast)
-                           .map(AppBlueprintKey::blueprintId)
-                           .toList();
+        var ids = blueprintIds(declarers);
 
         return Option.from(ids.stream().findFirst()).filter(first -> ids.stream()
                                                                         .map(BlueprintId::base)
                                                                         .allMatch(first.base()::equals));
+    }
+
+    private static List<BlueprintId> blueprintIds(List<ReadWitness<AetherKey>> declarers) {
+        return declarers.stream()
+                        .map(ReadWitness::key)
+                        .filter(AppBlueprintKey.class::isInstance)
+                        .map(AppBlueprintKey.class::cast)
+                        .map(AppBlueprintKey::blueprintId)
+                        .toList();
+    }
+
+    /// A target created here would name no owner, and then no blueprint could change or remove it.
+    private static Cause severalOwners(ArtifactBase base, List<ReadWitness<AetherKey>> declarers) {
+        var blueprints = blueprintIds(declarers).stream()
+                                     .map(BlueprintId::asString)
+                                     .sorted()
+                                     .collect(Collectors.joining(", "));
+
+        return ManagementServerError.Conflict.literal("Slice " + base.asString()
+                                                     + " is declared by several blueprints: " + blueprints
+                                                     + ". Delete all but the one that owns the slice, then scale again.");
     }
 
     private static List<ReadWitness<AetherKey>> declaringBlueprints(KVStore<AetherKey, AetherValue> store,
