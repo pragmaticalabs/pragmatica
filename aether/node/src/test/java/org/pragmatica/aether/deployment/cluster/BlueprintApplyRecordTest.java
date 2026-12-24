@@ -12,7 +12,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.jar.Attributes;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
@@ -30,6 +32,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.repository.Location;
@@ -37,8 +40,10 @@ import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.StaleSubmission;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.TopologyManager;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -47,6 +52,7 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.utility.ULID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -61,6 +67,9 @@ class BlueprintApplyRecordTest {
     private static final AetherKey BLUEPRINT = AetherKey.AppBlueprintKey.appBlueprintKey(ID);
     /// Mirrors `BlueprintServiceInstance.MAX_OUTCOME_START_ATTEMPTS` (an instance field there, so not referenceable): a drift turns the budget test red.
     private static final int APPLY_RECORD_BUDGET = 5;
+    private static final AetherKey OUTCOME = AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(ID);
+    /// `DecidedWrite.MAX_SUBMISSIONS`, as a literal: the bound is what the test pins.
+    private static final int SUBMISSIONS = 3;
     private static final String DSL = """
             id = "org.example:app:1.0.0"
 
@@ -77,7 +86,14 @@ class BlueprintApplyRecordTest {
 
     @BeforeEach
     void setUp() throws IOException {
-        store = new KVStore<>(MessageRouter.mutable(), new Serializer() {
+        store = newStore();
+        var jar = writeJar();
+
+        repository = artifact -> Result.lift(Causes::fromThrowable, () -> jar.toUri().toURL()).flatMap(url -> Location.location(artifact, url)).async();
+    }
+
+    private static KVStore<AetherKey, AetherValue> newStore() {
+        return new KVStore<>(MessageRouter.mutable(), new Serializer() {
             @Override
             public <T> void write(ByteBuf b, T o) {}
         }, new Deserializer() {
@@ -86,16 +102,18 @@ class BlueprintApplyRecordTest {
                 return null;
             }
         });
-        var jar = writeJar();
-
-        repository = artifact -> Result.lift(Causes::fromThrowable, () -> jar.toUri().toURL()).flatMap(url -> Location.location(artifact, url)).async();
     }
 
     /// A cluster that applies into the REAL store; `drop` removes the commands it matches before they are applied (a write that does not land).
+    /// `newer` refuses the submission of that index as older than the newer write it gives (#4334): the newer write is committed, nothing of the
+    /// submission is applied, and the service's store sees the newer write only with the next applied batch. A read (`Get`) answers from `committed`.
     private final class Node implements ClusterNode<KVCommand<AetherKey>> {
         final List<List<KVCommand<AetherKey>>> batches = new ArrayList<>();
         Predicate<KVCommand<AetherKey>> drop = _ -> false;
         Consumer<Integer> after = _ -> {};
+        IntFunction<Option<List<KVCommand<AetherKey>>>> newer = _ -> Option.none();
+        final KVStore<AetherKey, AetherValue> committed = newStore();
+        private final List<List<KVCommand<AetherKey>>> unseen = new ArrayList<>();
 
         @Override
         public NodeId self() {
@@ -119,13 +137,46 @@ class BlueprintApplyRecordTest {
 
         @Override
         public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
+            if (batch.getFirst() instanceof KVCommand.Get<?>) {
+                return Promise.success(committed.process(committed.createBatch(batch)));
+            }
+
             var index = batches.size();
 
             batches.add(List.copyOf(batch));
-            store.process(store.createBatch(batch.stream().filter(drop.negate()).toList()));
+
+            return newer.apply(index).fold(() -> applied(index, batch), winner -> refused(batch, winner));
+        }
+
+        private <R> Promise<List<R>> applied(int index, List<KVCommand<AetherKey>> batch) {
+            var landing = batch.stream().filter(drop.negate()).toList();
+
+            unseen.forEach(late -> store.process(store.createBatch(late)));
+            unseen.clear();
+            committed.process(committed.createBatch(landing));
+            store.process(store.createBatch(landing));
             after.accept(index);
 
             return Promise.success(Collections.emptyList());
+        }
+
+        private <R> Promise<List<R>> refused(List<KVCommand<AetherKey>> late, List<KVCommand<AetherKey>> winner) {
+            if (!winner.isEmpty()) {
+                committed.process(committed.createBatch(winner));
+                unseen.add(winner);
+            }
+
+            return StaleSubmission.staleSubmission(late.getFirst().key(), ULID.NIL, 7).promise();
+        }
+
+        /// A write of another node that every store has seen.
+        void commit(List<KVCommand<AetherKey>> commands) {
+            committed.process(committed.createBatch(commands));
+            store.process(store.createBatch(commands));
+        }
+
+        <V extends AetherValue> Option<V> held(AetherKey key, Class<V> type) {
+            return committed.get(key).filter(type::isInstance).map(type::cast);
         }
     }
 
@@ -371,6 +422,149 @@ class BlueprintApplyRecordTest {
 
         assertThat(node.batches.size()).as("the record was retried").isGreaterThan(firstBatches + 1);
         assertThat(apply().map(DeploymentApplyValue::previous)).as("R-4.1.2 on the retry").isEqualTo(Option.some(Option.some(first)));
+    }
+
+    // -- #4334: a confirmation write refused as older than a newer write -------------------------------------------------------
+    /// Batch 0 is the publish; an earlier attempt's terminal lands over its IN_PROGRESS, so batch 1 is the first repeat of the outcome start.
+    private Node publishedUnderAnEarlierTerminal() {
+        var node = new Node();
+
+        node.after = index -> {
+            if (index == 0) {
+                node.commit(List.of(terminal("an-earlier-attempt")));
+            }
+        };
+
+        return node;
+    }
+
+    /// Batch 0 is the publish without its apply record, so batch 1 is the first repeat of the record.
+    private Node publishedWithoutItsApplyRecord() {
+        var node = new Node();
+
+        node.drop = command -> command.key() instanceof AetherKey.DeploymentApplyKey && node.batches.size() == 1;
+
+        return node;
+    }
+
+    private Result<PublishedBlueprint> publish(Node node) {
+        return BlueprintService.blueprintService(node, store, repository, true).publish(DSL).await();
+    }
+
+    private KVCommand<AetherKey> terminal(String attempt) {
+        return new KVCommand.Put<>(OUTCOME, DeploymentOutcomeValue.succeeded(2L, outcomeVersion(), attempt));
+    }
+
+    private KVCommand<AetherKey> newerPublish() {
+        var mine = store.get(BLUEPRINT).map(v -> (AppBlueprintValue) v).unwrap();
+
+        return new KVCommand.Put<>(BLUEPRINT, AppBlueprintValue.appBlueprintValue(mine.blueprint(), mine.registerOnly(), "a-newer-attempt"));
+    }
+
+    private static Option<List<KVCommand<AetherKey>>> overtaken(boolean refused, Supplier<KVCommand<AetherKey>> winner) {
+        return refused ? Option.some(List.of(winner.get())) : Option.none();
+    }
+
+    /// The winner is one more terminal of the earlier attempt, which the service's own store has not seen: the repeat must be the successor of the
+    /// value READ after the refusal, or the fence drops it.
+    @Test
+    void aRefusedOutcomeStart_isWrittenAgain_asTheSuccessorOfTheCommittedTerminal() {
+        var node = publishedUnderAnEarlierTerminal();
+
+        node.newer = index -> overtaken(index == 1, () -> terminal("an-earlier-attempt"));
+
+        var result = publish(node);
+        var outcome = node.held(OUTCOME, DeploymentOutcomeValue.class).unwrap();
+
+        assertThat(result.isSuccess()).as("a committed publish must not answer failure").isTrue();
+        assertThat(node.batches).as("publish, refused repeat, repeat").hasSize(3);
+        assertThat(outcome.status()).isEqualTo(DeploymentOutcomeStatus.IN_PROGRESS);
+        assertThat(outcome.describesAttempt(committedAttempt())).isTrue();
+        assertThat(outcome.outcomeVersion()).as("publish 1, terminal 2, winner 3, repeat 4").isEqualTo(4L);
+    }
+
+    /// The apply finished meanwhile: its terminal is the newer write, and replacing it with IN_PROGRESS would erase the real outcome.
+    @Test
+    void aRefusedOutcomeStart_isNotWrittenOverThisAttemptsOwnTerminal() {
+        var node = publishedUnderAnEarlierTerminal();
+
+        node.newer = index -> overtaken(index == 1, () -> terminal(committedAttempt()));
+
+        assertThat(publish(node).isSuccess()).isTrue();
+        assertThat(node.batches).as("nothing is written after the refusal").hasSize(2);
+        assertThat(node.held(OUTCOME, DeploymentOutcomeValue.class).map(DeploymentOutcomeValue::status)).isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
+    }
+
+    @Test
+    void aRefusedOutcomeStart_isNotWrittenForAnIdANewerPublishOwns() {
+        var node = publishedUnderAnEarlierTerminal();
+
+        node.newer = index -> overtaken(index == 1, this::newerPublish);
+
+        assertThat(publish(node).isSuccess()).isTrue();
+        assertThat(node.batches).as("nothing is written after the refusal").hasSize(2);
+    }
+
+    /// #972: an outcome start that never lands does not fail the publish, and refusals are no different. Bounded, and the terminal stays.
+    @Test
+    void anOutcomeStartRefusedEveryTime_endsBounded_andThePublishSucceeds() {
+        var node = publishedUnderAnEarlierTerminal();
+
+        node.newer = index -> index > 0 ? Option.some(List.of()) : Option.none();
+
+        assertThat(publish(node).isSuccess()).isTrue();
+        assertThat(node.batches).as("the publish batch plus the bounded submissions").hasSize(1 + SUBMISSIONS);
+        assertThat(node.held(OUTCOME, DeploymentOutcomeValue.class).map(DeploymentOutcomeValue::status)).isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
+    }
+
+    /// The winner is the record of an earlier attempt. The repeat is the SAME put: `previous` is what this publish overwrote (R-4.1.2).
+    @Test
+    void aRefusedApplyRecord_isWrittenAgain_asTheSamePut() {
+        var node = publishedWithoutItsApplyRecord();
+
+        node.newer = index -> overtaken(index == 1, () -> new KVCommand.Put<>(APPLY, new DeploymentApplyValue("an-earlier-attempt", Option.none(), 1L)));
+
+        assertThat(publish(node).isSuccess()).as("a committed publish must not answer failure").isTrue();
+        assertThat(node.batches).as("publish, refused repeat, repeat").hasSize(3);
+        assertThat(node.batches.get(2)).isEqualTo(node.batches.get(1));
+        assertThat(node.held(APPLY, DeploymentApplyValue.class).map(DeploymentApplyValue::attemptId)).isEqualTo(Option.some(committedAttempt()));
+    }
+
+    /// The apply closed meanwhile. Writing its record again would open it a second time.
+    @Test
+    void aRefusedApplyRecord_isNotWrittenAfterThisAttemptClosed() {
+        var node = publishedWithoutItsApplyRecord();
+
+        node.newer = index -> overtaken(index == 1, () -> terminal(committedAttempt()));
+
+        assertThat(publish(node).isSuccess()).isTrue();
+        assertThat(node.batches).as("nothing is written after the refusal").hasSize(2);
+        assertThat(node.held(APPLY, DeploymentApplyValue.class).isEmpty()).as("the closed apply is not reopened").isTrue();
+    }
+
+    @Test
+    void aRefusedApplyRecord_isNotWrittenForAnIdANewerPublishOwns() {
+        var node = publishedWithoutItsApplyRecord();
+
+        node.newer = index -> overtaken(index == 1, this::newerPublish);
+
+        assertThat(publish(node).isSuccess()).isTrue();
+        assertThat(node.batches).as("nothing is written after the refusal").hasSize(2);
+        assertThat(node.held(APPLY, DeploymentApplyValue.class).isEmpty()).isTrue();
+    }
+
+    /// NT-118 holds for refusals too: the record is not there, so the publish says so, with the refusals as the source.
+    @Test
+    void anApplyRecordRefusedEveryTime_endsBounded_andIsReported() {
+        var node = publishedWithoutItsApplyRecord();
+
+        node.newer = index -> index > 0 ? Option.some(List.of()) : Option.none();
+
+        var cause = publish(node).fold(Option::some, _ -> Option.<Cause> none()).unwrap();
+
+        assertThat(cause.message()).contains("apply record did not land");
+        assertThat(cause.source().map(Cause::message).or("<none>")).contains("each of " + SUBMISSIONS + " submissions was refused");
+        assertThat(node.batches).as("the publish batch plus the bounded submissions").hasSize(1 + SUBMISSIONS);
     }
 
     private long outcomeVersion() {
