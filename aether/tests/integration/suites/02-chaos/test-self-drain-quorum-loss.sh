@@ -1135,7 +1135,7 @@ _s19_await_slice_refusal() {
     while [ "$(date +%s)" -lt "$deadline" ]; do
         status=$(_s19_survivor_slice_status "$survivor")
         [ "$status" = "503" ] && return 0
-        sleep 2
+        sleep 2  # sleep-ok: poll interval of a loop with a deadline, waiting for a 503 from a survivor
     done
     status=$(_s19_survivor_slice_status "$survivor")
     [ "$status" = "503" ] && return 0
@@ -1188,7 +1188,7 @@ test_survivors_gate_and_stay_up() {
         _s19_await_slice_refusal "$survivor" "$window_end" || return 1
     done
     while [ "$(date +%s)" -lt "$window_end" ]; do
-        sleep 1
+        sleep 1  # sleep-ok: waits out the exit window; the assertion after it is that nothing exited
     done
     for survivor in "$s1" "$s2"; do
         _s19_assert_survivor_up_and_gated "$survivor" || return 1
