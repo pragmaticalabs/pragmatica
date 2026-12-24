@@ -125,10 +125,58 @@ public sealed interface MigrationError extends Cause {
         }
     }
 
-    /// FDB-2b (#2591, F4): a history INSERT met an existing `(version, type)` row. Under a working fence it cannot
+    /// FDB-2b (#2591, F4): a history INSERT met a row with its primary key. Under a working fence it cannot
     /// happen for a versioned script (the runner holds the only claim to apply it), so it means the fence or the
-    /// history table is inconsistent; it is a FAILED outcome and never converted to success. A changed repeatable
-    /// (`version = 0`) still fails here as before (#2636).
+    /// history table is inconsistent; it is a FAILED outcome and never converted to success.
+    /// The history table lacks `script_key`: an earlier release candidate created it (#2636).
+    record HistoryTableOutdated(String table, String detail) implements MigrationError {
+        public static HistoryTableOutdated historyTableOutdated(String table, String detail) {
+            return new HistoryTableOutdated(table, detail);
+        }
+
+        @Override
+        public String message() {
+            return "Table " + table
+                 + " was created by an earlier version and has no script_key column (" + detail
+                 + "); on this database it cannot be changed in place. To recover: note the last applied version, drop"
+                 + " or rename both " + table
+                 + " and " + table
+                 + "_meta, baseline the datasource at that version, then"
+                 + " migrate. Repeatable scripts run once more.";
+        }
+    }
+
+    /// A repeatable row already in the history table names a script longer than the key can hold.
+    record RecordedScriptNameTooLong(String table, String script, int limit) implements MigrationError {
+        public static RecordedScriptNameTooLong recordedScriptNameTooLong(String table, String script, int limit) {
+            return new RecordedScriptNameTooLong(table, script, limit);
+        }
+
+        @Override
+        public String message() {
+            return "Table " + table
+                 + " has a repeatable row for script '" + script
+                 + "', longer than " + limit
+                 + " bytes, so its key cannot be changed; the table was not changed. Delete that row, give the script a"
+                 + " shorter name, then migrate.";
+        }
+    }
+
+    /// The script name is longer than the history table's key can hold.
+    record ScriptNameTooLong(String filename, int bytes, int limit) implements MigrationError {
+        public static ScriptNameTooLong scriptNameTooLong(String filename, int bytes, int limit) {
+            return new ScriptNameTooLong(filename, bytes, limit);
+        }
+
+        @Override
+        public String message() {
+            return "Migration script name is " + bytes
+                 + " bytes, the limit is " + limit
+                 + ": " + filename
+                 + ". Rename the script.";
+        }
+    }
+
     record HistoryRowCollision(int version, String type, String detail) implements MigrationError {
         public static HistoryRowCollision historyRowCollision(int version, String type, String detail) {
             return new HistoryRowCollision(version, type, detail);
