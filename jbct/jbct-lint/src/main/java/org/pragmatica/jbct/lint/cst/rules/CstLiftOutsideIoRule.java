@@ -17,13 +17,13 @@ import org.pragmatica.jbct.parser.Cursor;
 import static org.pragmatica.jbct.parser.CstNodes.*;
 
 
-/// JBCT-IO-02: `lift(...)` only in I/O code (#2527). It replaces JBCT-ARCH-02's adapter-zone check.
+/// JBCT-IO-02: `lift(...)` only in I/O code (#2527). It covers JBCT-ARCH-02's adapter-zone check, by place; ARCH-02 stays until this rule is at ERROR.
 ///
 /// Lifting a throwing operation, parse lifting included, belongs to I/O code ([IoCode]): a `lift`, `lift1`, ... call
 /// anywhere else in a judged file is flagged, qualified or not. The declaration of a method named `lift` is not a call.
 /// Strings and comments are not code.
 ///
-/// Business mode only, and only for a judged file ([IoCode]): test roots are not judged. Severity ships at ERROR.
+/// Business mode only, and only for a judged file ([IoCode]): test roots are not judged. Severity ships at WARNING (it rises to ERROR once the examples are clean).
 public class CstLiftOutsideIoRule implements CstLintRule {
     private static final String RULE_ID = "JBCT-IO-02";
     private static final Pattern LIFT_CALL = Pattern.compile("\\blift\\d*\\s*\\(");

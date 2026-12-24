@@ -27,12 +27,12 @@ class IoCompositionRuleTest {
     }
 
     @Test
-    void sequencer_inAnIoPackage_isFlagged_atError() {
+    void sequencer_inAnIoPackage_isFlagged_atWarning() {
         var found = IoFixtures.findings(RULE_ID, IoFixtures.rooted("com.acme"), COMPOSING.formatted("com.acme.orders.io"));
 
         assertEquals(1, found.size());
         assertEquals(3, found.getFirst().line());
-        assertEquals(DiagnosticSeverity.ERROR, found.getFirst().severity());
+        assertEquals(DiagnosticSeverity.WARNING, found.getFirst().severity());
     }
 
     @Test

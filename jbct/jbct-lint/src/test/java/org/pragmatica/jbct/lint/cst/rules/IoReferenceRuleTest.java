@@ -46,12 +46,12 @@ class IoReferenceRuleTest {
     }
 
     @Test
-    void flat_ioReferenceInBusinessPackage_isFlaggedAtTheUse_atError() {
+    void flat_ioReferenceInBusinessPackage_isFlaggedAtTheUse_atWarning() {
         var found = findings(rooted("com.acme"), in(URI_FIELD, "com.acme.orders"));
 
         assertEquals(1, found.size());
         assertEquals(4, found.getFirst().line());
-        assertEquals(DiagnosticSeverity.ERROR, found.getFirst().severity());
+        assertEquals(DiagnosticSeverity.WARNING, found.getFirst().severity());
         assertTrue(found.getFirst().message().contains("java.net"), found.getFirst().message());
     }
 

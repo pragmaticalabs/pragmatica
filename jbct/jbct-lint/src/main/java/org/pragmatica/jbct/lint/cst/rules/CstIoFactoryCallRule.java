@@ -33,7 +33,7 @@ import static org.pragmatica.jbct.parser.CstNodes.*;
 /// call with explicit type arguments, and a method reference to any other static method (it reads like a reference to
 /// an instance method).
 ///
-/// Business mode only, and only for a judged file ([IoCode]): test roots are not judged. Severity ships at ERROR.
+/// Business mode only, and only for a judged file ([IoCode]): test roots are not judged. Severity ships at WARNING (it rises to ERROR once the examples are clean).
 public class CstIoFactoryCallRule implements CstLintRule {
     private static final String RULE_ID = "JBCT-IO-04";
     private static final Set<FileType> BUSINESS_FILES = Set.of(FileType.USE_CASE, FileType.VALUE_OBJECT);

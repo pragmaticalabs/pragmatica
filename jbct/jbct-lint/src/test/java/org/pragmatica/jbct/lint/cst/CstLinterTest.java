@@ -1298,6 +1298,99 @@ class CstLinterTest {
         }
     }
 
+    // ========== JBCT-MIX-* Architecture Rules ==========
+    @Nested
+    @DisplayName("JBCT-MIX-01: No I/O operations in domain packages")
+    class DomainIoTests {
+        @Test
+        void detectsFileOperationsInDomain() {
+            var diagnostics = lint("""
+                package com.example.domain.test;
+                import java.nio.file.Files;
+                import java.nio.file.Path;
+                public class Test {
+                    public void process() throws Exception {
+                        Files.readString(Path.of("file.txt"));
+                    }
+                }
+                """);
+            assertHasRule(diagnostics, "JBCT-MIX-01");
+        }
+
+        @Test
+        void detectsHttpClientInDomain() {
+            var diagnostics = lint("""
+                package com.example.domain.test;
+                import java.net.http.HttpClient;
+                public class Test {
+                    private HttpClient client = HttpClient.newHttpClient();
+                }
+                """);
+            assertHasRule(diagnostics, "JBCT-MIX-01");
+        }
+
+        @Test
+        void allowsPureBusinessLogicInDomain() {
+            var diagnostics = lint("""
+                package com.example.domain.test;
+                import org.pragmatica.lang.Result;
+                public record Email(String value) {
+                    public static Result<Email> email(String value) {
+                        return value.contains("@")
+                            ? Result.success(new Email(value))
+                            : Result.failure(new RuntimeException("invalid"));
+                    }
+                }
+                """);
+            assertNoRule(diagnostics, "JBCT-MIX-01");
+        }
+
+        @Test
+        void allowsIoInUsecasePackage() {
+            var diagnostics = lint("""
+                package com.example.usecase.test;
+                import java.nio.file.Files;
+                import java.nio.file.Path;
+                public class Test {
+                    public String readFile(Path path) throws Exception {
+                        return Files.readString(path);
+                    }
+                }
+                """);
+            assertNoRule(diagnostics, "JBCT-MIX-01");
+        }
+
+        // #452 migration pinning: 'domain' as a substring of a segment ('mydomain') is NOT a domain
+        // segment. The classifier is segment-based, unlike the old '.domain.' substring check, so
+        // MIX-01 stays clean here. This delta is intentional per #452.
+        @Test
+        void allowsIoWhenDomainIsSubstringOfSegment() {
+            var diagnostics = lint("""
+                package com.x.mydomain;
+                import java.io.File;
+                public class Data {
+                    File f;
+                }
+                """);
+            assertNoRule(diagnostics, "JBCT-MIX-01");
+        }
+
+        // #452 migration pinning: the old '.domain.' substring flagged this package; the classifier
+        // resolves the deepest layer segment ('adapter'), so it is not a domain package and MIX-01
+        // stays clean. This delta is intentional per #452.
+        @Test
+        void allowsIoWhenDeepestLayerSegmentIsAdapter() {
+            var diagnostics = lint("""
+                package com.x.domain.adapter;
+                import java.io.File;
+                public class Data {
+                    File f;
+                }
+                """);
+            assertNoRule(diagnostics, "JBCT-MIX-01");
+        }
+    }
+
     // ========== JBCT-STATIC-* Static Import Rules ==========
     @Nested
     @DisplayName("JBCT-STATIC-01: Prefer static imports for factories")

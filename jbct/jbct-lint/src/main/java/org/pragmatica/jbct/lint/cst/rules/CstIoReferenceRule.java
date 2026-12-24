@@ -19,7 +19,7 @@ import static org.pragmatica.jbct.parser.CstNodes.*;
 import static org.pragmatica.lang.Option.none;
 
 
-/// JBCT-IO-01: I/O references only in I/O code (#2527). It replaces JBCT-MIX-01's domain-package import check.
+/// JBCT-IO-01: I/O references only in I/O code (#2527). It covers what JBCT-MIX-01's domain-package import check covers, by place; MIX-01 stays until this rule is at ERROR.
 ///
 /// I/O code ([IoCode]) is an `io` package of the tree and the static factories of the step interfaces nested in a use
 /// case. A reference to a package of the I/O catalog anywhere else in a judged file is flagged at the reference: the
@@ -38,7 +38,7 @@ import static org.pragmatica.lang.Option.none;
 /// use, a static single-member import used unqualified (`readString(path)`) is not read, a call with explicit type
 /// arguments is not read.
 ///
-/// Business mode only, and only for a judged file ([IoCode]): test roots are not judged. Severity ships at ERROR.
+/// Business mode only, and only for a judged file ([IoCode]): test roots are not judged. Severity ships at WARNING (it rises to ERROR once the examples are clean).
 public class CstIoReferenceRule implements CstLintRule {
     private static final String RULE_ID = "JBCT-IO-01";
     private static final String ON_DEMAND = ".*";

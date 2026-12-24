@@ -8,8 +8,6 @@ import java.util.stream.Collectors;
 import org.pragmatica.jbct.config.JbctMode;
 import org.pragmatica.jbct.lint.Diagnostic;
 import org.pragmatica.jbct.lint.LintContext;
-import org.pragmatica.jbct.lint.tree.PackageTree;
-import org.pragmatica.jbct.lint.tree.TreeConfig;
 import org.pragmatica.jbct.shared.SourceFile;
 import org.pragmatica.lang.Option;
 
@@ -48,9 +46,7 @@ class CstLinterModeFilterTest {
 
     private static Set<String> reported(JbctMode mode, String source) {
         var context = LintContext.defaultContext()
-                                 .withProject(mode, Option.none())
-                                 .withTree(Option.some(PackageTree.packageTree("com.example",
-                                                                               TreeConfig.treeConfig(List.of()))));
+                                 .withProject(mode, Option.none());
         var file = SourceFile.sourceFile(Path.of("Test.java"), source);
 
         return CstLinter.cstLinter(context)
@@ -86,11 +82,11 @@ class CstLinterModeFilterTest {
     }
 
     @Test
-    void rulesFor_infrastructure_omitsStructureRules_anchoredOnIo02() {
+    void rulesFor_infrastructure_omitsStructureRules_anchoredOnArch02() {
         var infrastructure = ids(CstLinter.rulesFor(JbctMode.INFRASTRUCTURE));
 
-        assertFalse(infrastructure.contains("JBCT-IO-02"));
-        assertTrue(ids(CstLinter.rulesFor(JbctMode.BUSINESS)).contains("JBCT-IO-02"));
+        assertFalse(infrastructure.contains("JBCT-ARCH-02"));
+        assertTrue(ids(CstLinter.rulesFor(JbctMode.BUSINESS)).contains("JBCT-ARCH-02"));
         assertTrue(infrastructure.contains("JBCT-RET-03"));
     }
 
@@ -106,13 +102,13 @@ class CstLinterModeFilterTest {
 
     @Test
     void lint_business_reportsStructureAndCodeRules() {
-        assertTrue(reported(JbctMode.BUSINESS, IO_IN_DOMAIN).contains("JBCT-IO-01"));
+        assertTrue(reported(JbctMode.BUSINESS, IO_IN_DOMAIN).contains("JBCT-MIX-01"));
         assertTrue(reported(JbctMode.BUSINESS, NULL_RETURN).contains("JBCT-RET-03"));
     }
 
     @Test
     void lint_infrastructure_dropsStructureRulesKeepsCodeRules() {
-        assertFalse(reported(JbctMode.INFRASTRUCTURE, IO_IN_DOMAIN).contains("JBCT-IO-01"));
+        assertFalse(reported(JbctMode.INFRASTRUCTURE, IO_IN_DOMAIN).contains("JBCT-MIX-01"));
         assertTrue(reported(JbctMode.INFRASTRUCTURE, NULL_RETURN).contains("JBCT-RET-03"));
     }
 

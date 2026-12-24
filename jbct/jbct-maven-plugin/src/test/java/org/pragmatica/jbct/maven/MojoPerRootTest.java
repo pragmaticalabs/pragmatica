@@ -47,7 +47,7 @@ class MojoPerRootTest {
                                               }
                                               """;
 
-    /// `lift` in a `domain` package (IO-02, fires in business only) and `return null` (RET-03, fires in both).
+    /// `lift` in a `domain` package (ARCH-02, fires in business only) and `return null` (RET-03, fires in both).
     private static final String BOTH = """
                                        package org.acme.%s.domain.pricing;
 
@@ -61,7 +61,7 @@ class MojoPerRootTest {
                                        }
                                        """;
 
-    private static final String IO_02 = "[JBCT-IO-02]";
+    private static final String ARCH_02 = "[JBCT-ARCH-02]";
     private static final String RET_03 = "[JBCT-RET-03]";
 
     @TempDir
@@ -267,7 +267,7 @@ class MojoPerRootTest {
     @Test
     void lint_mainAndTestRootsOfDifferentModules_differInWhatFires() {
         attempt(lint(true));
-        var arch = linesWith(IO_02);
+        var arch = linesWith(ARCH_02);
         var ret = linesWith(RET_03);
 
         assertThat(anyContains(arch, sideFinding())).isTrue();
@@ -295,7 +295,7 @@ class MojoPerRootTest {
         assertThat(count(text, "mode=")).isEqualTo(1);
         assertThat(text).contains("mode=infrastructure (from ", "root=" + mainRoot)
                   .doesNotContain(File.separator + "side" + File.separator);
-        assertThat(linesWith(IO_02)).isEmpty();
+        assertThat(linesWith(ARCH_02)).isEmpty();
         assertThat(anyContains(linesWith(RET_03), mainFinding())).isTrue();
     }
 
@@ -309,7 +309,7 @@ class MojoPerRootTest {
         mojo.includeTests = true;
         attempt(mojo);
         assertThat(logs).anyMatch(line -> line.contains("mode=infrastructure (from -Djbct.mode)") && line.contains("root=" + sideTestRoot));
-        assertThat(linesWith(IO_02)).isEmpty();
+        assertThat(linesWith(ARCH_02)).isEmpty();
     }
 
     @Test

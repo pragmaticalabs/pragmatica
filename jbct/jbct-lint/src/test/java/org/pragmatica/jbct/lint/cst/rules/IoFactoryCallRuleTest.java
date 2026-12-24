@@ -34,14 +34,14 @@ class IoFactoryCallRuleTest {
     }
 
     @Test
-    void factoryCallFromAUseCase_isFlagged_atError() {
+    void factoryCallFromAUseCase_isFlagged_atWarning() {
         var found = IoFixtures.findings(RULE_ID,
                                         IoFixtures.rooted("com.acme"),
                                         USE_CASE.formatted("checkout(JooqOrders.jooqOrders())"));
 
         assertEquals(1, found.size());
         assertEquals(11, found.getFirst().line());
-        assertEquals(DiagnosticSeverity.ERROR, found.getFirst().severity());
+        assertEquals(DiagnosticSeverity.WARNING, found.getFirst().severity());
     }
 
     @Test

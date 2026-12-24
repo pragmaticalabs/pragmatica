@@ -14,7 +14,7 @@ import org.pragmatica.lang.Option;
 
 /// Layering-coverage census for one lint run (issue #534).
 ///
-/// The layering rules — such as JBCT-ARCH-01 (domain purity) —
+/// The layering rules — JBCT-ARCH-01 (domain purity) and JBCT-ARCH-02 (`lift(...)` zone) —
 /// are deliberately silent for a file whose own package cannot be classified: a layer rule cannot
 /// judge a file that has no layer. That skip is correct, but it leaves no trace, so a narrow
 /// `[lint.layers]` config enforces almost nothing while the run still reports clean. Measured: an

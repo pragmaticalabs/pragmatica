@@ -29,12 +29,12 @@ class LiftOutsideIoRuleTest {
     }
 
     @Test
-    void parseLift_inBusinessPackage_isFlagged_atError() {
+    void parseLift_inBusinessPackage_isFlagged_atWarning() {
         var found = IoFixtures.findings(RULE_ID, IoFixtures.rooted("com.acme"), LIFTING.formatted("com.acme.orders"));
 
         assertEquals(1, found.size());
         assertEquals(4, found.getFirst().line());
-        assertEquals(DiagnosticSeverity.ERROR, found.getFirst().severity());
+        assertEquals(DiagnosticSeverity.WARNING, found.getFirst().severity());
     }
 
     @Test

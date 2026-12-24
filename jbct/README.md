@@ -187,7 +187,7 @@ rely on the naming conventions described below. An optional `[lint.tree]` sectio
 packages the package-tree rules do not judge (see below).
 
 A `[lint.rules]` key must be the ID of a rule of the registry: an unknown key (a typo) refuses the load naming the
-key, and a retired rule (`JBCT-ARCH-02`, `JBCT-ARCH-04`, `JBCT-MIX-01`, `JBCT-SEAL-02`) names the rule that replaced it. `generate-blueprint`
+key, and a retired rule (`JBCT-ARCH-04`, `JBCT-SEAL-02`) names the rule that replaced it. `generate-blueprint`
 reads the same configuration and stops on such a key too.
 
 ### Package tree rules
@@ -219,7 +219,7 @@ Every structure rule prints a coverage line per run, `JBCT-TREE-01: judged K of 
 
 I/O code is a file in an `io` package (an `io` segment below `basePackage`), or the signature and body of a static
 factory of a step interface nested in a use case, the rung before the step moves to `io/`. These rules run in
-`business` mode at ERROR, in main roots, on files under `basePackage`; test roots are not judged. A use case is a
+`business` mode at WARNING, in main roots, on files under `basePackage`; test roots are not judged. A use case is a
 type carrying an anchor, or one with the use-case shape.
 
 - `JBCT-IO-01`: a reference to an I/O type occurs only in I/O code. The list: `java.io`, `java.nio` (not
@@ -234,8 +234,9 @@ type carrying an anchor, or one with the use-case shape.
 - `JBCT-IO-04`: a use case or value object names an `io` type but never calls its factories: no static call,
   constructor or method reference on it.
 
-`JBCT-IO-01` replaces `JBCT-MIX-01` and `JBCT-IO-02` replaces `JBCT-ARCH-02`. A `[lint.rules]` key naming a
-replaced rule refuses the load; an `@SuppressWarnings` naming one suppresses nothing.
+The four run at WARNING and rise to ERROR once the examples are clean. `JBCT-MIX-01` and `JBCT-ARCH-02` keep running
+until then, so one place may carry both an old and a new finding; `JBCT-IO-01` and `JBCT-IO-02` replace them at that
+step.
 
 **Known limits.** The rules are syntax-only. `JBCT-IO-03` does not flag what syntax cannot tell: a step behind
 `this::helper`, an unqualified or static call, a call on the value flowing through the chain or on a local, a
@@ -245,7 +246,7 @@ static on-demand import, or a call with explicit type arguments.
 
 ### Architecture / layering rules
 
-The layering rules (`JBCT-ARCH-01`, `JBCT-ARCH-03`) classify each file's package into a **layer**
+The layering rules (`JBCT-ARCH-01` to `JBCT-ARCH-03`, `JBCT-MIX-01`) classify each file's package into a **layer**
 (`domain` / `application` / `adapter` / `bootstrap`) and a **zone** (`business` / `adapter-boundary`)
 from single-file facts — the file's own `package` declaration and its imports. Classification is
 **convention-first**: with no `[lint.layers]` config, a package is classified by the layer keyword
