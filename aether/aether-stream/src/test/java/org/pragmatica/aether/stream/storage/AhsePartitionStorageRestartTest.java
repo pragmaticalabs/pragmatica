@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.stream.LongStream;
 
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.lang.Cause;
@@ -322,16 +323,16 @@ class AhsePartitionStorageRestartTest {
     }
 
     // ---- the anchor an open writes
-    /// The open that finishes a restart writes its anchor above the one it found.
+    /// The open that finishes a restart writes the order again and then the end of the restart, both above the anchor it found.
     @Test
-    void theOpenThatFinishesARestart_takesTheNextAnchorVersion() {
-        assertOpenWritesTheNextVersion(Stop.FIRST_ANCHOR_WRITTEN);
+    void theOpenThatFinishesARestart_takesTheNextTwoAnchorVersions() {
+        assertOpenWritesTheNextVersions(Stop.FIRST_ANCHOR_WRITTEN, 2);
     }
 
     /// So does the open that finds a finished restart and no block: the anchor it found may be on some tiers only.
     @Test
     void theOpenAfterAFinishedRestart_writesTheAnchorAgain_atTheNextVersion() {
-        assertOpenWritesTheNextVersion(Stop.SECOND_ANCHOR_WRITTEN);
+        assertOpenWritesTheNextVersions(Stop.SECOND_ANCHOR_WRITTEN, 1);
     }
 
     @Test
@@ -656,12 +657,12 @@ class AhsePartitionStorageRestartTest {
     }
 
     // ---- observations
-    private void assertOpenWritesTheNextVersion(Stop stop) {
+    private void assertOpenWritesTheNextVersions(Stop stop, int count) {
         var found = stopped(stop).anchorVersions.getLast();
         var next = StreamsFixture.over(root);
 
         next.open().close();
-        assertThat(next.anchorVersions).containsExactly(found + 1);
+        assertThat(next.anchorVersions).containsExactlyElementsOf(LongStream.rangeClosed(found + 1, found + count).boxed().toList());
     }
 
     /// Opens the partition as a new process, finds it empty at `start`, appends there, and finds that record after one more open.

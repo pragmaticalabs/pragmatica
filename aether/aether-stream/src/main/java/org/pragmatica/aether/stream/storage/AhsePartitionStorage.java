@@ -971,19 +971,22 @@ public final class AhsePartitionStorage implements PartitionStorage {
     }
 
     /// The crash side of [#restart]: the anchor says the log is being emptied, so the steps after it run again before anyone is
-    /// answered. A failure fails the open and leaves the anchor, so the next open tries again.
+    /// answered. It may say so on the one tier that was written before the crash, so it is written to every durable tier again before
+    /// the first byte goes: a stop inside the emptying followed by the loss of that tier would leave an emptied log which nothing
+    /// says was restarted. A failure fails the open and leaves the anchor, so the next open tries again.
     private static Promise<SealedExtent> finished(StorageInstance storage,
                                                   Opened opened,
-                                                  Restarting found,
+                                                  Restarting order,
                                                   long version) {
-        return emptied(opened.log(),
-                       found.index(),
-                       found.start(),
-                       entry -> storage.deleteRef(entry.refName())).flatMap(_ -> settledEmpty(storage,
-                                                                                              opened,
-                                                                                              found.start().lowOffset(),
-                                                                                              some(found.mark()),
-                                                                                              version));
+        return written(storage, opened, version, order).flatMap(_ -> emptied(opened.log(),
+                                                                             order.index(),
+                                                                             order.start(),
+                                                                             entry -> storage.deleteRef(entry.refName())))
+                      .flatMap(_ -> settledEmpty(storage,
+                                                 opened,
+                                                 order.start().lowOffset(),
+                                                 some(order.mark()),
+                                                 version + 1));
     }
 
     /// Writes the anchor of a partition without a sealed block on every durable tier, before the open answers; a failure fails the
@@ -996,15 +999,21 @@ public final class AhsePartitionStorage implements PartitionStorage {
                                                       long lowFloor,
                                                       Option<LogMark> mark,
                                                       long version) {
-        return PartitionAnchorCodec.encode(Settled.settled(AnchorBlockIndex.empty(),
-                                                           lowFloor,
-                                                           mark))
+        return written(storage,
+                       opened,
+                       version,
+                       Settled.settled(AnchorBlockIndex.empty(), lowFloor, mark)).map(_ -> emptyExtent(version,
+                                                                                                       lowFloor,
+                                                                                                       mark));
+    }
+
+    private static Promise<Unit> written(StorageInstance storage, Opened opened, long version, PartitionAnchor anchor) {
+        return PartitionAnchorCodec.encode(anchor)
                                    .async()
                                    .flatMap(bytes -> writeEncoded(storage,
                                                                   opened.anchorName(),
                                                                   version,
-                                                                  bytes))
-                                   .map(_ -> emptyExtent(version, lowFloor, mark));
+                                                                  bytes));
     }
 
     /// An anchor without a floor, or none: with no block indexed the lowest readable offset is where the log's first record is (0 for
