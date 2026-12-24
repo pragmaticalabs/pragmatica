@@ -111,6 +111,8 @@ class RebuildEquivalenceTest {
     private static final BlueprintId OTHER = blueprintId("org.example:other:1.0.0");
     private static final BlueprintId OTHER_NEXT = blueprintId("org.example:other:2.0.0");
     private static final Artifact BILLING_NEXT = artifact("org.example:billing:7.0.0");
+    /// Only OTHER declares it.
+    private static final Artifact UNSHARED = artifact("org.example:unshared:1.0.0");
     private static final List<Artifact> SLICES = List.of(ORDERS_OLD, ORDERS, ORDERS_V2, ORDERS_V3, BILLING);
     private static final NodeId WORKER = NodeId.nodeId("worker-1").unwrap();
 
@@ -1776,10 +1778,11 @@ class RebuildEquivalenceTest {
         var h = otherRunsOnAnOwnerlessTarget();
 
         publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
-        publishOther(h, OTHER_NEXT, "o2", Option.none(), ORDERS_V2);
+        publishOther(h, OTHER_NEXT, "o2", Option.none(), UNSHARED);
         changeLeader(h, Order.SORTED);
         assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("control: the apply of 1.0.0 is open").isTrue();
-        play(h, SETTLED, othersThanOrdersV1());
+        assertThat(versionOf(h, ORDERS)).as("control: nobody holds ORDERS, the other slice of 1.0.0").isEqualTo(Option.none());
+        play(h, SETTLED, List.of(ORDERS, BILLING, UNSHARED));
         assertTarget(h, BILLING, 1, Option.none());
     }
 
