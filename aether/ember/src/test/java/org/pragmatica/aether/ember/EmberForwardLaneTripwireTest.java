@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.AfterEach;
@@ -18,7 +19,9 @@ import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.stream.replication.ReplicationMessage;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.testing.Pause;
 import org.pragmatica.aether.slice.generation.Epoch;
@@ -42,12 +45,19 @@ import static org.pragmatica.aether.ember.StreamTripwireSupport.sleepQuietly;
 ///
 /// - Tripwire: the sender's `quic_backpressure_drops_total` rises, and node 2 receives fewer than all 100 replication
 ///   messages. The big message itself is delivered, which shows the lane works and the loss is the unwritable lane's.
+///   Every replication message the sender was told is `Sent` arrives too.
 /// - `@Disabled` acceptance: all 100 replication messages arrive - replication does not share a droppable lane with
 ///   catch-up/forward traffic. (How the overhaul achieves it - a separate lane or the async retry
 ///   CONSENSUS/DHT use - is its choice.)
 ///
 /// The tripwire repeats the burst up to five times and passes if ANY round dropped, because a round in which the big write
 /// drained before the small sends would show nothing; the report records how many rounds dropped.
+///
+/// A round ends when what it sent has arrived, not after a fixed time: the lane is one ordered stream, so a catch-up write
+/// that is slow to drain (a cold connection, a loaded host) holds back everything behind it, and a fixed wait then counts
+/// it in the next round, whose own sends find the lane still unwritable. Each round also starts by waiting until the lane
+/// accepts a send, so the big write of the round is not refused by what the round before left behind.
+///
 /// **Attribution (v-2205 F-C05).** The drops are NOT shown to come from Netty's 64 KiB watermark. Evidence: raising the FORWARD
 /// stream's write-buffer watermark to 32/64 MiB left the tripwire GREEN (`drops=48, smallReceived=52`, 90 "lane FORWARD
 /// (isWritable=false)" lines), so the lane is unwritable for another reason `[unverified: likely QUIC stream or connection flow
@@ -60,12 +70,15 @@ import static org.pragmatica.aether.ember.StreamTripwireSupport.sleepQuietly;
 class EmberForwardLaneTripwireTest {
     private static final TimeSpan START_BOUND = TimeSpan.timeSpan(120).seconds();
     private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
+    private static final TimeSpan SEND_BOUND = TimeSpan.timeSpan(10).seconds();
     private static final int SMALL_MESSAGES = 100;
     private static final int ROUNDS = 5;
     private static final int BIG_PAYLOADS = 4;
     private static final int BIG_PAYLOAD_BYTES = 4 * 1024 * 1024;
     private static final long SPACING_NANOS = 200_000L;
+    private static final long DELIVERY_BOUND_MS = 60_000L;
     private static final String GHOST_STREAM = "ember:c05ghost:1.0.0";
+    private static final String PROBE_STREAM = "ember:c05probe:1.0.0";
     private static final String DROPS = "quic_backpressure_drops_total";
 
     private EmberCluster cluster;
@@ -79,7 +92,7 @@ class EmberForwardLaneTripwireTest {
         StreamTripwireSupport.deleteTree(dataDir);
     }
 
-    private record Round(long drops, long smallReceived, long bigReceived) {}
+    private record Round(long drops, long smallAccepted, long smallReceived, long bigReceived, long deliveryMillis) {}
 
     @Test
     @Timeout(600)
@@ -87,13 +100,17 @@ class EmberForwardLaneTripwireTest {
         var rounds = bootAndRun(ROUNDS);
         var dropped = rounds.stream().filter(round -> round.drops() > 0).toList();
 
-        assertThat(rounds).as("control: the big catch-up message was delivered in every round, so the lane works").allSatisfy(round -> assertThat(round.bigReceived()).isEqualTo(1L));
+        assertThat(rounds).as("control: the big catch-up message was delivered in every round, so the lane works")
+                  .allSatisfy(round -> assertThat(round.bigReceived()).isEqualTo(1L));
+        assertThat(rounds).as("control: every replication message the sender accepted was delivered")
+                  .allSatisfy(round -> assertThat(round.smallReceived()).isEqualTo(round.smallAccepted()));
         assertThat(dropped).as("C-05 fixed? Replication sent behind catch-up traffic is no longer dropped by the shared lane (rounds: %s). "
-                               + "Delete this tripwire and enable replicationBehindCatchupTraffic_isNotDropped (#2201)",
+                              + "Delete this tripwire and enable replicationBehindCatchupTraffic_isNotDropped (#2201)",
                                rounds)
-                           .isNotEmpty();
-        assertThat(dropped).as("in a round that dropped, the receiver got fewer than all %d replication messages", SMALL_MESSAGES)
-                           .allSatisfy(round -> assertThat(round.smallReceived()).isLessThan((long) SMALL_MESSAGES));
+                  .isNotEmpty();
+        assertThat(dropped).as("in a round that dropped, the receiver got fewer than all %d replication messages",
+                               SMALL_MESSAGES)
+                  .allSatisfy(round -> assertThat(round.smallReceived()).isLessThan((long) SMALL_MESSAGES));
     }
 
     @Test
@@ -102,14 +119,15 @@ class EmberForwardLaneTripwireTest {
     void replicationBehindCatchupTraffic_isNotDropped() {
         var rounds = bootAndRun(ROUNDS);
 
-        assertThat(rounds).allSatisfy(round -> assertThat(round.smallReceived()).as("replication messages that arrived behind a 16 MiB catch-up write (drops=%d)", round.drops()).isEqualTo((long) SMALL_MESSAGES));
+        assertThat(rounds).allSatisfy(round -> assertThat(round.smallReceived()).as("replication messages that arrived behind a 16 MiB catch-up write (drops=%d)",
+                                                                                    round.drops())
+                                                         .isEqualTo((long) SMALL_MESSAGES));
     }
 
     private List<Round> bootAndRun(int rounds) {
         cluster = EmberTestPorts.startedCluster(StreamTripwireSupport.PORTS, this::threeNodes, START_BOUND);
         StreamTripwireSupport.awaitLeader(cluster);
         sleepQuietly(3_000L);
-
         var sender = cluster.allNodes().get(0);
         var receiver = cluster.allNodes().get(1);
         var smallReceived = new AtomicLong();
@@ -117,25 +135,56 @@ class EmberForwardLaneTripwireTest {
 
         receiver.setInboundFaultFilter((_, message) -> counted(message, smallReceived, bigReceived));
 
-        return IntStream.range(0, rounds).mapToObj(_ -> round(sender, receiver, smallReceived, bigReceived)).toList();
+        return IntStream.range(0, rounds)
+                        .mapToObj(_ -> round(sender, receiver, smallReceived, bigReceived))
+                        .toList();
     }
 
     private Round round(AetherNode sender, AetherNode receiver, AtomicLong smallReceived, AtomicLong bigReceived) {
-        smallReceived.set(0);
-        bigReceived.set(0);
-
-        var dropsBefore = sender.transportMetrics().get(DROPS).longValue();
         var network = StreamTripwireSupport.component(sender, "clusterNode", RabiaNode.class).network();
         var target = receiver.self();
 
+        StreamTripwireSupport.awaitUntil(() -> accepted(network.send(target, small(PROBE_STREAM, sender.self(), 0))),
+                                         DELIVERY_BOUND_MS,
+                                         "the lane accepts a send before the round starts");
+        smallReceived.set(0);
+        bigReceived.set(0);
+        var dropsBefore = sender.transportMetrics().get(DROPS).longValue();
+        var startedNanos = System.nanoTime();
+        var smallAccepted = 0L;
+
         network.send(target, bigCatchup(sender.self()));
         for (var i = 0; i < SMALL_MESSAGES; i++) {
-            network.send(target, small(sender.self(), i));
+            smallAccepted += accepted(network.send(target, small(GHOST_STREAM, sender.self(), i)))
+                             ? 1
+                             : 0;
             Pause.pause(Duration.ofNanos(SPACING_NANOS));
         }
-        sleepQuietly(4_000L);
 
-        return new Round(sender.transportMetrics().get(DROPS).longValue() - dropsBefore, smallReceived.get(), bigReceived.get());
+        var drops = sender.transportMetrics().get(DROPS).longValue() - dropsBefore;
+        var expected = smallAccepted;
+
+        awaitDelivery(() -> bigReceived.get() >= 1 && smallReceived.get() >= expected);
+
+        return new Round(drops,
+                         smallAccepted,
+                         smallReceived.get(),
+                         bigReceived.get(),
+                         (System.nanoTime() - startedNanos) / 1_000_000L);
+    }
+
+    private static boolean accepted(Promise<WriteOutcome> send) {
+        return send.await(SEND_BOUND)
+                   .fold(_ -> false, outcome -> outcome instanceof WriteOutcome.Sent);
+    }
+
+    /// Bounded, and silent on expiry: the round's counts then fail the controls, which report all of them.
+    private static void awaitDelivery(BooleanSupplier delivered) {
+        var deadline = System.currentTimeMillis() + DELIVERY_BOUND_MS;
+
+        while (!delivered.getAsBoolean() && System.currentTimeMillis() < deadline) {
+            sleepQuietly(20L);
+        }
     }
 
     private static boolean counted(Object message, AtomicLong smallReceived, AtomicLong bigReceived) {
@@ -155,9 +204,9 @@ class EmberForwardLaneTripwireTest {
         return ReplicationMessage.CatchupResponse.catchupResponse(from, GHOST_STREAM, 0, 0, BIG_PAYLOADS - 1, payloads, timestamps);
     }
 
-    private static ReplicationMessage.ReplicateEvents small(NodeId from, int offset) {
+    private static ReplicationMessage.ReplicateEvents small(String stream, NodeId from, int offset) {
         return ReplicationMessage.ReplicateEvents.replicateEvents(from,
-                                                                  GHOST_STREAM,
+                                                                  stream,
                                                                   0,
                                                                   offset,
                                                                   List.of(new byte[16]),
