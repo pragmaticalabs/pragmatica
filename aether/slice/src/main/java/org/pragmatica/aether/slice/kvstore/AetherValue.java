@@ -5972,9 +5972,9 @@ public sealed interface AetherValue {
             }
 
             /// A first write is a step from nothing: an active stream with a positive shape. Any later write may raise `rf` and `cf`, change the
-            /// retention and the settings and tombstone the stream, and changes nothing else: `partitions`, `storageInstance`, `address`,
-            /// `createdAtMs` and `incarnation` are the stream's identity, and a tombstoned stream stays tombstoned. A committed value of another type cannot sit under the key; it is read
-            /// as no value.
+            /// retention and the settings that are not fixed for the stream's life (see [StreamSettings]) and tombstone the stream, and changes
+            /// nothing else: `partitions`, `storageInstance`, `address`, `createdAtMs` and `incarnation` are the stream's identity, and a
+            /// tombstoned stream stays tombstoned. A committed value of another type cannot sit under the key; it is read as no value.
             @Override
             public boolean admitsFrom(Option<Object> committed) {
                 return committed.filter(StreamDefValue.class::isInstance)
