@@ -259,6 +259,17 @@ public sealed interface PartitionStorageError extends Cause {
         }
     }
 
+    /// The log is marked, for a reason this build does not know, so this build cannot say that the reason is over. A build that knows
+    /// it can, and a restart replaces the mark.
+    record MarkUnrecognized(String streamUid, int partition, String message) implements PartitionStorageError {
+        static final Fn2<MarkUnrecognized, String, Integer> FACTORY = Causes.forTwoValues("Partition %2$d of stream %1$s is marked for a reason this build does not know: its catch-up cannot be declared finished",
+                                                                                          MarkUnrecognized::new);
+
+        static MarkUnrecognized markUnrecognized(String streamUid, int partition) {
+            return FACTORY.apply(streamUid, partition);
+        }
+    }
+
     /// The log was restarted while a read from `fromOffset` ran: the block it was about to read belongs to the discarded log. A new
     /// read answers from the restarted one.
     record ReadOvertakenByRestart(long fromOffset, String message) implements PartitionStorageError {

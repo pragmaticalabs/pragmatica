@@ -13,6 +13,8 @@ import java.util.function.Supplier;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.aether.stream.storage.PartitionStorageError.RecordCountTooLarge;
+import org.pragmatica.aether.stream.storage.LogMark.CatchUpUnfinished;
+import org.pragmatica.aether.stream.storage.LogMark.Unrecognized;
 import org.pragmatica.aether.stream.storage.PartitionAnchor.IndexOnly;
 import org.pragmatica.aether.stream.storage.PartitionAnchor.Restarting;
 import org.pragmatica.aether.stream.storage.PartitionAnchor.Settled;
@@ -32,12 +34,14 @@ import org.pragmatica.storage.AppendLog.WalError.CutRaced;
 import org.pragmatica.storage.AppendLog.WalRecord;
 import org.pragmatica.storage.StorageInstance;
 
+import static org.pragmatica.aether.stream.storage.LogMark.CatchUpUnfinished.catchUpUnfinished;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.Closed.closed;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.CursorExpired.cursorExpired;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.CutBelowSealed.cutBelowSealed;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.CutPending.cutPending;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.General.LIMIT_NOT_POSITIVE;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.General.OFFSET_BELOW_ZERO;
+import static org.pragmatica.aether.stream.storage.PartitionStorageError.MarkUnrecognized.markUnrecognized;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.NothingToSeal.nothingToSeal;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.RecordExceedsBlock.recordExceedsBlock;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.RecordUnattributed.recordUnattributed;
@@ -47,6 +51,8 @@ import static org.pragmatica.aether.stream.storage.PartitionStorageError.SealRan
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.SealedBlockMissing.sealedBlockMissing;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.SyncOvertakenByCut.syncOvertakenByCut;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.TailGap.tailGap;
+import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Option.some;
 
 
 /// [PartitionStorage] over one `streams` storage instance (streams spec 4.1, 4.2): the live tail is the partition's
@@ -546,8 +552,8 @@ public final class AhsePartitionStorage implements PartitionStorage {
     }
 
     // ---- restart
-    /// The durable steps, in order: the anchor says that the log is being emptied to begin at `lowOffset` (the commit point), the log
-    /// is emptied, `lastEpoch` is recorded for the offset before `lowOffset`, the sealed blocks are deleted, the anchor says that the
+    /// The durable steps, in order: the anchor says that the log is being emptied to begin at `lowOffset` and carries the mark
+    /// (the commit point), the log is emptied, `lastEpoch` is recorded for the offset before `lowOffset`, the sealed blocks are deleted, the anchor says that the
     /// restart is over. An open after a crash before the first step finds the old log; after any later one it finishes the rest
     /// ([#recovered]). The new log and its extent are published together, after the last step.
     ///
@@ -555,41 +561,76 @@ public final class AhsePartitionStorage implements PartitionStorage {
     /// everything but another restart and `close`: the first anchor may be visible although its write failed, so the next open could
     /// discard what was appended after it.
     @Override
-    public Promise<Long> restartAt(long lowOffset, Option<OwnerEpoch> lastEpoch) {
+    public Promise<Long> restartAt(long lowOffset, Option<OwnerEpoch> lastEpoch, OwnerEpoch orderedBy) {
         return LogStart.logStart(lowOffset, lastEpoch)
                        .async()
-                       .flatMap(this::restartInTurn);
+                       .flatMap(start -> restartInTurn(start,
+                                                       catchUpUnfinished(orderedBy)));
     }
 
-    private Promise<Long> restartInTurn(LogStart start) {
+    @Override
+    public Option<LogMark> mark() {
+        return live.get()
+                   .extent()
+                   .mark();
+    }
+
+    /// Written also when no mark is known: an earlier removal that failed may be on some tiers only, and an open that found it there
+    /// knows of no mark. A failure keeps the mark in memory, so the next anchor write puts it back on every tier.
+    @Override
+    public Promise<Unit> catchUpFinished() {
+        return exclusive(() -> whenReady(current -> withoutMark(current.extent())));
+    }
+
+    private Promise<Unit> withoutMark(SealedExtent current) {
+        return removable(current.mark()).async()
+                        .flatMap(_ -> writeAnchor(current.unmarked(),
+                                                  current.index(),
+                                                  current.lowFloor()))
+                        .mapToUnit();
+    }
+
+    private Result<Unit> removable(Option<LogMark> mark) {
+        return mark.fold(Result::unitResult, this::removable);
+    }
+
+    private Result<Unit> removable(LogMark mark) {
+        return switch (mark) {
+            case CatchUpUnfinished _ -> Result.unitResult();
+            case Unrecognized _ -> markUnrecognized(StreamNames.uidText(streamUid), partition).result();
+        };
+    }
+
+    private Promise<Long> restartInTurn(LogStart start, LogMark mark) {
         pendingCuts.incrementAndGet();
 
-        return exclusive(() -> restart(restartBegun(), start)).withResult(_ -> pendingCuts.decrementAndGet());
+        return exclusive(() -> restart(restartBegun(mark), start, mark)).withResult(_ -> pendingCuts.decrementAndGet());
     }
 
     /// Before the first durable step: no sync of an earlier write is confirmed any more, and no read of the old tail is answered.
-    private LiveLog restartBegun() {
+    private LiveLog restartBegun(LogMark mark) {
         synchronized (appendLock) {
             cutSeq = lastWriteSeq;
 
-            return live.updateAndGet(LiveLog::restartBegun);
+            return live.updateAndGet(current -> current.restartBegun(mark));
         }
     }
 
-    private Promise<Long> restart(LiveLog old, LogStart start) {
+    private Promise<Long> restart(LiveLog old, LogStart start, LogMark mark) {
         return announced(old.extent(),
-                         start).flatMap(_ -> reopened(old.log()).async())
+                         start,
+                         mark).flatMap(_ -> reopened(old.log()).async())
                         .flatMap(next -> restartedOn(next,
                                                      old.extent().index(),
                                                      start));
     }
 
     /// The version is consumed whatever the outcome, and the index in memory stays: a repeated restart deletes the same blocks.
-    private Promise<SealedExtent> announced(SealedExtent current, LogStart start) {
+    private Promise<SealedExtent> announced(SealedExtent current, LogStart start, LogMark mark) {
         var version = current.anchorVersion() + 1;
 
         return putAnchor(version,
-                         Restarting.restarting(current.index(), start)).map(_ -> consumed(version));
+                         Restarting.restarting(current.index(), start, mark)).map(_ -> consumed(version));
     }
 
     /// The log refuses a cut below what it has discarded since it was opened, so it is emptied after a fresh open. `reopenLock` orders
@@ -615,15 +656,17 @@ public final class AhsePartitionStorage implements PartitionStorage {
     }
 
     private Promise<SealedExtent> concluded(LogStart start) {
-        var version = live.get().extent().anchorVersion() + 1;
+        var current = live.get().extent();
+        var version = current.anchorVersion() + 1;
 
         return putAnchor(version,
-                         Settled.settled(AnchorBlockIndex.empty(), start.lowOffset())).map(_ -> emptyExtent(version,
-                                                                                                            start.lowOffset()));
+                         Settled.settled(AnchorBlockIndex.empty(), start.lowOffset(), current.mark())).map(_ -> emptyExtent(version,
+                                                                                                                            start.lowOffset(),
+                                                                                                                            current.mark()));
     }
 
-    private static SealedExtent emptyExtent(long version, long lowFloor) {
-        return SealedExtent.sealedExtent(AnchorBlockIndex.empty(), version, lowFloor);
+    private static SealedExtent emptyExtent(long version, long lowFloor, Option<LogMark> mark) {
+        return SealedExtent.sealedExtent(AnchorBlockIndex.empty(), version, lowFloor, mark);
     }
 
     private long restarted(AppendLog next, SealedExtent extent) {
@@ -664,7 +707,7 @@ public final class AhsePartitionStorage implements PartitionStorage {
     }
 
     // ---- anchor
-    /// Writes `index` as the next anchor version, durably on every durable tier, and only then publishes it as the in-memory
+    /// Writes `index`, with the mark of `current`, as the next anchor version, durably on every durable tier, and only then publishes it as the in-memory
     /// mirror. The write is of the reclaim class: a seal truncates and retention deletes only after it, so on a full volume it must
     /// not be refused as an ordinary write. A failed `putReclaimAnchor` burns the version (see the type) and publishes nothing; an `encode` failure skips a version
     /// harmlessly, since no tier ever held it. Publishing and burning are dependent
@@ -674,7 +717,12 @@ public final class AhsePartitionStorage implements PartitionStorage {
         var version = current.anchorVersion() + 1;
 
         return putAnchor(version,
-                         Settled.settled(index, lowFloor)).map(_ -> SealedExtent.sealedExtent(index, version, lowFloor))
+                         Settled.settled(index,
+                                         lowFloor,
+                                         current.mark())).map(_ -> SealedExtent.sealedExtent(index,
+                                                                                             version,
+                                                                                             lowFloor,
+                                                                                             current.mark()))
                         .map(this::published);
     }
 
@@ -909,14 +957,16 @@ public final class AhsePartitionStorage implements PartitionStorage {
     private static Promise<SealedExtent> extentOf(StorageInstance storage, Opened opened, Anchored anchored) {
         return switch (anchored.anchor()) {
             case IndexOnly(var index) -> indexOnlyExtent(opened.log(), index, anchored.version()).async();
-            case Settled(var index, var lowFloor) when index.entries().isEmpty() -> settledEmpty(storage,
-                                                                                                 opened,
-                                                                                                 lowFloor,
-                                                                                                 anchored.version() + 1);
-            case Settled(var index, var lowFloor) -> Promise.success(SealedExtent.sealedExtent(index,
-                                                                                               anchored.version(),
-                                                                                               lowFloor));
-            case Restarting(var index, var start) -> finished(storage, opened, index, start, anchored.version() + 1);
+            case Settled(var index, var lowFloor, var mark) when index.entries().isEmpty() -> settledEmpty(storage,
+                                                                                                           opened,
+                                                                                                           lowFloor,
+                                                                                                           mark,
+                                                                                                           anchored.version() + 1);
+            case Settled(var index, var lowFloor, var mark) -> Promise.success(SealedExtent.sealedExtent(index,
+                                                                                                         anchored.version(),
+                                                                                                         lowFloor,
+                                                                                                         mark));
+            case Restarting restarting -> finished(storage, opened, restarting, anchored.version() + 1);
         };
     }
 
@@ -924,15 +974,15 @@ public final class AhsePartitionStorage implements PartitionStorage {
     /// answered. A failure fails the open and leaves the anchor, so the next open tries again.
     private static Promise<SealedExtent> finished(StorageInstance storage,
                                                   Opened opened,
-                                                  AnchorBlockIndex discarded,
-                                                  LogStart start,
+                                                  Restarting found,
                                                   long version) {
         return emptied(opened.log(),
-                       discarded,
-                       start,
+                       found.index(),
+                       found.start(),
                        entry -> storage.deleteRef(entry.refName())).flatMap(_ -> settledEmpty(storage,
                                                                                               opened,
-                                                                                              start.lowOffset(),
+                                                                                              found.start().lowOffset(),
+                                                                                              some(found.mark()),
                                                                                               version));
     }
 
@@ -944,15 +994,17 @@ public final class AhsePartitionStorage implements PartitionStorage {
     private static Promise<SealedExtent> settledEmpty(StorageInstance storage,
                                                       Opened opened,
                                                       long lowFloor,
+                                                      Option<LogMark> mark,
                                                       long version) {
         return PartitionAnchorCodec.encode(Settled.settled(AnchorBlockIndex.empty(),
-                                                           lowFloor))
+                                                           lowFloor,
+                                                           mark))
                                    .async()
                                    .flatMap(bytes -> writeEncoded(storage,
                                                                   opened.anchorName(),
                                                                   version,
                                                                   bytes))
-                                   .map(_ -> emptyExtent(version, lowFloor));
+                                   .map(_ -> emptyExtent(version, lowFloor, mark));
     }
 
     /// An anchor without a floor, or none: with no block indexed the lowest readable offset is where the log's first record is (0 for
@@ -963,10 +1015,12 @@ public final class AhsePartitionStorage implements PartitionStorage {
                ? log.readRange(0L, 1, 0L, AppendLog.NO_HELD_BOUND)
                     .map(page -> SealedExtent.sealedExtent(index,
                                                            version,
-                                                           firstOffset(page.records())))
+                                                           firstOffset(page.records()),
+                                                           none()))
                : Result.success(SealedExtent.sealedExtent(index,
                                                           version,
-                                                          index.entries().getFirst().baseOffset()));
+                                                          index.entries().getFirst().baseOffset(),
+                                                          none()));
     }
 
     private static long firstOffset(List<WalRecord> records) {

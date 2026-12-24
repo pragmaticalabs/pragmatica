@@ -30,6 +30,8 @@ class RestartAtContractTest {
     private static final int RECORDS = 5;
     private static final OwnerEpoch OLD = epoch(5, 1);
     private static final OwnerEpoch NEW = epoch(7, 2);
+    /// The epoch of the committed start that orders the restarts here.
+    private static final OwnerEpoch ORDERED_BY = epoch(9, 3);
     private static final byte[] FRESH = {42, 43};
 
     enum Kind {
@@ -195,8 +197,8 @@ class RestartAtContractTest {
         try (var storage = kind.filled(root)) {
             var before = storage.bounds();
 
-            assertThat(failureOf(storage.restartAt(-1L, none()).await())).isEqualTo(PartitionStorageError.General.OFFSET_BELOW_ZERO);
-            assertThat(failureOf(storage.restartAt(0L, some(NEW)).await())).isEqualTo(PartitionStorageError.General.EPOCH_BELOW_FIRST_OFFSET);
+            assertThat(failureOf(storage.restartAt(-1L, none(), ORDERED_BY).await())).isEqualTo(PartitionStorageError.General.OFFSET_BELOW_ZERO);
+            assertThat(failureOf(storage.restartAt(0L, some(NEW), ORDERED_BY).await())).isEqualTo(PartitionStorageError.General.EPOCH_BELOW_FIRST_OFFSET);
 
             assertThat(storage.bounds()).isEqualTo(before);
             assertThat(offsetsFrom(storage, before.sealedOffset())).isNotEmpty();
@@ -210,7 +212,7 @@ class RestartAtContractTest {
 
         storage.close();
 
-        assertThat(failureOf(storage.restartAt(10L, some(NEW)).await())).isInstanceOf(PartitionStorageError.Closed.class);
+        assertThat(failureOf(storage.restartAt(10L, some(NEW), ORDERED_BY).await())).isInstanceOf(PartitionStorageError.Closed.class);
     }
 
     private static PartitionStorage written(PartitionStorage storage) {
@@ -222,7 +224,7 @@ class RestartAtContractTest {
     }
 
     private static long restart(PartitionStorage storage, long lowOffset, Option<OwnerEpoch> lastEpoch) {
-        return storage.restartAt(lowOffset, lastEpoch).await().unwrap();
+        return storage.restartAt(lowOffset, lastEpoch, ORDERED_BY).await().unwrap();
     }
 
     private static AppendResult append(PartitionStorage storage, OwnerEpoch epoch) {

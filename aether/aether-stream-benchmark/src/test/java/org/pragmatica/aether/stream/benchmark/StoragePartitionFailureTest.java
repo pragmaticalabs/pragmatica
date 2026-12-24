@@ -9,6 +9,7 @@ import java.util.List;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.stream.storage.AppendResult;
 import org.pragmatica.aether.stream.storage.LogBounds;
+import org.pragmatica.aether.stream.storage.LogMark;
 import org.pragmatica.aether.stream.storage.PartitionStorage;
 import org.pragmatica.aether.stream.storage.RawRecord;
 import org.pragmatica.aether.stream.storage.ReadSlice;
@@ -17,6 +18,7 @@ import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.Test;
@@ -97,7 +99,17 @@ class StoragePartitionFailureTest {
         }
 
         @Override
-        public Promise<Long> restartAt(long lowOffset, Option<OwnerEpoch> lastEpoch) {
+        public Promise<Long> restartAt(long lowOffset, Option<OwnerEpoch> lastEpoch, OwnerEpoch orderedBy) {
+            return REFUSED.promise();
+        }
+
+        @Override
+        public Option<LogMark> mark() {
+            return Option.none();
+        }
+
+        @Override
+        public Promise<Unit> catchUpFinished() {
             return REFUSED.promise();
         }
 

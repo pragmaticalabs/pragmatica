@@ -12,7 +12,8 @@ import org.pragmatica.storage.AppendLog;
 ///
 /// A restart opens the log anew, and a new [AppendLog] counts its writes and its cuts from the start. `seqBase` and
 /// `generationBase` are what the logs before it reached, so the write sequences and the cut generation of the partition never go
-/// back. `restarting` is set from before a restart's first durable write until the restart is complete.
+/// back. `restarting` is set from before a restart's first durable write until the restart is complete; the mark of the
+/// extent is set with it and outlives it.
 record LiveLog(AppendLog log, SealedExtent extent, long seqBase, long generationBase, boolean restarting) {
     private static final long CUT = 2;
 
@@ -24,8 +25,8 @@ record LiveLog(AppendLog log, SealedExtent extent, long seqBase, long generation
         return new LiveLog(log, next, seqBase, generationBase, restarting);
     }
 
-    LiveLog restartBegun() {
-        return new LiveLog(log, extent, seqBase, generationBase, true);
+    LiveLog restartBegun(LogMark mark) {
+        return new LiveLog(log, extent.marked(mark), seqBase, generationBase, true);
     }
 
     /// The partition after a restart: `next` is its log, `lastWriteSeq` the last write sequence given out before. The generation

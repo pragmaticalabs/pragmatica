@@ -8,10 +8,13 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.stream.Stream;
 
+import org.pragmatica.aether.stream.storage.LogMark.CatchUpUnfinished;
+import org.pragmatica.aether.stream.storage.LogMark.Unrecognized;
 import org.pragmatica.aether.stream.storage.PartitionAnchor.IndexOnly;
 import org.pragmatica.aether.stream.storage.PartitionAnchor.Restarting;
 import org.pragmatica.aether.stream.storage.PartitionAnchor.Settled;
 import org.pragmatica.aether.stream.storage.PartitionStorageError.IndexUnreadable;
+import org.pragmatica.aether.stream.storage.PartitionStorageError.Truncated;
 import org.pragmatica.aether.stream.storage.PartitionStorageError.UnknownFormat;
 
 import org.junit.jupiter.api.Test;
@@ -32,13 +35,30 @@ class PartitionAnchorCodecTest {
     private static final byte SETTLED = 0;
     private static final byte RESTARTING = 1;
 
+    private static final byte[] NO_MARK = {};
+    private static final LogMark UNFINISHED = CatchUpUnfinished.catchUpUnfinished(epoch(9, 3));
+
     static Stream<PartitionAnchor> anchors() {
-        return Stream.of(Settled.settled(AnchorBlockIndex.empty(), 0L),
-                         Settled.settled(AnchorBlockIndex.empty(), Long.MAX_VALUE),
-                         Settled.settled(unequal(), 7L),
-                         Restarting.restarting(AnchorBlockIndex.empty(), LogStart.logStart(0L, none()).unwrap()),
-                         Restarting.restarting(unequal(), LogStart.logStart(10L, none()).unwrap()),
-                         Restarting.restarting(unequal(), LogStart.logStart(10L, some(epoch(4, 2))).unwrap()));
+        return Stream.of(Settled.settled(AnchorBlockIndex.empty(), 0L, none()),
+                         Settled.settled(AnchorBlockIndex.empty(), Long.MAX_VALUE, some(UNFINISHED)),
+                         Settled.settled(unequal(), 7L, none()),
+                         Settled.settled(unequal(), 7L, some(UNFINISHED)),
+                         Settled.settled(unequal(), 7L, some(Unrecognized.unrecognized(new byte[]{2, 1, 5}))),
+                         Restarting.restarting(AnchorBlockIndex.empty(), LogStart.logStart(0L, none()).unwrap(), UNFINISHED),
+                         Restarting.restarting(unequal(), LogStart.logStart(10L, none()).unwrap(), UNFINISHED),
+                         Restarting.restarting(unequal(), LogStart.logStart(10L, some(epoch(4, 2))).unwrap(), UNFINISHED));
+    }
+
+    /// Marks this build does not know: another version, another reason, no epoch, one that is none, a length of its own.
+    static Stream<byte[]> unknownMarks() {
+        return Stream.of(markImage(2, 1, 9L, 3L),
+                         markImage(1, 2, 9L, 3L),
+                         markImage(0, 0, 0L, 0L),
+                         markImage(1, 1, 0L, 0L),
+                         new byte[]{1},
+                         new byte[]{1, 1},
+                         Arrays.copyOf(markImage(1, 1, 9L, 3L), 19),
+                         new byte[40_000]);
     }
 
     @ParameterizedTest
@@ -49,9 +69,32 @@ class PartitionAnchorCodecTest {
 
     @Test
     void encode_writesTheDocumentedFrame() {
-        assertThat(bytesOf(Settled.settled(unequal(), 7L))).isEqualTo(frame(FORMAT, SETTLED, 7L, 0L, 0L));
-        assertThat(bytesOf(Restarting.restarting(unequal(), LogStart.logStart(10L, some(epoch(4, 2))).unwrap())))
-            .isEqualTo(frame(FORMAT, RESTARTING, 10L, 4L, 2L));
+        assertThat(bytesOf(Settled.settled(unequal(), 7L, none()))).isEqualTo(frame(FORMAT, SETTLED, 7L, 0L, 0L, NO_MARK));
+        assertThat(bytesOf(Settled.settled(unequal(), 7L, some(UNFINISHED))))
+            .isEqualTo(frame(FORMAT, SETTLED, 7L, 0L, 0L, markImage(1, 1, 9L, 3L)));
+        assertThat(bytesOf(Restarting.restarting(unequal(), LogStart.logStart(10L, some(epoch(4, 2))).unwrap(), UNFINISHED)))
+            .isEqualTo(frame(FORMAT, RESTARTING, 10L, 4L, 2L, markImage(1, 1, 9L, 3L)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("unknownMarks")
+    void decode_anUnknownMark_isAMarkAndIsWrittenBackUnchanged(byte[] image) {
+        var settled = frame(FORMAT, SETTLED, 7L, 0L, 0L, image);
+        var restarting = frame(FORMAT, RESTARTING, 10L, 4L, 2L, image);
+        var mark = Unrecognized.unrecognized(image);
+
+        assertThat(PartitionAnchorCodec.decode(settled).unwrap()).isEqualTo(Settled.settled(unequal(), 7L, some(mark)));
+        assertThat(bytesOf(PartitionAnchorCodec.decode(settled).unwrap())).isEqualTo(settled);
+        assertThat(bytesOf(PartitionAnchorCodec.decode(restarting).unwrap())).isEqualTo(restarting);
+    }
+
+    @Test
+    void decode_aMarkLongerThanTheFrame_isRefused() {
+        var bytes = frame(FORMAT, SETTLED, 7L, 0L, 0L, NO_MARK);
+
+        ByteBuffer.wrap(bytes).putShort(26, (short) 0xFFFF);
+
+        assertThat(failureOf(PartitionAnchorCodec.decode(resealed(bytes)))).isInstanceOf(Truncated.class);
     }
 
     @Test
@@ -89,14 +132,15 @@ class PartitionAnchorCodecTest {
     /// Frames with a valid checksum that the encoder never writes.
     @Test
     void decode_refusesForgedFrames() {
-        assertThat(PartitionAnchorCodec.decode(frame(FORMAT, RESTARTING, 10L, 4L, 2L)).isSuccess()).isTrue();
+        assertThat(PartitionAnchorCodec.decode(frame(FORMAT, RESTARTING, 10L, 4L, 2L, markImage(1, 1, 9L, 3L))).isSuccess()).isTrue();
 
-        assertThat(failureOf(PartitionAnchorCodec.decode(frame((byte) 3, SETTLED, 7L, 0L, 0L)))).isInstanceOf(UnknownFormat.class);
-        assertThat(failureOf(PartitionAnchorCodec.decode(frame(FORMAT, (byte) 2, 7L, 0L, 0L)))).isInstanceOf(IndexUnreadable.class);
-        assertThat(failureOf(PartitionAnchorCodec.decode(frame(FORMAT, SETTLED, 7L, 4L, 2L)))).isInstanceOf(IndexUnreadable.class);
-        assertThat(PartitionAnchorCodec.decode(frame(FORMAT, SETTLED, -1L, 0L, 0L)).isFailure()).isTrue();
-        assertThat(PartitionAnchorCodec.decode(frame(FORMAT, RESTARTING, -1L, 0L, 0L)).isFailure()).isTrue();
-        assertThat(PartitionAnchorCodec.decode(frame(FORMAT, RESTARTING, 0L, 4L, 2L)).isFailure()).isTrue();
+        assertThat(failureOf(PartitionAnchorCodec.decode(frame((byte) 3, SETTLED, 7L, 0L, 0L, NO_MARK)))).isInstanceOf(UnknownFormat.class);
+        assertThat(failureOf(PartitionAnchorCodec.decode(frame(FORMAT, (byte) 2, 7L, 0L, 0L, NO_MARK)))).isInstanceOf(IndexUnreadable.class);
+        assertThat(failureOf(PartitionAnchorCodec.decode(frame(FORMAT, SETTLED, 7L, 4L, 2L, NO_MARK)))).isInstanceOf(IndexUnreadable.class);
+        assertThat(PartitionAnchorCodec.decode(frame(FORMAT, SETTLED, -1L, 0L, 0L, NO_MARK)).isFailure()).isTrue();
+        assertThat(PartitionAnchorCodec.decode(frame(FORMAT, RESTARTING, -1L, 0L, 0L, markImage(1, 1, 9L, 3L))).isFailure()).isTrue();
+        assertThat(PartitionAnchorCodec.decode(frame(FORMAT, RESTARTING, 0L, 4L, 2L, markImage(1, 1, 9L, 3L))).isFailure()).isTrue();
+        assertThat(failureOf(PartitionAnchorCodec.decode(frame(FORMAT, RESTARTING, 10L, 4L, 2L, NO_MARK)))).isInstanceOf(IndexUnreadable.class);
     }
 
     private static byte[] bytesOf(PartitionAnchor anchor) {
@@ -104,16 +148,27 @@ class PartitionAnchorCodecTest {
     }
 
     /// The documented frame around the index of [IndexFixtures#unequal], CRC32C trailer included, by an oracle independent of the codec.
-    private static byte[] frame(byte format, byte kind, long lowOffset, long term, long seq) {
+    private static byte[] frame(byte format, byte kind, long lowOffset, long term, long seq, byte[] mark) {
         var index = IndexFixtures.rawFrame(unequal().entries());
 
-        return resealed(ByteBuffer.allocate(26 + index.length + 4)
+        return resealed(ByteBuffer.allocate(28 + mark.length + index.length + 4)
                                   .put(format)
                                   .put(kind)
                                   .putLong(lowOffset)
                                   .putLong(term)
                                   .putLong(seq)
+                                  .putShort((short) mark.length)
+                                  .put(mark)
                                   .put(index)
                                   .array());
+    }
+
+    private static byte[] markImage(int version, int reason, long term, long seq) {
+        return ByteBuffer.allocate(18)
+                         .put((byte) version)
+                         .put((byte) reason)
+                         .putLong(term)
+                         .putLong(seq)
+                         .array();
     }
 }

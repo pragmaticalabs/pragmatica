@@ -4,6 +4,9 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.stream.storage;
 
+import org.pragmatica.lang.Option;
+
+
 /// What a partition's durable anchor says ([PartitionAnchorCodec] is its persisted form).
 sealed interface PartitionAnchor {
     /// The sealed blocks the anchor names: the live ones, or for a [Restarting] the ones to delete.
@@ -17,18 +20,19 @@ sealed interface PartitionAnchor {
         }
     }
 
-    /// The live blocks, and `lowFloor`, the lowest offset while there is none.
-    record Settled(AnchorBlockIndex index, long lowFloor) implements PartitionAnchor {
-        static Settled settled(AnchorBlockIndex index, long lowFloor) {
-            return new Settled(index, lowFloor);
+    /// The live blocks, and `lowFloor`, the lowest offset while there is none. `mark` is the one the last restart set, until
+    /// its catch-up is finished.
+    record Settled(AnchorBlockIndex index, long lowFloor, Option<LogMark> mark) implements PartitionAnchor {
+        static Settled settled(AnchorBlockIndex index, long lowFloor, Option<LogMark> mark) {
+            return new Settled(index, lowFloor, mark);
         }
     }
 
     /// The log is being emptied to begin at `start`: whatever the log and the blocks of `index` still hold is discarded, and an open
-    /// that finds this anchor finishes the discard before it answers.
-    record Restarting(AnchorBlockIndex index, LogStart start) implements PartitionAnchor {
-        static Restarting restarting(AnchorBlockIndex index, LogStart start) {
-            return new Restarting(index, start);
+    /// that finds this anchor finishes the discard before it answers. `mark` stays on the emptied log.
+    record Restarting(AnchorBlockIndex index, LogStart start, LogMark mark) implements PartitionAnchor {
+        static Restarting restarting(AnchorBlockIndex index, LogStart start, LogMark mark) {
+            return new Restarting(index, start, mark);
         }
     }
 }

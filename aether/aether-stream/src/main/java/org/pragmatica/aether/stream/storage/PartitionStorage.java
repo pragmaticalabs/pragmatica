@@ -53,7 +53,24 @@ public interface PartitionStorage extends AutoCloseable {
     /// The caller does not append until the Promise has resolved. [AhsePartitionStorage] keeps the new start across a reopen; after
     /// a failure once the discard has begun it refuses appends, reads, seals, cuts and reclaims with
     /// [PartitionStorageError.RestartUnfinished], until a restart succeeds. [MemoryPartitionStorage] keeps nothing across a reopen.
-    Promise<Long> restartAt(long lowOffset, Option<OwnerEpoch> lastEpoch);
+    ///
+    /// It destroys records, so only a committed decision may order it: `orderedBy` is the epoch of the committed start the caller acts
+    /// on. A node that merely opens its log again may not call it, whatever it finds there.
+    /// TODO: list the ordering decisions.
+    ///
+    /// The log is marked [LogMark.CatchUpUnfinished] with `orderedBy` from this call on, durably before the first byte goes, and
+    /// across a reopen, until [#catchUpFinished]. While [#mark] answers a mark this copy is no ISR member and answers no probe: what
+    /// it lacks was discarded, and says nothing about what was committed. The storage keeps the mark and refuses nothing because of
+    /// it; its caller holds the copy back.
+    Promise<Long> restartAt(long lowOffset, Option<OwnerEpoch> lastEpoch, OwnerEpoch orderedBy);
+    /// Why this log does not count as a copy of the partition, none when it does. A mark this build cannot read is a mark.
+    Option<LogMark> mark();
+    /// Removes the mark, durably on every durable tier before the Promise resolves: the caller has filled the log again from the
+    /// partition's records. A log without a mark succeeds too. No other member removes a mark.
+    ///
+    /// [PartitionStorageError.MarkUnrecognized] refuses to remove a mark this build cannot read. After any other failure [#mark]
+    /// still answers it, but a tier may hold the removal already, so a reopen may find the log without a mark.
+    Promise<Unit> catchUpFinished();
     /// An atomic snapshot of the six bounds: `(lowOffset, sealedOffset, durableOffset, highOffset, lastEpoch,
     /// cutGeneration)`.
     LogBounds bounds();

@@ -34,6 +34,8 @@ class AhsePartitionStorageRestartTiersTest {
     private static final long START = 10L;
     private static final OwnerEpoch OLD = epoch(5, 1);
     private static final OwnerEpoch NEW = epoch(6, 1);
+    /// The epoch of the committed start that orders the restarts here.
+    private static final OwnerEpoch ORDERED_BY = epoch(9, 3);
 
     @TempDir
     Path root;
@@ -86,7 +88,7 @@ class AhsePartitionStorageRestartTiersTest {
         try (var storage = open()) {
             storage.sync(append(storage, OLD, 5)).await().unwrap();
             storage.seal(2L, 2L).await().unwrap();
-            storage.restartAt(START, some(OLD)).await().unwrap();
+            storage.restartAt(START, some(OLD), ORDERED_BY).await().unwrap();
         }
     }
 

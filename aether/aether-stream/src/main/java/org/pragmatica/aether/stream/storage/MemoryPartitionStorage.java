@@ -22,6 +22,7 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.storage.StorageInstance;
 import org.pragmatica.storage.TierLevel;
 
+import static org.pragmatica.aether.stream.storage.LogMark.CatchUpUnfinished.catchUpUnfinished;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.Closed.closed;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.CursorExpired.cursorExpired;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.DurableInstanceRefused.durableInstanceRefused;
@@ -82,6 +83,8 @@ public final class MemoryPartitionStorage implements PartitionStorage {
     private volatile Log log;
     /// The last write sequence when a cut last removed records, -1 before any: touched under `writeLock` only.
     private long cutSeq = -1;
+    /// Set under `writeLock` only, before the restart it belongs to is visible.
+    private volatile Option<LogMark> mark = none();
 
     private MemoryPartitionStorage(StorageInstance instance,
                                    StreamUid streamUid,
@@ -186,10 +189,22 @@ public final class MemoryPartitionStorage implements PartitionStorage {
     /// Under the lock, so an append, a cut and the snapshot of a read see the old log or the new one. The old blocks are released
     /// after the empty log is published.
     @Override
-    public Promise<Long> restartAt(long lowOffset, Option<OwnerEpoch> lastEpoch) {
+    public Promise<Long> restartAt(long lowOffset, Option<OwnerEpoch> lastEpoch, OwnerEpoch orderedBy) {
         return LogStart.logStart(lowOffset, lastEpoch)
-                       .flatMap(start -> locked(() -> openLog().flatMap(current -> restarted(current, start))))
+                       .flatMap(start -> locked(() -> openLog().flatMap(current -> restarted(current, start, orderedBy))))
                        .async();
+    }
+
+    @Override
+    public Option<LogMark> mark() {
+        return mark;
+    }
+
+    /// Nothing is durable here, so the mark lives as long as this object. It was set by this object too, so it is never one this
+    /// build cannot read.
+    @Override
+    public Promise<Unit> catchUpFinished() {
+        return locked(() -> openLog().map(_ -> marked(none()))).async();
     }
 
     @Override
@@ -390,13 +405,20 @@ public final class MemoryPartitionStorage implements PartitionStorage {
         return publish(next);
     }
 
-    private Result<Long> restarted(Log current, LogStart start) {
+    private Result<Long> restarted(Log current, LogStart start, OwnerEpoch orderedBy) {
         return current.restartedAt(start)
+                      .onSuccessRun(() -> marked(some(catchUpUnfinished(orderedBy))))
                       .map(next -> cutTo(next,
                                          List.of()))
                       .map(next -> released(next,
                                             current.index().entries()))
                       .map(Log::next);
+    }
+
+    private Unit marked(Option<LogMark> next) {
+        mark = next;
+
+        return unit();
     }
 
     private Unit closing() {

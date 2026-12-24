@@ -57,6 +57,8 @@ class AhsePartitionStorageRestartTest {
     private static final OwnerEpoch OLD = epoch(5, 1);
     /// Below [#OLD]: it is accepted and answered only when nothing is left of the old epoch history.
     private static final OwnerEpoch LAST = epoch(4, 2);
+    /// The epoch of the committed start that orders the restarts here.
+    private static final OwnerEpoch ORDERED_BY = epoch(9, 3);
     private static final byte[] FRESH = {42, 43};
     private static final Cause DOWN = Causes.cause("tier down");
 
@@ -120,7 +122,7 @@ class AhsePartitionStorageRestartTest {
     void aReopen_findsTheNewStart_andTheRecordsAppendedThere() {
         var storage = filled(StreamsFixture.over(root));
 
-        assertThat(storage.restartAt(START, some(LAST)).await().unwrap()).isEqualTo(START);
+        assertThat(storage.restartAt(START, some(LAST), ORDERED_BY).await().unwrap()).isEqualTo(START);
         storage.close();
 
         assertUsableFrom(START, some(LAST));
@@ -130,7 +132,7 @@ class AhsePartitionStorageRestartTest {
     void aReopenAfterAFullDiscard_isAnEmptyLogWithoutAnEpoch() {
         var storage = filled(StreamsFixture.over(root));
 
-        assertThat(storage.restartAt(0L, none()).await().unwrap()).isZero();
+        assertThat(storage.restartAt(0L, none(), ORDERED_BY).await().unwrap()).isZero();
         storage.close();
 
         assertUsableFrom(0L, none());
@@ -143,7 +145,7 @@ class AhsePartitionStorageRestartTest {
         try (var storage = filled(fixture)) {
             fixture.events.clear();
 
-            storage.restartAt(START, some(LAST)).await().unwrap();
+            storage.restartAt(START, some(LAST), ORDERED_BY).await().unwrap();
 
             assertThat(fixture.events).containsExactly("putReclaimAnchor", refOf(0L, 2L), "putReclaimAnchor");
         }
@@ -153,7 +155,7 @@ class AhsePartitionStorageRestartTest {
     void sealsAndReclaimsOfTheRestartedLog_surviveAReopen() {
         var storage = filled(StreamsFixture.over(root));
 
-        storage.restartAt(START, some(LAST)).await().unwrap();
+        storage.restartAt(START, some(LAST), ORDERED_BY).await().unwrap();
         storage.sync(appendFresh(storage, RECORDS)).await().unwrap();
         storage.seal(12L, 12L).await().unwrap();
         storage.seal(13L, 13L).await().unwrap();
@@ -199,7 +201,7 @@ class AhsePartitionStorageRestartTest {
         var storage = filled(fixture);
 
         fixture.anchorOverride = DOWN::promise;
-        assertThat(storage.restartAt(START, some(LAST)).await().isFailure()).isTrue();
+        assertThat(storage.restartAt(START, some(LAST), ORDERED_BY).await().isFailure()).isTrue();
         storage.close();
 
         try (var reopened = StreamsFixture.over(root).open()) {
@@ -216,7 +218,7 @@ class AhsePartitionStorageRestartTest {
 
         try (var storage = filled(fixture)) {
             stop.arrange(fixture);
-            assertThat(storage.restartAt(START, some(LAST)).await().isFailure()).isTrue();
+            assertThat(storage.restartAt(START, some(LAST), ORDERED_BY).await().isFailure()).isTrue();
 
             assertUnfinished(storage.append(OLD, 1L, FRESH));
             assertUnfinished(storage.read(0L, 10, 1_000).await());
@@ -226,7 +228,7 @@ class AhsePartitionStorageRestartTest {
             assertUnfinished(storage.reclaimBefore(3L).await());
 
             healed(fixture);
-            assertThat(storage.restartAt(START, some(LAST)).await().unwrap()).isEqualTo(START);
+            assertThat(storage.restartAt(START, some(LAST), ORDERED_BY).await().unwrap()).isEqualTo(START);
             assertStart(storage, START, some(LAST));
             assertThat(fixture.anchorVersions).doesNotHaveDuplicates().isSorted();
         }
@@ -246,7 +248,7 @@ class AhsePartitionStorageRestartTest {
             return pending;
         };
 
-        var restart = storage.restartAt(START, some(LAST));
+        var restart = storage.restartAt(START, some(LAST), ORDERED_BY);
 
         called.await().unwrap();
 
@@ -272,7 +274,7 @@ class AhsePartitionStorageRestartTest {
         var storage = filled(fixture);
 
         onAnchor(fixture, stop.unfinished ? 1 : 2, storage::close);
-        storage.restartAt(START, some(LAST)).await();
+        storage.restartAt(START, some(LAST), ORDERED_BY).await();
 
         assertClosed(fixture.log());
         assertUsableFrom(START, some(LAST));
@@ -312,7 +314,7 @@ class AhsePartitionStorageRestartTest {
         var storage = filled(AhsePartitionStorage.open(instance, UID, PARTITION).await().unwrap());
 
         target.set(storage);
-        storage.restartAt(START, some(LAST)).await();
+        storage.restartAt(START, some(LAST), ORDERED_BY).await();
 
         assertThat(opens.get()).isEqualTo(2);
         assertThat(closeReturnedInside.get()).as("close returned before the restart opened the log").isFalse();
@@ -369,7 +371,7 @@ class AhsePartitionStorageRestartTest {
             eventsAtReturn.set(fixture.events.size());
         };
 
-        var restarted = storage.restartAt(0L, none()).await();
+        var restarted = storage.restartAt(0L, none(), ORDERED_BY).await();
 
         assertAll(() -> assertThat(eventsAtReturn.get()).as("the hook ran").isPositive(),
                   () -> assertThat(failureOf(restarted).message()).contains("is closed"),
@@ -410,8 +412,8 @@ class AhsePartitionStorageRestartTest {
     @Test
     void aLogWithADamagedRecord_canBeRestarted_andOpenedAfterwards() throws IOException {
         var storage = damaged();
-        var first = storage.restartAt(START, some(LAST)).await();
-        var second = storage.restartAt(START, some(LAST)).await();
+        var first = storage.restartAt(START, some(LAST), ORDERED_BY).await();
+        var second = storage.restartAt(START, some(LAST), ORDERED_BY).await();
 
         storage.close();
 
@@ -428,7 +430,7 @@ class AhsePartitionStorageRestartTest {
         var storage = fixture.open();
 
         fixture.anchorAnswerLost = true;
-        assertThat(storage.restartAt(START, some(LAST)).await().isFailure()).isTrue();
+        assertThat(storage.restartAt(START, some(LAST), ORDERED_BY).await().isFailure()).isTrue();
         storage.close();
 
         assertUsableFrom(START, some(LAST));
@@ -479,7 +481,7 @@ class AhsePartitionStorageRestartTest {
                         began.succeed(Unit.unit());
                         return held;
                     };
-                    restart.set(storage.restartAt(START, some(LAST)));
+                    restart.set(storage.restartAt(START, some(LAST), ORDERED_BY));
                     began.await().unwrap();
                 }
                 return Result.unitResult();
@@ -501,7 +503,7 @@ class AhsePartitionStorageRestartTest {
         var fixture = StreamsFixture.over(root);
 
         try (var storage = filled(fixture)) {
-            fixture.getOverride = get -> () -> storage.restartAt(1L, some(LAST))
+            fixture.getOverride = get -> () -> storage.restartAt(1L, some(LAST), ORDERED_BY)
                                                       .onSuccess(_ -> appendFresh(storage, RECORDS))
                                                       .flatMap(_ -> get.get());
 
@@ -518,7 +520,7 @@ class AhsePartitionStorageRestartTest {
         var fixture = StreamsFixture.over(root);
 
         try (var storage = filled(fixture)) {
-            fixture.getOverride = _ -> () -> storage.restartAt(START, some(LAST)).map(_ -> Option.none());
+            fixture.getOverride = _ -> () -> storage.restartAt(START, some(LAST), ORDERED_BY).map(_ -> Option.none());
 
             assertExpired(storage, 0L);
         }
@@ -539,7 +541,7 @@ class AhsePartitionStorageRestartTest {
         try (var reopened = StreamsFixture.over(root).open()) {
             assertBounds(reopened, 0L, 3L, 5L);
             assertThat(offsetsFrom(reopened, 0L)).startsWith(0L);
-            assertThat(reopened.restartAt(START, some(LAST)).await().unwrap()).isEqualTo(START);
+            assertThat(reopened.restartAt(START, some(LAST), ORDERED_BY).await().unwrap()).isEqualTo(START);
         }
 
         assertUsableFrom(START, some(LAST));
@@ -591,7 +593,7 @@ class AhsePartitionStorageRestartTest {
         var storage = filled(fixture);
 
         stop.arrange(fixture);
-        assertThat(storage.restartAt(START, some(LAST)).await().isFailure()).isTrue();
+        assertThat(storage.restartAt(START, some(LAST), ORDERED_BY).await().isFailure()).isTrue();
         storage.close();
         stop.afterClose(fixture);
         return fixture;
@@ -637,7 +639,7 @@ class AhsePartitionStorageRestartTest {
 
             seam.set(storage, () -> {
                 if (entered.compareAndSet(false, true)) {
-                    storage.restartAt(1L, some(LAST)).await().unwrap();
+                    storage.restartAt(1L, some(LAST), ORDERED_BY).await().unwrap();
                     storage.sync(appendFresh(storage, RECORDS)).await().unwrap();
                 }
                 return Result.unitResult();

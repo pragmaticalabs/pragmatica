@@ -261,7 +261,7 @@ class MemoryPartitionStorageTest {
 
         private static void restartOnce(AtomicReference<MemoryPartitionStorage> restarting) {
             Option.option(restarting.getAndSet(null))
-                  .onPresent(storage -> storage.restartAt(1L, Option.none()).await().unwrap());
+                  .onPresent(storage -> storage.restartAt(1L, Option.none(), epoch(9, 3)).await().unwrap());
         }
 
         @Test
