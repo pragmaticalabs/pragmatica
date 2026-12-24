@@ -7,7 +7,10 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.StateMachine.Batch;
+import org.pragmatica.consensus.SubmissionRefusal;
 import org.pragmatica.consensus.rabia.RabiaEngineTest.TestCommand;
+import org.pragmatica.lang.Option;
+import org.pragmatica.utility.ULID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -160,5 +163,42 @@ class CommittedBatchLedgerTest {
         ledger.record(again.id(), again.correlationIds(), SubmissionOutcome.applied());
 
         assertThat(ledger.unseen(batch("barrier", C1)).isEmpty()).as("C1's latest record is inside the window").isTrue();
+    }
+
+    /// #4334: one id can be decided twice; the second decision is refused, and the applied outcome of the first stands.
+    @Test
+    void record_refusedAfterApplied_keepsApplied() {
+        var ledger = new CommittedBatchLedger(8);
+        var submission = batch("a", C1);
+
+        ledger.record(submission.id(), submission.correlationIds(), SubmissionOutcome.applied());
+        ledger.record(submission.id(), submission.correlationIds(), SubmissionOutcome.refused(new Refusal(2, Option.none())));
+
+        assertThat(ledger.outcomeOf(submission).unwrap()).isEqualTo(SubmissionOutcome.applied());
+    }
+
+    /// The second record still takes a window place of its own: the kept outcome expires with it, and leaves nothing behind.
+    @Test
+    void record_keptApplied_expiresWithItsLatestRecord() {
+        var ledger = new CommittedBatchLedger(2);
+        var submission = batch("a", C1);
+
+        ledger.record(submission.id(), submission.correlationIds(), SubmissionOutcome.applied());
+        ledger.record(submission.id(), submission.correlationIds(), SubmissionOutcome.refused(new Refusal(2, Option.none())));
+        ledger.record(batch("b", C2).id(), List.of(C2), SubmissionOutcome.applied());
+
+        assertThat(ledger.outcomeOf(submission).unwrap()).as("inside the window of its latest record").isEqualTo(SubmissionOutcome.applied());
+
+        ledger.record(batch("c", new CorrelationId("c3")).id(), List.of(new CorrelationId("c3")), SubmissionOutcome.applied());
+
+        assertThat(ledger.outcomeOf(submission).isEmpty()).isTrue();
+        assertThat(ledger.correlationCountForTesting()).isEqualTo(2);
+    }
+
+    private record Refusal(long revision, Option<ULID> stampToPass) implements SubmissionRefusal {
+        @Override
+        public String message() {
+            return "refused";
+        }
     }
 }

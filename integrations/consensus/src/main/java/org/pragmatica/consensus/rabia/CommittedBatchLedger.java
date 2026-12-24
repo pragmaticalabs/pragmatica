@@ -70,8 +70,8 @@ final class CommittedBatchLedger {
     /// What is held for one correlation id: the position of its latest record and the outcome recorded there.
     private record Committed(long sequence, SubmissionOutcome outcome) {}
 
-    /// One record of the window: the correlation ids recorded under `batchId` with `entry`.
-    private record Recorded(Committed entry, Id batchId, List<CorrelationId> correlationIds) {}
+    /// One record of the window: the correlation ids recorded under `batchId` at position `sequence`.
+    private record Recorded(long sequence, Id batchId, List<CorrelationId> correlationIds) {}
 
     CommittedBatchLedger(int capacity) {
         this.capacity = capacity;
@@ -84,11 +84,19 @@ final class CommittedBatchLedger {
         correlationIds.forEach(ids::add);
         var entry = committed.computeIfAbsent(batchId, _ -> new HashMap<>());
 
-        ids.forEach(id -> entry.put(id, latest));
-        window.addLast(new Recorded(latest, batchId, List.copyOf(ids)));
+        ids.forEach(id -> entry.merge(id, latest, CommittedBatchLedger::keepApplied));
+        window.addLast(new Recorded(latest.sequence(), batchId, List.copyOf(ids)));
         trimToCapacity();
 
         return Unit.unit();
+    }
+
+    /// #4334: one id can be decided twice (a majority of voters lacked its entry), and the second decision is then refused. The first one was
+    /// applied, so that outcome stands; only the position moves to the latest record.
+    private static Committed keepApplied(Committed held, Committed latest) {
+        return held.outcome().kind() == CommittedOutcome.APPLIED
+               ? new Committed(latest.sequence(), held.outcome())
+               : latest;
     }
 
     /// The part of `incoming` not yet committed: the batch itself when nothing of it was committed, the batch
@@ -177,9 +185,15 @@ final class CommittedBatchLedger {
     }
 
     private void forget(Recorded oldest, Map<CorrelationId, Committed> entry) {
-        oldest.correlationIds().forEach(id -> entry.remove(id, oldest.entry()));
+        oldest.correlationIds().forEach(id -> forgetAt(oldest.sequence(), id, entry));
         if (entry.isEmpty()) {
             committed.remove(oldest.batchId());
         }
+    }
+
+    private static void forgetAt(long sequence, CorrelationId id, Map<CorrelationId, Committed> entry) {
+        Option.option(entry.get(id))
+              .filter(held -> held.sequence() == sequence)
+              .onPresent(held -> entry.remove(id, held));
     }
 }
