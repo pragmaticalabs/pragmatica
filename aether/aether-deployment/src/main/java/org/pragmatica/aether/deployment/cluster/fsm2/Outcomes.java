@@ -420,7 +420,8 @@ public sealed interface Outcomes {
         return true;
     }
 
-    /// The slices the rolled-back attempt added (their base is not declared by the restored blueprint): their targets go.
+    /// The slices the rolled-back attempt added (their base is not declared by the restored blueprint): their targets go, except where a later
+    /// publish overtook the base (#4049).
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> removedTargets(ClusterModel m,
                                                                                    AppBlueprintValue rolledBack,
                                                                                    AppBlueprintValue restored) {
@@ -432,7 +433,7 @@ public sealed interface Outcomes {
                          .stream()
                          .map(slice -> slice.artifact()
                                             .base())
-                         .filter(base -> !kept.contains(base))
+                         .filter(base -> !kept.contains(base) && Blueprints.overtaker(m, rolledBack, base).isEmpty())
                          .distinct()
                          .flatMap(base -> m.targets.get(base)
                                                    .stream()
@@ -470,7 +471,7 @@ public sealed interface Outcomes {
     /// ALL_OR_NOTHING: the apply that never resolved is rolled back like a retry exhaustion (#922), with the cause `apply-deadline-exceeded`
     /// and the slices that are not ACTIVE as the failing ones.
     static ClusterModel rollbackOnDeadline(ClusterModel m, Ctx ctx, BlueprintId id, List<String> failing) {
-        return rollback(m, ctx, id, failing, Deadlines.EXCEEDED);
+        return rollback(m, ctx, id, failing, Deadlines.cause(m, id));
     }
 
     /// BEST_EFFORT: the apply that never resolved is closed FAILED with the slices that are not ACTIVE, in one transaction with the apply
@@ -485,7 +486,7 @@ public sealed interface Outcomes {
 
         var committed = m.outcomes.get(id);
         var outcome = DeploymentOutcomeValue.failed(failing,
-                                                    Deadlines.EXCEEDED,
+                                                    Deadlines.cause(m, id),
                                                     ctx.nowMs(),
                                                     successorVersion(committed),
                                                     apply.map(DeploymentApplyValue::attemptId).or(""));
