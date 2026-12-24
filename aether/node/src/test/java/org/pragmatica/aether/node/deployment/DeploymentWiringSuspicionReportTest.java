@@ -31,6 +31,7 @@ import org.pragmatica.cluster.state.kvstore.ReplicaEntry;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderNotification;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.Message;
 
 import org.junit.jupiter.api.Test;
@@ -147,7 +148,7 @@ class DeploymentWiringSuspicionReportTest {
             bind(harness, armedDetector());
             harness.assembled();
             assertThat(clock.armedCount()).as("start() arms the report timer").isEqualTo(1L);
-            harness.wiring.stop();
+            harness.wiring.stop(TimeSpan.timeSpan(5).seconds());
             assertThat(clock.armedCount()).as("stop() cancels it").isZero();
         }
     }
