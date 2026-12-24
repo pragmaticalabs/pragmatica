@@ -312,7 +312,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
             return null;
         }
         var expansion = expandRecordParams(execElement, sql, originalParams, originalParamNames);
-        var rewritten = QueryRewriter.rewriteNamedParams(expansion.sql(), expansion.allParamNames());
+        var rewritten = QueryRewriter.rewriteNumberedAndNamedParams(expansion.sql(), expansion.numberedNames());
         var parsedCst = sqlParseCache.computeIfAbsent(rewritten.sql(), sqlParser::parseCst);
         // `$n` binds the n-th entry of the generated bind list, so that list names the parameter behind each `$n`.
         var bindOrder = reorderedParams(expansion.bodyParams(), rewritten.parameterOrder()).stream()
@@ -1064,7 +1064,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
                                          Set<String> jsonTargets) {
         for (var component : ((TypeElement) ((DeclaredType) recordParam.asType()).asElement()).getEnclosedElements()) {
             if (component.getKind() == ElementKind.RECORD_COMPONENT) {
-                var name = component.getSimpleName().toString();
+                var name = bindName(execElement, recordParam, component.getSimpleName().toString());
                 // An expanded record is only an `INSERT`'s values or a `SET` list, so each component is a whole value.
                 reprFor(component, execElement, jsonTargets.contains(name), false)
                     .onPresent(repr -> reprs.put(name, repr));
@@ -1426,11 +1426,12 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         return new RecordExpansionResult(fieldNames, bodyParams, true);
     }
 
-    /// Expands record parameters in @Query SQL (INSERT VALUES and UPDATE SET patterns).
+    /// Expands record parameters in @Query SQL (INSERT VALUES and UPDATE SET patterns). `numberedNames` lists the expanded
+    /// fields in the order of the `$1`..`$n` the expansion wrote for them.
     private record QueryExpansionResult(String sql,
                                         List<String> allParamNames,
                                         List<FactoryGenerator.MethodParam> bodyParams,
-                                        boolean hasExpansion){}
+                                        List<String> numberedNames){}
 
     private QueryExpansionResult expandRecordParams(
     ExecutableElement execElement,
@@ -1442,7 +1443,6 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         var allParamNames = new ArrayList<String>();
         var bodyParams = new ArrayList<FactoryGenerator.MethodParam>();
         var existingPositions = new LinkedHashMap<String, Integer>();
-        var hasExpansion = false;
         for ( int paramIdx = 0; paramIdx < originalParams.size(); paramIdx++) {
             var param = originalParams.get(paramIdx);
             var paramElement = execElement.getParameters().get(paramIdx);
@@ -1453,19 +1453,20 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
             }
             var recordParamName = param.name();
             var fields = extractRecordComponentFields(paramElement);
-            var recordFields = QueryRewriter.fieldsToRecordFields(fields.stream().map(TypeMirrorResolver.FieldInfo::name)
-                                                                               .toList());
+            var recordFields = fields.stream().map(field -> new QueryRewriter.RecordField(bindName(execElement, paramElement, field.name()),
+                                                                                          NamingConvention.toSnakeCase(field.name())))
+                                            .toList();
             var expanded = tryExpandRecord(expandedSql, recordParamName, recordFields, existingPositions, insertNamesColumns);
             if ( expanded != null) {
                 expandedSql = expanded.sql();
-                hasExpansion = true;
-                for ( int i = 0; i < expanded.fieldNames().size(); i++) {
-                    var fieldName = expanded.fieldNames().get(i);
-                    allParamNames.add(fieldName);
-                    var fieldType = findFieldType(fields, fieldName);
-                    bodyParams.add(new FactoryGenerator.MethodParam(fieldName,
-                                                                    fieldType,
-                                                                    recordParamName + "." + fieldName + "()"));
+                for ( int i = 0; i < fields.size(); i++) {
+                    var field = fields.get(i);
+                    var bindName = expanded.fieldNames().get(i);
+                    allParamNames.add(bindName);
+                    existingPositions.put(bindName, existingPositions.size() + 1);
+                    bodyParams.add(new FactoryGenerator.MethodParam(bindName,
+                                                                    field.typeName(),
+                                                                    recordParamName + "." + field.name() + "()"));
                 }
             } else
 
@@ -1475,7 +1476,25 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
                 bodyParams.add(param);
             }
         }
-        return new QueryExpansionResult(expandedSql, allParamNames, bodyParams, hasExpansion);
+        return new QueryExpansionResult(expandedSql, allParamNames, bodyParams, List.copyOf(existingPositions.keySet()));
+    }
+
+    /// The name an expanded record field is bound under. It is the field's own name, unless another parameter, or a field
+    /// of another expanded record, has that name too: `:id` always means the parameter `id`, never the record's field, so
+    /// the field is then named `request.id` and the two values keep separate placeholders.
+    private String bindName(ExecutableElement execElement, VariableElement recordParam, String fieldName) {
+        var shared = execElement.getParameters().stream()
+                                .filter(other -> !other.equals(recordParam))
+                                .anyMatch(other -> other.getSimpleName().contentEquals(fieldName) || hasExpandableField(other, fieldName));
+
+        return shared
+               ? recordParam.getSimpleName() + "." + fieldName
+               : fieldName;
+    }
+
+    private boolean hasExpandableField(VariableElement param, String fieldName) {
+        return isRecordType(param) && !isBoundWhole(param) && extractRecordComponentFields(param).stream()
+                                                                                                 .anyMatch(field -> field.name().equals(fieldName));
     }
 
     /// An `INSERT` that names its columns keeps a record parameter as one bound value: expanding it would add a second
@@ -1502,13 +1521,6 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         if ( !updateResult.parameterOrder().isEmpty()) {
         return new ExpandedRecord(updateResult.sql(), updateResult.parameterOrder());}
         return null;
-    }
-
-    private static String findFieldType(List<TypeMirrorResolver.FieldInfo> fields, String fieldName) {
-        return fields.stream().filter(f -> f.name().equals(fieldName))
-                            .map(TypeMirrorResolver.FieldInfo::typeName)
-                            .findFirst()
-                            .orElse("Object");
     }
 
     private static boolean isInsertOrSave(MethodNameParser.Operation operation) {
