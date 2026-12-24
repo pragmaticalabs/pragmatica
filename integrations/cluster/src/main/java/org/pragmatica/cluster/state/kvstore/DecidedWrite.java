@@ -15,8 +15,9 @@ import org.pragmatica.lang.utils.Causes;
 
 
 /// A write derived from what its submitter read before (#4334). When the applier refuses the submission as older than a newer write of its
-/// keys ([StaleSubmission]), nothing of it was applied and the read it came from is old. Then `keys` are read again and `decide` gets their
-/// values, in the order of `keys`: the work is done, these commands are to be written, or the writer gives up with a cause.
+/// keys ([StaleSubmission]), that decision applied nothing and the read it came from is old (for one id decided twice, see [StaleSubmission]).
+/// Then `keys` are read again and `decide` gets their values, in the order of `keys`: the work is done,
+/// these commands are to be written, or the writer gives up with a cause.
 ///
 /// The read is one batch of [KVCommand.Get] through the same `cluster` apply, so it is ordered after the refused submission and holds the
 /// write that refused it, also on a worker whose mirror is behind.

@@ -8,7 +8,8 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.utility.ULID;
 
 
-/// Why a [StateMachine] refused a whole committed submission: nothing of it was applied (#4334). The slot is consumed, and every replica
+/// Why a [StateMachine] refused a whole committed submission: that decision applied nothing (#4334). An earlier decision of the same id can
+/// still have applied, when a majority of voters lacked its ledger entry and the id was decided again. The slot is consumed, and every replica
 /// refuses alike, so the refusal is kept as the submission's outcome and reaches every caller that submitted it. Terminal: the same submission
 /// is refused again, so the caller reads again, decides again and submits anew.
 ///

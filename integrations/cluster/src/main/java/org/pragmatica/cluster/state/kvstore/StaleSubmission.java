@@ -11,8 +11,10 @@ import org.pragmatica.serialization.Codec;
 import org.pragmatica.utility.ULID;
 
 
-/// The applier refused a whole submission because its stamp is below the stamp recorded for a key it writes (#4334): nothing of it was
-/// applied. `key` is the text of the FIRST refused key in command order (the refusal travels, and a key interface has no codec); `refusingStamp` is the HIGHEST stamp that won over any refused key of the
+/// The applier refused a whole submission because its stamp is below the stamp recorded for a key it writes (#4334): that decision applied
+/// nothing. An earlier decision of the same id can still have applied: when a majority of voters lacks its ledger entry (restart, snapshot
+/// catch-up, 65,536 later committed batches), the id is decided again.
+/// `key` is the text of the FIRST refused key in command order (the refusal travels, and a key interface has no codec); `refusingStamp` is the HIGHEST stamp that won over any refused key of the
 /// submission, so a submitter that mints above it is not refused again by the next key. Terminal: the same stamp never passes, so the caller
 /// reads again and submits a new decision. `refusingStamp` is the encoded [ULID], whose text order is the stamp order. `revision` is the one
 /// after the refused batch's own slot, so the read counts only from a store that is exact at it or past it.

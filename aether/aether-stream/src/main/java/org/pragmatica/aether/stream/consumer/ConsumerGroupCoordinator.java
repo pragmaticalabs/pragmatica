@@ -354,7 +354,7 @@ public sealed interface ConsumerGroupCoordinator {
                 }
             }
 
-            /// Only a [SubmissionRefusal] says that nothing was applied and that a new submission can pass; and only the activation that
+            /// Only a [SubmissionRefusal] says that the refused decision applied nothing and that a new submission can pass; and only the activation that
             /// still leads repeats, because the roster of a replaced one is no longer the group's.
             private boolean mayDecideAgain(Cause cause, int resubmissionsLeft) {
                 return cause instanceof SubmissionRefusal
