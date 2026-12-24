@@ -33,6 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class CapacityControlledLifecycleTest {
     private static final NodeId CORE = new NodeId("core");
     private static final LeaderValue LEADER = new LeaderValue(CORE, 1);
+    private static final SourceName EAST = SourceName.sourceName("east").unwrap();
     private final KVStore<AetherKey, AetherValue> store = new KVStore<>(MessageRouter.mutable(), new Serializer() {
         @Override public <T> void write(ByteBuf buffer, T value) {}
     }, new Deserializer() {
@@ -42,6 +43,9 @@ class CapacityControlledLifecycleTest {
     private final AtomicInteger lookups = new AtomicInteger();
     private final AtomicInteger listings = new AtomicInteger();
     private final java.util.Set<String> queryFailures = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /// What the provider answers when it is asked for one instance by its id; an id absent here is not found.
+    private final Map<String, Promise<InstanceInfo>> byId = new java.util.concurrent.ConcurrentHashMap<>();
+    private final List<String> byIdReads = new java.util.concurrent.CopyOnWriteArrayList<>();
     private Option<Promise<InstanceInfo>> createOutcome = Option.none();
     private java.util.function.Function<SourceName, String> bindingOf = _ -> "binding";
     /// What the provider's listing answers while a fleet inventory is being initialized; a test holds it pending to keep the initialization in flight.
@@ -67,6 +71,10 @@ class CapacityControlledLifecycleTest {
         @Override public Promise<List<InstanceInfo>> instancesForNode(NodeId node, SourceName source) {
             lookups.incrementAndGet();
             return queryFailures.contains(node.id()) ? Causes.cause("transient inventory failure").promise() : Promise.success(inventory.get());
+        }
+        @Override public Promise<InstanceInfo> instanceStatus(InstanceId instance, SourceName source) {
+            byIdReads.add(instance.value());
+            return Option.option(byId.get(instance.value())).or(() -> EnvironmentError.instanceNotFound(instance).promise());
         }
         @Override public Promise<List<InstanceInfo>> listInstances(Map<String, String> tagFilter) {
             listings.incrementAndGet();
@@ -1328,6 +1336,75 @@ class CapacityControlledLifecycleTest {
         assertThat(terminated.isSuccess()).as("terminate: %s", terminated).isTrue();
         assertThat(listings.get()).as("the source was listed before the termination").isGreaterThan(before);
         assertThat(ledger().inventoryComplete()).isTrue();
+    }
+
+    /// #2146: a confirmed node's capacity is returned only when the node-id label listing is empty AND the provider's read of the instance recorded for it
+    /// says not found or terminated. A lost label empties the listing of a machine that still runs, and runs up a bill.
+    @Test
+    void emptyListing_whileTheRecordedInstanceRuns_releasesNothing() {
+        observedThenUnlisted("first");
+        byId.put("instance-first", Promise.success(observedCore("first")));
+
+        lifecycle.instancesForNode(new NodeId("first"), EAST).await().unwrap();
+
+        assertThat(ledger().allocated()).as("the machine runs: only its label is gone").isEqualTo(1);
+        assertThat(phaseOf("first")).isEqualTo(AetherValue.CapacityReservationPhase.OBSERVED);
+    }
+
+    @Test
+    void emptyListing_whenTheRecordedInstanceIsNotFound_releasesTheSlot() {
+        observedThenUnlisted("first");
+
+        lifecycle.instancesForNode(new NodeId("first"), EAST).await().unwrap();
+
+        assertThat(ledger().allocated()).isZero();
+        assertThat(store.get(new AetherKey.CapacityReservationKey(new NodeId("first"))).isEmpty()).isTrue();
+    }
+
+    @Test
+    void emptyListing_whenTheRecordedInstanceIsTerminated_releasesTheSlot() {
+        observedThenUnlisted("first");
+        byId.put("instance-first", Promise.success(observedCore("first").withStatus(InstanceStatus.TERMINATED)));
+
+        lifecycle.instancesForNode(new NodeId("first"), EAST).await().unwrap();
+
+        assertThat(ledger().allocated()).isZero();
+        assertThat(store.get(new AetherKey.CapacityReservationKey(new NodeId("first"))).isEmpty()).isTrue();
+    }
+
+    /// A read that failed says nothing about the machine: the slot stays, the caller still gets the listing it asked for, and a later read decides.
+    @Test
+    void emptyListing_whenTheReadOfTheRecordedInstanceFails_releasesNothingUntilALaterReadAnswers() {
+        observedThenUnlisted("first");
+        byId.put("instance-first", Causes.cause("provider unavailable").promise());
+
+        assertThat(lifecycle.instancesForNode(new NodeId("first"), EAST).await().unwrap()).isEmpty();
+        assertThat(ledger().allocated()).as("a failed read is no answer").isEqualTo(1);
+
+        byId.clear();
+        lifecycle.reconcileInventory().await().unwrap();
+        assertThat(ledger().allocated()).as("the next inventory pass reads it again").isZero();
+    }
+
+    /// Every status short of terminated is a machine that may still run.
+    @Test
+    void emptyListing_whileTheRecordedInstanceIsInAnyOtherStatus_releasesNothing() {
+        observedThenUnlisted("first");
+
+        for (var status : List.of(InstanceStatus.PROVISIONING, InstanceStatus.STOPPING, InstanceStatus.UNKNOWN)) {
+            byId.put("instance-first", Promise.success(observedCore("first").withStatus(status)));
+            lifecycle.instancesForNode(new NodeId("first"), EAST).await().unwrap();
+            assertThat(ledger().allocated()).as("%s", status).isEqualTo(1);
+        }
+    }
+
+    /// The node was listed once (so its instance is known) and its label listing is empty now.
+    private void observedThenUnlisted(String node) {
+        initialize(0);
+        inventory.set(List.of(observedCore(node)));
+        lifecycle.instancesForNode(new NodeId(node), EAST).await().unwrap();
+        assertThat(ledger().allocated()).isEqualTo(1);
+        inventory.set(List.of());
     }
 
     private static InstanceInfo observedCore(String node) {
