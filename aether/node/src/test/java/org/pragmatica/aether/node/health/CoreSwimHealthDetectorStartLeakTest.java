@@ -178,6 +178,61 @@ class CoreSwimHealthDetectorStartLeakTest {
         assertThat(detector.transportCreationsForTest()).as("a refused start must not even build a transport").isZero();
     }
 
+    /// A start is judged by ITS OWN fate, not by the state a newer start put the detector in: start 1 is stopped in flight, start 2
+    /// begins, and only then start 1 fails. The stale failure must neither fail the node nor end start 2.
+    @Test
+    void start_failingAfterAStopAndANewerStart_neitherFailsNorEndsTheNewerStart() throws Exception {
+        staleStartSettlesUnderANewerOne(SwimError.General.TRANSPORT_NOT_STARTED.result());
+    }
+
+    /// The twin of the failure above: the stale start SUCCEEDS. Its protocol belongs to nobody and must not be adopted as start 2's.
+    @Test
+    void start_succeedingAfterAStopAndANewerStart_isNotAdoptedByTheNewerStart() throws Exception {
+        staleStartSettlesUnderANewerOne(Result.unitResult());
+    }
+
+    private static void staleStartSettlesUnderANewerOne(Result<Unit> staleOutcome) throws Exception {
+        var clusterPort = ClusterTestPorts.freeClusterPort();
+        var detector = detectorFor(clusterPort);
+        var staleAttached = new CountDownLatch(1);
+        var releaseStale = new CountDownLatch(1);
+        var newerAttached = new CountDownLatch(1);
+        var releaseNewer = new CountDownLatch(1);
+
+        try (var shared = SharedPortFixture.boundOn(clusterPort)) {
+            detector.afterBindForTest(() -> holdUntilReleased(staleAttached, releaseStale).flatMap(_ -> staleOutcome));
+            var stale = startAsync(detector, shared);
+
+            assertThat(staleAttached.await(10, TimeUnit.SECONDS)).as("control: start 1 is in flight").isTrue();
+            detector.stop();
+            detector.afterBindForTest(() -> holdUntilReleased(newerAttached, releaseNewer));
+            var newer = startAsync(detector, shared);
+
+            assertThat(newerAttached.await(10, TimeUnit.SECONDS)).as("control: start 2 is in flight").isTrue();
+            releaseStale.countDown();
+
+            var staleResult = stale.get(10, TimeUnit.SECONDS);
+
+            assertThat(staleResult.isSuccess()).as("start 1 was stopped, so it fails nobody, got %s", staleResult).isTrue();
+            assertThat(detector.lifecycleState()).as("start 2 is still the one in flight").isInstanceOf(SwimHealthState.Starting.class);
+
+            releaseNewer.countDown();
+
+            var newerResult = newer.get(10, TimeUnit.SECONDS);
+
+            assertThat(newerResult.isSuccess()).as("start 2 succeeds, got %s", newerResult).isTrue();
+            assertThat(detector.isRunning()).as("and it owns the running detector").isTrue();
+            assertThat(shared.port().hasReceiver()).as("with its receiver attached").isTrue();
+        } finally {
+            detector.stop();
+        }
+    }
+
+    private static CompletableFuture<Result<Unit>> startAsync(CoreSwimHealthDetector detector, SharedPortFixture shared) {
+        return CompletableFuture.supplyAsync(() -> detector.start(Option.some(shared.port()), GossipEncryptor.none())
+                                                           .await());
+    }
+
     private static Result<Unit> stopThenFail(CoreSwimHealthDetector detector) {
         detector.stop();
 
