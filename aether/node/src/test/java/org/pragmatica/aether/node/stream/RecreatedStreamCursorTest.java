@@ -193,7 +193,9 @@ class RecreatedStreamCursorTest {
     /// reaches the log. Its answer must not carry records of the new log: the group has read none of them yet.
     @Test
     void aReadAdmittedBeforeTheDelete_doesNotAnswerFromTheRecreatedStreamsLog() {
+        consumer.close();
         holdNextRead.set(true);
+        startConsumer();
         awaitLatch("the group's read at " + CURSOR + " is admitted and held", readHeld);
         deleteAndCreateAgain();
         publish("new-", 0L, HEAD);
