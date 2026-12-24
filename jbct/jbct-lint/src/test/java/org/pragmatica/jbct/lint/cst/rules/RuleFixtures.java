@@ -616,20 +616,20 @@ final class RuleFixtures {
                 }
                 """),
 
-        // JBCT-MIX-01: no I/O import in a domain package.
-        fixture("JBCT-MIX-01", 2,
+        // JBCT-IO-01: I/O references only in I/O code.
+        fixture("JBCT-IO-01", 3,
                 """
-                package com.example.domain.user;
+                package com.example.orders;
                 import java.io.File;
-                public class UserData {
+                class Orders {
                     File file;
                 }
                 """,
                 """
-                package com.example.domain.user;
-                import org.pragmatica.lang.Result;
-                public class UserData {
-                    Result<String> name() { return name; }
+                package com.example.orders.io;
+                import java.io.File;
+                class Orders {
+                    File file;
                 }
                 """),
 
