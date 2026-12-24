@@ -22,9 +22,6 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
 import org.pragmatica.aether.stream.StreamCreateOutcome;
@@ -38,10 +35,15 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #4334 on whole nodes: writers of one key that submit at the same moment do not fail a node boot or a stream create, although the
 /// store refuses the submissions that commit after a higher stamp ([StaleSubmission]).
@@ -53,7 +55,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 @PortBudget
 class EmberConcurrentWritersTest {
     private static final Logger log = LoggerFactory.getLogger(EmberConcurrentWritersTest.class);
-
     private static final int NODES = 5;
     private static final int CREATORS = 3;
     private static final int ROUNDS = 20;
@@ -61,18 +62,22 @@ class EmberConcurrentWritersTest {
     private static final long LINK_DELAY_MS = 50L;
     private static final String PREFIX = "cw";
     private static final String SLOW = PREFIX + "-2";
+
     private static final Set<String> ALL_IDS = IntStream.rangeClosed(1, NODES)
                                                         .mapToObj(i -> PREFIX + "-" + i)
                                                         .collect(Collectors.toUnmodifiableSet());
+
     private static final int SLOTS = 2 * NODES;
     private static final int MGMT_OFFSET = 40;
     private static final int APP_OFFSET = 80;
+
     private static final EmberTestPorts.Block PORTS = new EmberTestPorts.Block(EmberTestPorts.POOL_FIRST,
-                                                                                EmberTestPorts.POOL_LAST,
-                                                                                EmberTestPorts.POOL_STEP,
-                                                                                SLOTS,
-                                                                                MGMT_OFFSET,
-                                                                                APP_OFFSET);
+                                                                               EmberTestPorts.POOL_LAST,
+                                                                               EmberTestPorts.POOL_STEP,
+                                                                               SLOTS,
+                                                                               MGMT_OFFSET,
+                                                                               APP_OFFSET);
+
     private static final TimeSpan START_BOUND = TimeSpan.timeSpan(120).seconds();
     private static final TimeSpan MARKER_BOUND = TimeSpan.timeSpan(60).seconds();
     private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
@@ -109,21 +114,36 @@ class EmberConcurrentWritersTest {
             var outcome = startRound(skewed);
             var ledgers = readLedgers();
 
-            log.info("#4334 start {}/{} skewed={}: {}; {}", round, ROUNDS, skewed, outcome.isEmpty() ? "up" : outcome, ledgers);
+            log.info("#4334 start {}/{} skewed={}: {}; {}",
+                     round,
+                     ROUNDS,
+                     skewed,
+                     outcome.isEmpty()
+                     ? "up"
+                     : outcome,
+                     ledgers);
             ledgers.refused().forEach((key, count) -> refusals.merge(key, count, Integer::sum));
             submissions += ledgers.submissions();
             identicalMarkers += ledgers.identicalMarkers();
             if (outcome.isEmpty()) {
                 started++;
             } else {
-                failures.add("start " + round + " (skewed=" + skewed + "): " + outcome);
+                failures.add("start " + round + " (skewed=" + skewed + "): " + outcome + "; " + ledgers);
             }
+
             stopCluster();
         }
+
         log.info("#4334 {} starts, {} up, {} failed; {} submissions, refused by key: {}, older identical marker writes: {}",
-                 ROUNDS, started, failures.size(), submissions, refusals, identicalMarkers);
+                 ROUNDS,
+                 started,
+                 failures.size(),
+                 submissions,
+                 refusals,
+                 identicalMarkers);
         assertThat(submissions).as("submissions read from the committed ledgers").isPositive();
-        assertThat(refusals).as("without one StaleSubmission in %s starts this test proves nothing", ROUNDS).isNotEmpty();
+        assertThat(refusals).as("without one StaleSubmission in %s starts this test proves nothing", ROUNDS)
+                  .isNotEmpty();
         assertThat(identicalMarkers).as("older identical marker writes decided after a newer one").isPositive();
         assertThat(failures).as("starts in which a node did not come up").isEmpty();
     }
@@ -137,12 +157,18 @@ class EmberConcurrentWritersTest {
         for (int round = 1; round <= ROUNDS; round++) {
             failures.addAll(createTogether("together-" + round));
         }
+
         var ledgers = readLedgers();
         var streamRefusals = ledgers.refused().keySet().stream().filter(key -> key.contains("together-")).toList();
 
-        log.info("#4334 {} streams, {} creates, {} failed creates; {}", ROUNDS, ROUNDS * CREATORS, failures.size(), ledgers);
+        log.info("#4334 {} streams, {} creates, {} failed creates; {}",
+                 ROUNDS,
+                 ROUNDS * CREATORS,
+                 failures.size(),
+                 ledgers);
         assertThat(ledgers.submissions()).as("submissions read from the committed ledgers").isPositive();
-        assertThat(streamRefusals).as("without one StaleSubmission on a stream key this test proves nothing").isNotEmpty();
+        assertThat(streamRefusals).as("without one StaleSubmission on a stream key this test proves nothing")
+                  .isNotEmpty();
         assertThat(failures).as("creates answered neither with success nor with already-exists").isEmpty();
     }
 
@@ -158,6 +184,7 @@ class EmberConcurrentWritersTest {
         } catch (AssertionError failed) {
             return String.valueOf(failed.getMessage());
         }
+
         return markerFailures();
     }
 
@@ -173,6 +200,7 @@ class EmberConcurrentWritersTest {
             fresh.withSubmissionClock(PREFIX + "-1", () -> System.currentTimeMillis() + SKEW_MS);
             fresh.withSubmissionClock(SLOW, () -> System.currentTimeMillis() - SKEW_MS);
         }
+
         return fresh;
     }
 
@@ -182,10 +210,14 @@ class EmberConcurrentWritersTest {
             if (message instanceof NewBatch<?> batch) {
                 recordMarkerWrite(batch.batch());
             }
-            if (!skewed || !sender.id().equals(SLOW) || !(message instanceof RabiaProtocolMessage)) {
+
+            if (!skewed || !sender.id()
+                                  .equals(SLOW) || !(message instanceof RabiaProtocolMessage)) {
                 return true;
             }
+
             slowLink.schedule(() -> receiver.route(message), LINK_DELAY_MS, TimeUnit.MILLISECONDS);
+
             return false;
         });
     }
@@ -196,7 +228,10 @@ class EmberConcurrentWritersTest {
                 write.puts()
                      .stream()
                      .filter(put -> put.key() instanceof EncryptionMarkerKey)
-                     .forEach(put -> batch.correlationIds().forEach(id -> markerWrites.put(id, Map.entry(put.key(), put.value()))));
+                     .forEach(put -> batch.correlationIds()
+                                          .forEach(id -> markerWrites.put(id,
+                                                                          Map.entry(put.key(),
+                                                                                    put.value()))));
             }
         }
     }
@@ -212,23 +247,44 @@ class EmberConcurrentWritersTest {
         var up = cluster.allNodes();
 
         if (up.size() != NODES) {
-            return up.size() + " of " + NODES + " nodes are up";
+            return up.size() + " of " + NODES + " nodes are up; marker check of the others: " + downMarkerChecks(up);
         }
+
         return up.stream()
                  .map(EmberConcurrentWritersTest::markerFailure)
                  .filter(failure -> !failure.isEmpty())
                  .collect(Collectors.joining("; "));
     }
 
+    private List<String> downMarkerChecks(List<AetherNode> up) {
+        return created.stream()
+                      .filter(node -> up.stream()
+                                        .noneMatch(other -> other.self()
+                                                                 .equals(node.self())))
+                      .map(node -> node.self()
+                                       .id()
+                                  + ": " + node.dhtMarkerCheck()
+                                               .await(MARKER_BOUND)
+                                               .fold(Cause::message, _ -> "passed"))
+                      .toList();
+    }
+
     private static String markerFailure(AetherNode node) {
         var outcome = node.dhtMarkerCheck().await(MARKER_BOUND).fold(Cause::message, _ -> "");
 
         if (!outcome.isEmpty()) {
-            return node.self().id() + ": " + outcome;
+            return node.self()
+                       .id() + ": " + outcome;
         }
-        return node.kvStore().snapshot().keySet().stream().anyMatch(EncryptionMarkerKey.class::isInstance)
+
+        return node.kvStore()
+                   .snapshot()
+                   .keySet()
+                   .stream()
+                   .anyMatch(EncryptionMarkerKey.class::isInstance)
                ? ""
-               : node.self().id() + ": no encryption marker, so the boot had no contended write";
+               : node.self()
+                     .id() + ": no encryption marker, so the boot had no contended write";
     }
 
     private List<String> createTogether(String stream) throws Exception {
@@ -238,21 +294,29 @@ class EmberConcurrentWritersTest {
         try (var executor = Executors.newFixedThreadPool(CREATORS)) {
             var calls = cluster.allNodes()
                                .stream()
-                               .sorted((left, right) -> left.self().id().compareTo(right.self().id()))
+                               .sorted((left, right) -> left.self()
+                                                            .id()
+                                                            .compareTo(right.self().id()))
                                .limit(CREATORS)
-                               .<Callable<String>>map(node -> () -> {
-                                   barrier.await(30, TimeUnit.SECONDS);
-                                   return StreamCreateOutcome.tolerateAlreadyExists(node.streamPartitionManager().createStream(config))
-                                                             .fold(cause -> stream + " on " + node.self().id() + ": " + cause.message(),
-                                                                   _ -> "");
-                               })
+                               .<Callable<String>> map(node -> () -> {
+                                                           barrier.await(30, TimeUnit.SECONDS);
+
+                                                           return StreamCreateOutcome.tolerateAlreadyExists(node.streamPartitionManager()
+                                                                                                                .createStream(config)).fold(cause -> stream
+                                                                                                                                                    + " on " + node.self()
+                                                                                                                                                                   .id()
+                                                                                                                                                    + ": " + cause.message(),
+                                                                                                                                            _ -> "");
+                                                       })
                                .toList();
             var failures = new ArrayList<String>();
 
             for (var answer : executor.invokeAll(calls)) {
                 failures.add(answer.get());
             }
+
             failures.removeIf(String::isEmpty);
+
             return failures;
         }
     }
@@ -283,15 +347,21 @@ class EmberConcurrentWritersTest {
                 }
             }
         }
+
         refusedKeys.values().forEach(key -> byKey.merge(key, 1, Integer::sum));
+
         return new Ledgers(submissions.size(), byKey, identicalMarkers(refusedKeys.keySet()));
     }
 
     private int identicalMarkers(Set<Object> refusedIds) {
         var held = created.stream()
-                          .flatMap(node -> node.kvStore().snapshot().entrySet().stream())
+                          .flatMap(node -> node.kvStore()
+                                               .snapshot()
+                                               .entrySet()
+                                               .stream())
                           .filter(entry -> entry.getKey() instanceof EncryptionMarkerKey)
-                          .map(entry -> (Object) Map.entry(entry.getKey(), entry.getValue()))
+                          .map(entry -> (Object) Map.entry(entry.getKey(),
+                                                           entry.getValue()))
                           .collect(Collectors.toSet());
 
         return (int) refusedIds.stream()
@@ -311,6 +381,7 @@ class EmberConcurrentWritersTest {
             var field = owner.getClass().getDeclaredField(name);
 
             field.setAccessible(true);
+
             return field.get(owner);
         } catch (ReflectiveOperationException e) {
             throw new AssertionError("no field " + name + " in " + owner.getClass(), e);
