@@ -332,7 +332,8 @@ class RoutesClaimantTest {
 
     /// The rows attempt-2 (LIST and GET_ONE, over attempt-1's LIST) was failed at, under ALL_OR_NOTHING: the mirror learned attempt-2 from a refusal
     /// reindex, its fatal failure failed both rows, then attempt-2's own records arrived in commit order, after the failure observation the harness
-    /// delivers early. The rollback is submitted and held.
+    /// delivers early. The rollback is submitted and held; the first one expires within the ticks, and the mark, which the late put of attempt-2 kept,
+    /// derives the next one (#4049).
     private static FsmHarness failedAttemptWithItsRollbackHeld() {
         var h = leader(DeploymentAtomicity.ALL_OR_NOTHING, 0.5, CORE_1);
 
@@ -368,7 +369,7 @@ class RoutesClaimantTest {
         h.deliver(new ClusterInput.KvPut(new DeploymentApplyKey(APP_ID), apply));
         h.deliver(new ClusterInput.KvPut(new AppBlueprintKey(APP_ID), value));
         ticks(h, 2);
-        assertThat(heldRollbacks(h)).as("control: the rollback of attempt-2 is submitted and has not committed").hasSize(1);
+        assertThat(heldRollbacks(h)).as("control: the rollback of attempt-2 expired and was decided again; none has committed").hasSize(2);
         return h;
     }
 

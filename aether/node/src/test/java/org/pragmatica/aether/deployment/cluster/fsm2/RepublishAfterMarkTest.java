@@ -95,14 +95,16 @@ class RepublishAfterMarkTest {
                   .isNotEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
     }
 
-    // Red when: the publish batch of a new attempt leaves the mark of the earlier one to the stale-mark sweep of a later tick (#4049).
+    // Red when: the publish batch of a new attempt does not carry the removal of the earlier attempt's mark (#4049), and leaves it to the
+    // stale-mark sweep.
     @Test
-    void republishAfterMark_beforeAnyTick_publishBatchRemovesTheMark() {
+    void republishAfterMark_newAttempt_publishBatchRemovesTheMark() {
         var h = succeededThenMarked();
 
         publish(h, AGAIN, Option.some(FIRST));
-        assertThat(judgment(h)).as("the publish batch removed the mark").isEqualTo(Option.none());
-        assertThat(h.submits(SubmitKind.STALE_MARK)).as("control: not the sweep").isEmpty();
+        assertThat(h.submits(SubmitKind.TARGETS).getLast().transaction().mutations()).as("the publish batch removes the mark")
+                  .anyMatch(mutation -> mutation.key().equals(new ArtifactJudgmentKey(ORDERS)) && mutation.replacement().isEmpty());
+        assertThat(judgment(h)).as("the mark is gone").isEqualTo(Option.none());
     }
 
     // Red when: a restore keeps the mark because it judged the attempt the restored value carries (#4049), here with the target absent, so that
