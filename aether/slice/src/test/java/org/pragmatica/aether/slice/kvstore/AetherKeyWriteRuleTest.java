@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
+package org.pragmatica.aether.slice.kvstore;
+
+import java.util.List;
+import java.util.stream.Stream;
+
+import org.pragmatica.aether.slice.kvstore.AetherKeyWriteRule.Fence;
+import org.pragmatica.cluster.state.kvstore.*;
+import org.pragmatica.lang.Option;
+import org.pragmatica.messaging.MessageRouter;
+import org.pragmatica.serialization.Deserializer;
+import org.pragmatica.serialization.Serializer;
+
+import io.netty.buffer.ByteBuf;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+
+/// The table of [AetherKeyWriteRule] against the store: every key type is put twice through a [KVStore].
+///
+/// Keys and values are mocks of the record types, so each carries exactly its type's markers. The stubs make every
+/// value fence refuse the second value, so this shows THAT a fenced key is not overwritten, not which of several fences
+/// refused it.
+class AetherKeyWriteRuleTest {
+    @ParameterizedTest
+    @MethodSource("keyTypes")
+    void writeRule_givesAReason_exactlyWhenNothingFences(Class<? extends AetherKey> keyType) {
+        var rule = AetherKeyWriteRule.writeRuleOf(mock(keyType));
+
+        assertThat(rule.lastWriterWinsReason().isPresent()).as("reason of %s, fences %s",
+                                                               keyType.getSimpleName(),
+                                                               rule.fences())
+                  .isEqualTo(rule.fences().isEmpty());
+    }
+
+    @ParameterizedTest
+    @MethodSource("keyTypes")
+    void writeRule_valueTypesGiveTheSameFences(Class<? extends AetherKey> keyType) {
+        var key = mock(keyType);
+        var rule = AetherKeyWriteRule.writeRuleOf(key);
+
+        for (var valueType : rule.valueTypes()) {
+            assertThat(Stream.of(Fence.values()).filter(fence -> fence.judges(keyType, valueType))).as(valueType.getSimpleName())
+                      .containsExactlyInAnyOrderElementsOf(rule.fences());
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("keyTypes")
+    void writeRule_declaresTheValueNamedAfterTheKey(Class<? extends AetherKey> keyType) {
+        var name = keyType.getSimpleName();
+        var expected = switch (keyType.getName().substring(keyType.getName().indexOf('$') + 1)) {
+            case "DrainLedgerKey" -> List.of("DrainLedger");
+            case "NodeIdentityKey" -> List.of("NodeLifecycleValue");
+            case "EntityCheckpointKey" -> List.of("EntityFoldCheckpointValue");
+            case "ConsumerGroupKey" -> List.of("ConsumerGroupValue", "ConsumerGroupTombstone");
+            default -> List.of(name.substring(0,
+                                              name.length() - "Key".length()) + "Value");
+        };
+
+        assertThat(AetherKeyWriteRule.writeRuleOf(mock(keyType)).valueTypes()).extracting(Class::getSimpleName)
+                  .containsExactlyElementsOf(expected);
+    }
+
+    @Test
+    void writeRule_coversTheBackupFixturePairs() {
+        for (var fixture : BackupFixtures.FIXTURES) {
+            assertThat(AetherKeyWriteRule.writeRuleOf(fixture.key()).valueTypes()).contains(fixture.value().getClass());
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("keyTypes")
+    void secondPlainPut_followsTheDeclaredRule(Class<? extends AetherKey> keyType) {
+        var key = guarded(mock(keyType));
+        var rule = AetherKeyWriteRule.writeRuleOf(key);
+
+        for (var valueType : rule.valueTypes()) {
+            var store = store();
+            var merged = mock(valueType);
+            var first = value(valueType, true, merged);
+            var second = value(valueType, false, merged);
+
+            put(store, key, first);
+            put(store, key, second);
+            var stored = store.get(key).or((AetherValue) null);
+
+            if (rule.fences().isEmpty()) {
+                assertThat(stored).isSameAs(second);
+            } else if (rule.fences().contains(Fence.MERGE)) {
+                assertThat(stored).isSameAs(merged);
+            } else {
+                assertThat(stored).isNotSameAs(second);
+            }
+        }
+    }
+
+    private static Stream<Class<? extends AetherKey>> keyTypes() {
+        return leaves(AetherKey.class);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Stream<Class<? extends AetherKey>> leaves(Class<?> type) {
+        return type.isSealed()
+               ? Stream.of(type.getPermittedSubclasses()).flatMap(AetherKeyWriteRuleTest::leaves)
+               : Stream.of((Class<? extends AetherKey>) type);
+    }
+
+    /// Gives a guarding key something to be guarded by, which the empty store does not hold.
+    private static <K extends AetherKey> K guarded(K key) {
+        if (key instanceof HolderGuarded holder) {
+            var guard = mock(StructuredKey.class);
+
+            when(holder.holderKey()).thenReturn(Option.some(guard));
+        }
+
+        if (key instanceof PresenceGuarded presence) {
+            var required = mock(StructuredKey.class);
+
+            when(presence.requiredKey()).thenReturn(required);
+        }
+
+        if (key instanceof AssignmentGuarded assignment) {
+            when(assignment.guardKey()).thenReturn(new Object());
+        }
+
+        return key;
+    }
+
+    /// A value of `valueType` whose fences admit it over nothing and refuse the second one over the first.
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static AetherValue value(Class<? extends AetherValue> valueType, boolean first, AetherValue merged) {
+        AetherValue value = mock(valueType);
+        long number = first
+                      ? 2L
+                      : 1L;
+        var name = first
+                   ? "a"
+                   : "b";
+
+        if (value instanceof VersionFenced version) {
+            when(version.fenceVersion()).thenReturn(1L);
+        }
+
+        if (value instanceof HolderFenced holder) {
+            when(holder.fenceHolder()).thenReturn(name);
+        }
+
+        if (value instanceof HolderBound bound) {
+            when(bound.boundHolder()).thenReturn(Option.some(name));
+        }
+
+        if (value instanceof MonotonicFenced monotonic) {
+            when(monotonic.fenceWatermark()).thenReturn(number);
+        }
+
+        if (value instanceof IncarnationFenced incarnation) {
+            when(incarnation.fenceIncarnation()).thenReturn(number);
+        }
+
+        if (value instanceof CommunityFenced community) {
+            when(community.fenceCommunity()).thenReturn(name);
+        }
+
+        if (value instanceof TransitionFenced transition) {
+            when(transition.admitsFrom(Option.none())).thenReturn(first);
+        }
+
+        if (value instanceof EpochBearing epoch) {
+            when(epoch.fenceEpoch()).thenReturn((int) number);
+            when(epoch.fenceKind()).thenReturn((Class) Integer.class);
+        }
+
+        if (value instanceof ScopedMonotonic scoped) {
+            when(scoped.scope()).thenReturn(1);
+            when(scoped.watermark()).thenReturn(number);
+        }
+
+        if (value instanceof GrowOnlyMergeable mergeable) {
+            when(mergeable.mergeInto((GrowOnlyMergeable) org.mockito.ArgumentMatchers.any())).thenReturn((GrowOnlyMergeable) merged);
+        }
+
+        return value;
+    }
+
+    private static KVStore<AetherKey, AetherValue> store() {
+        return new KVStore<>(MessageRouter.mutable(),
+                             new Serializer() {
+                                 @Override
+                                 public <T> void write(ByteBuf buffer, T value) {}
+                             },
+                             new Deserializer() {
+                                 @Override
+                                 public <T> T read(ByteBuf buffer) {
+                                     return null;
+                                 }
+                             });
+    }
+
+    private static void put(KVStore<AetherKey, AetherValue> store, AetherKey key, AetherValue value) {
+        KVCommand<AetherKey> command = new KVCommand.Put<>(key, value);
+
+        store.process(store.createBatch(List.of(command)));
+    }
+}
