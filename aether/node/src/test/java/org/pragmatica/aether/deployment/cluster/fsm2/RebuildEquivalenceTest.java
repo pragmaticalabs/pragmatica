@@ -109,6 +109,8 @@ class RebuildEquivalenceTest {
     private static final Artifact ORDERS_V3 = artifact("org.example:orders:3.0.0");
     private static final Artifact ORDERS_OLD = artifact("org.example:orders:0.9.0");
     private static final BlueprintId OTHER = blueprintId("org.example:other:1.0.0");
+    private static final BlueprintId OTHER_NEXT = blueprintId("org.example:other:2.0.0");
+    private static final Artifact BILLING_NEXT = artifact("org.example:billing:7.0.0");
     private static final List<Artifact> SLICES = List.of(ORDERS_OLD, ORDERS, ORDERS_V2, ORDERS_V3, BILLING);
     private static final NodeId WORKER = NodeId.nodeId("worker-1").unwrap();
 
@@ -1608,6 +1610,89 @@ class RebuildEquivalenceTest {
         assertThat(h.warns("rollback-ownerless-target")).isEmpty();
     }
 
+    /// C-4395-OWNER am8: OTHER declares BILLING and its target has no owner. 1.0.0 declares BILLING too and fails: the target stays. `held`: no put
+    /// of 1.0.0 commits before its deadline. The leader changes, because only a new leader indexes a refused blueprint and ends its apply.
+    @ParameterizedTest
+    @CsvSource({"true,true", "true,false", "false,true", "false,false"})
+    void failedApply_ownerlessTargetAnotherBlueprintDeclares_keepsTheTarget(boolean withPrevious, boolean held) {
+        var h = otherRunsOnAnOwnerlessTarget();
+        var previous = withPrevious
+                       ? Option.some(publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD))
+                       : Option.<AppBlueprintValue>none();
+
+        play(h, SETTLED);
+        h.holdKinds = held
+                      ? Set.of(SubmitKind.TARGETS)
+                      : Set.of();
+        publishNext(h, "1.0.0", "a1", previous, ORDERS, BILLING);
+        changeLeader(h, Order.SORTED);
+        passDeadline(h, othersThanOrdersV1());
+        h.holdKinds = Set.of();
+        play(h, LONG_ENOUGH, othersThanOrdersV1());
+        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("control: the apply of 1.0.0 has ended")
+                  .isFalse();
+        assertThat(h.store.get(new AppBlueprintKey(OTHER)).isPresent()).as("control: OTHER is published").isTrue();
+        assertThat(versionOf(h, BILLING)).as("the target OTHER declares").isEqualTo(Option.some(BILLING.version()));
+    }
+
+    /// C-4395-OWNER am8: the refusal names the slice and the blueprint that declares it.
+    @Test
+    void publish_ownerlessTargetAnotherBlueprintDeclares_isRefused() {
+        var h = otherRunsOnAnOwnerlessTarget();
+        var published = publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
+
+        play(h, 1, othersThanOrdersV1());
+        assertTarget(h, BILLING, 1, Option.none());
+        assertThat(h.warns("blueprint-rejected")).singleElement()
+                  .satisfies(warn -> assertThat(warn.message()).contains(BILLING.base().asString(),
+                                                                         OTHER.asString()));
+        assertThat(Blueprints.conflictingOwner(h.model(), app("1.0.0"), published.blueprint()))
+                  .isEqualTo(Option.some(Blueprints.SliceHeld.sliceHeld(BILLING.base(), OTHER)));
+    }
+
+    @Test
+    void publish_ownerlessTargetNobodyElseDeclares_takesIt() {
+        var h = otherIsGoneFromAnOwnerlessTarget();
+
+        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
+        play(h, 1, othersThanOrdersV1());
+        assertThat(h.warns("blueprint-rejected")).isEmpty();
+        assertTarget(h, BILLING, 1, Option.some(app("1.0.0")));
+    }
+
+    @Test
+    void publish_ownerlessTargetOnlyARegistrationDeclares_takesIt() {
+        var h = otherIsGoneFromAnOwnerlessTarget();
+
+        publish(h, publishedNow(h, blueprint(OTHER_NEXT.asString(), true, "o2", slice(BILLING, 1, 1, Set.of()))));
+        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
+        play(h, 1, othersThanOrdersV1());
+        assertThat(h.warns("blueprint-rejected")).isEmpty();
+        assertTarget(h, BILLING, 1, Option.some(app("1.0.0")));
+    }
+
+    @Test
+    void publish_nextVersionOfTheApplicationThatDeclaresTheOwnerlessTarget_takesIt() {
+        var h = otherRunsOnAnOwnerlessTarget();
+
+        publishOtherNext(h);
+        assertThat(h.warns("blueprint-rejected")).isEmpty();
+        assertTarget(h, BILLING_NEXT, 1, Option.some(OTHER_NEXT));
+    }
+
+    /// A new leader indexes the refused 1.0.0 like any other blueprint. OTHER declared BILLING first, so 1.0.0 holds nothing against it.
+    @Test
+    void publish_nextVersionAfterALeaderChange_isNotRefusedForTheRefusedBlueprint() {
+        var h = otherRunsOnAnOwnerlessTarget();
+
+        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
+        changeLeader(h, Order.SORTED);
+        h.clearLog();
+        publishOtherNext(h);
+        assertThat(h.warns("blueprint-rejected")).isEmpty();
+        assertTarget(h, BILLING_NEXT, 1, Option.some(OTHER_NEXT));
+    }
+
     /// 1.0.0 over 0.9.0 failed for good and its rollback has not committed.
     private static FsmHarness failedWithItsRollbackHeld() {
         var h = world();
@@ -1730,6 +1815,50 @@ class RebuildEquivalenceTest {
                                     target.scaleDownThreshold()));
 
         return h;
+    }
+
+    /// OTHER runs BILLING and its apply has ended; the target has lost its owner.
+    private static FsmHarness otherRunsOnAnOwnerlessTarget() {
+        var h = world();
+
+        publish(h, publishedNow(h, blueprint(OTHER.asString(), false, "o1", slice(BILLING, 1, 1, Set.of()))));
+        play(h, SETTLED);
+        assertThat(h.store.get(new DeploymentApplyKey(OTHER)).isPresent()).as("control: the apply of OTHER has ended").isFalse();
+        disown(h, BILLING);
+        assertTarget(h, BILLING, 1, Option.none());
+
+        return h;
+    }
+
+    private static FsmHarness otherIsGoneFromAnOwnerlessTarget() {
+        var h = otherRunsOnAnOwnerlessTarget();
+
+        h.seedRemove(new AppBlueprintKey(OTHER));
+        h.drain();
+        assertTarget(h, BILLING, 1, Option.none());
+
+        return h;
+    }
+
+    private static void publishOtherNext(FsmHarness h) {
+        publish(h, publishedNow(h, blueprint(OTHER_NEXT.asString(), false, "o2", slice(BILLING_NEXT, 1, 1, Set.of()))));
+        play(h, 1, othersThanOrdersV1());
+    }
+
+    private static void disown(FsmHarness h, Artifact artifact) {
+        var target = targetOf(h, artifact);
+
+        h.seed(new SliceTargetKey(artifact.base()),
+               new SliceTargetValue(target.currentVersion(),
+                                    target.targetInstances(),
+                                    target.minInstances(),
+                                    Option.none(),
+                                    target.placement(),
+                                    target.updatedAt(),
+                                    target.maxInstances(),
+                                    target.scaleUpThreshold(),
+                                    target.scaleDownThreshold()));
+        h.drain();
     }
 
     /// The deadline of 1.0.0 passes and no target batch commits after the rollback; then a new leader takes over.

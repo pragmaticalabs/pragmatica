@@ -208,7 +208,7 @@ public sealed interface Blueprints {
                                         + " leaves " + base.asString()
                                         + " as it is: blueprint " + taken.owner()
                                                                          .asString()
-                                        + " owns it now"));
+                                        + " holds it now"));
 
         return held.isPresent();
     }
@@ -224,7 +224,7 @@ public sealed interface Blueprints {
                                                                                                                           overtaker)));
     }
 
-    /// What `heldByAnother` answered from: the target that names the holder, or without one the holder's blueprint.
+    /// What `heldByAnother` answered from: the target that names the holder, or, where none does, the holder's blueprint.
     private static KVCommand.ReadWitness<AetherKey> holderWitness(ClusterModel m, SliceHeld held) {
         return m.targets.get(held.slice())
                         .filter(target -> target.owningBlueprint()
@@ -309,7 +309,7 @@ public sealed interface Blueprints {
 
     /// Why C2 refuses a blueprint: a slice it declares, the blueprint that holds the slice, and the way out.
     record SliceHeld(ArtifactBase slice, BlueprintId owner, String message) implements Cause {
-        private static final Fn2<SliceHeld, ArtifactBase, BlueprintId> FACTORY = Causes.forTwoValues("slice '%s' is owned by blueprint '%s' until its target is removed: delete that blueprint version, then publish this one again",
+        private static final Fn2<SliceHeld, ArtifactBase, BlueprintId> FACTORY = Causes.forTwoValues("slice '%s' is held by blueprint '%s': delete that blueprint version, then publish this one again once it no longer holds the slice",
                                                                                                      SliceHeld::new);
 
         static SliceHeld sliceHeld(ArtifactBase slice, BlueprintId owner) {
@@ -317,7 +317,7 @@ public sealed interface Blueprints {
         }
     }
 
-    /// C2: another blueprint (of a different base) already owns a slice of this one.
+    /// C2: another blueprint (of a different base) already holds a slice of this one.
     static Option<SliceHeld> conflictingOwner(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
         return expanded.loadOrder()
                        .stream()
@@ -329,15 +329,32 @@ public sealed interface Blueprints {
                        .orElse(Option.none());
     }
 
-    /// The committed target names the owner of its slice for as long as it exists, whether or not that blueprint still declares the slice
-    /// or is still published. Without a target only a declaration in progress holds the slice.
+    /// The holder of a committed target; without one only a declaration in progress holds the slice.
     private static Option<SliceHeld> heldByAnother(ClusterModel m, BlueprintId id, ArtifactBase base) {
+        return targetHolder(m, base).orElse(() -> claimant(m, base))
+                           .filter(owner -> !owner.base()
+                                                  .equals(id.base()))
+                           .map(owner -> SliceHeld.sliceHeld(base, owner));
+    }
+
+    /// The committed target names the owner of its slice for as long as it exists, whether or not that blueprint still declares the slice or is
+    /// still published. A committed target without an owner is held by the first published blueprint that declares the slice (C-4395-OWNER am8):
+    /// a blueprint refused for it was published later and holds nothing.
+    private static Option<BlueprintId> targetHolder(ClusterModel m, ArtifactBase base) {
         return m.targets.get(base)
-                        .flatMap(SliceTargetValue::owningBlueprint)
-                        .orElse(() -> claimant(m, base))
-                        .filter(owner -> !owner.base()
-                                               .equals(id.base()))
-                        .map(owner -> SliceHeld.sliceHeld(base, owner));
+                        .flatMap(target -> target.owningBlueprint()
+                                                 .orElse(() -> firstDeclarer(m, base)));
+    }
+
+    private static Option<BlueprintId> firstDeclarer(ClusterModel m, ArtifactBase base) {
+        return Option.from(m.blueprints.values()
+                                       .stream()
+                                       .filter(value -> !value.registerOnly())
+                                       .filter(value -> declares(m,
+                                                                 value.blueprint().id(),
+                                                                 base))
+                                       .min(PUBLISH_ORDER)).map(value -> value.blueprint()
+                                                                              .id());
     }
 
     /// #4049: C2 refused `value`. No record says so, and a new leader indexes a refused blueprint like any other, so C2 is judged again from the
@@ -349,23 +366,23 @@ public sealed interface Blueprints {
                                                       slice.artifact().base()));
     }
 
-    /// Another application holds `base`: the committed target names it or, without a target, it published first and is still deploying the slice.
+    /// Another application holds `base`: it holds the committed target ([#targetHolder]) or, without a holder, it published first and is still
+    /// deploying the slice.
     static boolean heldAgainst(ClusterModel m, AppBlueprintValue value, ArtifactBase base) {
         var application = value.blueprint().id().base();
 
-        return m.targets.get(base)
-                        .flatMap(SliceTargetValue::owningBlueprint)
-                        .map(owner -> !owner.base()
-                                            .equals(application))
-                        .or(() -> m.applies.keys()
-                                           .stream()
-                                           .filter(id -> !id.base()
-                                                            .equals(application))
-                                           .filter(id -> declares(m, id, base) && hasOpenApply(m, id))
-                                           .flatMap(id -> m.blueprints.get(id)
-                                                                      .stream())
-                                           .filter(other -> !other.registerOnly() && PUBLISH_ORDER.compare(other, value) < 0)
-                                           .anyMatch(other -> !refused(m, other)));
+        return targetHolder(m, base).map(owner -> !owner.base()
+                                                        .equals(application))
+                           .or(() -> m.applies.keys()
+                                              .stream()
+                                              .filter(id -> !id.base()
+                                                               .equals(application))
+                                              .filter(id -> declares(m, id, base) && hasOpenApply(m, id))
+                                              .flatMap(id -> m.blueprints.get(id)
+                                                                         .stream())
+                                              .filter(other -> !other.registerOnly() && PUBLISH_ORDER.compare(other,
+                                                                                                              value) < 0)
+                                              .anyMatch(other -> !refused(m, other)));
     }
 
     private static ClusterModel rejected(ClusterModel m, Ctx ctx, BlueprintId id, ExpandedBlueprint expanded) {
