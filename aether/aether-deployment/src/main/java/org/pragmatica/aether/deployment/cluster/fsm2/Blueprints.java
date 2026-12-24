@@ -265,7 +265,8 @@ public sealed interface Blueprints {
     }
 
     /// C4: the target of every slice, in one transaction, plus the judgment removes of a republish (NT-27). A re-drive
-    /// (`republish == false`) repeats the targets and leaves the judgments alone: a permanent failure survives it.
+    /// (`republish == false`) repeats the targets and leaves the judgments alone: a permanent failure survives it. A slice whose target `id`
+    /// may not change is left out ([#declarable]).
     private static ClusterModel declare(ClusterModel m,
                                         Ctx ctx,
                                         BlueprintId id,
@@ -273,9 +274,25 @@ public sealed interface Blueprints {
                                         boolean republish) {
         var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>();
 
-        expanded.loadOrder().forEach(slice -> mutations.addAll(declareSlice(m, ctx, id, slice, republish)));
+        declarable(m, id, expanded).forEach(slice -> mutations.addAll(declareSlice(m, ctx, id, slice, republish)));
 
         return submitTargets(m, id, mutations);
+    }
+
+    /// The slices of `expanded` whose target `id` may write: there is none, or it names a version of the same blueprint. A target that names no
+    /// owner is never claimed by a declaration, whatever version it runs.
+    private static Stream<ResolvedSlice> declarable(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
+        return expanded.loadOrder()
+                       .stream()
+                       .filter(slice -> mayWriteTarget(m,
+                                                       id,
+                                                       slice.artifact().base()));
+    }
+
+    private static boolean mayWriteTarget(ClusterModel m, BlueprintId id, ArtifactBase base) {
+        return m.targets.get(base)
+                        .map(target -> SliceOwnership.mayChange(target, id))
+                        .or(true);
     }
 
     /// CF-5 (#2759): a target batch commits only while its owner blueprint is still the value the mirror held when the batch was sent. The
@@ -751,7 +768,7 @@ public sealed interface Blueprints {
             m.blueprints.get(id)
                         .filter(value -> !value.registerOnly())
                         .map(AppBlueprintValue::blueprint)
-                        .filter(expanded -> hasUncommittedTarget(m, expanded))
+                        .filter(expanded -> hasUncommittedTarget(m, id, expanded))
                         .onPresent(expanded -> redeclare(m, ctx, id, expanded));
         }
 
@@ -760,15 +777,15 @@ public sealed interface Blueprints {
 
     /// A slice needs the batch again when its target is neither committed nor in flight. The first declaration's put is in flight until it
     /// commits, is refused (then the awaited-target sweep re-sends it at its bound, 6.2) or is dropped unsent ([#releaseUnsent]); without
-    /// the in-flight conjunct the first reconcile after a publish re-submits the batch the declaration just sent (P3-G, G1).
-    private static boolean hasUncommittedTarget(ClusterModel m, ExpandedBlueprint expanded) {
-        return expanded.loadOrder()
-                       .stream()
-                       .anyMatch(slice -> !m.targets.get(slice.artifact().base())
-                                                    .map(target -> target.currentVersion()
-                                                                         .equals(slice.artifact().version()))
-                                                    .or(false) && !inFlight(m,
-                                                                            slice.artifact()));
+    /// the in-flight conjunct the first reconcile after a publish re-submits the batch the declaration just sent (P3-G, G1). A slice the batch
+    /// leaves out never needs it.
+    private static boolean hasUncommittedTarget(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
+        return declarable(m, id, expanded).anyMatch(slice -> !m.targets.get(slice.artifact().base())
+                                                                       .map(target -> target.currentVersion()
+                                                                                            .equals(slice.artifact()
+                                                                                                         .version()))
+                                                                       .or(false) && !inFlight(m,
+                                                                                               slice.artifact()));
     }
 
     /// A put for the artifact's base is in flight, of any version. The key is the base, not the version: a second put on the same
