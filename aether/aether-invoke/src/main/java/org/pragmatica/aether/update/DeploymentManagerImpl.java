@@ -27,9 +27,12 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
+import org.pragmatica.aether.slice.kvstore.OpenApply;
+import org.pragmatica.aether.slice.kvstore.OpenApply.CommittedApply;
 import org.pragmatica.aether.slice.kvstore.SliceOwnership;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError;
@@ -54,6 +57,7 @@ import org.pragmatica.utility.IdGenerator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.aether.update.DeploymentError.BlueprintApplyOpen.blueprintApplyOpen;
 import static org.pragmatica.aether.update.DeploymentError.BlueprintNotFound.blueprintNotFound;
 import static org.pragmatica.aether.update.DeploymentError.DeploymentAlreadyExists.deploymentAlreadyExists;
 import static org.pragmatica.aether.update.DeploymentError.DeploymentChanged.deploymentChanged;
@@ -420,14 +424,34 @@ final class DeploymentManagerImpl implements DeploymentManager {
     }
 
     /// What a start is decided on, checked against the committed state on every submission: no version of the blueprint and none of its slices
-    /// is being deployed, and its slices and their versions are still those the deployment was created from. The overlap comes first: while
+    /// is being deployed, no apply of a version of the blueprint is open, and its slices and their versions are still those the deployment was
+    /// created from. The overlap comes first: while
     /// the other deployment is active it is the reason for the refusal, also when it has changed the basis. A start rebuilt over other slices
     /// would deploy what the blueprint no longer declares, and one rebuilt over another current version would roll back to a version that is
     /// not running.
     private Result<Unit> requireStartable(Deployment deployment, SliceContext context) {
         return requireNoActiveVersion(deployment.blueprintId()).flatMap(_ -> blueprintOf(deployment))
                                      .ensureWith(this::requireNoSharedSlice)
+                                     .ensureWith(this::requireNoOpenApply)
                                      .flatMap(blueprint -> requireSameBasis(deployment, context, blueprint));
+    }
+
+    /// #4395: an apply writes the targets of its blueprint until it ends, and its rollback restores them, so it would undo the rollout.
+    private Result<Unit> requireNoOpenApply(ExpandedBlueprint blueprint) {
+        return OpenApply.openApplyOf(kvStore,
+                                     blueprint.id().base())
+                        .map(open -> applyOpen(blueprint.id(),
+                                               open).<Unit> result())
+                        .or(Result.unitResult());
+    }
+
+    /// The state is always IN_PROGRESS: any other outcome of the attempt means that its apply is not open.
+    private DeploymentError applyOpen(BlueprintId blueprint, CommittedApply open) {
+        return blueprintApplyOpen(blueprint,
+                                  open.blueprint(),
+                                  DeploymentOutcomeStatus.IN_PROGRESS.name(),
+                                  open.apply().openedAt(),
+                                  applyDeadline);
     }
 
     private Result<ExpandedBlueprint> blueprintOf(Deployment deployment) {
@@ -464,6 +488,9 @@ final class DeploymentManagerImpl implements DeploymentManager {
     /// and target of a slice both deploy; when the blueprint is republished with other slices between them they share none, and the
     /// witness is what refuses the one built before the republish.
     ///
+    /// #4395: they also witness every record that says whether an apply of the blueprint is open ([OpenApply#witnesses]), so a start and the
+    /// publish that opens an apply of a version committed at the read never both commit when the publish commits first.
+    ///
     /// The routings come before the targets: the deployment engine unloads every other version of a base whose target changes while it knows
     /// no version routing for it, so with the target first the version being replaced would be unloaded as the rollout starts.
     private Result<LeaderTransaction<AetherKey, AetherValue>> startTransaction(Deployment deployment,
@@ -491,16 +518,20 @@ final class DeploymentManagerImpl implements DeploymentManager {
     private List<TargetWrite> witnessed(List<TargetWrite> writes, AppBlueprintKey key) {
         var witness = new ReadWitness<AetherKey>(key,
                                                  kvStore.get(key).map(Object.class::cast));
+        var witnesses = Stream.concat(Stream.of(witness),
+                                      OpenApply.witnesses(kvStore,
+                                                          key.blueprintId().base()).stream())
+                              .toList();
 
         return writes.stream()
-                     .map(write -> withWitness(write, witness))
+                     .map(write -> withWitnesses(write, witnesses))
                      .toList();
     }
 
-    private static TargetWrite withWitness(TargetWrite write, ReadWitness<AetherKey> witness) {
+    private static TargetWrite withWitnesses(TargetWrite write, List<ReadWitness<AetherKey>> witnesses) {
         return new TargetWrite(write.mutation(),
                                Stream.concat(write.guards().stream(),
-                                             Stream.of(witness)).toList());
+                                             witnesses.stream()).toList());
     }
 
     private Result<TargetWrite> startTargetWrite(ArtifactBase base, SliceVersions versions, Deployment deployment) {
