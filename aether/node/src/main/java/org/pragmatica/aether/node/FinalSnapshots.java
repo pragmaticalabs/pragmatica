@@ -4,10 +4,9 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Consumer;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 import org.pragmatica.aether.node.NodeStopSequence.Threw;
 import org.pragmatica.aether.node.StorageFactory.StorageSetup;
@@ -51,22 +50,34 @@ record FinalSnapshots(Map<String, Write> writes, Promise<Unit> settled) {
     }
 
     /// Starts the snapshot of every instance. `beforeWrite` runs first in each write (a test's hold). `writeEnded` runs with the instance's name
-    /// when its write has ended, whatever its outcome, and before that write counts as ended.
+    /// when its write has ended, whatever its outcome, and before that write counts as ended. When the start itself throws, `writeEnded` runs
+    /// for every instance whose write it did not start, so what the end of a write gives up is not kept (#3923).
     static FinalSnapshots started(Map<String, StorageSetup> setups,
                                   TimeSpan bound,
                                   Runnable beforeWrite,
                                   Consumer<String> writeEnded) {
-        var writes = setups.values()
-                           .stream()
-                           .map(setup -> Write.started(setup, beforeWrite, writeEnded))
-                           .collect(Collectors.toUnmodifiableMap(Write::instance,
-                                                                 Function.identity()));
+        var writes = startedWrites(setups, beforeWrite, writeEnded);
 
         return finalSnapshots(writes,
                               NodeStopSequence.allSettled(writes.values()
                                                                 .stream()
                                                                 .map(write -> write.endedWithin(bound))
                                                                 .toList()));
+    }
+
+    /// Only a `finally` reaches the instances not started: a `VirtualMachineError` is the throw expected here, and `Result.lift` rethrows it.
+    private static Map<String, Write> startedWrites(Map<String, StorageSetup> setups,
+                                                    Runnable beforeWrite,
+                                                    Consumer<String> writeEnded) {
+        var writes = new HashMap<String, Write>();
+
+        try {
+            setups.forEach((name, setup) -> writes.put(name, Write.started(setup, beforeWrite, writeEnded)));
+
+            return Map.copyOf(writes);
+        } finally {
+            setups.keySet().stream().filter(name -> !writes.containsKey(name)).forEach(writeEnded);
+        }
     }
 
     /// Runs `action` when the write of `instance` has ended: at once, on this thread, when it already has or there is none.
