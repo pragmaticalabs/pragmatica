@@ -948,7 +948,7 @@ The config file is the **complete desired state**. There is no partial config. E
 3. Removed (#3925, #686): no pre-flight cluster-health check runs.
 4. Compute diff at (source, role) granularity
 5. Present the plan to the operator (`--dry-run` stops here)
-6. Apply scale changes (no confirmation prompt; `--yes` has no effect)
+6. Apply scale changes (no confirmation prompt)
 7. Update stored cluster config in consensus KV-Store
 ```
 
@@ -1004,8 +1004,6 @@ Desired: 7 cores, 5 workers, 4 spot (3 sources)
   ~ aws-us-east-1a.worker                runtime: ember -> container   (rolling, max_unavailable=1)
   + aws-us-east-1a.spot                  count=4   instance=t3.medium
   - legacy-office.worker                 (3 nodes will be drained and destroyed)
-
-Apply these changes? [y/N]
 ```
 
 > **The instance types in this sample output are EXAMPLES.** Providers retire instance types and
@@ -1022,8 +1020,8 @@ Apply these changes? [y/N]
 | `aether cluster bootstrap --config <file>` | Full bootstrap from config file |
 | `aether cluster bootstrap --config <file> --dry-run` | Validate and show plan without provisioning |
 | `aether cluster bootstrap --config <file> --resume` | Resume failed bootstrap from last successful phase |
-| `aether cluster apply --config <file>` | Desired-state diff and apply |
-| `aether cluster apply --config <file> --dry-run` | Show diff plan only |
+| `aether cluster apply <file>` | Desired-state diff and apply |
+| `aether cluster apply <file> --dry-run` | Show diff plan only |
 | `aether cluster destroy [--yes]` | Full cluster teardown |
 
 ### 10.2 Operational Commands
