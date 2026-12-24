@@ -19,6 +19,7 @@ import org.pragmatica.http.routing.RequestContext;
 import org.pragmatica.storage.DemotionManager;
 import org.pragmatica.storage.MemoryTier;
 import org.pragmatica.storage.MetadataStore;
+import org.pragmatica.storage.ReadinessState;
 import org.pragmatica.storage.SnapshotManager;
 import org.pragmatica.storage.StorageGarbageCollector;
 import org.pragmatica.storage.StorageInstance;
@@ -91,6 +92,6 @@ class StorageRoutesLateSubmissionTest {
 
     private static KVCommand<AetherKey> statusRow() {
         return new KVCommand.Put<>(StorageStatusKey.storageStatusKey(LateSubmissions.SELF, INSTANCE),
-                                   StorageStatusValue.storageStatusValue(INSTANCE, List.of(), "LOADING", false, false, 1L, 1L, 0L));
+                                   StorageStatusValue.storageStatusValue(INSTANCE, List.of(), ReadinessState.LOADING_SNAPSHOT.name(), false, false, 1L, 1L, 0L));
     }
 }
