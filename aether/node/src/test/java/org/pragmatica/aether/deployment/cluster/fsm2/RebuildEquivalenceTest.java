@@ -63,6 +63,7 @@ import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -407,13 +408,9 @@ class RebuildEquivalenceTest {
     }
 
     private static Object read(Field field, ClusterModel model) {
-        try {
-            field.setAccessible(true);
+        field.setAccessible(true);
 
-            return field.get(model);
-        } catch (IllegalAccessException e) {
-            throw new AssertionError(e);
-        }
+        return Result.lift(() -> field.get(model)).unwrap();
     }
 
     /// The persistent collections compare by identity; as plain collections they compare by content.
