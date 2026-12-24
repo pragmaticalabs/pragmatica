@@ -146,6 +146,7 @@ public sealed interface ManagementRoutePermissions {
                        ManagementRoute.CONFIG_NODE_DELETE,
                        ManagementRoute.CLUSTER_CONFIG_APPLY,
                        ManagementRoute.CLUSTER_CONFIG_TEXT_GET,
+                       ManagementRoute.SLICE_CONFIG,
                        ManagementRoute.CLUSTER_KEYS_CREATE,
                        ManagementRoute.CLUSTER_KEYS_REVOKE,
                        ManagementRoute.CLUSTER_GOSSIP_KEY_ROTATE,

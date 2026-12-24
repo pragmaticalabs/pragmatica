@@ -21,7 +21,8 @@ import static org.pragmatica.aether.http.handler.security.RoutePermission.OPERAT
 /// identity mutations ADMIN, and that every route resolves to a deterministic per-operation role
 /// (no prefix over-reach, no collapse of all reads into one bucket).
 class ManagementRoutePermissionsTest {
-    private static final Set<ManagementRoute> CONFIGURATION_VALUE_READS = Set.of(ManagementRoute.CLUSTER_CONFIG_TEXT_GET);
+    private static final Set<ManagementRoute> CONFIGURATION_VALUE_READS = Set.of(ManagementRoute.CLUSTER_CONFIG_TEXT_GET,
+                                                                                    ManagementRoute.SLICE_CONFIG);
 
     @Nested
     class Reads {

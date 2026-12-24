@@ -191,6 +191,12 @@ give every script that exports the configuration an `ADMIN` key, and use a CLI o
 an older CLI prints an empty text, a newer CLI gets HTTP 404 from an older cluster [mechanism: `ClusterExportCommand`,
 `ManagementRoutePermissions`].
 
+### Upgrade note: reading slice configuration values needs an ADMIN key
+
+`GET /api/v1/slices/config/{id}`, and `aether slices config` which calls it, need a key with
+`authorization_role = "ADMIN"`. A `VIEWER` or `OPERATOR` key was enough before; it is now refused with HTTP 403
+[mechanism: `ManagementRoutePermissions`].
+
 ## Reference material
 
 - [`../contributors/envelope-versioning.md`](../contributors/envelope-versioning.md) — envelope

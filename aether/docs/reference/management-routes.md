@@ -66,7 +66,7 @@ Every registered management route: 199 entries. The narrative sections are in [m
 | `SLICES_LIST` | `GET /api/v1/slices` | VIEWER | `LEADER` |
 | `SLICES_STATUS` | `GET /api/v1/slices/status` | VIEWER | `LEADER` |
 | `SLICE_TOPOLOGY` | `GET /api/v1/slices/topology` | VIEWER | `LEADER` |
-| `SLICE_CONFIG` | `GET /api/v1/slices/config/{id}` | VIEWER | `LEADER` |
+| `SLICE_CONFIG` | `GET /api/v1/slices/config/{id}` | ADMIN | `LEADER` |
 | `NODE_SLICES` | `GET /api/v1/nodes/slices` | VIEWER | `LEADER` |
 | `NODE_SLICES_GET` | `GET /api/v1/nodes/slices/{id}` | VIEWER | `nodeIdParam(0)` |
 | `NODE_ROUTES` | `GET /api/v1/nodes/routes` | VIEWER | `LEADER` |
