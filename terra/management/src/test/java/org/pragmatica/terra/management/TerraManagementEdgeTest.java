@@ -10,6 +10,7 @@ import java.util.Map;
 
 import org.pragmatica.http.server.HttpServerConfig;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -36,14 +37,20 @@ class TerraManagementEdgeTest {
         assertThat(refusal(Map.of("management.endpoint.helth.enabled", "false"))).contains("management.endpoint.helth.enabled");
     }
 
-    /// Without a metrics provider `metrics` cannot be served, so including it is refused; excluding or disabling it
-    /// asks for what the server already does.
+    /// Without a metrics provider `metrics` cannot be served, so including it or switching it on is refused;
+    /// excluding or disabling it asks for what the server already does.
     @Test
-    void terraManagement_unservedBuiltInEndpoint_refusedOnlyWhenIncluded() {
+    void terraManagement_unservedBuiltInEndpoint_refusedWhenIncludedOrSwitchedOn() {
         assertThat(refusal(Map.of(INCLUDE, "health,metrics"))).contains(INCLUDE, "metrics");
         assertThat(refusal(Map.of(INCLUDE, "*", EXCLUDE, "metrics,prometheus"))).isEqualTo("accepted");
         assertThat(refusal(Map.of("management.endpoint.prometheus.enabled", "false"))).isEqualTo("accepted");
         assertThat(refusal(Map.of(INCLUDE, "health,info"))).isEqualTo("accepted");
+        for (var id : List.of("metrics", "prometheus")) {
+            var key = "management.endpoint." + id + ".enabled";
+
+            assertThat(refusal(Map.of(key, "true"))).as(id).contains(key, "not served");
+        }
+        assertThat(refusal(Map.of("management.endpoint.info.enabled", "true"))).isEqualTo("accepted");
     }
 
     @Test
@@ -69,6 +76,26 @@ class TerraManagementEdgeTest {
             assertThat(host.get("/actuator/info/build").statusCode()).isEqualTo(404);
             assertThat(host.get("/actuator//health").statusCode()).isEqualTo(404);
             assertThat(host.get("/actuator/health/").statusCode()).isEqualTo(404);
+        }
+    }
+
+    /// The standard endpoints answer 404 to an empty selector by themselves, so only an endpoint that answers 200 to
+    /// every selector shows that the server refuses empty path segments.
+    @Test
+    void request_emptyPathSegments_answer404BeforeTheEndpointIsAsked() throws Exception {
+        var echo = ManagementEndpoint.managementEndpoint("echo",
+                                                         false,
+                                                         Option.some("{name}"),
+                                                         _ -> Promise.success(new ManagementEndpoint.Reply.Empty(200)));
+        var config = ManagementConfig.managementConfig(Map.of(INCLUDE, "echo")).unwrap();
+        var management = TerraManagement.terraManagement(config, List.of(echo)).unwrap();
+
+        try (var host = TerraManagementHttpTest.Host.start(management)) {
+            assertThat(host.get("/actuator/echo").statusCode()).isEqualTo(200);
+            assertThat(host.get("/actuator/echo/a/b").statusCode()).isEqualTo(200);
+            assertThat(host.get("/actuator/echo/").statusCode()).isEqualTo(404);
+            assertThat(host.get("/actuator/echo//a").statusCode()).isEqualTo(404);
+            assertThat(host.get("/actuator/echo/a/").statusCode()).isEqualTo(404);
         }
     }
 
@@ -141,13 +168,35 @@ class TerraManagementEdgeTest {
     }
 
     @Test
-    void negotiate_invalidQualityValue_isIgnored() {
+    void negotiate_invalidQualityValue_matchesNothing() {
         var v3 = TerraManagement.ACTUATOR_V3;
 
-        for (var quality : List.of("2", "1.5", "0.0001", "abc", "")) {
-            assertThat(TerraManagement.negotiate(Option.some(v3 + ", application/json;q=" + quality))).as(quality)
+        for (var quality : List.of("2", "1.5", "0.0001", "abc", "", ".", " 0.5")) {
+            var range = "application/json;q=" + quality;
+
+            assertThat(TerraManagement.negotiate(Option.some(range))).as(range).isEqualTo(Option.none());
+            assertThat(TerraManagement.negotiate(Option.some(range + ", " + v3 + ";q=0.1"))).as(range)
                       .isEqualTo(Option.some(v3));
         }
+    }
+
+    @Test
+    void negotiate_upperCaseQualityName_isRead() {
+        var v3 = TerraManagement.ACTUATOR_V3;
+
+        assertThat(TerraManagement.negotiate(Option.some("*/*;Q=0"))).isEqualTo(Option.none());
+        assertThat(TerraManagement.negotiate(Option.some(v3 + ";Q=0.1, application/json;Q=0.5")))
+            .isEqualTo(Option.some("application/json"));
+    }
+
+    /// `.2` is outside the RFC 9110 grammar, but older Java HTTP clients send it and it names one value only.
+    @Test
+    void negotiate_qualityWithoutLeadingZero_isRead() {
+        var v3 = TerraManagement.ACTUATOR_V3;
+
+        assertThat(TerraManagement.negotiate(Option.some("text/html, *; q=.2, */*; q=.2"))).isEqualTo(Option.some(v3));
+        assertThat(TerraManagement.negotiate(Option.some(v3 + ";q=.1, application/json;q=.5")))
+            .isEqualTo(Option.some("application/json"));
     }
 
     /// The base path `/` (or `""`) takes every path, so it cannot share the slice listener.

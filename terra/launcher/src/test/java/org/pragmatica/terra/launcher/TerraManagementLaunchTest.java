@@ -4,18 +4,25 @@
 package org.pragmatica.terra.launcher;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 import io.netty.handler.ssl.util.SelfSignedCertificate;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.config.ConfigurationProvider;
@@ -200,6 +207,82 @@ class TerraManagementLaunchTest {
                                                                   "eu"))).unwrap();
 
         assertThat(settings.otlp().unwrap().resourceAttributes()).containsEntry("region", "eu");
+    }
+
+    /// Only the launcher's normalised reading knows `resource_attributes`, so the attribute reaches the collector only
+    /// when `load` hands that reading to the metric sinks (#3867). A one-hour step leaves the push that close() makes.
+    @Test
+    void launch_resourceAttributesInUnderscoreForm_reachTheCollector() throws Exception {
+        var received = new CompletableFuture<String>();
+        var collector = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+
+        collector.createContext("/v1/metrics", exchange -> receive(exchange, received));
+        collector.start();
+        try {
+            var host = launch("test:ok:1", HTTP + """
+                    [management.otlp.metrics.export]
+                    url = "http://127.0.0.1:%d/v1/metrics"
+                    step = "1h"
+                    [management.opentelemetry.resource_attributes]
+                    region = "terra-region-probe"
+                    """.formatted(collector.getAddress().getPort()));
+
+            try {
+                assertThat(get(host.port(), "/actuator/health").statusCode()).isEqualTo(200);
+            } finally {
+                close(host);
+            }
+
+            assertThat(received.get(10, TimeUnit.SECONDS)).contains("region", "terra-region-probe");
+        } finally {
+            collector.stop(0);
+        }
+    }
+
+    @Test
+    void managementKeys_systemProperty_overridesEnvironmentAndTerraToml_inEitherSpelling() throws Exception {
+        Files.writeString(directory.resolve("terra.toml"), "[management.endpoints.web]\nbase-path = \"/file\"\n");
+        for (var spelling : List.of("base-path", "base_path")) {
+            var name = "terra.management.endpoints.web." + spelling;
+
+            System.setProperty(name, "/property");
+            try {
+                var environment = TerraConfiguration.environment(Map.of("TERRA_MANAGEMENT__ENDPOINTS__WEB__BASE_PATH",
+                                                                        "/env"))
+                                                    .unwrap();
+                var dynamic = ConfigurationProvider.builder()
+                                                   .withSystemProperties("terra.")
+                                                   .withSource(environment)
+                                                   .build();
+                var deployment = new TerraConfiguration.Deployment(dynamic, ConfigurationProvider.builder().build());
+                var keys = TerraLaunchPlan.managementKeys(TerraConfiguration.host(directory, deployment).unwrap()).unwrap();
+
+                assertThat(keys).as(spelling).containsEntry("management.endpoints.web.base-path", "/property");
+            } finally {
+                System.clearProperty(name);
+            }
+        }
+    }
+
+    @Test
+    void load_unservedEndpointSwitchedOn_refusedAtLoad_switchedOffAccepted() throws Exception {
+        var key = "[management.endpoint.metrics]\nenabled = ";
+
+        write("test:ok:1", HTTP + key + "true\n");
+        var refused = TerraLaunchPlan.load(directory).await(timeSpan(10).seconds());
+
+        assertThat(refused.<String> fold(cause -> cause.message(), _ -> "loaded"))
+            .contains("management.endpoint.metrics.enabled", "not served");
+
+        write("test:ok:1", HTTP + key + "false\n");
+        assertThat(TerraLaunchPlan.load(directory).await(timeSpan(10).seconds()).isSuccess()).isTrue();
+    }
+
+    private static void receive(HttpExchange exchange, CompletableFuture<String> received) throws IOException {
+        try (exchange) {
+            received.complete(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.ISO_8859_1));
+            exchange.sendResponseHeaders(200, -1);
+        }
     }
 
     private ConfigurationProvider host(Map<String, String> environment) {
