@@ -301,6 +301,16 @@ public interface StorageEngine {
         return 0L;
     }
 
+    /// Refuse every write from now on; there is no reopening (#3256, a node that leaves). When this returns, every write admitted
+    /// earlier is stored, so an inventory read after it holds them all, and every later write fails with
+    /// [org.pragmatica.dht.DHTError.StorageClosedToWrites] and stores nothing: [#put], [#remove], every versioned put and remove,
+    /// repair copies ([#putReplica]), [#dropPartition] and [#collectTombstones].
+    ///
+    /// Not refused: the undo of a writer's own accept ([#removeIfExactly], [#restoreIfExactly]), which adds no key, and
+    /// [#clear] and [#shutdown], which end the engine. Abstract, so that every engine must answer it.
+    Unit closeToWrites();
+    /// Whether [#closeToWrites] was called.
+    boolean closedToWrites();
     /// Get approximate number of entries.
     long size();
     /// Clear all entries.

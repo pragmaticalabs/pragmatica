@@ -12,15 +12,33 @@
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
     SELECT schema_version FROM aether_schema_history_meta
     CREATE TABLE IF NOT EXISTS aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    PRIMARY KEY (version, type)\n)
+    SELECT script FROM aether_schema_history WHERE type = 'REPEATABLE'
+    SELECT COUNT(*) AS present FROM pg_attribute WHERE attrelid = to_regclass('aether_schema_history') AND attname = 'status' AND NOT attisdropped
     ALTER TABLE aether_schema_history ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS'
+    SELECT COUNT(*) AS present FROM pg_attribute WHERE attrelid = to_regclass('aether_schema_history') AND attname = 'statements_completed' AND NOT attisdropped
     ALTER TABLE aether_schema_history ADD COLUMN statements_completed INTEGER NOT NULL DEFAULT 0
-    INSERT INTO aether_schema_history_meta (schema_version) VALUES (?)  -- [2]
+    SELECT COUNT(*) AS present FROM pg_attribute WHERE attrelid = to_regclass('aether_schema_history') AND attname = 'script_key' AND NOT attisdropped
+    ALTER TABLE aether_schema_history ADD COLUMN script_key VARCHAR(255) DEFAULT '-' NOT NULL
+    UPDATE aether_schema_history SET script_key = script WHERE type = 'REPEATABLE' AND script_key = '-'
+    SELECT c.conname AS constraint_name, (SELECT COUNT(*) FROM pg_attribute a WHERE a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey) AND a.attname = 'script_key') AS keyed FROM pg_constraint c WHERE c.conrelid = to_regclass('aether_schema_history') AND c.contype = 'p'
+    ALTER TABLE aether_schema_history DROP CONSTRAINT "aether_schema_history_pkey", ADD PRIMARY KEY (version, type, script_key)
+    INSERT INTO aether_schema_history_meta (schema_version) VALUES (?)  -- [3]
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
  bootstrapFrom1 
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
     SELECT schema_version FROM aether_schema_history_meta
+    SELECT script FROM aether_schema_history WHERE type = 'REPEATABLE'
+    SELECT COUNT(*) AS present FROM pg_attribute WHERE attrelid = to_regclass('aether_schema_history') AND attname = 'status' AND NOT attisdropped
     ALTER TABLE aether_schema_history ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS'
+    SELECT COUNT(*) AS present FROM pg_attribute WHERE attrelid = to_regclass('aether_schema_history') AND attname = 'statements_completed' AND NOT attisdropped
     ALTER TABLE aether_schema_history ADD COLUMN statements_completed INTEGER NOT NULL DEFAULT 0
-    UPDATE aether_schema_history_meta SET schema_version = ?  -- [2]
+    SELECT COUNT(*) AS present FROM pg_attribute WHERE attrelid = to_regclass('aether_schema_history') AND attname = 'script_key' AND NOT attisdropped
+    ALTER TABLE aether_schema_history ADD COLUMN script_key VARCHAR(255) DEFAULT '-' NOT NULL
+    UPDATE aether_schema_history SET script_key = script WHERE type = 'REPEATABLE' AND script_key = '-'
+    SELECT c.conname AS constraint_name, (SELECT COUNT(*) FROM pg_attribute a WHERE a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey) AND a.attname = 'script_key') AS keyed FROM pg_constraint c WHERE c.conrelid = to_regclass('aether_schema_history') AND c.contype = 'p'
+    ALTER TABLE aether_schema_history DROP CONSTRAINT "aether_schema_history_pkey", ADD PRIMARY KEY (version, type, script_key)
+    UPDATE aether_schema_history_meta SET schema_version = ?  -- [3]
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
  claimOwnership 
     CREATE TABLE IF NOT EXISTS aether_schema_owner (blueprint_base VARCHAR(256) NOT NULL)
     SELECT blueprint_base FROM aether_schema_owner
@@ -28,22 +46,22 @@
  queryApplied 
     SELECT version, type, description, script, checksum, applied_by, applied_at, execution_ms FROM aether_schema_history WHERE status = 'SUCCESS' ORDER BY version
  recordMigration 
-    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, 5]
+    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, script_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, 5, -]
  recordInProgress 
-    DELETE FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
-    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, IN_PROGRESS]
+    DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
+    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed, script_key) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, IN_PROGRESS, -]
  updateProgress 
-    UPDATE aether_schema_history SET statements_completed = ? WHERE version = ? AND type = ?  -- [2, 7, VERSIONED]
+    UPDATE aether_schema_history SET statements_completed = ? WHERE version = ? AND type = ? AND script_key = ?  -- [2, 7, VERSIONED, -]
  markStatus 
-    UPDATE aether_schema_history SET status = ? WHERE version = ? AND type = ?  -- [FAILED, 7, VERSIONED]
+    UPDATE aether_schema_history SET status = ? WHERE version = ? AND type = ? AND script_key = ?  -- [FAILED, 7, VERSIONED, -]
  finalizeSuccess 
-    UPDATE aether_schema_history SET status = ?, checksum = ?, applied_at = ?, execution_ms = ?, statements_completed = ? WHERE version = ? AND type = ?  -- [SUCCESS, 42, 1000, 5, 3, 7, VERSIONED]
+    UPDATE aether_schema_history SET status = ?, checksum = ?, applied_at = ?, execution_ms = ?, statements_completed = ? WHERE version = ? AND type = ? AND script_key = ?  -- [SUCCESS, 42, 1000, 5, 3, 7, VERSIONED, -]
  queryProgress 
-    SELECT status, statements_completed, checksum FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
+    SELECT status, statements_completed, checksum FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
  removeMigration 
-    DELETE FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
+    DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
  queryRepeatableChecksum 
-    SELECT checksum FROM aether_schema_history WHERE type = 'REPEATABLE' AND description = ?  -- [desc]
+    SELECT checksum FROM aether_schema_history WHERE version = 0 AND type = 'REPEATABLE' AND script_key = ? AND status = 'SUCCESS'  -- [R__desc.sql]
 [MYSQL]
  evolution.meta 
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
@@ -58,15 +76,33 @@
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
     SELECT schema_version FROM aether_schema_history_meta
     CREATE TABLE IF NOT EXISTS aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    PRIMARY KEY (version, type)\n)
+    SELECT script FROM aether_schema_history WHERE type = 'REPEATABLE'
+    SELECT COUNT(*) AS present FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'aether_schema_history' AND column_name = 'status'
     ALTER TABLE aether_schema_history ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS'
+    SELECT COUNT(*) AS present FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'aether_schema_history' AND column_name = 'statements_completed'
     ALTER TABLE aether_schema_history ADD COLUMN statements_completed INTEGER NOT NULL DEFAULT 0
-    INSERT INTO aether_schema_history_meta (schema_version) VALUES (?)  -- [2]
+    SELECT COUNT(*) AS present FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'aether_schema_history' AND column_name = 'script_key'
+    ALTER TABLE aether_schema_history ADD COLUMN script_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT '-' NOT NULL
+    UPDATE aether_schema_history SET script_key = script WHERE type = 'REPEATABLE' AND script_key = '-'
+    SELECT 'PRIMARY' AS constraint_name, COUNT(*) AS keyed FROM information_schema.key_column_usage WHERE table_schema = DATABASE() AND table_name = 'aether_schema_history' AND constraint_name = 'PRIMARY' AND column_name = 'script_key'
+    ALTER TABLE aether_schema_history DROP PRIMARY KEY, ADD PRIMARY KEY (version, type, script_key)
+    INSERT INTO aether_schema_history_meta (schema_version) VALUES (?)  -- [3]
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
  bootstrapFrom1 
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
     SELECT schema_version FROM aether_schema_history_meta
+    SELECT script FROM aether_schema_history WHERE type = 'REPEATABLE'
+    SELECT COUNT(*) AS present FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'aether_schema_history' AND column_name = 'status'
     ALTER TABLE aether_schema_history ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS'
+    SELECT COUNT(*) AS present FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'aether_schema_history' AND column_name = 'statements_completed'
     ALTER TABLE aether_schema_history ADD COLUMN statements_completed INTEGER NOT NULL DEFAULT 0
-    UPDATE aether_schema_history_meta SET schema_version = ?  -- [2]
+    SELECT COUNT(*) AS present FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'aether_schema_history' AND column_name = 'script_key'
+    ALTER TABLE aether_schema_history ADD COLUMN script_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT '-' NOT NULL
+    UPDATE aether_schema_history SET script_key = script WHERE type = 'REPEATABLE' AND script_key = '-'
+    SELECT 'PRIMARY' AS constraint_name, COUNT(*) AS keyed FROM information_schema.key_column_usage WHERE table_schema = DATABASE() AND table_name = 'aether_schema_history' AND constraint_name = 'PRIMARY' AND column_name = 'script_key'
+    ALTER TABLE aether_schema_history DROP PRIMARY KEY, ADD PRIMARY KEY (version, type, script_key)
+    UPDATE aether_schema_history_meta SET schema_version = ?  -- [3]
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
  claimOwnership 
     CREATE TABLE IF NOT EXISTS aether_schema_owner (blueprint_base VARCHAR(256) NOT NULL)
     SELECT blueprint_base FROM aether_schema_owner
@@ -74,22 +110,22 @@
  queryApplied 
     SELECT version, type, description, script, checksum, applied_by, applied_at, execution_ms FROM aether_schema_history WHERE status = 'SUCCESS' ORDER BY version
  recordMigration 
-    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, 5]
+    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, script_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, 5, -]
  recordInProgress 
-    DELETE FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
-    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, IN_PROGRESS]
+    DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
+    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed, script_key) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, IN_PROGRESS, -]
  updateProgress 
-    UPDATE aether_schema_history SET statements_completed = ? WHERE version = ? AND type = ?  -- [2, 7, VERSIONED]
+    UPDATE aether_schema_history SET statements_completed = ? WHERE version = ? AND type = ? AND script_key = ?  -- [2, 7, VERSIONED, -]
  markStatus 
-    UPDATE aether_schema_history SET status = ? WHERE version = ? AND type = ?  -- [FAILED, 7, VERSIONED]
+    UPDATE aether_schema_history SET status = ? WHERE version = ? AND type = ? AND script_key = ?  -- [FAILED, 7, VERSIONED, -]
  finalizeSuccess 
-    UPDATE aether_schema_history SET status = ?, checksum = ?, applied_at = ?, execution_ms = ?, statements_completed = ? WHERE version = ? AND type = ?  -- [SUCCESS, 42, 1000, 5, 3, 7, VERSIONED]
+    UPDATE aether_schema_history SET status = ?, checksum = ?, applied_at = ?, execution_ms = ?, statements_completed = ? WHERE version = ? AND type = ? AND script_key = ?  -- [SUCCESS, 42, 1000, 5, 3, 7, VERSIONED, -]
  queryProgress 
-    SELECT status, statements_completed, checksum FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
+    SELECT status, statements_completed, checksum FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
  removeMigration 
-    DELETE FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
+    DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
  queryRepeatableChecksum 
-    SELECT checksum FROM aether_schema_history WHERE type = 'REPEATABLE' AND description = ?  -- [desc]
+    SELECT checksum FROM aether_schema_history WHERE version = 0 AND type = 'REPEATABLE' AND script_key = ? AND status = 'SUCCESS'  -- [R__desc.sql]
 [MARIADB]
  evolution.meta 
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
@@ -104,15 +140,33 @@
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
     SELECT schema_version FROM aether_schema_history_meta
     CREATE TABLE IF NOT EXISTS aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    PRIMARY KEY (version, type)\n)
+    SELECT script FROM aether_schema_history WHERE type = 'REPEATABLE'
+    SELECT COUNT(*) AS present FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'aether_schema_history' AND column_name = 'status'
     ALTER TABLE aether_schema_history ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS'
+    SELECT COUNT(*) AS present FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'aether_schema_history' AND column_name = 'statements_completed'
     ALTER TABLE aether_schema_history ADD COLUMN statements_completed INTEGER NOT NULL DEFAULT 0
-    INSERT INTO aether_schema_history_meta (schema_version) VALUES (?)  -- [2]
+    SELECT COUNT(*) AS present FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'aether_schema_history' AND column_name = 'script_key'
+    ALTER TABLE aether_schema_history ADD COLUMN script_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT '-' NOT NULL
+    UPDATE aether_schema_history SET script_key = script WHERE type = 'REPEATABLE' AND script_key = '-'
+    SELECT 'PRIMARY' AS constraint_name, COUNT(*) AS keyed FROM information_schema.key_column_usage WHERE table_schema = DATABASE() AND table_name = 'aether_schema_history' AND constraint_name = 'PRIMARY' AND column_name = 'script_key'
+    ALTER TABLE aether_schema_history DROP PRIMARY KEY, ADD PRIMARY KEY (version, type, script_key)
+    INSERT INTO aether_schema_history_meta (schema_version) VALUES (?)  -- [3]
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
  bootstrapFrom1 
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
     SELECT schema_version FROM aether_schema_history_meta
+    SELECT script FROM aether_schema_history WHERE type = 'REPEATABLE'
+    SELECT COUNT(*) AS present FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'aether_schema_history' AND column_name = 'status'
     ALTER TABLE aether_schema_history ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS'
+    SELECT COUNT(*) AS present FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'aether_schema_history' AND column_name = 'statements_completed'
     ALTER TABLE aether_schema_history ADD COLUMN statements_completed INTEGER NOT NULL DEFAULT 0
-    UPDATE aether_schema_history_meta SET schema_version = ?  -- [2]
+    SELECT COUNT(*) AS present FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'aether_schema_history' AND column_name = 'script_key'
+    ALTER TABLE aether_schema_history ADD COLUMN script_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT '-' NOT NULL
+    UPDATE aether_schema_history SET script_key = script WHERE type = 'REPEATABLE' AND script_key = '-'
+    SELECT 'PRIMARY' AS constraint_name, COUNT(*) AS keyed FROM information_schema.key_column_usage WHERE table_schema = DATABASE() AND table_name = 'aether_schema_history' AND constraint_name = 'PRIMARY' AND column_name = 'script_key'
+    ALTER TABLE aether_schema_history DROP PRIMARY KEY, ADD PRIMARY KEY (version, type, script_key)
+    UPDATE aether_schema_history_meta SET schema_version = ?  -- [3]
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
  claimOwnership 
     CREATE TABLE IF NOT EXISTS aether_schema_owner (blueprint_base VARCHAR(256) NOT NULL)
     SELECT blueprint_base FROM aether_schema_owner
@@ -120,45 +174,49 @@
  queryApplied 
     SELECT version, type, description, script, checksum, applied_by, applied_at, execution_ms FROM aether_schema_history WHERE status = 'SUCCESS' ORDER BY version
  recordMigration 
-    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, 5]
+    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, script_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, 5, -]
  recordInProgress 
-    DELETE FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
-    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, IN_PROGRESS]
+    DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
+    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed, script_key) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, IN_PROGRESS, -]
  updateProgress 
-    UPDATE aether_schema_history SET statements_completed = ? WHERE version = ? AND type = ?  -- [2, 7, VERSIONED]
+    UPDATE aether_schema_history SET statements_completed = ? WHERE version = ? AND type = ? AND script_key = ?  -- [2, 7, VERSIONED, -]
  markStatus 
-    UPDATE aether_schema_history SET status = ? WHERE version = ? AND type = ?  -- [FAILED, 7, VERSIONED]
+    UPDATE aether_schema_history SET status = ? WHERE version = ? AND type = ? AND script_key = ?  -- [FAILED, 7, VERSIONED, -]
  finalizeSuccess 
-    UPDATE aether_schema_history SET status = ?, checksum = ?, applied_at = ?, execution_ms = ?, statements_completed = ? WHERE version = ? AND type = ?  -- [SUCCESS, 42, 1000, 5, 3, 7, VERSIONED]
+    UPDATE aether_schema_history SET status = ?, checksum = ?, applied_at = ?, execution_ms = ?, statements_completed = ? WHERE version = ? AND type = ? AND script_key = ?  -- [SUCCESS, 42, 1000, 5, 3, 7, VERSIONED, -]
  queryProgress 
-    SELECT status, statements_completed, checksum FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
+    SELECT status, statements_completed, checksum FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
  removeMigration 
-    DELETE FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
+    DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
  queryRepeatableChecksum 
-    SELECT checksum FROM aether_schema_history WHERE type = 'REPEATABLE' AND description = ?  -- [desc]
+    SELECT checksum FROM aether_schema_history WHERE version = 0 AND type = 'REPEATABLE' AND script_key = ? AND status = 'SUCCESS'  -- [R__desc.sql]
 [H2]
  evolution.meta 
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
  evolution.owner 
     CREATE TABLE IF NOT EXISTS aether_schema_owner (blueprint_base VARCHAR(256) NOT NULL)
  evolution.v1 
-    CREATE TABLE IF NOT EXISTS aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    PRIMARY KEY (version, type)\n)
+    CREATE TABLE IF NOT EXISTS aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    script_key     VARCHAR(255) DEFAULT '-' NOT NULL,\n    PRIMARY KEY (version, type, script_key)\n)
  evolution.v2 
     ALTER TABLE aether_schema_history ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS'
     ALTER TABLE aether_schema_history ADD COLUMN statements_completed INTEGER NOT NULL DEFAULT 0
  bootstrap 
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
     SELECT schema_version FROM aether_schema_history_meta
-    CREATE TABLE IF NOT EXISTS aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    PRIMARY KEY (version, type)\n)
+    CREATE TABLE IF NOT EXISTS aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    script_key     VARCHAR(255) DEFAULT '-' NOT NULL,\n    PRIMARY KEY (version, type, script_key)\n)
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
     ALTER TABLE aether_schema_history ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS'
     ALTER TABLE aether_schema_history ADD COLUMN statements_completed INTEGER NOT NULL DEFAULT 0
-    INSERT INTO aether_schema_history_meta (schema_version) VALUES (?)  -- [2]
+    INSERT INTO aether_schema_history_meta (schema_version) VALUES (?)  -- [3]
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
  bootstrapFrom1 
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
     SELECT schema_version FROM aether_schema_history_meta
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
     ALTER TABLE aether_schema_history ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS'
     ALTER TABLE aether_schema_history ADD COLUMN statements_completed INTEGER NOT NULL DEFAULT 0
-    UPDATE aether_schema_history_meta SET schema_version = ?  -- [2]
+    UPDATE aether_schema_history_meta SET schema_version = ?  -- [3]
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
  claimOwnership 
     CREATE TABLE IF NOT EXISTS aether_schema_owner (blueprint_base VARCHAR(256) NOT NULL)
     SELECT blueprint_base FROM aether_schema_owner
@@ -166,45 +224,49 @@
  queryApplied 
     SELECT version, type, description, script, checksum, applied_by, applied_at, execution_ms FROM aether_schema_history WHERE status = 'SUCCESS' ORDER BY version
  recordMigration 
-    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, 5]
+    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, script_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, 5, -]
  recordInProgress 
-    DELETE FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
-    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, IN_PROGRESS]
+    DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
+    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed, script_key) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, IN_PROGRESS, -]
  updateProgress 
-    UPDATE aether_schema_history SET statements_completed = ? WHERE version = ? AND type = ?  -- [2, 7, VERSIONED]
+    UPDATE aether_schema_history SET statements_completed = ? WHERE version = ? AND type = ? AND script_key = ?  -- [2, 7, VERSIONED, -]
  markStatus 
-    UPDATE aether_schema_history SET status = ? WHERE version = ? AND type = ?  -- [FAILED, 7, VERSIONED]
+    UPDATE aether_schema_history SET status = ? WHERE version = ? AND type = ? AND script_key = ?  -- [FAILED, 7, VERSIONED, -]
  finalizeSuccess 
-    UPDATE aether_schema_history SET status = ?, checksum = ?, applied_at = ?, execution_ms = ?, statements_completed = ? WHERE version = ? AND type = ?  -- [SUCCESS, 42, 1000, 5, 3, 7, VERSIONED]
+    UPDATE aether_schema_history SET status = ?, checksum = ?, applied_at = ?, execution_ms = ?, statements_completed = ? WHERE version = ? AND type = ? AND script_key = ?  -- [SUCCESS, 42, 1000, 5, 3, 7, VERSIONED, -]
  queryProgress 
-    SELECT status, statements_completed, checksum FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
+    SELECT status, statements_completed, checksum FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
  removeMigration 
-    DELETE FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
+    DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
  queryRepeatableChecksum 
-    SELECT checksum FROM aether_schema_history WHERE type = 'REPEATABLE' AND description = ?  -- [desc]
+    SELECT checksum FROM aether_schema_history WHERE version = 0 AND type = 'REPEATABLE' AND script_key = ? AND status = 'SUCCESS'  -- [R__desc.sql]
 [SQLITE]
  evolution.meta 
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
  evolution.owner 
     CREATE TABLE IF NOT EXISTS aether_schema_owner (blueprint_base VARCHAR(256) NOT NULL)
  evolution.v1 
-    CREATE TABLE IF NOT EXISTS aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    PRIMARY KEY (version, type)\n)
+    CREATE TABLE IF NOT EXISTS aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    script_key     VARCHAR(255) DEFAULT '-' NOT NULL,\n    PRIMARY KEY (version, type, script_key)\n)
  evolution.v2 
     ALTER TABLE aether_schema_history ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS'
     ALTER TABLE aether_schema_history ADD COLUMN statements_completed INTEGER NOT NULL DEFAULT 0
  bootstrap 
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
     SELECT schema_version FROM aether_schema_history_meta
-    CREATE TABLE IF NOT EXISTS aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    PRIMARY KEY (version, type)\n)
+    CREATE TABLE IF NOT EXISTS aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    script_key     VARCHAR(255) DEFAULT '-' NOT NULL,\n    PRIMARY KEY (version, type, script_key)\n)
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
     ALTER TABLE aether_schema_history ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS'
     ALTER TABLE aether_schema_history ADD COLUMN statements_completed INTEGER NOT NULL DEFAULT 0
-    INSERT INTO aether_schema_history_meta (schema_version) SELECT CAST(? AS INTEGER) WHERE NOT EXISTS (SELECT 1 FROM aether_schema_history_meta)  -- [2]
+    INSERT INTO aether_schema_history_meta (schema_version) SELECT CAST(? AS INTEGER) WHERE NOT EXISTS (SELECT 1 FROM aether_schema_history_meta)  -- [3]
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
  bootstrapFrom1 
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
     SELECT schema_version FROM aether_schema_history_meta
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
     ALTER TABLE aether_schema_history ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS'
     ALTER TABLE aether_schema_history ADD COLUMN statements_completed INTEGER NOT NULL DEFAULT 0
-    UPDATE aether_schema_history_meta SET schema_version = ?  -- [2]
+    UPDATE aether_schema_history_meta SET schema_version = ?  -- [3]
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
  claimOwnership 
     CREATE TABLE IF NOT EXISTS aether_schema_owner (blueprint_base VARCHAR(256) NOT NULL)
     SELECT blueprint_base FROM aether_schema_owner
@@ -213,42 +275,46 @@
  queryApplied 
     SELECT version, type, description, script, checksum, applied_by, applied_at, execution_ms FROM aether_schema_history WHERE status = 'SUCCESS' ORDER BY version
  recordMigration 
-    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, 5]
+    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, script_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, 5, -]
  recordInProgress 
-    DELETE FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
-    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, IN_PROGRESS]
+    DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
+    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed, script_key) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, IN_PROGRESS, -]
  updateProgress 
-    UPDATE aether_schema_history SET statements_completed = ? WHERE version = ? AND type = ?  -- [2, 7, VERSIONED]
+    UPDATE aether_schema_history SET statements_completed = ? WHERE version = ? AND type = ? AND script_key = ?  -- [2, 7, VERSIONED, -]
  markStatus 
-    UPDATE aether_schema_history SET status = ? WHERE version = ? AND type = ?  -- [FAILED, 7, VERSIONED]
+    UPDATE aether_schema_history SET status = ? WHERE version = ? AND type = ? AND script_key = ?  -- [FAILED, 7, VERSIONED, -]
  finalizeSuccess 
-    UPDATE aether_schema_history SET status = ?, checksum = ?, applied_at = ?, execution_ms = ?, statements_completed = ? WHERE version = ? AND type = ?  -- [SUCCESS, 42, 1000, 5, 3, 7, VERSIONED]
+    UPDATE aether_schema_history SET status = ?, checksum = ?, applied_at = ?, execution_ms = ?, statements_completed = ? WHERE version = ? AND type = ? AND script_key = ?  -- [SUCCESS, 42, 1000, 5, 3, 7, VERSIONED, -]
  queryProgress 
-    SELECT status, statements_completed, checksum FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
+    SELECT status, statements_completed, checksum FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
  removeMigration 
-    DELETE FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
+    DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
  queryRepeatableChecksum 
-    SELECT checksum FROM aether_schema_history WHERE type = 'REPEATABLE' AND description = ?  -- [desc]
+    SELECT checksum FROM aether_schema_history WHERE version = 0 AND type = 'REPEATABLE' AND script_key = ? AND status = 'SUCCESS'  -- [R__desc.sql]
 [ORACLE]
  evolution.meta 
     BEGIN EXECUTE IMMEDIATE q'[CREATE TABLE aether_schema_history_meta (schema_version INTEGER NOT NULL)]'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -955 THEN RAISE; END IF; END;
  evolution.owner 
     BEGIN EXECUTE IMMEDIATE q'[CREATE TABLE aether_schema_owner (blueprint_base VARCHAR(256) NOT NULL)]'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -955 THEN RAISE; END IF; END;
  evolution.v1 
-    BEGIN EXECUTE IMMEDIATE q'[CREATE TABLE aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       NUMBER(19)       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     NUMBER(19)       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    PRIMARY KEY (version, type)\n)]'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -955 THEN RAISE; END IF; END;
+    BEGIN EXECUTE IMMEDIATE q'[CREATE TABLE aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       NUMBER(19)       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     NUMBER(19)       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    script_key     VARCHAR(255) DEFAULT '-' NOT NULL,\n    PRIMARY KEY (version, type, script_key)\n)]'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -955 THEN RAISE; END IF; END;
  evolution.v2 
     ALTER TABLE aether_schema_history ADD (status VARCHAR(16) DEFAULT 'SUCCESS' NOT NULL, statements_completed INTEGER DEFAULT 0 NOT NULL)
  bootstrap 
     BEGIN EXECUTE IMMEDIATE q'[CREATE TABLE aether_schema_history_meta (schema_version INTEGER NOT NULL)]'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -955 THEN RAISE; END IF; END;
     SELECT schema_version FROM aether_schema_history_meta
-    BEGIN EXECUTE IMMEDIATE q'[CREATE TABLE aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       NUMBER(19)       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     NUMBER(19)       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    PRIMARY KEY (version, type)\n)]'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -955 THEN RAISE; END IF; END;
+    BEGIN EXECUTE IMMEDIATE q'[CREATE TABLE aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       NUMBER(19)       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     NUMBER(19)       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    script_key     VARCHAR(255) DEFAULT '-' NOT NULL,\n    PRIMARY KEY (version, type, script_key)\n)]'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -955 THEN RAISE; END IF; END;
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
     ALTER TABLE aether_schema_history ADD (status VARCHAR(16) DEFAULT 'SUCCESS' NOT NULL, statements_completed INTEGER DEFAULT 0 NOT NULL)
-    INSERT INTO aether_schema_history_meta (schema_version) VALUES (?)  -- [2]
+    INSERT INTO aether_schema_history_meta (schema_version) VALUES (?)  -- [3]
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
  bootstrapFrom1 
     BEGIN EXECUTE IMMEDIATE q'[CREATE TABLE aether_schema_history_meta (schema_version INTEGER NOT NULL)]'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -955 THEN RAISE; END IF; END;
     SELECT schema_version FROM aether_schema_history_meta
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
     ALTER TABLE aether_schema_history ADD (status VARCHAR(16) DEFAULT 'SUCCESS' NOT NULL, statements_completed INTEGER DEFAULT 0 NOT NULL)
-    UPDATE aether_schema_history_meta SET schema_version = ?  -- [2]
+    UPDATE aether_schema_history_meta SET schema_version = ?  -- [3]
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
  claimOwnership 
     BEGIN EXECUTE IMMEDIATE q'[CREATE TABLE aether_schema_owner (blueprint_base VARCHAR(256) NOT NULL)]'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -955 THEN RAISE; END IF; END;
     SELECT blueprint_base FROM aether_schema_owner
@@ -256,42 +322,46 @@
  queryApplied 
     SELECT version, type, description, script, checksum, applied_by, applied_at, execution_ms FROM aether_schema_history WHERE status = 'SUCCESS' ORDER BY version
  recordMigration 
-    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, 5]
+    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, script_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, 5, -]
  recordInProgress 
-    DELETE FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
-    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, IN_PROGRESS]
+    DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
+    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed, script_key) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, IN_PROGRESS, -]
  updateProgress 
-    UPDATE aether_schema_history SET statements_completed = ? WHERE version = ? AND type = ?  -- [2, 7, VERSIONED]
+    UPDATE aether_schema_history SET statements_completed = ? WHERE version = ? AND type = ? AND script_key = ?  -- [2, 7, VERSIONED, -]
  markStatus 
-    UPDATE aether_schema_history SET status = ? WHERE version = ? AND type = ?  -- [FAILED, 7, VERSIONED]
+    UPDATE aether_schema_history SET status = ? WHERE version = ? AND type = ? AND script_key = ?  -- [FAILED, 7, VERSIONED, -]
  finalizeSuccess 
-    UPDATE aether_schema_history SET status = ?, checksum = ?, applied_at = ?, execution_ms = ?, statements_completed = ? WHERE version = ? AND type = ?  -- [SUCCESS, 42, 1000, 5, 3, 7, VERSIONED]
+    UPDATE aether_schema_history SET status = ?, checksum = ?, applied_at = ?, execution_ms = ?, statements_completed = ? WHERE version = ? AND type = ? AND script_key = ?  -- [SUCCESS, 42, 1000, 5, 3, 7, VERSIONED, -]
  queryProgress 
-    SELECT status, statements_completed, checksum FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
+    SELECT status, statements_completed, checksum FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
  removeMigration 
-    DELETE FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
+    DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
  queryRepeatableChecksum 
-    SELECT checksum FROM aether_schema_history WHERE type = 'REPEATABLE' AND description = ?  -- [desc]
+    SELECT checksum FROM aether_schema_history WHERE version = 0 AND type = 'REPEATABLE' AND script_key = ? AND status = 'SUCCESS'  -- [R__desc.sql]
 [SQLSERVER]
  evolution.meta 
     IF OBJECT_ID(N'aether_schema_history_meta', N'U') IS NULL CREATE TABLE aether_schema_history_meta (schema_version INTEGER NOT NULL)
  evolution.owner 
     IF OBJECT_ID(N'aether_schema_owner', N'U') IS NULL CREATE TABLE aether_schema_owner (blueprint_base VARCHAR(256) NOT NULL)
  evolution.v1 
-    IF OBJECT_ID(N'aether_schema_history', N'U') IS NULL CREATE TABLE aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    PRIMARY KEY (version, type)\n)
+    IF OBJECT_ID(N'aether_schema_history', N'U') IS NULL CREATE TABLE aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    script_key     NVARCHAR(255) COLLATE Latin1_General_100_BIN2 DEFAULT '-' NOT NULL,\n    PRIMARY KEY (version, type, script_key)\n)
  evolution.v2 
     ALTER TABLE aether_schema_history ADD status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS', statements_completed INTEGER NOT NULL DEFAULT 0
  bootstrap 
     IF OBJECT_ID(N'aether_schema_history_meta', N'U') IS NULL CREATE TABLE aether_schema_history_meta (schema_version INTEGER NOT NULL)
     SELECT schema_version FROM aether_schema_history_meta
-    IF OBJECT_ID(N'aether_schema_history', N'U') IS NULL CREATE TABLE aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    PRIMARY KEY (version, type)\n)
+    IF OBJECT_ID(N'aether_schema_history', N'U') IS NULL CREATE TABLE aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    script_key     NVARCHAR(255) COLLATE Latin1_General_100_BIN2 DEFAULT '-' NOT NULL,\n    PRIMARY KEY (version, type, script_key)\n)
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
     ALTER TABLE aether_schema_history ADD status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS', statements_completed INTEGER NOT NULL DEFAULT 0
-    INSERT INTO aether_schema_history_meta (schema_version) VALUES (?)  -- [2]
+    INSERT INTO aether_schema_history_meta (schema_version) VALUES (?)  -- [3]
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
  bootstrapFrom1 
     IF OBJECT_ID(N'aether_schema_history_meta', N'U') IS NULL CREATE TABLE aether_schema_history_meta (schema_version INTEGER NOT NULL)
     SELECT schema_version FROM aether_schema_history_meta
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
     ALTER TABLE aether_schema_history ADD status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS', statements_completed INTEGER NOT NULL DEFAULT 0
-    UPDATE aether_schema_history_meta SET schema_version = ?  -- [2]
+    UPDATE aether_schema_history_meta SET schema_version = ?  -- [3]
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
  claimOwnership 
     IF OBJECT_ID(N'aether_schema_owner', N'U') IS NULL CREATE TABLE aether_schema_owner (blueprint_base VARCHAR(256) NOT NULL)
     SELECT blueprint_base FROM aether_schema_owner
@@ -299,42 +369,46 @@
  queryApplied 
     SELECT version, type, description, script, checksum, applied_by, applied_at, execution_ms FROM aether_schema_history WHERE status = 'SUCCESS' ORDER BY version
  recordMigration 
-    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, 5]
+    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, script_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, 5, -]
  recordInProgress 
-    DELETE FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
-    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, IN_PROGRESS]
+    DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
+    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed, script_key) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, IN_PROGRESS, -]
  updateProgress 
-    UPDATE aether_schema_history SET statements_completed = ? WHERE version = ? AND type = ?  -- [2, 7, VERSIONED]
+    UPDATE aether_schema_history SET statements_completed = ? WHERE version = ? AND type = ? AND script_key = ?  -- [2, 7, VERSIONED, -]
  markStatus 
-    UPDATE aether_schema_history SET status = ? WHERE version = ? AND type = ?  -- [FAILED, 7, VERSIONED]
+    UPDATE aether_schema_history SET status = ? WHERE version = ? AND type = ? AND script_key = ?  -- [FAILED, 7, VERSIONED, -]
  finalizeSuccess 
-    UPDATE aether_schema_history SET status = ?, checksum = ?, applied_at = ?, execution_ms = ?, statements_completed = ? WHERE version = ? AND type = ?  -- [SUCCESS, 42, 1000, 5, 3, 7, VERSIONED]
+    UPDATE aether_schema_history SET status = ?, checksum = ?, applied_at = ?, execution_ms = ?, statements_completed = ? WHERE version = ? AND type = ? AND script_key = ?  -- [SUCCESS, 42, 1000, 5, 3, 7, VERSIONED, -]
  queryProgress 
-    SELECT status, statements_completed, checksum FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
+    SELECT status, statements_completed, checksum FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
  removeMigration 
-    DELETE FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
+    DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
  queryRepeatableChecksum 
-    SELECT checksum FROM aether_schema_history WHERE type = 'REPEATABLE' AND description = ?  -- [desc]
+    SELECT checksum FROM aether_schema_history WHERE version = 0 AND type = 'REPEATABLE' AND script_key = ? AND status = 'SUCCESS'  -- [R__desc.sql]
 [DB2]
  evolution.meta 
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
  evolution.owner 
     CREATE TABLE IF NOT EXISTS aether_schema_owner (blueprint_base VARCHAR(256) NOT NULL)
  evolution.v1 
-    CREATE TABLE IF NOT EXISTS aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    PRIMARY KEY (version, type)\n)
+    CREATE TABLE IF NOT EXISTS aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    script_key     VARCHAR(255) DEFAULT '-' NOT NULL,\n    PRIMARY KEY (version, type, script_key)\n)
  evolution.v2 
     ALTER TABLE aether_schema_history ADD (status VARCHAR(16) DEFAULT 'SUCCESS' NOT NULL, statements_completed INTEGER DEFAULT 0 NOT NULL)
  bootstrap 
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
     SELECT schema_version FROM aether_schema_history_meta
-    CREATE TABLE IF NOT EXISTS aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    PRIMARY KEY (version, type)\n)
+    CREATE TABLE IF NOT EXISTS aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    script_key     VARCHAR(255) DEFAULT '-' NOT NULL,\n    PRIMARY KEY (version, type, script_key)\n)
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
     ALTER TABLE aether_schema_history ADD (status VARCHAR(16) DEFAULT 'SUCCESS' NOT NULL, statements_completed INTEGER DEFAULT 0 NOT NULL)
-    INSERT INTO aether_schema_history_meta (schema_version) SELECT CAST(? AS INTEGER) FROM SYSIBM.SYSDUMMY1 WHERE NOT EXISTS (SELECT 1 FROM aether_schema_history_meta)  -- [2]
+    INSERT INTO aether_schema_history_meta (schema_version) SELECT CAST(? AS INTEGER) FROM SYSIBM.SYSDUMMY1 WHERE NOT EXISTS (SELECT 1 FROM aether_schema_history_meta)  -- [3]
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
  bootstrapFrom1 
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
     SELECT schema_version FROM aether_schema_history_meta
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
     ALTER TABLE aether_schema_history ADD (status VARCHAR(16) DEFAULT 'SUCCESS' NOT NULL, statements_completed INTEGER DEFAULT 0 NOT NULL)
-    UPDATE aether_schema_history_meta SET schema_version = ?  -- [2]
+    UPDATE aether_schema_history_meta SET schema_version = ?  -- [3]
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
  claimOwnership 
     CREATE TABLE IF NOT EXISTS aether_schema_owner (blueprint_base VARCHAR(256) NOT NULL)
     SELECT blueprint_base FROM aether_schema_owner
@@ -343,45 +417,49 @@
  queryApplied 
     SELECT version, type, description, script, checksum, applied_by, applied_at, execution_ms FROM aether_schema_history WHERE status = 'SUCCESS' ORDER BY version
  recordMigration 
-    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, 5]
+    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, script_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, 5, -]
  recordInProgress 
-    DELETE FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
-    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, IN_PROGRESS]
+    DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
+    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed, script_key) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, IN_PROGRESS, -]
  updateProgress 
-    UPDATE aether_schema_history SET statements_completed = ? WHERE version = ? AND type = ?  -- [2, 7, VERSIONED]
+    UPDATE aether_schema_history SET statements_completed = ? WHERE version = ? AND type = ? AND script_key = ?  -- [2, 7, VERSIONED, -]
  markStatus 
-    UPDATE aether_schema_history SET status = ? WHERE version = ? AND type = ?  -- [FAILED, 7, VERSIONED]
+    UPDATE aether_schema_history SET status = ? WHERE version = ? AND type = ? AND script_key = ?  -- [FAILED, 7, VERSIONED, -]
  finalizeSuccess 
-    UPDATE aether_schema_history SET status = ?, checksum = ?, applied_at = ?, execution_ms = ?, statements_completed = ? WHERE version = ? AND type = ?  -- [SUCCESS, 42, 1000, 5, 3, 7, VERSIONED]
+    UPDATE aether_schema_history SET status = ?, checksum = ?, applied_at = ?, execution_ms = ?, statements_completed = ? WHERE version = ? AND type = ? AND script_key = ?  -- [SUCCESS, 42, 1000, 5, 3, 7, VERSIONED, -]
  queryProgress 
-    SELECT status, statements_completed, checksum FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
+    SELECT status, statements_completed, checksum FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
  removeMigration 
-    DELETE FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
+    DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
  queryRepeatableChecksum 
-    SELECT checksum FROM aether_schema_history WHERE type = 'REPEATABLE' AND description = ?  -- [desc]
+    SELECT checksum FROM aether_schema_history WHERE version = 0 AND type = 'REPEATABLE' AND script_key = ? AND status = 'SUCCESS'  -- [R__desc.sql]
 [COCKROACHDB]
  evolution.meta 
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
  evolution.owner 
     CREATE TABLE IF NOT EXISTS aether_schema_owner (blueprint_base VARCHAR(256) NOT NULL)
  evolution.v1 
-    CREATE TABLE IF NOT EXISTS aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    PRIMARY KEY (version, type)\n)
+    CREATE TABLE IF NOT EXISTS aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    script_key     VARCHAR(255) DEFAULT '-' NOT NULL,\n    PRIMARY KEY (version, type, script_key)\n)
  evolution.v2 
     ALTER TABLE aether_schema_history ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS'
     ALTER TABLE aether_schema_history ADD COLUMN statements_completed INTEGER NOT NULL DEFAULT 0
  bootstrap 
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
     SELECT schema_version FROM aether_schema_history_meta
-    CREATE TABLE IF NOT EXISTS aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    PRIMARY KEY (version, type)\n)
+    CREATE TABLE IF NOT EXISTS aether_schema_history (\n    version        INTEGER      NOT NULL,\n    type           VARCHAR(16)  DEFAULT 'VERSIONED' NOT NULL,\n    description    VARCHAR(256) NOT NULL,\n    script         VARCHAR(512) NOT NULL,\n    checksum       BIGINT       NOT NULL,\n    applied_by     VARCHAR(128) NOT NULL,\n    applied_at     BIGINT       NOT NULL,\n    execution_ms   INTEGER      NOT NULL,\n    script_key     VARCHAR(255) DEFAULT '-' NOT NULL,\n    PRIMARY KEY (version, type, script_key)\n)
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
     ALTER TABLE aether_schema_history ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS'
     ALTER TABLE aether_schema_history ADD COLUMN statements_completed INTEGER NOT NULL DEFAULT 0
-    INSERT INTO aether_schema_history_meta (schema_version) SELECT CAST(? AS INTEGER) WHERE NOT EXISTS (SELECT 1 FROM aether_schema_history_meta)  -- [2]
+    INSERT INTO aether_schema_history_meta (schema_version) SELECT CAST(? AS INTEGER) WHERE NOT EXISTS (SELECT 1 FROM aether_schema_history_meta)  -- [3]
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
  bootstrapFrom1 
     CREATE TABLE IF NOT EXISTS aether_schema_history_meta (schema_version INTEGER NOT NULL)
     SELECT schema_version FROM aether_schema_history_meta
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
     ALTER TABLE aether_schema_history ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'SUCCESS'
     ALTER TABLE aether_schema_history ADD COLUMN statements_completed INTEGER NOT NULL DEFAULT 0
-    UPDATE aether_schema_history_meta SET schema_version = ?  -- [2]
+    UPDATE aether_schema_history_meta SET schema_version = ?  -- [3]
+    SELECT script_key FROM aether_schema_history WHERE 1 = 0
  claimOwnership 
     CREATE TABLE IF NOT EXISTS aether_schema_owner (blueprint_base VARCHAR(256) NOT NULL)
     SELECT blueprint_base FROM aether_schema_owner
@@ -390,19 +468,19 @@
  queryApplied 
     SELECT version, type, description, script, checksum, applied_by, applied_at, execution_ms FROM aether_schema_history WHERE status = 'SUCCESS' ORDER BY version
  recordMigration 
-    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, 5]
+    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, script_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, 5, -]
  recordInProgress 
-    DELETE FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
-    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, IN_PROGRESS]
+    DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
+    INSERT INTO aether_schema_history (version, type, description, script, checksum, applied_by, applied_at, execution_ms, status, statements_completed, script_key) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?)  -- [7, VERSIONED, desc, V7__desc.sql, 42, node-1, 1000, IN_PROGRESS, -]
  updateProgress 
-    UPDATE aether_schema_history SET statements_completed = ? WHERE version = ? AND type = ?  -- [2, 7, VERSIONED]
+    UPDATE aether_schema_history SET statements_completed = ? WHERE version = ? AND type = ? AND script_key = ?  -- [2, 7, VERSIONED, -]
  markStatus 
-    UPDATE aether_schema_history SET status = ? WHERE version = ? AND type = ?  -- [FAILED, 7, VERSIONED]
+    UPDATE aether_schema_history SET status = ? WHERE version = ? AND type = ? AND script_key = ?  -- [FAILED, 7, VERSIONED, -]
  finalizeSuccess 
-    UPDATE aether_schema_history SET status = ?, checksum = ?, applied_at = ?, execution_ms = ?, statements_completed = ? WHERE version = ? AND type = ?  -- [SUCCESS, 42, 1000, 5, 3, 7, VERSIONED]
+    UPDATE aether_schema_history SET status = ?, checksum = ?, applied_at = ?, execution_ms = ?, statements_completed = ? WHERE version = ? AND type = ? AND script_key = ?  -- [SUCCESS, 42, 1000, 5, 3, 7, VERSIONED, -]
  queryProgress 
-    SELECT status, statements_completed, checksum FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
+    SELECT status, statements_completed, checksum FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
  removeMigration 
-    DELETE FROM aether_schema_history WHERE version = ? AND type = ?  -- [7, VERSIONED]
+    DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?  -- [7, VERSIONED, -]
  queryRepeatableChecksum 
-    SELECT checksum FROM aether_schema_history WHERE type = 'REPEATABLE' AND description = ?  -- [desc]
+    SELECT checksum FROM aether_schema_history WHERE version = 0 AND type = 'REPEATABLE' AND script_key = ? AND status = 'SUCCESS'  -- [R__desc.sql]
