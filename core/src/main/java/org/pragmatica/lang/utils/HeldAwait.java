@@ -14,6 +14,12 @@ import org.pragmatica.lang.Contract;
 /// `PARKED` to `WOKEN` puts it back, and only the winner of that change does: the resolver before it unparks, or the
 /// thread itself after a timeout or an interrupt. `NEW` to `WOKEN` counts nothing. A thread that was never counted (a
 /// foreign one, or the thread that holds time) counts nothing at all.
+///
+/// **One window is not covered.** `Thread.interrupt()` does not pass through this class, so an interrupted waiter counts
+/// itself. The window opens when `interrupt()` returns to its caller and closes when the interrupted thread has run again
+/// and counted itself in [#await]. If nothing else is counted in between, the count reads zero although that task is
+/// about to run, and a held clock that reads it then moves time too early. A resolve, a fired time limit and a cancelled
+/// promise have no such window. A test that interrupts a waiter must join it before it relies on quiet.
 public final class HeldAwait {
     private enum State {
         NEW,
