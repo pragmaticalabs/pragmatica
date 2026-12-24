@@ -121,10 +121,10 @@ class JarInstallerTest {
         truncateEntry(otherArchive());
         try (var other = FileSystems.newFileSystem(workDir.resolve(ARCHIVE))) {
             assertThat(installFromTemp(other.getPath(DOWNLOADED)).isFailure()).isTrue();
+            assertThat(target).hasContent(INSTALLED);
             assertThat(other.getPath(DOWNLOADED)).doesNotExist();
         }
 
-        assertThat(target).hasContent(INSTALLED);
         assertThat(workDir.resolve("jbct.jar.new")).doesNotExist();
     }
 
