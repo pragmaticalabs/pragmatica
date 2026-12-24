@@ -1111,8 +1111,7 @@ class ManagementServerImpl implements ManagementServer {
     }
 
     private static String escapeJson(String value) {
-        return value.replace("\\", "\\\\")
-                    .replace("\"", "\\\"");
+        return JsonText.escape(value);
     }
 
     @SuppressWarnings("JBCT-PAT-01")

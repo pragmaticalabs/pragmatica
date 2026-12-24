@@ -1490,17 +1490,7 @@ public class AlertManager {
     }
 
     private String escapeJson(String s) {
-        return Option.option(s)
-                     .map(AlertManager::doEscapeJson)
-                     .or("");
-    }
-
-    private static String doEscapeJson(String s) {
-        return s.replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t");
+        return JsonText.escape(s);
     }
 
     public record SliceFailureAlert(Artifact artifact,

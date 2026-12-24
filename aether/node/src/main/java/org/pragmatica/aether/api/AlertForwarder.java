@@ -329,13 +329,7 @@ public class AlertForwarder implements AsyncCloseable {
     }
 
     private String escapeJson(String s) {
-        return Option.option(s)
-                     .map(str -> str.replace("\\", "\\\\")
-                                    .replace("\"", "\\\"")
-                                    .replace("\n", "\\n")
-                                    .replace("\r", "\\r")
-                                    .replace("\t", "\\t"))
-                     .or("");
+        return JsonText.escape(s);
     }
 
     public void shutdown() {
