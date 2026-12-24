@@ -1064,8 +1064,8 @@ public final class KvBackupService {
     /// never on an outcome: the no-remote arm of [#pushIfRemote] returns `WRITTEN` as well. The marks come from `captured`, which the store may have
     /// left behind already.
     ///
-    /// An incarnation number without a term allows no mark, and no retry changes that: nothing is marked (design-out: no epoch start can carry
-    /// such a term either).
+    /// An incarnation number without a term allows no mark, and no retry changes that, so nothing is marked. No epoch start can carry such a term
+    /// either, so there is nothing a mark could name.
     @Contract
     private void landed(Captured captured) {
         LandingMarkWriter.landedMarks(captured.entries())
@@ -1081,7 +1081,7 @@ public final class KvBackupService {
     }
 
     /// One batch: the partitions of the last landed document that have no mark, or one of an older term. A higher revision in the same term is
-    /// marked only on request ([#markLanded]). A failed batch is retried (FER, degrade forward): the existing tick commits it again from the last
+    /// marked only on request ([#markLanded]). A failed batch is retried: the existing tick commits it again from the last
     /// landed document, until it is committed or a newer landing replaces it. Until then a mark is missing, never wrong.
     @Contract
     private void commitMissingMarks() {
