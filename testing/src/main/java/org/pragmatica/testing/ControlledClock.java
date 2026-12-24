@@ -28,6 +28,7 @@ import org.pragmatica.lang.utils.Time;
 /// the running tasks are counted ([TaskCount]). While held, time stands still, timers are kept here, and they run only
 /// when the holding thread moves time. **Quiet** means the count is zero and no counted thread has its interrupt flag
 /// set: `interrupt()` does not pass through the library, so an interrupted waiter is counted again only once it runs.
+/// An interrupt from a thread that is not counted is a cause from outside: the test sends it on its own thread.
 ///
 /// The clock and the timers are one per JVM, guarded by `LOCK`. A thread that the library did not start (Netty, QUIC, a
 /// test's own `new Thread`) is not seen.
@@ -269,13 +270,16 @@ public final class ControlledClock implements Time.Control {
         }
     }
 
-    /// Three looks, in this order. A count at zero means that whoever interrupted a waiter has ended, so the flag is
-    /// visible to the second look. A waiter that wakes after the first look counts itself before anybody can clear its
-    /// flag, so the third look sees it unless it has ended.
+    /// The looks are in this order. A count at zero means that whoever interrupted a waiter has ended or parked, so the
+    /// flag is visible to the next look. A woken waiter can interrupt another one between the looks and be gone again;
+    /// it was counted to do so, which `starts` shows.
     private static boolean quiet(int own) {
+        var starts = TaskCount.starts();
+
         return TaskCount.running() <= own
                && noneInterrupted()
-               && TaskCount.running() <= own;
+               && TaskCount.running() <= own
+               && TaskCount.starts() == starts;
     }
 
     private static boolean noneInterrupted() {

@@ -1,9 +1,11 @@
 package org.pragmatica.lang.utils;
 
+import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.NullReturn;
@@ -20,14 +22,16 @@ public final class TaskCount {
     private TaskCount() {}
 
     private static final AtomicInteger RUNNING = new AtomicInteger();
+    /// Raised after every increment of `RUNNING`, never lowered. A reader that saw it unchanged saw no increment.
+    private static final AtomicLong STARTS = new AtomicLong();
     private static final Set<Task> TASKS = ConcurrentHashMap.newKeySet();
     private static final ThreadLocal<Task> CURRENT = new ThreadLocal<>();
 
     /// Counts `body` from this call. The result must be either run once or abandoned.
     public static Task submitted(Runnable body) {
-        var task = new Task(body);
-
         RUNNING.incrementAndGet();
+        var task = new Task(body, STARTS.incrementAndGet());
+
         TASKS.add(task);
 
         return task;
@@ -37,9 +41,16 @@ public final class TaskCount {
         return RUNNING.get();
     }
 
-    /// The tasks not yet ended, parked ones among them.
+    /// How many times the count was ever raised.
+    public static long starts() {
+        return STARTS.get();
+    }
+
+    /// The tasks not yet ended, parked ones among them, oldest first.
     public static List<Task> tasks() {
-        return List.copyOf(TASKS);
+        return TASKS.stream()
+                    .sorted(Comparator.comparingLong(task -> task.order))
+                    .toList();
     }
 
     /// The counted task the calling thread runs, or null on a thread the library did not start.
@@ -50,10 +61,12 @@ public final class TaskCount {
 
     public static final class Task implements Runnable {
         private final Runnable body;
+        private final long order;
         private volatile Thread thread;
 
-        private Task(Runnable body) {
+        private Task(Runnable body, long order) {
             this.body = body;
+            this.order = order;
         }
 
         @Override
@@ -94,6 +107,7 @@ public final class TaskCount {
 
         Unit resume() {
             RUNNING.incrementAndGet();
+            STARTS.incrementAndGet();
 
             return Unit.unit();
         }

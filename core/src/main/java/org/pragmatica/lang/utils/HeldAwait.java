@@ -17,6 +17,7 @@ import org.pragmatica.lang.Contract;
 ///
 /// `Thread.interrupt()` does not pass through this class, so an interrupted waiter counts itself once it runs. Until then
 /// the count can read zero: whoever reads it for quiet must also treat a set interrupt flag on a counted thread as busy.
+/// The waiter is counted before `await` returns, so before its caller can clear the flag.
 public final class HeldAwait {
     private enum State {
         NEW,
