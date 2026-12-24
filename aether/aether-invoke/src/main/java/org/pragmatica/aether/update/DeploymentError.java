@@ -226,6 +226,50 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         }
     }
 
+    /// 409 — the blueprint is one of the two of an active rollout: `rolledOut`, or the owner of a slice being replaced. Its delete would take
+    /// away what the rollout, or its rollback, runs. Nothing was deleted; ending the rollout lifts the refusal.
+    record BlueprintInRollout(BlueprintId blueprint, String deploymentId, String rolledOut, String state) implements DeploymentError {
+        public static BlueprintInRollout blueprintInRollout(BlueprintId blueprint,
+                                                            String deploymentId,
+                                                            String rolledOut,
+                                                            String state) {
+            return new BlueprintInRollout(blueprint, deploymentId, rolledOut, state);
+        }
+
+        @Override
+        public String message() {
+            return "Blueprint '" + blueprint.asString()
+                 + "' was not deleted: deployment " + deploymentId
+                 + " is rolling out blueprint " + rolledOut
+                 + " (state " + state
+                 + "). Complete this deployment or roll it back, then delete the blueprint.";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
+    /// 503 — no core leader is committed (an election is in progress), and only a leader transaction can delete a blueprint. The client did
+    /// nothing wrong and nothing was deleted: the same request succeeds once a leader is committed.
+    record BlueprintDeleteUnavailable(BlueprintId blueprint, Cause origin) implements DeploymentError, Cause.Wrapped {
+        public static BlueprintDeleteUnavailable blueprintDeleteUnavailable(BlueprintId blueprint, Cause origin) {
+            return new BlueprintDeleteUnavailable(blueprint, origin);
+        }
+
+        @Override
+        public String message() {
+            return "Blueprint '" + blueprint.asString()
+                 + "' was not deleted: no core leader is committed yet. Nothing was deleted; retry shortly.";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.SERVICE_UNAVAILABLE;
+        }
+    }
+
     /// 404 — the blueprint named in the request is not registered on this cluster. This is THE
     /// variant behind #569: it was the observed 500 on `POST /api/deploy`.
     record BlueprintNotFound(String blueprintId) implements DeploymentError {

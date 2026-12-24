@@ -51,6 +51,7 @@ import org.pragmatica.aether.slice.repository.Location;
 import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.aether.update.CleanupPolicy;
 import org.pragmatica.aether.update.Deployment;
+import org.pragmatica.aether.update.DeploymentError.BlueprintDeleteUnavailable;
 import org.pragmatica.aether.update.DeploymentError.SliceOwnershipConflict;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.aether.update.DeploymentState;
@@ -74,6 +75,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
+import static org.pragmatica.aether.update.DeploymentError.BlueprintInRollout.blueprintInRollout;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -833,8 +835,23 @@ class CrossBlueprintDependencyTest {
         return start(SHOP_V2).onFailure(cause -> Assertions.fail(cause.message())).unwrap();
     }
 
+    /// The delete request, which must be accepted, and what the cluster does about it.
     private void delete(String id) {
+        requestDelete(id).onFailure(cause -> Assertions.fail(cause.message()));
+        settle();
+    }
+
+    private Result<Unit> requestDelete(String id) {
+        return service.delete(blueprintId(id)).await();
+    }
+
+    /// The removal of the record alone, past the check of the delete request.
+    private void removeRecord(String id) {
         h.seedRemove(new AppBlueprintKey(blueprintId(id)));
+        settle();
+    }
+
+    private void settle() {
         h.advanceBySeconds(30);
         nodesFollowTheirGoals();
     }
@@ -939,16 +956,175 @@ class CrossBlueprintDependencyTest {
         assertThat(running(ORDERS)).containsExactlyInAnyOrderElementsOf(CORES);
     }
 
-    /// Red when: either version of a rollout that is not finished can be deleted, although the target names only one of them.
+    /// The engine's own guard, for a removal that reached the store. Red when: either version of a rollout that is not finished can be deleted,
+    /// although the target names only one of them.
     @Test
     void rolloutActive_theDeleteOfEitherVersionIsRefused() {
         startOfTheNextShop();
         h.clearLog();
-        delete(SHOP_V2);
+        removeRecord(SHOP_V2);
         assertThat(h.warns("blueprint-delete-refused")).as("the new version").hasSize(1);
-        delete(SHOP);
+        removeRecord(SHOP);
         assertThat(h.warns("blueprint-delete-refused")).as("and the old version").hasSize(2);
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
+    }
+
+    /// Red when: a delete request during a rollout commits the removal of the replaced or of the new version.
+    @Test
+    void rolloutActive_theDeleteRequestOfEitherVersionIsRefused() {
+        var started = startOfTheNextShop();
+
+        assertInRollout(requestDelete(SHOP), SHOP, started);
+        assertInRollout(requestDelete(SHOP_V2), SHOP_V2, started);
+
+        var promoted = manager().promote(started.deploymentId()).onFailure(cause -> Assertions.fail(cause.message())).unwrap();
+
+        assertInRollout(requestDelete(SHOP), SHOP, promoted);
+        assertInRollout(requestDelete(SHOP_V2), SHOP_V2, promoted);
+        settle();
+        assertThat(running(ORDERS_V2)).as("control: the rollout goes on").containsExactlyInAnyOrderElementsOf(CORES);
+    }
+
+    /// Red when: the refusal does not tell the operator which rollout holds the blueprint and how to end it.
+    @Test
+    void rolloutActive_theRefusalNamesTheRolloutAndTheWaysOut() {
+        var started = startOfTheNextShop();
+        var refusal = blueprintInRollout(blueprintId(SHOP), started.deploymentId(), SHOP_V2, started.state().name());
+
+        assertThat(refusal.httpStatus()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(refusal.message()).contains(SHOP, started.deploymentId(), SHOP_V2, started.state().name(), "Complete", "roll it back");
+        assertInRollout(requestDelete(SHOP), SHOP, started);
+    }
+
+    /// The rollout starts after the delete read the committed state and before it writes. Red when: both commit.
+    @Test
+    void rolloutStarted_betweenTheReadAndTheWriteOfADelete_theDeleteOfTheReplacedVersionIsRefused() {
+        registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
+        assertRefusedByTheStartBeforeItsWrite(SHOP, () -> {});
+    }
+
+    @Test
+    void rolloutStarted_betweenTheReadAndTheWriteOfADelete_theDeleteOfTheNewVersionIsRefused() {
+        registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
+        assertRefusedByTheStartBeforeItsWrite(SHOP_V2, () -> {});
+    }
+
+    /// The shop, published again without the orders slice, still owns its target. Red when: the delete watches only the declared slices.
+    @Test
+    void rolloutStarted_ofASliceTheReplacedVersionOwnsAndNoLongerDeclares_theDeleteIsRefused() {
+        registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
+        h.seed(new AppBlueprintKey(blueprintId(SHOP)), blueprint(SHOP, true, "attempt-2", slice(BILLING, 3, 2, Set.of())));
+        assertThat(ownerOf(ORDERS)).as("control: the owner of the slice").isEqualTo(Option.some(blueprintId(SHOP)));
+        assertRefusedByTheStartBeforeItsWrite(SHOP, () -> {});
+    }
+
+    /// The delete read a blueprint that declares another slice than the one published again and rolled out. Red when: it removes the blueprint
+    /// whatever is committed by then.
+    @Test
+    void rolloutStarted_ofABlueprintPublishedAgainSinceTheDeleteReadIt_theDeleteIsRefused() {
+        registerTheNextShop(slice(BILLING, 3, 2, Set.of()));
+        assertRefusedByTheStartBeforeItsWrite(SHOP_V2, () -> h.seed(new AppBlueprintKey(blueprintId(SHOP_V2)),
+                                                                   blueprint(SHOP_V2, true, "attempt-v2b", slice(ORDERS_V2, 3, 2, Set.of()))));
+    }
+
+    /// The delete commits after the start read the committed state and before it writes. Red when: both commit.
+    @Test
+    void deleteOfTheNewVersion_betweenTheReadAndTheWriteOfAStart_theStartIsRefused() {
+        assertStartRefusedByTheDeleteBeforeItsWrite(SHOP_V2);
+    }
+
+    @Test
+    void deleteOfTheReplacedVersion_betweenTheReadAndTheWriteOfAStart_theStartIsRefused() {
+        assertStartRefusedByTheDeleteBeforeItsWrite(SHOP);
+    }
+
+    /// Red when: a rollout blocks the delete of a blueprint that has no part in it.
+    @Test
+    void rolloutActive_theDeleteRequestOfABlueprintThatOnlyDeclaresTheSlice_isAccepted() {
+        h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
+        h.drain();
+
+        var started = startOfTheNextShop();
+
+        delete(PAYMENTS);
+
+        assertThat(h.store.get(new AppBlueprintKey(blueprintId(PAYMENTS)))).isEqualTo(Option.none());
+        assertThat(rolloutActive(started)).as("control: the rollout is active").isTrue();
+    }
+
+    /// Red when: the delete of a blueprint that is not there fails, or touches the rollout.
+    @Test
+    void rolloutActive_theDeleteOfAnAbsentBlueprintSucceeds() {
+        var started = startOfTheNextShop();
+
+        delete("org.example:shop:9.0.0");
+
+        assertThat(rolloutActive(started)).isTrue();
+        assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
+    }
+
+    /// Red when: a delete that no leader can authorize answers success, or removes the blueprint.
+    @Test
+    void noCommittedLeader_theDeleteIsUnavailableAndDeletesNothing() {
+        h = FsmHarness.harness();
+        service = BlueprintService.blueprintService(cluster, h.store, _ -> Causes.cause("no artifacts").promise(), true);
+        h.seed(new AppBlueprintKey(blueprintId(SHOP)), shop("attempt-1", Set.of()));
+
+        requestDelete(SHOP).onSuccess(_ -> Assertions.fail("deleted without a leader"))
+                           .onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(BlueprintDeleteUnavailable.class,
+                                                                                        CrossBlueprintDependencyTest::assertRetryable));
+        assertThat(h.store.get(new AppBlueprintKey(blueprintId(SHOP)))).isNotEqualTo(Option.none());
+    }
+
+    private static void assertRetryable(BlueprintDeleteUnavailable refusal) {
+        assertThat(refusal.httpStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(refusal.message()).contains(SHOP, "Nothing was deleted", "retry");
+    }
+
+    private void registerTheNextShop(ResolvedSlice slice) {
+        nodesFollowTheirGoals();
+        h.seed(new AppBlueprintKey(blueprintId(SHOP_V2)), blueprint(SHOP_V2, true, "attempt-v2", slice));
+        h.drain();
+    }
+
+    private void assertRefusedByTheStartBeforeItsWrite(String deleted, Runnable beforeTheStart) {
+        var manager = manager();
+        var started = new ArrayList<Deployment>();
+
+        beforeTheNextWrite = () -> {
+            beforeTheStart.run();
+            startWithoutDraining(manager, SHOP_V2).onSuccess(started::add);
+        };
+        var result = requestDelete(deleted);
+
+        assertThat(started).as("control: the rollout started").hasSize(1);
+        assertInRollout(result, deleted, started.getFirst());
+    }
+
+    private void assertStartRefusedByTheDeleteBeforeItsWrite(String deleted) {
+        registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
+
+        var manager = manager();
+        var accepted = new ArrayList<Unit>();
+
+        beforeTheNextWrite = () -> requestDelete(deleted).onSuccess(accepted::add);
+        var started = start(manager, SHOP_V2);
+
+        assertThat(accepted).as("control: the delete was accepted").hasSize(1);
+        started.onSuccess(deployment -> Assertions.fail("started: " + deployment));
+        assertThat(h.store.get(new AppBlueprintKey(blueprintId(deleted)))).isEqualTo(Option.none());
+        assertThat(targetOf(ORDERS)).isNotEqualTo(Option.some(ORDERS_V2.version()));
+        h.store.forEach(DeploymentKey.class, DeploymentValue.class, (key, _) -> Assertions.fail("a rollout is recorded: " + key));
+    }
+
+    private void assertInRollout(Result<Unit> deleted, String id, Deployment rollout) {
+        deleted.onSuccess(_ -> Assertions.fail("deleted: " + id))
+               .onFailure(cause -> assertThat(cause).isEqualTo(blueprintInRollout(blueprintId(id),
+                                                                                 rollout.deploymentId(),
+                                                                                 SHOP_V2,
+                                                                                 rollout.state().name())));
+        assertThat(h.store.get(new AppBlueprintKey(blueprintId(id)))).as("still stored: " + id).isNotEqualTo(Option.none());
+        assertThat(rolloutActive(rollout)).as("the rollout is active").isTrue();
     }
 
     private void changeLeader(Runnable whileThereIsNone) {
@@ -1054,17 +1230,21 @@ class CrossBlueprintDependencyTest {
     }
 
     private Result<Deployment> start(DeploymentManager manager, String blueprint) {
-        var started = manager.start(blueprint,
-                                    artifact(blueprint).version(),
-                                    DeploymentStrategy.BLUE_GREEN,
-                                    new StrategyConfig.BlueGreenConfig(timeSpan(30).seconds()),
-                                    HealthThresholds.DEFAULT,
-                                    CleanupPolicy.IMMEDIATE,
-                                    3);
+        var started = startWithoutDraining(manager, blueprint);
 
         h.drain();
 
         return started;
+    }
+
+    private static Result<Deployment> startWithoutDraining(DeploymentManager manager, String blueprint) {
+        return manager.start(blueprint,
+                             artifact(blueprint).version(),
+                             DeploymentStrategy.BLUE_GREEN,
+                             new StrategyConfig.BlueGreenConfig(timeSpan(30).seconds()),
+                             HealthThresholds.DEFAULT,
+                             CleanupPolicy.IMMEDIATE,
+                             3);
     }
 
     private void finish(Deployment started) {

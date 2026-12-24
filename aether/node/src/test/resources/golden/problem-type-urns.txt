@@ -124,7 +124,9 @@ org.pragmatica.aether.resource.token.JwtClaimsError$LifetimeOutOfRange=about:bla
 org.pragmatica.aether.resource.token.JwtClaimsError$ReservedClaims=about:blank
 org.pragmatica.aether.resource.token.JwtClaimsError$Several=about:blank
 
-# root org.pragmatica.aether.update.DeploymentError (13 leaves)
+# root org.pragmatica.aether.update.DeploymentError (15 leaves)
+org.pragmatica.aether.update.DeploymentError$BlueprintDeleteUnavailable=urn:pragmatica:problem:deployment-error.blueprint-delete-unavailable
+org.pragmatica.aether.update.DeploymentError$BlueprintInRollout=urn:pragmatica:problem:deployment-error.blueprint-in-rollout
 org.pragmatica.aether.update.DeploymentError$BlueprintNotFound=urn:pragmatica:problem:deployment-error.blueprint-not-found
 org.pragmatica.aether.update.DeploymentError$ConsensusFailure=urn:pragmatica:problem:deployment-error.consensus-failure
 org.pragmatica.aether.update.DeploymentError$DeploymentAlreadyExists=urn:pragmatica:problem:deployment-error.deployment-already-exists

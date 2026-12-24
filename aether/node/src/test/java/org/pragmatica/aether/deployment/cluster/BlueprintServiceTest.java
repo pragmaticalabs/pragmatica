@@ -60,6 +60,9 @@ import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.dht.DHTClient;
@@ -935,16 +938,22 @@ class BlueprintServiceTest {
         private List<List<KVCommand<AetherKey>>> batchesTouching(AetherKey key) {
             return liveCluster.appliedBatches()
                               .stream()
-                              .filter(batch -> batch.stream().anyMatch(command -> key.equals(command.key())))
+                              .filter(batch -> batch.stream().anyMatch(command -> touches(command, key)))
                               .toList();
         }
 
         private List<List<KVCommand<AetherKey>>> batchesContainingBoth(AetherKey first, AetherKey second) {
             return liveCluster.appliedBatches()
                               .stream()
-                              .filter(batch -> batch.stream().anyMatch(command -> first.equals(command.key()))
-                                            && batch.stream().anyMatch(command -> second.equals(command.key())))
+                              .filter(batch -> batch.stream().anyMatch(command -> touches(command, first))
+                                            && batch.stream().anyMatch(command -> touches(command, second)))
                               .toList();
+        }
+
+        private static boolean touches(KVCommand<AetherKey> command, AetherKey key) {
+            return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
+                   ? transaction.mutations().stream().anyMatch(mutation -> key.equals(mutation.key()))
+                   : key.equals(command.key());
         }
 
         private void seedFailedOutcome(TestKVStore targetStore, BlueprintId id) {
@@ -1352,6 +1361,8 @@ class BlueprintServiceTest {
 
     // Test implementation of KVStore
     private static class TestKVStore extends KVStore<AetherKey, AetherValue> {
+        private static final LeaderValue LEADER = LeaderValue.leaderValue(NodeId.nodeId("test-node").unwrap(), 1L);
+
         private final Map<AetherKey, AetherValue> storage = new HashMap<>();
 
         public TestKVStore() {
@@ -1366,6 +1377,13 @@ class BlueprintServiceTest {
         @Override
         public Option<AetherValue> get(AetherKey key) {
             return Option.option(storage.get(key));
+        }
+
+        @Override
+        public <VV> Option<VV> getTyped(StructuredKey key, Class<VV> valueClass) {
+            return Option.<Object>option(key instanceof LeaderKey ? LEADER : storage.get(key))
+                         .filter(valueClass::isInstance)
+                         .map(valueClass::cast);
         }
 
         @Override
@@ -1389,8 +1407,9 @@ class BlueprintServiceTest {
 
         // Per-command application used directly by tests and by the batch override above.
         @SuppressWarnings({"unchecked", "rawtypes"})
-        public Option<AetherValue> processCommand(KVCommand command) {
+        public Object processCommand(KVCommand command) {
             return switch (command) {
+                case KVCommand.LeaderTransaction<?, ?> transaction -> processTransaction((KVCommand.LeaderTransaction<AetherKey, AetherValue>) transaction);
                 case KVCommand.Put<?, ?> put -> {
                     storage.put((AetherKey) put.key(), (AetherValue) put.value());
                     yield Option.none();
@@ -1402,6 +1421,25 @@ class BlueprintServiceTest {
                 case KVCommand.Get<?> get -> Option.option(storage.get((AetherKey) get.key()));
                 default -> Option.none();
             };
+        }
+
+        /// All or nothing, as the production applier decides it: the committed leader, every witness and every expected value must match.
+        private KVCommand.TransactionResult processTransaction(KVCommand.LeaderTransaction<AetherKey, AetherValue> transaction) {
+            var accepted = LEADER.equals(transaction.leader())
+                           && transaction.guards().stream().allMatch(guard -> get(guard.key()).map(Object.class::cast).equals(guard.expected()))
+                           && transaction.mutations().stream().allMatch(mutation -> get(mutation.key()).equals(mutation.expected()));
+
+            if (accepted) {
+                transaction.mutations().forEach(this::applyMutation);
+            }
+
+            return new KVCommand.TransactionResult(transaction.transactionId(), accepted);
+        }
+
+        private void applyMutation(KVCommand.Mutation<AetherKey, AetherValue> mutation) {
+            mutation.replacement()
+                    .onPresent(value -> storage.put(mutation.key(), value))
+                    .onEmpty(() -> storage.remove(mutation.key()));
         }
     }
 }
