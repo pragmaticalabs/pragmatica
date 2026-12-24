@@ -451,8 +451,11 @@ Show cluster events:
 # All events
 aether events
 
-# Events since a specific time
+# Events strictly after an instant (one exactly at it is not listed)
 aether events --since 2024-01-15T10:30:00Z
+
+# An offset works too; the CLI URL-encodes the value
+aether events --since 2024-01-15T12:30:00+02:00
 
 # One operator-warning class, by its details.code (exact match; an unknown code lists nothing)
 aether events --code swim-kill-gate-held
@@ -464,7 +467,7 @@ aether events --severity warning
 aether events --code core-absence-fence --severity CRITICAL
 ```
 
-`--code` and `--severity` map to the `code` and `severity` query parameters of [`GET /api/v1/events`](management-api.md#get-apiv1events). A `--severity` value other than `INFO`, `WARNING` or `CRITICAL` is refused by the node with a 400.
+`--since`, `--code` and `--severity` map to the `since`, `code` and `severity` query parameters of [`GET /api/v1/events`](management-api.md#get-apiv1events). A `--severity` value other than `INFO`, `WARNING` or `CRITICAL` is refused by the node with a 400, as is a `--since` value that is not an ISO-8601 instant with a zone.
 
 Output:
 ```
