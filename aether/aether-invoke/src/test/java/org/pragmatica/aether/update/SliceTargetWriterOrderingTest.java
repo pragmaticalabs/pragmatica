@@ -222,8 +222,9 @@ class SliceTargetWriterOrderingTest {
 
     /// #2662 (CTO caution): a deployment of a blueprint whose later slice has no committed target yet (a register-only publish) creates
     /// that target, as the unfenced writer did. The create expects the target absent and witnesses the deployment's blueprint, so it is
-    /// refused when the blueprint was deleted under it. The first slice's target names the blueprint, so its own write is witnessed too: the
-    /// tests of the create's witness remove that target first, which leaves only creates in the refused write.
+    /// refused when the blueprint was deleted under it. The first slice's target names the blueprint, so its own write is witnessed too:
+    /// only the rollback, with that target removed first, is refused by the create's witness alone. A start whose first target is gone is
+    /// refused before it is built again, because its basis has changed.
     @Nested
     class DeploymentAbsentTarget {
         private static final ArtifactBase SECOND = Artifact.artifact("org.test:second-slice:1.0.0").unwrap().base();
@@ -263,14 +264,12 @@ class SliceTargetWriterOrderingTest {
 
             node.awaitHeld();
             commit(new KVCommand.Remove<>(TARGET_KEY));
-            node.commitOldest();
-            node.awaitHeld();
             commit(new KVCommand.Remove<>(BLUEPRINT_KEY));
             node.commitAllAsTheyArrive();
 
             assertThat(committedTarget()).as("no target is created for a deleted blueprint").isEqualTo(Option.none());
             assertThat(target(SECOND_KEY)).as("no target is created for a deleted blueprint").isEqualTo(Option.none());
-            assertThat(failure(started.join())).isInstanceOf(SliceTargetFenceError.BlueprintAbsent.class);
+            assertThat(failure(started.join())).isInstanceOf(DeploymentError.BlueprintNotFound.class);
         }
 
         /// The first slice's target outlives its blueprint here: the start is refused for that orphan, and creates nothing beside it.

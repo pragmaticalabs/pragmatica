@@ -34,6 +34,7 @@ import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.messaging.MessageRouter;
@@ -430,12 +431,19 @@ class DeploymentRecordFenceTest {
     /// late start has passed its first check before the other one commits.
     @Nested
     class OverlappingStarts {
-        /// The shared slice already runs the version both blueprints name, so the first start leaves the late one's basis as it was.
+        /// The shared slice already runs the version both blueprints name, so the first start leaves the late one's basis as it was. The other
+        /// blueprint takes the shared slice before it starts: the refusal names its rollout, not the owner of the slice.
         @Test
         void start_otherBlueprintSharingAnUnchangedSliceCommitsFirst_refusedNamingIt() {
             shareAnUnchangedSliceWith(OTHER_BLUEPRINT);
+            commitTarget(SECOND_SLICE.base(), OLD, OTHER_BLUEPRINT);
+            beforeNextCommit(() -> {
+                commitTarget(THIRD_SLICE.base(), NEW, OTHER_BLUEPRINT);
+                succeeded(start(OTHER_BLUEPRINT, NEW));
+            });
 
-            assertLateStartRefusedFor(OTHER_BLUEPRINT, () -> {});
+            assertRefusedFor(start(), OTHER_BLUEPRINT);
+            assertThat(committedTarget().currentVersion()).isEqualTo(OLD);
         }
 
         @Test
@@ -669,7 +677,12 @@ class DeploymentRecordFenceTest {
     }
 
     private void commitTarget(ArtifactBase base, Version version) {
-        putTarget(base, SliceTargetValue.sliceTargetValue(version, 3));
+        commitTarget(base, version, BLUEPRINT);
+    }
+
+    /// A rollout changes only a target that names a version of its blueprint.
+    private void commitTarget(ArtifactBase base, Version version, String owner) {
+        putTarget(base, SliceTargetValue.sliceTargetValue(version, 3, Option.some(BlueprintId.blueprintId(owner).unwrap())));
     }
 
     private void resizeTarget(int instances) {
