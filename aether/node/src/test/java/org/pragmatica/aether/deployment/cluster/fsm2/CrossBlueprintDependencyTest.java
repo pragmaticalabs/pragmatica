@@ -657,6 +657,25 @@ class CrossBlueprintDependencyTest {
         assertThat(target(ORDERS)).as("the target without an owner, later").isEqualTo(Option.some(ownerless));
     }
 
+    /// Nobody may change or remove such a target, so the operator is told of each one when a leader takes over.
+    /// Red when: a new leader is silent about a target without an owner, warns of one that has an owner, or repeats the warning.
+    @Test
+    void newLeader_warnsOnceOfEachTargetWithoutAnOwner() throws IOException {
+        emptyCluster();
+        changeLeader(() -> {
+            h.seed(new SliceTargetKey(STOCK.base()), SliceTargetValue.sliceTargetValue(STOCK.version(), 3, Option.none()));
+            h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, Option.none()));
+            h.seed(new SliceTargetKey(BILLING.base()), SliceTargetValue.sliceTargetValue(BILLING.version(), 3, Option.some(blueprintId(SHOP))));
+        });
+        h.advanceBySeconds(300);
+
+        assertThat(h.warns("slice-target-ownerless")).extracting(ClusterEffect.Warn::subject)
+                                                     .containsExactly(ORDERS.base().asString(), STOCK.base().asString());
+        assertThat(h.warns("slice-target-ownerless")).extracting(ClusterEffect.Warn::message)
+                                                     .allSatisfy(message -> assertThat(message).contains("recreate the cluster")
+                                                                                               .doesNotContainIgnoringCase("publish"));
+    }
+
     private static AppBlueprintValue shopWithStock() {
         return blueprint(SHOP, false, "attempt-s", slice(ORDERS, 3, 2, Set.of()), slice(STOCK, 3, 2, Set.of()));
     }
