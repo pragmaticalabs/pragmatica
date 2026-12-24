@@ -700,6 +700,7 @@ public sealed interface Indexer {
 
     static ClusterModel removeApply(ClusterModel m, BlueprintId id) {
         m.applies = m.applies.remove(id);
+        m.refusedPublishes = m.refusedPublishes.remove(id);
 
         return m;
     }

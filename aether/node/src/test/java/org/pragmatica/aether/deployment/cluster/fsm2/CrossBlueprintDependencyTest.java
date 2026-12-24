@@ -50,6 +50,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
+import org.pragmatica.aether.slice.kvstore.OpenApply;
 import org.pragmatica.aether.slice.repository.Location;
 import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.aether.update.CleanupPolicy;
@@ -978,6 +979,93 @@ class CrossBlueprintDependencyTest {
         nodesFollowTheirGoals();
 
         assertThat(goals(ORDERS)).isEqualTo(loaded);
+        assertThat(running(ORDERS)).containsExactlyInAnyOrderElementsOf(CORES);
+    }
+
+    /// The payments blueprint deploys `slice` while its target is not committed yet, so the publish of the shop is accepted and only the engine
+    /// refuses it.
+    private void publishTheShopRefusedByTheEngine(Artifact slice) {
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
+        h.clearLog();
+        publish(PAYMENTS, slice);
+        var put = h.submits(ClusterModel.SubmitKind.TARGETS).getFirst();
+
+        publish(SHOP, slice);
+        h.holdKinds = Set.of();
+        h.settleHeld(put, h.applyHeld(put.correlationId()));
+
+        assertThat(ownerOf(slice)).as("control: owner of the slice").isEqualTo(Option.some(blueprintId(PAYMENTS)));
+        assertThat(h.warns("blueprint-rejected")).as("control: refused by the engine").isNotEmpty();
+    }
+
+    private void assertTheShopIsClosedAsRejected(Artifact slice) {
+        var outcome = outcomeOf(SHOP).unwrap();
+
+        assertThat(outcome.status() + "/" + outcome.cause()).as("outcome of the shop").isEqualTo("FAILED/blueprint-rejected");
+        assertThat(outcome.failingSlices()).as("refused slices").containsExactly(slice.base().asString());
+        assertThat(applyOf(SHOP)).as("apply record").isEqualTo(Option.none());
+        assertThat(OpenApply.openApplyOf(h.store, blueprintId(SHOP).base())).as("open apply").isEqualTo(Option.none());
+    }
+
+    /// Red when: the apply of a publish the engine refuses stays open because the engine keeps the registered blueprint.
+    @Test
+    void registeredBlueprint_publishRefusedByTheEngine_itsApplyEndsFailed() throws IOException {
+        emptyCluster();
+        register(SHOP);
+        var registered = h.model().blueprints.get(blueprintId(SHOP));
+
+        publishTheShopRefusedByTheEngine(ORDERS);
+        h.advanceBySeconds(5);
+
+        assertTheShopIsClosedAsRejected(ORDERS);
+        assertThat(h.model().blueprints.get(blueprintId(SHOP))).as("registered blueprint").isEqualTo(registered);
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
+    }
+
+    /// Red when: the refusal changes a target of the blueprint that runs, or a rollout of its next version stays refused.
+    @Test
+    void runningBlueprint_publishRefusedByTheEngine_keepsRunningAndItsRolloutStarts() {
+        nodesFollowTheirGoals();
+        register(SHOP_V2);
+        var before = target(ORDERS);
+
+        publishTheShopRefusedByTheEngine(STOCK);
+        h.advanceBySeconds(5);
+
+        assertTheShopIsClosedAsRejected(STOCK);
+        assertThat(target(ORDERS)).as("target of the running slice").isEqualTo(before);
+        assertThat(running(ORDERS)).containsExactlyInAnyOrderElementsOf(CORES);
+        assertThat(rolloutActive(startAccepted(SHOP_V2))).as("rollout").isTrue();
+    }
+
+    /// Red when: the write that ends the apply is sent once only.
+    @Test
+    void registeredBlueprint_publishRefusedByTheEngine_theLostOutcomeWriteIsRepeated() throws IOException {
+        emptyCluster();
+        register(SHOP);
+        h.loseKinds = Set.of(ClusterModel.SubmitKind.OUTCOME);
+        publishTheShopRefusedByTheEngine(ORDERS);
+        h.advanceBySeconds(120);
+        assertThat(applyOf(SHOP).isPresent()).as("control: apply open while the write is lost").isTrue();
+        assertThat(h.submits(ClusterModel.SubmitKind.OUTCOME).size()).as("outcome writes").isGreaterThan(1);
+
+        h.loseKinds = Set.of();
+        h.advanceBySeconds(120);
+
+        assertTheShopIsClosedAsRejected(ORDERS);
+    }
+
+    /// Red when: a refused publish ends the apply of the accepted one that follows it.
+    @Test
+    void runningBlueprint_publishedAgainAfterARefusedPublish_itsApplySucceeds() {
+        nodesFollowTheirGoals();
+        publishTheShopRefusedByTheEngine(STOCK);
+        publish(SHOP, ORDERS);
+        nodesFollowTheirGoals();
+
+        assertThat(outcomeOf(SHOP).map(DeploymentOutcomeValue::status)).isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
+        assertThat(applyOf(SHOP)).as("apply record").isEqualTo(Option.none());
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP)));
         assertThat(running(ORDERS)).containsExactlyInAnyOrderElementsOf(CORES);
     }
 

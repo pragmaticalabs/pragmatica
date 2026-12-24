@@ -102,6 +102,7 @@ public sealed interface Blueprints {
                      : declared(expanded);
 
         m.unnotifiedAttempts = m.unnotifiedAttempts.remove(id);
+        m.refusedPublishes = m.refusedPublishes.remove(id);
         Indexer.indexBlueprint(m, id, value);
         if (value.registerOnly()) {
             return m;
@@ -224,13 +225,20 @@ public sealed interface Blueprints {
                            .or(false);
     }
 
-    /// A blueprint the mirror already holds with its slices keeps them: they run, and the committed targets name it.
+    /// A blueprint the mirror already holds with its slices keeps them: they run, and the committed targets name it. Only the apply of the refused
+    /// publish ends ([#redrive]).
     private static ClusterModel rejected(ClusterModel m, Ctx ctx, BlueprintId id, AppBlueprintValue value) {
         warnRejected(m, ctx, id, value);
 
         return m.blueprints.containsKey(id) && !isRefused(m, id)
-               ? m
+               ? noteRefusedPublish(m, ctx, id, value)
                : Indexer.indexRefused(m, id, value);
+    }
+
+    private static ClusterModel noteRefusedPublish(ClusterModel m, Ctx ctx, BlueprintId id, AppBlueprintValue value) {
+        m.refusedPublishes = m.refusedPublishes.put(id, value);
+
+        return Reconcile.request(m, ctx);
     }
 
     private static ClusterModel warnRejected(ClusterModel m, Ctx ctx, BlueprintId id, AppBlueprintValue value) {
@@ -326,15 +334,14 @@ public sealed interface Blueprints {
                            .equals(Option.some(Outcomes.attemptOf(m, id)));
     }
 
-    private static List<String> foreignSlices(ClusterModel m, BlueprintId id) {
-        return m.blueprints.get(id)
-                           .map(value -> foreignOwners(m,
-                                                       value.blueprint()))
-                           .or(Map.of())
-                           .keySet()
-                           .stream()
-                           .map(ArtifactBase::asString)
-                           .toList();
+    private static List<String> foreignSlices(ClusterModel m, Option<AppBlueprintValue> refused) {
+        return refused.map(value -> foreignOwners(m,
+                                                  value.blueprint()))
+                      .or(Map.of())
+                      .keySet()
+                      .stream()
+                      .map(ArtifactBase::asString)
+                      .toList();
     }
 
     /// A rollout may start a refused blueprint once the owner of its slices is gone; the target it commits names the blueprint.
@@ -940,7 +947,7 @@ public sealed interface Blueprints {
     }
 
     /// An open apply whose blueprint is committed but whose targets are not all committed gets C4's batch again, at most
-    /// once per bound per blueprint. The open apply of a refused blueprint is closed instead.
+    /// once per bound per blueprint. The open apply of a refused blueprint is closed instead, and so is that of a refused publish.
     static ClusterModel redrive(ClusterModel m, Ctx ctx) {
         var bound = ctx.settings().timing().awaitedTarget() * 1_000_000L;
 
@@ -950,7 +957,9 @@ public sealed interface Blueprints {
                                                             .asString()))
                  .filter(entry -> isOpen(m,
                                          entry.getKey(),
-                                         entry.getValue()))
+                                         entry.getValue()) || isRefusedPublish(m,
+                                                                               entry.getKey(),
+                                                                               entry.getValue()))
                  .forEach(entry -> redriveOne(m,
                                               ctx,
                                               entry.getKey(),
@@ -960,13 +969,23 @@ public sealed interface Blueprints {
         return m;
     }
 
+    /// The apply of a publish the engine refused while the mirror keeps the earlier value. The end is sent again until it lands: the committed
+    /// removal of the apply record drops the entry ([Indexer#removeApply]).
+    private static boolean isRefusedPublish(ClusterModel m, BlueprintId id, DeploymentApplyValue apply) {
+        return ! isOpen(m, id, apply) && OpenApply.isOpen(m.refusedPublishes.get(id), apply, m.outcomes.get(id));
+    }
+
     private static ClusterModel redriveOne(ClusterModel m,
                                            Ctx ctx,
                                            BlueprintId id,
                                            DeploymentApplyValue apply,
                                            long boundNs) {
+        if (isRefusedPublish(m, id, apply)) {
+            return Outcomes.fail(m, ctx, id, foreignSlices(m, m.refusedPublishes.get(id)), REJECTED);
+        }
+
         if (hasRefusedApply(m, id)) {
-            return Outcomes.fail(m, ctx, id, foreignSlices(m, id), REJECTED);
+            return Outcomes.fail(m, ctx, id, foreignSlices(m, m.blueprints.get(id)), REJECTED);
         }
 
         var throttled = m.redriveAt.get(id).map(at -> ctx.monoNs() - at < boundNs).or(false);
