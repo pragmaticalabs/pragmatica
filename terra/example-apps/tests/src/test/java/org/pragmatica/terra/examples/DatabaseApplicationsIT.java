@@ -16,17 +16,39 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.zip.ZipFile;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
+import org.pragmatica.testing.DockerRequirement;
+import org.testcontainers.containers.PostgreSQLContainer;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
-/// Opt-in process proofs: only uniquely named databases created by this test are removed.
-@EnabledIfSystemProperty(named = "terra.test.jdbcUrl", matches = ".+")
+/// Process proofs against a live PostgreSQL: only uniquely named databases created by this test are removed.
 class DatabaseApplicationsIT {
+    private static PostgreSQLContainer<?> postgres;
+    private static String serverUrl;
+
+    /// `terra.test.jdbcUrl` names an existing server; without it the class starts its own PostgreSQL. Self-skips without
+    /// Docker unless `-Daether.requireDocker=true`.
+    @BeforeAll static void startPostgres() {
+        serverUrl = System.getProperty("terra.test.jdbcUrl", "");
+        if (!serverUrl.isBlank()) return;
+        assumeTrue(DockerRequirement.dockerAvailable(), "Docker or -Dterra.test.jdbcUrl is required");
+        postgres = new PostgreSQLContainer<>("postgres:16");
+        postgres.start();
+        serverUrl = "jdbc:postgresql://" + postgres.getHost() + ":" + postgres.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT)
+            + "/" + postgres.getDatabaseName() + "?user=" + postgres.getUsername() + "&password=" + postgres.getPassword();
+    }
+
+    @AfterAll static void stopPostgres() {
+        if (postgres != null) postgres.stop();
+    }
+
     @TempDir Path directory;
     String database;
     String jdbcUrl;
@@ -34,7 +56,7 @@ class DatabaseApplicationsIT {
     URI address;
 
     @BeforeEach void createDatabase() throws Exception {
-        adminUrl = System.getProperty("terra.test.jdbcUrl");
+        adminUrl = serverUrl;
         address = URI.create(adminUrl.substring(5));
         database = "terra_app_" + UUID.randomUUID().toString().replace("-", "");
         try (var db = DriverManager.getConnection(adminUrl); var sql = db.createStatement()) {
