@@ -6,3 +6,5 @@
 - New `[runtime.<name>] jar_sha256` and `--jar-sha256` give the expected hash for a JAR from another URL; without it
   the JAR is installed and reported as not verified.
 - The snapshot script no longer leaves its build VM running when the build fails after creating it.
+- A failed `jbct upgrade` download or install leaves no temporary file and keeps the installed JAR, also when the
+  temporary directory is on another file system.
