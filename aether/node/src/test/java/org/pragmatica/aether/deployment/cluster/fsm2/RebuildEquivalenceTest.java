@@ -4,8 +4,11 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -18,14 +21,20 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
+import java.util.jar.Attributes;
+import java.util.jar.JarOutputStream;
+import java.util.jar.Manifest;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.Version;
+import org.pragmatica.aether.deployment.cluster.BlueprintService;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.MethodName;
+import org.pragmatica.aether.slice.SliceManifest;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.generation.Epoch;
@@ -79,13 +88,22 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.TopicTier;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.CommunityState;
+import org.pragmatica.aether.slice.repository.Location;
+import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
+import org.pragmatica.cluster.node.ClusterNode;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -111,6 +129,14 @@ class RebuildEquivalenceTest {
     private static final BlueprintId OTHER = blueprintId("org.example:other:1.0.0");
     private static final BlueprintId OTHER_NEXT = blueprintId("org.example:other:2.0.0");
     private static final Artifact BILLING_NEXT = artifact("org.example:billing:7.0.0");
+    private static final long ONE_HOUR_MS = 3_600_000L;
+    private static final String BILLING_NEXT_DSL = """
+            id = "org.example:app:1.0.0"
+
+            [[slices]]
+            artifact = "org.example:billing:7.0.0"
+            instances = 1
+            """;
     /// Only OTHER declares it.
     private static final Artifact UNSHARED = artifact("org.example:unshared:1.0.0");
     private static final List<Artifact> SLICES = List.of(ORDERS_OLD, ORDERS, ORDERS_V2, ORDERS_V3, BILLING);
@@ -1871,6 +1897,88 @@ class RebuildEquivalenceTest {
         assertTarget(h, BILLING, 1, Option.none());
     }
 
+    /// C-4395-OWNER am10: the clock that stamped OTHER is an hour ahead of the node that publishes 1.0.0. The new leader judges by the stored
+    /// times alone, so they must say what the live judgement said.
+    @Test
+    void publish_refusedByAnOwnerStampedAheadOfTheClock_staysRefusedByANewLeader(@TempDir Path dir) throws IOException {
+        var h = otherRunsOnAnOwnerlessTarget(world(), System.currentTimeMillis() + ONE_HOUR_MS);
+
+        publishThroughTheService(h, sliceJar(dir));
+        play(h, 1, othersThanOrdersV1());
+        assertRefusedForOther(h);
+        changeLeader(h, Order.SORTED);
+        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("control: the apply of 1.0.0 is open").isTrue();
+        play(h, SETTLED, List.of(BILLING, BILLING_NEXT));
+        assertTarget(h, BILLING, 1, Option.none());
+    }
+
+    private static void publishThroughTheService(FsmHarness h, Path jar) {
+        Repository repository = artifact -> Result.lift(Causes::fromThrowable, () -> jar.toUri().toURL())
+                                                  .flatMap(url -> Location.location(artifact, url))
+                                                  .async();
+
+        BlueprintService.blueprintService(new PublishingNode(h), h.store, repository, true)
+                        .publish(BILLING_NEXT_DSL)
+                        .await()
+                        .onFailure(cause -> assertThat(cause.message()).isNull());
+        h.drain();
+    }
+
+    private static Path sliceJar(Path dir) throws IOException {
+        var manifest = new Manifest();
+        var attributes = manifest.getMainAttributes();
+
+        attributes.put(Attributes.Name.MANIFEST_VERSION, "1.0");
+        attributes.putValue(SliceManifest.SLICE_ARTIFACT_ATTR, BILLING_NEXT.asString());
+        attributes.putValue(SliceManifest.SLICE_CLASS_ATTR, "org.example.billing.BillingSlice");
+        attributes.putValue(SliceManifest.ENVELOPE_VERSION_ATTR, "1000");
+
+        var jar = dir.resolve("billing.jar");
+
+        try (var out = new JarOutputStream(Files.newOutputStream(jar), manifest)) {
+            out.putNextEntry(new ZipEntry("org/example/billing/"));
+            out.closeEntry();
+        }
+
+        return jar;
+    }
+
+    /// Commits what the service publishes into the store of the harness.
+    private record PublishingNode(FsmHarness h) implements ClusterNode<KVCommand<AetherKey>> {
+        @Override
+        public NodeId self() {
+            return CORE_1;
+        }
+
+        @Override
+        public TopologyManager topologyManager() {
+            return null;
+        }
+
+        @Override
+        public Promise<Unit> start() {
+            return Promise.unitPromise();
+        }
+
+        @Override
+        public Promise<Unit> stop() {
+            return Promise.unitPromise();
+        }
+
+        @Override
+        public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
+            batch.forEach(this::commit);
+
+            return Promise.success(List.of());
+        }
+
+        private void commit(KVCommand<AetherKey> command) {
+            if (command instanceof KVCommand.Put<AetherKey, ?> put) {
+                h.seed(put.key(), (AetherValue) put.value());
+            }
+        }
+    }
+
     private static void assertRefusedForOther(FsmHarness h) {
         assertThat(h.warns("blueprint-rejected")).singleElement()
                   .satisfies(warn -> assertThat(warn.message()).contains(BILLING.base().asString(),
@@ -2051,7 +2159,13 @@ class RebuildEquivalenceTest {
     private static FsmHarness otherRunsOnAnOwnerlessTarget() {
         var h = world();
 
-        publish(h, publishedNow(h, blueprint(OTHER.asString(), false, "o1", slice(BILLING, 1, 1, Set.of()))));
+        return otherRunsOnAnOwnerlessTarget(h, ++h.wallMs);
+    }
+
+    private static FsmHarness otherRunsOnAnOwnerlessTarget(FsmHarness h, long publishedAt) {
+        var other = blueprint(OTHER.asString(), false, "o1", slice(BILLING, 1, 1, Set.of()));
+
+        publish(h, AppBlueprintValue.appBlueprintValue(other.blueprint(), false, other.attemptId(), other.declaredRoutes(), publishedAt));
         play(h, SETTLED);
         assertThat(h.store.get(new DeploymentApplyKey(OTHER)).isPresent()).as("control: the apply of OTHER has ended").isFalse();
         disown(h, BILLING);
