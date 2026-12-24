@@ -41,8 +41,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// #3041 through the REAL assembly: the stream-life guard and the reclaim, on a booted single-node cluster. A lone node never
 /// elects itself (the election's empty-topology guard skips the proposal, seen in the first run's log), so the test
 /// routes the `LeaderChange` a leader would raise through `AetherNode.route`, the same entry the election uses. For
-/// the same reason no join can commit (the epoch mint needs a committed leader), so the live life's records are written
-/// as the coordinator would write them; the admit side of the join is covered by `ConsumerGroupStreamLifeReclaimTest`. The unit tests drive a coordinator over a store they built; what only this test pins is what
+/// the same reason no join can commit its records (the epoch mint needs a committed leader), so the live life's records
+/// are written as the coordinator would write them. The unit tests drive a coordinator over a store they built; what only
 /// `AetherNode` wires: `StreamLives.committedIn(kvStore)` into the coordinator (a join of a stream with no committed
 /// config is refused, a join of a committed one is not), the applier's guard on [ConsumerGroupKey] in the node's own
 /// KV store (a write of a dead life is refused), and the router entry that hands a committed removal of a
@@ -94,6 +94,7 @@ class AetherNodeConsumerGroupStreamLifeBootTest {
         node.<Object>apply(List.of(putStreamConfig()))
             .await(timeSpan(30).seconds())
             .onFailure(cause -> fail("the stream config must commit: " + cause.message()));
+        awaitJoinAdmitted();
         node.<Object>apply(List.of(groupRecord(0), groupRecord(1)))
             .await(timeSpan(30).seconds())
             .onFailure(cause -> fail("the records of the live life must commit: " + cause.message()));
@@ -124,6 +125,12 @@ class AetherNodeConsumerGroupStreamLifeBootTest {
         await().atMost(Duration.ofSeconds(60))
                .untilAsserted(() -> assertThat(joined().fold(Cause::message, _ -> "joined")).as("the coordinator is active and refuses the stream")
                                                                                             .isEqualTo(expected.message()));
+    }
+
+    private void awaitJoinAdmitted() {
+        await().atMost(Duration.ofSeconds(60))
+               .untilAsserted(() -> assertThat(joined().fold(Cause::message, _ -> "joined")).as("the committed stream is joined")
+                                                                                            .isEqualTo("joined"));
     }
 
     private Result<Unit> joined() {
