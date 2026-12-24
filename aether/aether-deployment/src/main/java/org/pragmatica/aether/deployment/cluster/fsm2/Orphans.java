@@ -53,7 +53,7 @@ public sealed interface Orphans {
     /// removed. This is the level-triggered half of the blueprint delete: a removal batch lost with its leader's term leaves no event for
     /// a new leader to act on. At most one scan per tick. A target is removed only after `ORPHAN_TARGET_TICKS` consecutive
     /// observations and is never removed while it could still be owned (see `isOrphanTarget`). The removal is a mutation expecting the
-    /// target at the value observed, so a target that moved is not removed; it is not parked: a lost or refused removal is derived again
+    /// target at the value observed, so a target that moved is not removed, and it witnesses the owner absent; it is not parked: a lost or refused removal is derived again
     /// two ticks later, until the target is gone.
     static ClusterModel runTargets(ClusterModel m) {
         if (m.orphanTargetScanTick == m.tickCount) {
@@ -98,10 +98,21 @@ public sealed interface Orphans {
         removal(m, base).onPresent(mutation -> Outbox.direct(m,
                                                              TxDraft.draft(SubmitKind.ORPHAN_TARGET,
                                                                            mutation.key(),
-                                                                           List.of(mutation))));
+                                                                           List.of(mutation))
+                                                                    .withGuards(ownerAbsent(m, base))));
         m.orphanTargets = m.orphanTargets.put(base, m.tickCount);
 
         return m;
+    }
+
+    /// #4049: the removal commits only while the owner the target names is still absent, so it never deletes the target of an owner published
+    /// again since the scan.
+    private static List<KVCommand.ReadWitness<AetherKey>> ownerAbsent(ClusterModel m, ArtifactBase base) {
+        return m.targets.get(base)
+                        .flatMap(target -> target.owningBlueprint())
+                        .map(owner -> Blueprints.ownerWitness(m, owner))
+                        .stream()
+                        .toList();
     }
 
     private static Option<KVCommand.Mutation<AetherKey, AetherValue>> removal(ClusterModel m, ArtifactBase base) {
