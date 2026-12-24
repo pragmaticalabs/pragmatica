@@ -38,7 +38,7 @@ sealed interface Plans {
 
         return failedForGeneration(rec, row, desired)
                ? Plan.settled()
-               : forGoal(model, artifact, desired.goal(), Rows.stateOf(row));
+               : forGoal(model, artifact, desired.goal(), Rows.stateOf(row), rec.serving());
     }
 
     /// A FAILED row for the generation already executed starts no new chain: the leader's failure handling re-issues at a new
@@ -61,10 +61,11 @@ sealed interface Plans {
     private static Plan forGoal(NodeFsmModel model,
                                 Artifact artifact,
                                 SliceGoal goal,
-                                Option<SliceObservedState> state) {
+                                Option<SliceObservedState> state,
+                                boolean serving) {
         return switch (goal) {
             case LOADED -> state.fold(Plans::plannedLoad, s -> forLoaded(model, artifact, s));
-            case ACTIVE -> state.fold(Plans::plannedRedeploy, s -> forActive(model, artifact, s));
+            case ACTIVE -> state.fold(Plans::plannedRedeploy, s -> forActive(model, artifact, s, serving));
             case UNLOADED -> state.fold(() -> forAbsentUnloaded(model, artifact), s -> forUnloaded(s));
             case UNKNOWN -> Plan.unknown();
         };
@@ -91,7 +92,7 @@ sealed interface Plans {
                : Plan.run(ChainKind.SINGLE_WRITE, List.of(write(SliceObservedState.LOADED)), false);
     }
 
-    private static Plan forActive(NodeFsmModel model, Artifact artifact, SliceObservedState state) {
+    private static Plan forActive(NodeFsmModel model, Artifact artifact, SliceObservedState state, boolean serving) {
         var loaded = model.isLoaded(artifact);
 
         return switch (state) {
@@ -104,13 +105,21 @@ sealed interface Plans {
                                ? plannedActivation(resume(activateSteps(), state))
                                : notInStore(artifact);
             case ACTIVE -> loaded
-                           ? Plan.settled()
+                           ? servedOrReactivated(serving)
                            : plannedRedeploy();
             case DEACTIVATING -> loaded
                                  ? plannedActivation(activateSteps())
                                  : plannedRedeploy();
             case UNKNOWN -> Plan.unknown();
         };
+    }
+
+    /// The level rule (#4049): a pair whose goal and row are ACTIVE is met only while the slice serves, whatever dropped the chain that
+    /// was to register it. The planner asks for an idle key only, and the plan is gated on the committed target.
+    private static Plan servedOrReactivated(boolean serving) {
+        return serving
+               ? Plan.settled()
+               : Plan.run(ChainKind.REACTIVATE, reactivateSteps(), true);
     }
 
     /// N5: the slice is not in the store. Typed intermittent, so an unload/activate crossing is not condemned (#916).
