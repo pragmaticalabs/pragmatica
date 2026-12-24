@@ -205,7 +205,7 @@ public final class JarInstaller {
 
     /// Install from a temporary file to target path.
     /// Creates parent directories if needed.
-    /// Uses atomic move when possible.
+    /// The target is replaced by one atomic rename or left as it was; a failed install deletes the temporary file.
     public Result<Path> installFromTemp(Path tempFile, Path targetPath) {
         try {
             // Create parent directories
@@ -221,9 +221,17 @@ public final class JarInstaller {
                 // Try atomic move first
                 Files.move(tempFile, targetPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (IOException e) {
-                // Fall back to copy + delete
-                Files.copy(tempFile, targetPath, StandardCopyOption.REPLACE_EXISTING);
-                Files.deleteIfExists(tempFile);
+                // The temp directory may be on another file system, where a rename cannot reach the target. The copy
+                // is completed next to the target first: a copy onto the target itself could leave it half written.
+                var staged = targetPath.resolveSibling(targetPath.getFileName() + ".new");
+
+                try {
+                    Files.copy(tempFile, staged, StandardCopyOption.REPLACE_EXISTING);
+                    Files.move(staged, targetPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                    Files.deleteIfExists(tempFile);
+                } finally {
+                    cleanupTempFile(staged);
+                }
             }
             // Remove backup on success - best effort cleanup
             backup.onPresent(backupPath -> {
@@ -236,6 +244,8 @@ public final class JarInstaller {
 
             return Result.success(targetPath);
         } catch (Exception e) {
+            cleanupTempFile(tempFile);
+
             return Causes.cause("Installation failed: " + e.getMessage()).result();
         }
     }

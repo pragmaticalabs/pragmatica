@@ -5,7 +5,10 @@ import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -16,6 +19,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Flow;
+import java.util.stream.IntStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import org.pragmatica.http.HttpOperations;
 import org.pragmatica.http.HttpResult;
@@ -34,6 +40,11 @@ class JarInstallerTest {
     private static final String JAR_URL = RELEASE + "jbct.jar";
     private static final String JAR = "release jar bytes";
     private static final String INSTALLED = "installed before";
+    private static final String NEW_JAR = "new jar bytes\n".repeat(4096);
+    private static final String ARCHIVE = "other.zip";
+    private static final String DOWNLOADED = "download.jar";
+    private static final int CENTRAL_HEADER = 0x02014b50;
+    private static final int COMPRESSED_SIZE_OFFSET = 20;
 
     @TempDir
     Path workDir;
@@ -79,6 +90,64 @@ class JarInstallerTest {
     void install_wrongHash_isRefused() {
         serveSums(sha256("another build") + "  jbct.jar\n");
         assertRefused("checksum mismatch for jbct.jar");
+    }
+
+    /// A temp directory on another file system cannot be renamed into place; a zip file system stands in for it.
+    @Test
+    void installFromTemp_fromAnotherFileSystem_installsJar() throws IOException {
+        try (var other = otherFileSystem()) {
+            var result = installFromTemp(other.getPath(DOWNLOADED));
+
+            assertThat(result.isSuccess()).as(result.toString()).isTrue();
+            assertThat(other.getPath(DOWNLOADED)).doesNotExist();
+        }
+
+        assertThat(target).hasContent(NEW_JAR);
+        assertThat(workDir.resolve("jbct.jar.new")).doesNotExist();
+    }
+
+    @Test
+    void installFromTemp_copyFailsHalfway_keepsInstalledJar() throws IOException {
+        truncateEntry(otherArchive());
+        try (var other = FileSystems.newFileSystem(workDir.resolve(ARCHIVE))) {
+            assertThat(installFromTemp(other.getPath(DOWNLOADED)).isFailure()).isTrue();
+            assertThat(other.getPath(DOWNLOADED)).doesNotExist();
+        }
+
+        assertThat(target).hasContent(INSTALLED);
+        assertThat(workDir.resolve("jbct.jar.new")).doesNotExist();
+    }
+
+    private org.pragmatica.lang.Result<Path> installFromTemp(Path downloaded) {
+        return JarInstaller.jarInstaller(new ReleaseStub()).installFromTemp(downloaded, target);
+    }
+
+    private FileSystem otherFileSystem() throws IOException {
+        return FileSystems.newFileSystem(otherArchive());
+    }
+
+    private Path otherArchive() throws IOException {
+        var archive = workDir.resolve(ARCHIVE);
+
+        try (var zip = new ZipOutputStream(Files.newOutputStream(archive))) {
+            zip.putNextEntry(new ZipEntry(DOWNLOADED));
+            zip.write(NEW_JAR.getBytes(StandardCharsets.UTF_8));
+        }
+
+        return archive;
+    }
+
+    // Halves the compressed size in the central directory, so reading the entry fails after its first bytes.
+    private static void truncateEntry(Path archive) throws IOException {
+        var bytes = Files.readAllBytes(archive);
+        var buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        var header = IntStream.range(0, bytes.length - 4)
+                              .filter(index -> buffer.getInt(index) == CENTRAL_HEADER)
+                              .findFirst()
+                              .orElseThrow();
+
+        buffer.putInt(header + COMPRESSED_SIZE_OFFSET, buffer.getInt(header + COMPRESSED_SIZE_OFFSET) / 2);
+        Files.write(archive, bytes);
     }
 
     private void assertRefused(String reason) {
