@@ -131,4 +131,25 @@ public final class SwimTestProtocols {
                                                lifetimes,
                                                SwimClock.systemClock()));
     }
+
+    /// #4559: a protocol outside the boot phase that reads time from `clock`, its lifetimes scheduling through `lifetimes`, on
+    /// the quiescing executor. A test steps the clock and fires the tick by hand.
+    static Result<SwimProtocol> swimProtocolOnClock(SwimConfig config,
+                                                    SwimTransport transport,
+                                                    SwimMembershipListener listener,
+                                                    NodeId selfId,
+                                                    InetSocketAddress selfAddress,
+                                                    Supplier<OwnerLifetime> lifetimes,
+                                                    SwimClock clock) {
+        return Result.success(new SwimProtocol(config,
+                                               transport,
+                                               listener,
+                                               selfId,
+                                               selfAddress,
+                                               () -> false,
+                                               id -> false,
+                                               SerialExecutor.quiescingSerialExecutor(),
+                                               lifetimes,
+                                               clock));
+    }
 }
