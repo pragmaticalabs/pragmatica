@@ -18,6 +18,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.pragmatica.aether.config.StorageConfig;
 import org.pragmatica.aether.node.storage.StorageIdentityLock;
 import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.config.ConfigService;
@@ -29,6 +30,8 @@ import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.MetadataSnapshot;
 import org.pragmatica.storage.MountClaim;
 import org.pragmatica.storage.SnapshotManager;
+import org.pragmatica.storage.StorageInstance.TierInfo;
+import org.pragmatica.storage.TierLevel;
 import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.testlogging.SourceWalk;
 
@@ -172,6 +175,40 @@ class AetherNodeFinalSnapshotBootTest {
         }
     }
 
+    /// The disk tier is unavailable and the snapshot directory is not: the block is in memory only, so the restart brings the name and
+    /// its record back without the bytes. The record is restored in doubt (#4427) and a tier is asked before it is believed.
+    @Test
+    @Timeout(value = 90, unit = SECONDS)
+    void restart_withADegradedDiskTier_doesNotCountTheRestoredNameAsAHeldCopy() {
+        var content = "held-in-memory-only".getBytes(UTF_8);
+
+        node = boot(degradedDiskTier());
+
+        var before = node.storageSetups().get("artifacts").instance();
+
+        assertThat(before.tierInfo()).as("fixture: no disk tier").extracting(TierInfo::level).contains(TierLevel.MEMORY).doesNotContain(TierLevel.LOCAL_DISK);
+
+        var id = before.putRef(REF, content).await().unwrap();
+
+        assertThat(before.exists(id).await().unwrap()).as("fixture: the block is held before the stop").isTrue();
+
+        var report = node.stop().await(AetherNode.STOP_BUDGET).unwrap();
+
+        assertThat(report.isClean()).as(report.summary()).isTrue();
+        node = boot(degradedDiskTier());
+
+        var after = node.storageSetups().get("artifacts").instance();
+
+        assertThat(after.resolveRef(REF)).as("fixture: the snapshot restored the name").isEqualTo(Option.some(id));
+        assertThat(after.exists(id).await().unwrap()).as("the restored record is not present").isFalse();
+        assertThat(after.get(id).await().unwrap()).isEqualTo(Option.none());
+        assertThat(after.holdsPrivateDurableCopy(id).await().unwrap()).isFalse();
+
+        after.putRef("stored-again", content).await().unwrap();
+
+        assertThat(after.get(id).await().unwrap().unwrap()).as("a store onto the restored record writes the bytes").isEqualTo(content);
+    }
+
     /// `setup` with a snapshot manager whose final write waits for [#held].
     private StorageFactory.StorageSetup withSnapshotsHeld(StorageFactory.StorageSetup setup) {
         return new StorageFactory.StorageSetup(setup.name(),
@@ -215,11 +252,30 @@ class AetherNodeFinalSnapshotBootTest {
     }
 
     private AetherNode boot() {
+        return boot(HermeticStorage.storageConfigAt(tempDir, false));
+    }
+
+    /// A disk path the node cannot create, not set by an operator, beside a snapshot path it can write: the node boots degraded.
+    private StorageConfig degradedDiskTier() {
+        var writable = HermeticStorage.storageConfigAt(tempDir, false);
+
+        return StorageConfig.storageConfig(writable.memoryMaxBytes(),
+                                           writable.diskMaxBytes(),
+                                           HermeticStorage.uncreatableRootIn(tempDir).resolve("storage").toString(),
+                                           writable.snapshotPath(),
+                                           writable.snapshotMutationThreshold(),
+                                           writable.snapshotMaxInterval(),
+                                           writable.snapshotRetentionCount(),
+                                           writable.walPath(),
+                                           false);
+    }
+
+    private AetherNode boot(StorageConfig artifacts) {
         return AetherNode.aetherNode(AetherNodeContentStorageWarnBootTest.minimalConfig(NodeId.nodeId(NODE).unwrap(),
                                                                                         Option.none(),
                                                                                         Option.none(),
                                                                                         ConfigurationProvider.builder().build(),
-                                                                                        Map.of("artifacts", HermeticStorage.storageConfigAt(tempDir, false))),
+                                                                                        Map.of("artifacts", artifacts)),
                                      () -> {})
                          .unwrap();
     }
