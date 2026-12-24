@@ -3633,7 +3633,9 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
             }
 
             public static Result<DeclaredLossKey> declaredLossKey(StreamUid uid, int partition, OwnerEpoch epoch) {
-                return Streams.nonNegativePartition(partition).map(checked -> new Streams.DeclaredLossKey(uid, checked, epoch));
+                return Streams.nonNegativePartition(partition).map(checked -> new Streams.DeclaredLossKey(uid,
+                                                                                                          checked,
+                                                                                                          epoch));
             }
 
             public static Result<DeclaredLossKey> declaredLossKey(String key) {

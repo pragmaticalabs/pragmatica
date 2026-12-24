@@ -311,8 +311,7 @@ final class PartitionMetaTransitions {
                  .compareTo(from.epoch()) > 0
                && to.cf() == from.cf()
                && isPlacedOnFullIsr(to)
-               && startsAfter(from.epochStarts(),
-                              to.epochStarts()).size() == 1
+               && startsAfter(from.epochStarts(), to.epochStarts()).size() == 1
                && addsStarts(from, to);
     }
 

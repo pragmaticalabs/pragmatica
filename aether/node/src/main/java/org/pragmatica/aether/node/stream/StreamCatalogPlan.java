@@ -396,7 +396,9 @@ record StreamCatalogPlan(List<Step> steps, List<Step> retirements, Set<OperatorW
                                                    marked.getValue()).stream());
     }
 
-    private static Option<Step> marksRemoval(Map<AetherKey, AetherValue> rows, StreamUid uid, List<DeclaredLossKey> marks) {
+    private static Option<Step> marksRemoval(Map<AetherKey, AetherValue> rows,
+                                             StreamUid uid,
+                                             List<DeclaredLossKey> marks) {
         return StreamCatalog.definition(rows, uid)
                             .filter(definition -> definition.state() == StreamLifecycleState.TOMBSTONED)
                             .map(definition -> marksRemoval(rows,
@@ -405,12 +407,12 @@ record StreamCatalogPlan(List<Step> steps, List<Step> retirements, Set<OperatorW
                                                             marks));
     }
 
-    private static Step marksRemoval(Map<AetherKey, AetherValue> rows, ReadWitness<AetherKey> ended, List<DeclaredLossKey> marks) {
+    private static Step marksRemoval(Map<AetherKey, AetherValue> rows,
+                                     ReadWitness<AetherKey> ended,
+                                     List<DeclaredLossKey> marks) {
         return Step.step(ended.key(),
                          List.of(ended),
-                         marks.stream()
-                              .map(mark -> removal(rows, mark))
-                              .toList(),
+                         marks.stream().map(mark -> removal(rows, mark)).toList(),
                          none());
     }
 
