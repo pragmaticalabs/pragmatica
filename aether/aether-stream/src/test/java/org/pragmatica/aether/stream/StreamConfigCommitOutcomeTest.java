@@ -172,7 +172,8 @@ class StreamConfigCommitOutcomeTest {
         for (var factors : List.of(LOWER, HIGHER)) {
             var incoming = lostCreate().withReplication(factors);
 
-            assertThat(manager.confirmationFactorAfter(incoming)).as("predicted").isEqualTo(factors.confirmationFactor());
+            assertThat(manager.confirmationFactorAfter(incoming)).as("predicted")
+                      .isEqualTo(factors.confirmationFactor());
             assertThat(manager.enforcedCommittedConfig(STREAM)).as("a proposal").isEqualTo(Option.none());
             manager.onStreamConfigPut(putOf(incoming));
             assertThat(manager.confirmationFactorFor(STREAM)).as("enforced").isEqualTo(factors.confirmationFactor());
@@ -192,7 +193,6 @@ class StreamConfigCommitOutcomeTest {
         commit(strong);
         assertEveryNodeEnforces(strong);
         assertThat(causeOf(manager.ensureWritableConsistency(STREAM))).isEqualTo(StreamError.General.CONSENSUS_PATH_UNAVAILABLE);
-
         commit(eventual);
         assertEveryNodeEnforces(eventual);
         assertThat(manager.ensureWritableConsistency(STREAM).isSuccess()).as("writable again").isTrue();
@@ -210,7 +210,8 @@ class StreamConfigCommitOutcomeTest {
 
             commit(offered);
             assertEveryNodeEnforces(life);
-            assertThat(manager.confirmationFactorAfter(offered)).as("predicted").isEqualTo(COMMITTED.confirmationFactor());
+            assertThat(manager.confirmationFactorAfter(offered)).as("predicted")
+                      .isEqualTo(COMMITTED.confirmationFactor());
             manager.onStreamConfigPut(putOf(offered));
             assertThat(manager.enforcedConfig(STREAM)).as("the holder alone").isEqualTo(Option.some(life));
         }
@@ -257,8 +258,8 @@ class StreamConfigCommitOutcomeTest {
             var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
 
             second.onStreamConfigPut(putOf(committed()));
-
-            assertRefusedNaming(second.createDeclaredStream(setting.changed(config(COMMITTED))), setting);
+            assertRefusedNaming(second.createDeclaredStream(setting.changed(config(COMMITTED))),
+                                setting);
             manager.destroyStream(STREAM);
             assertThat(store.get(KEY).isEmpty()).as("fixture: destroyed between the rounds").isTrue();
         }
@@ -270,7 +271,8 @@ class StreamConfigCommitOutcomeTest {
             manager.createDeclaredStream(config(COMMITTED));
             var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
 
-            assertRefusedNaming(second.createDeclaredStream(setting.changed(config(COMMITTED))), setting);
+            assertRefusedNaming(second.createDeclaredStream(setting.changed(config(COMMITTED))),
+                                setting);
             manager.destroyStream(STREAM);
             assertThat(store.get(KEY).isEmpty()).as("fixture: destroyed between the rounds").isTrue();
         }
@@ -282,9 +284,7 @@ class StreamConfigCommitOutcomeTest {
         var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
 
         second.onStreamConfigPut(putOf(committed()));
-
-        assertThat(StreamCreateOutcome.tolerateAlreadyExists(second.createDeclaredStream(config(COMMITTED, 2_000)))
-                                      .isSuccess()).isTrue();
+        assertThat(StreamCreateOutcome.tolerateAlreadyExists(second.createDeclaredStream(config(COMMITTED, 2_000))).isSuccess()).isTrue();
     }
 
     /// A slice's publisher or consumer binding routes by the committed partition count (#3263), so a declaration that
@@ -295,7 +295,6 @@ class StreamConfigCommitOutcomeTest {
         var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
 
         second.onStreamConfigPut(putOf(committed()));
-
         assertBindingRoutesByTheCommittedCount(second);
     }
 
@@ -314,8 +313,8 @@ class StreamConfigCommitOutcomeTest {
             var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
 
             second.onStreamConfigPut(putOf(committed()));
-
-            assertRefusedNaming(StreamCreateOutcome.ensureExists(second, setting.changed(config(COMMITTED).withPartitions(2))),
+            assertRefusedNaming(StreamCreateOutcome.ensureExists(second,
+                                                                 setting.changed(config(COMMITTED).withPartitions(2))),
                                 setting);
             manager.destroyStream(STREAM);
             assertThat(store.get(KEY).isEmpty()).as("fixture: destroyed between the rounds").isTrue();
@@ -328,7 +327,8 @@ class StreamConfigCommitOutcomeTest {
             manager.createDeclaredStream(config(COMMITTED));
             var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
 
-            assertRefusedNaming(StreamCreateOutcome.ensureExists(second, setting.changed(config(COMMITTED).withPartitions(2))),
+            assertRefusedNaming(StreamCreateOutcome.ensureExists(second,
+                                                                 setting.changed(config(COMMITTED).withPartitions(2))),
                                 setting);
             manager.destroyStream(STREAM);
             assertThat(store.get(KEY).isEmpty()).as("fixture: destroyed between the rounds").isTrue();
@@ -347,9 +347,9 @@ class StreamConfigCommitOutcomeTest {
                 }
 
                 assertThat(causeOf(StreamCreateOutcome.ensureExists(second, config(factors).withPartitions(2)))).isEqualTo(new ChangedOnLiveResource("stream '" + STREAM
-                                                                                                                                                  + "'",
-                                                                                                                                                  COMMITTED,
-                                                                                                                                                  factors));
+                                                                                                                                                    + "'",
+                                                                                                                                                     COMMITTED,
+                                                                                                                                                     factors));
                 manager.destroyStream(STREAM);
                 assertThat(store.get(KEY).isEmpty()).as("fixture: destroyed between the rounds").isTrue();
             }
@@ -367,7 +367,8 @@ class StreamConfigCommitOutcomeTest {
 
     private void assertRefusedNaming(Result<Unit> outcome, FixedSetting setting) {
         assertThat(causeOf(outcome)).isInstanceOfSatisfying(StreamError.ImmutableKeyChanged.class,
-                                                            refusal -> assertThat(refusal.key()).as(setting.name()).isEqualTo(setting.key));
+                                                            refusal -> assertThat(refusal.key()).as(setting.name())
+                                                                                 .isEqualTo(setting.key));
     }
 
     @Test
@@ -509,17 +510,13 @@ class StreamConfigCommitOutcomeTest {
         MAX_EVENT_SIZE("max_event_size"),
         ENCRYPTION_KEY("encryption_key_id"),
         TRUNCATION("[truncation]");
-
         private final String key;
-
         FixedSetting(String key) {
             this.key = key;
         }
-
         static List<FixedSetting> besidesPartitions() {
             return List.of(MAX_EVENT_SIZE, ENCRYPTION_KEY, TRUNCATION);
         }
-
         StreamConfig changed(StreamConfig config) {
             return switch (this) {
                 case PARTITIONS -> config.withPartitions(2);
@@ -528,7 +525,6 @@ class StreamConfigCommitOutcomeTest {
                 case TRUNCATION -> config.withDeclaration(truncatedUntilConsumed());
             };
         }
-
         private static StreamConfig resized(StreamConfig config, long maxEventSize, Option<String> encryptionKeyId) {
             return new StreamConfig(config.name(),
                                     config.partitions(),
@@ -543,7 +539,6 @@ class StreamConfigCommitOutcomeTest {
                                     config.incarnation(),
                                     config.declaration());
         }
-
         private static StreamDeclaration truncatedUntilConsumed() {
             var truncation = TruncationDeclaration.truncationDeclaration(Option.some(TruncationPolicy.UNTIL_CONSUMED),
                                                                          Option.none());

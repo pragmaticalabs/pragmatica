@@ -1753,8 +1753,8 @@ public final class StreamPartitionManager implements AutoCloseable {
                    .recover(_ -> unit());
     }
 
-    /// #1564: create a DECLARED stream — a `[streams.X]` resource, a durable topic (and its dead-letter stream)
-    /// or a durable entity's log — whose factors its caller resolved from the declaration through
+    /// #1564: create a DECLARED stream that routes by its declared count — a durable topic (and its dead-letter stream)
+    /// or a durable entity's log; a `[streams.X]` resource is provisioned through [#createBoundStream] — whose factors its caller resolved from the declaration through
     /// [org.pragmatica.aether.slice.ReplicationDeclaration]. Identical to [#createStream(StreamConfig)], except that
     /// a stream whose committed config differs in a setting fixed for its life ([StreamConfigChange#refusedChange]) is
     /// refused, naming it (the factors as [ReplicationFactorsError.ChangedOnLiveResource], R8, the others as
@@ -1771,6 +1771,21 @@ public final class StreamPartitionManager implements AutoCloseable {
         return committedConfigOf(config.name()).fold(() -> success(unit()),
                                                      committed -> sameSettings(committed, config))
                                 .flatMap(_ -> createStream(config, CommitMode.DECLARED));
+    }
+
+    /// #3263: the create of the stream a slice's publisher or consumer binding names. As [#createDeclaredStream], except
+    /// that a partition count differing from the committed one, with every other fixed setting equal, is not refused:
+    /// the binding routes by the committed count and WARNs ([StreamPublisherFactory#routedPartitions]). This holds both
+    /// over the applied config and when the create raced it.
+    public Result<Unit> createBoundStream(StreamConfig config) {
+        return committedConfigOf(config.name()).fold(() -> success(unit()),
+                                                     committed -> sameSettings(committed,
+                                                                               atCommittedCount(committed, config)))
+                                .flatMap(_ -> createStream(config, CommitMode.BOUND));
+    }
+
+    private static StreamConfig atCommittedCount(StreamConfig committed, StreamConfig declared) {
+        return declared.withPartitions(committed.partitions());
     }
 
     /// The retention policy of the committed config this node has applied for `streamName`, else of a locally committed
@@ -2275,14 +2290,16 @@ public final class StreamPartitionManager implements AutoCloseable {
     }
 
     @TerminalOperation
-    private Result<Unit> applyPutCommand(ClusterNode<KVCommand<AetherKey>> node, StreamConfig config) {
+    private Result<Unit> applyPutCommand(ClusterNode<KVCommand<AetherKey>> node,
+                                         StreamConfig config,
+                                         Fn2<Result<Unit>, StreamConfig, StreamConfig> rule) {
         return inLane(config.name(),
                       () -> node.<Object> apply(putCommand(config))).await(COMMIT_TIMEOUT)
                      .onFailure(cause -> log.debug("Failed to publish stream config for {}: {}",
                                                    config.name(),
                                                    cause.message()))
                      .mapError(_ -> StreamError.General.STREAM_CONFIG_COMMIT_FAILED)
-                     .flatMap(results -> proposalOutcome(config, results));
+                     .flatMap(results -> proposalOutcome(config, results, rule));
     }
 
     /// #1278 (ruling B) and #2627: the consensus round resolving does not mean THIS proposal committed — the KV applier
@@ -2292,17 +2309,25 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// rules asked over that answer tell a refusal ([#answeredOutcome]) — and it does not depend on the notification having
     /// reached this node. Otherwise the entry is latched committed only when its committed config applies here
     /// ([#commitOwnLife]); an applied config that would refuse this one means another create won.
-    private Result<Unit> proposalOutcome(StreamConfig proposed, List<Object> results) {
-        return answeredOutcome(proposed, results).flatMap(_ -> appliedLifeOutcome(proposed));
+    private Result<Unit> proposalOutcome(StreamConfig proposed,
+                                         List<Object> results,
+                                         Fn2<Result<Unit>, StreamConfig, StreamConfig> rule) {
+        return answeredOutcome(proposed, results, rule).flatMap(_ -> appliedLifeOutcome(proposed, rule));
     }
 
-    private Result<Unit> appliedLifeOutcome(StreamConfig proposed) {
+    private Result<Unit> appliedLifeOutcome(StreamConfig proposed, Fn2<Result<Unit>, StreamConfig, StreamConfig> rule) {
         return option(entries.appliedConfigs().get(proposed.name())).fold(() -> success(unit()),
-                                                                          applied -> outcomeOver(applied, proposed));
+                                                                          applied -> rule.apply(applied, proposed));
     }
 
     static Result<Unit> answeredOutcome(StreamConfig proposed, List<Object> results) {
-        return displacedLife(results).fold(() -> success(unit()), committed -> outcomeOver(committed, proposed));
+        return answeredOutcome(proposed, results, StreamPartitionManager::outcomeOver);
+    }
+
+    private static Result<Unit> answeredOutcome(StreamConfig proposed,
+                                                List<Object> results,
+                                                Fn2<Result<Unit>, StreamConfig, StreamConfig> rule) {
+        return displacedLife(results).fold(() -> success(unit()), committed -> rule.apply(committed, proposed));
     }
 
     /// Mirrors the applier: refused when `proposed` changes a fixed setting of `committed`, named by the setting, or is
@@ -2310,6 +2335,14 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// first: a declared create that lost to another declaration is told what differs.
     private static Result<Unit> outcomeOver(StreamConfig committed, StreamConfig proposed) {
         return sameSettings(committed, proposed).flatMap(_ -> sameLife(committed, proposed));
+    }
+
+    /// [#outcomeOver] for a slice's binding ([#createBoundStream]): another partition count with every other fixed
+    /// setting equal is the duplicate-create answer, never a success, so the losing proposal is not latched.
+    private static Result<Unit> boundOutcomeOver(StreamConfig committed, StreamConfig proposed) {
+        return committed.partitions() == proposed.partitions()
+               ? outcomeOver(committed, proposed)
+               : sameSettings(committed, atCommittedCount(committed, proposed)).flatMap(_ -> StreamError.General.STREAM_ALREADY_EXISTS.result());
     }
 
     /// `proposed` keeps every fixed setting of `committed`, else the typed refusal naming the first it changes. The one
@@ -2430,7 +2463,7 @@ public final class StreamPartitionManager implements AutoCloseable {
                                  ClusterNode<KVCommand<AetherKey>> node,
                                  StreamConfig config,
                                  StreamEntry entry) {
-                return mgr.applyPutCommand(node, config)
+                return mgr.applyPutCommand(node, config, StreamPartitionManager::outcomeOver)
                           .onFailure(cause -> warnChangedSetting(config, cause))
                           .mapError(StreamPartitionManager::existingStreamAnswer);
             }
@@ -2453,7 +2486,28 @@ public final class StreamPartitionManager implements AutoCloseable {
                                  ClusterNode<KVCommand<AetherKey>> node,
                                  StreamConfig config,
                                  StreamEntry entry) {
-                return mgr.applyPutCommand(node, config);
+                return mgr.applyPutCommand(node, config, StreamPartitionManager::outcomeOver);
+            }
+
+            @Override
+            Result<Unit> alreadyCommitted() {
+                return StreamError.General.STREAM_ALREADY_EXISTS.result();
+            }
+
+            @Override
+            Result<Unit> republished() {
+                return StreamError.General.STREAM_ALREADY_EXISTS.result();
+            }
+        },
+        /// The create of a slice's binding ([StreamPartitionManager#createBoundStream]): as [#DECLARED], but a proposal
+        /// the applier refused over the partition count and nothing else is answered as a duplicate create.
+        BOUND {
+            @Override
+            Result<Unit> publish(StreamPartitionManager mgr,
+                                 ClusterNode<KVCommand<AetherKey>> node,
+                                 StreamConfig config,
+                                 StreamEntry entry) {
+                return mgr.applyPutCommand(node, config, StreamPartitionManager::boundOutcomeOver);
             }
 
             @Override
