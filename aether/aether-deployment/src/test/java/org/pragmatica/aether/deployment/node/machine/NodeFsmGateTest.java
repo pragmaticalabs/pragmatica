@@ -9,6 +9,7 @@ import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.utility.warning.OperatorWarningCode;
@@ -194,6 +195,22 @@ class NodeFsmGateTest {
             assertThat(h.state(old).or(SliceObservedState.UNKNOWN)).isEqualTo(SliceObservedState.LOADED);
             assertThat(h.model.permits(old)).isTrue();
             assertThat(h.model.permits(ARTIFACT)).isTrue();
+        }
+
+        /// Red when: a routing that names the goal's version does not re-drive the parked start: a rollout's old version, whose load
+        /// is applied before the routing that still names it.
+        @Test
+        void oldVersionGoalBeforeRouting_isLoadedWhenTheRoutingArrives() {
+            var newer = Artifact.artifact("org.example:orders:2.0.0").unwrap();
+            var h = new NodeHarness();
+
+            h.establish().permit(newer).goal(ARTIFACT, SliceGoal.LOADED, G1);
+
+            assertThat(h.record(ARTIFACT).parked().isPresent()).as("control: the target names only the newer version").isTrue();
+
+            h.feed(new NodeFsmInput.RoutingPut(ARTIFACT.base(), ARTIFACT.version(), newer.version()));
+
+            assertThat(h.state(ARTIFACT).or(SliceObservedState.UNKNOWN)).isEqualTo(SliceObservedState.LOADED);
         }
     }
 

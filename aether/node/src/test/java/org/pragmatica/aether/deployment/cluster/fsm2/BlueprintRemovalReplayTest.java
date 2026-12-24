@@ -201,6 +201,34 @@ class BlueprintRemovalReplayTest {
         assertThat(h.store.get(APPLY)).isEqualTo(Option.none());
     }
 
+    // Red when: deleting one blueprint removes the slices of another.
+    @Test
+    void removal_ofOneBlueprint_leavesTheSlicesOfAnother() {
+        var h = deployed(1);
+
+        publish(h, app("org.example:other:1.0.0", REPUBLISHED, BILLING));
+        h.drain();
+        assertThat(h.store.get(BILLING_TARGET).isPresent()).as("control: both targets are committed").isTrue();
+        h.clearLog();
+        h.seedRemove(new AppBlueprintKey(blueprintId(APP)));
+        h.drain();
+        assertThat(h.store.get(ORDERS_TARGET)).as("control: the delete committed").isEqualTo(Option.none());
+        assertThat(h.mutations(SliceTargetKey.class)).as("the delete writes no other blueprint's target")
+                                                     .extracting(mutation -> (Object) mutation.key())
+                                                     .containsOnly(ORDERS_TARGET);
+        assertThat(h.store.get(BILLING_TARGET).isPresent()).isTrue();
+        assertThat(h.model().desiredByArtifact.get(BILLING).isPresent()).as("the other blueprint's slice stays placed").isTrue();
+    }
+
+    // Red when: the target written for a blueprint's slice does not name that blueprint as its owner.
+    @Test
+    void writtenTarget_namesItsBlueprintAsOwner() {
+        var h = deployed(1);
+
+        assertThat(h.store.get(ORDERS_TARGET)
+                          .map(value -> ((SliceTargetValue) value).owningBlueprint())).isEqualTo(Option.some(Option.some(blueprintId(APP))));
+    }
+
     // Red when: the replay removes a target at a value the delete did not see, or a moved target of a deleted blueprint is left for good.
     @Test
     void failedRemoval_targetMovedSinceTheDelete_isLeftToTheOrphanStep() {

@@ -6,7 +6,10 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 
 import java.util.Set;
 
+import org.pragmatica.aether.slice.kvstore.AetherKey.CommunityKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.FsmWarningKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.CommunityValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.CommunityState;
@@ -62,12 +65,59 @@ class GapPlacementTest {
         assertThat(hosts(w.h, ORDERS)).containsExactlyInAnyOrder(CORE_1, CORE_2, CORE_3, W1, W2);
     }
 
+    /// Red when: the workers of a DEGRADED community are given a slice.
+    @Test
+    void degradedCommunity_takesNoSlice() {
+        var w = MbWorld.worldWithFloor(3, CORE_1, CORE_2, CORE_3)
+                       .target(ORDERS, 2, "WORKERS_ONLY")
+                       .directive(W1,
+                                  worker("east-w-0"))
+                       .directive(W2,
+                                  worker("east-w-0"))
+                       .community("east-w-0", 3, CommunityState.DEGRADED)
+                       .seams(seams -> seams.withReady(ALL)
+                                            .withLocalAlive(Option.some(Set.of(W1, W2))))
+                       .activate();
+
+        w.announce("east-w-0", W1, W1, W2);
+        w.h.deliver(new ClusterInput.Reconcile());
+
+        assertThat(w.h.store.get(new CommunityKey("east-w-0"))
+                            .map(value -> ((CommunityValue) value).state())).as("control: two of the floor of three leave it degraded")
+                  .isEqualTo(Option.some(CommunityState.DEGRADED));
+        assertThat(hosts(w.h, ORDERS)).isEmpty();
+    }
+
     /// Red when: WORKERS_PREFERRED with no placeable worker does not fall back to the cores.
     @Test
     void workersPreferred_withNoWorkers_fallsBackToTheCores() {
         var w = MbWorld.world(CORE_1, CORE_2, CORE_3).target(ORDERS, 2, "WORKERS_PREFERRED").activate();
 
         assertThat(hosts(w.h, ORDERS)).containsExactly(CORE_1, CORE_2);
+    }
+
+    /// Red when: a committed target of zero instances places an instance.
+    @Test
+    void zeroInstanceTarget_placesNothing() {
+        var w = MbWorld.world(CORE_1, CORE_2, CORE_3)
+                       .target(ORDERS, 0, "CORE_ONLY")
+                       .target(BILLING, 1, "CORE_ONLY")
+                       .activate();
+
+        assertThat(hosts(w.h, BILLING)).as("control: the pass placed").hasSize(1);
+        assertThat(hosts(w.h, ORDERS)).isEmpty();
+    }
+
+    /// Red when: raising a committed target does not place the added instances.
+    @Test
+    void raisedCommittedTarget_placesTheAddedInstances() {
+        var w = MbWorld.world(CORE_1, CORE_2, CORE_3).target(ORDERS, 1, "CORE_ONLY").activate();
+
+        assertThat(hosts(w.h, ORDERS)).as("control: the first count is placed").hasSize(1);
+        w.h.seed(new SliceTargetKey(ORDERS.base()), target(ORDERS, 3, 1, "CORE_ONLY"));
+        w.h.drain();
+
+        assertThat(hosts(w.h, ORDERS)).hasSize(3);
     }
 
     /// Red when: an unparsable placement is placed anyway (as CORE_ONLY, say) instead of being reported and left alone.

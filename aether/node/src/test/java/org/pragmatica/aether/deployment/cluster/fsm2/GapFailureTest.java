@@ -4,8 +4,9 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
-import java.util.Set;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactJudgmentKey;
@@ -188,6 +189,184 @@ class GapFailureTest {
         assertThat(merged.failingSlices()).containsExactlyInAnyOrder(ORDERS.asString(), BILLING.asString());
     }
 
+    /// Red when: under ALL_OR_NOTHING a transient failure rolls the blueprint back instead of being retried.
+    @Test
+    void transientFailure_allOrNothing_keepsTheBlueprintAndItsSlices() {
+        var h = publishedOrdersAndBilling(DeploymentAtomicity.ALL_OR_NOTHING);
+
+        failOnEveryHost(h, ORDERS, false);
+        h.drain();
+        assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK)).isEmpty();
+        assertThat(h.store.get(new AppBlueprintKey(blueprintId("org.example:app:1.0.0"))).isPresent()).isTrue();
+        assertThat(h.model().desiredByArtifact.get(BILLING).isPresent()).as("the other slice stays placed").isTrue();
+        assertThat(h.mutations(SliceDesiredKey.class)).noneMatch(mutation -> mutation.key().asString().contains(BILLING.asString()));
+    }
+
+    /// Red when: under BEST_EFFORT a fatal failure of one slice takes the healthy slices or the blueprint with it, or the
+    /// outcome does not carry the failure's own text.
+    @Test
+    void fatalFailure_bestEffort_leavesTheHealthySlicePlaced() {
+        var h = publishedOrdersAndBilling(DeploymentAtomicity.BEST_EFFORT);
+
+        failOnEveryHost(h, ORDERS, true);
+        h.drain();
+        assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK)).isEmpty();
+        assertThat(h.store.get(new AppBlueprintKey(blueprintId("org.example:app:1.0.0"))).isPresent()).isTrue();
+        assertThat(h.store.get(new SliceTargetKey(BILLING.base())).isPresent()).isTrue();
+        assertThat(h.model().desiredByArtifact.get(BILLING).isPresent()).as("the healthy slice stays placed").isTrue();
+        assertThat(h.store.get(new DeploymentOutcomeKey(blueprintId("org.example:app:1.0.0")))
+                          .map(value -> ((DeploymentOutcomeValue) value).cause())).isEqualTo(Option.some("boom"));
+    }
+
+    /// Red when: a failed slice that no blueprint declares or owns writes an outcome record.
+    @Test
+    void fatalFailure_bestEffort_withNoOwningBlueprint_writesNoOutcome() {
+        var h = LcSupport.leader(DeploymentAtomicity.BEST_EFFORT, 0.5d, CORE_1);
+
+        SlFixtures.seedTarget(h, ORDERS, 1, 1);
+        SlFixtures.seedGoal(h, CORE_1, ORDERS, SliceGoal.LOADED, SlFixtures.G1);
+        SlFixtures.seedRow(h, CORE_1, ORDERS, SliceObservedState.LOADING, SlFixtures.G1, 11L);
+        h.activate();
+        node(h, CORE_1, 11L).fails(ORDERS, true);
+        h.drain();
+        assertThat(h.model().judgment(ORDERS).isPresent()).as("control: the failure was judged").isTrue();
+        assertThat(h.mutations(DeploymentOutcomeKey.class)).isEmpty();
+    }
+
+    /// Red when: the failing slices an earlier attempt recorded are carried into the outcome of the current attempt.
+    @Test
+    void outcome_ofAnEarlierAttempt_isNotMergedIntoTheCurrentOne() {
+        var h = publishedOrdersAndBilling(DeploymentAtomicity.BEST_EFFORT);
+
+        seedFailedOutcome(h, "org.example:old:1.0.0", "attempt-0");
+        failOnEveryHost(h, ORDERS, true);
+        h.drain();
+        assertThat(failingSlices(h)).containsExactly(ORDERS.asString());
+    }
+
+    /// Red when: a failure in a later drain replaces the slices already recorded for the same attempt.
+    @Test
+    void bestEffort_failuresInTwoDrains_mergeIntoOneOutcomeRecord() {
+        var h = publishedOrdersAndBilling(DeploymentAtomicity.BEST_EFFORT);
+
+        failOnEveryHost(h, ORDERS, true);
+        h.drain();
+        failOnEveryHost(h, BILLING, true);
+        h.drain();
+        assertThat(failingSlices(h)).containsExactlyInAnyOrder(ORDERS.asString(), BILLING.asString());
+    }
+
+    /// Red when: a slice the outcome of this attempt already names is recorded a second time.
+    @Test
+    void outcome_alreadyNamingTheSlice_doesNotNameItTwice() {
+        var h = publishedOrdersAndBilling(DeploymentAtomicity.BEST_EFFORT);
+
+        seedFailedOutcome(h, ORDERS.asString(), ATTEMPT);
+        failOnEveryHost(h, ORDERS, true);
+        h.drain();
+        assertThat(h.mutations(DeploymentOutcomeKey.class)).as("control: the failure was written").isNotEmpty();
+        assertThat(failingSlices(h)).containsExactly(ORDERS.asString());
+    }
+
+    /// Red when: an outcome already FAILED for this attempt is turned into SUCCEEDED once the surviving slices are active.
+    @Test
+    void failedOutcome_staysFailed_whenTheSlicesBecomeActive() {
+        var control = publishedOrdersAndBilling(DeploymentAtomicity.BEST_EFFORT);
+
+        activateAll(control);
+        assertThat(outcome(control).map(DeploymentOutcomeValue::status)).as("control: without the failure it succeeds")
+                  .isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
+
+        var h = publishedOrdersAndBilling(DeploymentAtomicity.BEST_EFFORT);
+
+        seedFailedOutcome(h, ORDERS.asString(), ATTEMPT);
+        activateAll(h);
+        assertThat(outcome(h).map(DeploymentOutcomeValue::status)).isEqualTo(Option.some(DeploymentOutcomeStatus.FAILED));
+    }
+
+    /// Red when: the failure of a slice that no AppBlueprint declares writes no outcome although its committed target names the owner.
+    @Test
+    void fatalFailure_ofAnUndeclaredSlice_writesTheOutcomeOfTheTargetsOwner() {
+        var owner = blueprintId("org.example:app:1.0.0");
+        var h = LcSupport.leader(DeploymentAtomicity.BEST_EFFORT, 0.5d, CORE_1);
+
+        h.seed(new SliceTargetKey(ORDERS.base()), SlFixtures.ownedTarget(ORDERS, 1, 1, owner));
+        SlFixtures.seedGoal(h, CORE_1, ORDERS, SliceGoal.LOADED, SlFixtures.G1);
+        SlFixtures.seedRow(h, CORE_1, ORDERS, SliceObservedState.LOADING, SlFixtures.G1, 11L);
+        h.activate();
+        node(h, CORE_1, 11L).fails(ORDERS, true);
+        h.drain();
+        assertThat(failingSlices(h)).containsExactly(ORDERS.asString());
+    }
+
+    private static void seedFailedOutcome(FsmHarness h, String slice, String attempt) {
+        h.seed(new DeploymentOutcomeKey(blueprintId("org.example:app:1.0.0")),
+               DeploymentOutcomeValue.failed(List.of(slice), "old", h.wallMs, 2L, attempt));
+        h.drain();
+    }
+
+    private static Option<DeploymentOutcomeValue> outcome(FsmHarness h) {
+        return h.store.get(new DeploymentOutcomeKey(blueprintId("org.example:app:1.0.0")))
+                      .map(DeploymentOutcomeValue.class::cast);
+    }
+
+    private static List<String> failingSlices(FsmHarness h) {
+        return outcome(h).map(DeploymentOutcomeValue::failingSlices)
+                      .or(List.of());
+    }
+
+    /// The published helper leaves every row at LOADING, which [NodeSim#follows] does not advance: settle LOADED first.
+    private static void activateAll(FsmHarness h) {
+        for (var artifact : new Artifact[]{ORDERS, BILLING}) {
+            for (var node : h.model().desiredByArtifact.get(artifact).or(PSet.<NodeId> empty()).toList()) {
+                node(h, node, 11L).writes(artifact, SliceObservedState.LOADED);
+            }
+        }
+
+        h.drain();
+
+        for (int round = 0; round < 3; round++) {
+            for (var artifact : new Artifact[]{ORDERS, BILLING}) {
+                for (var node : h.model().desiredByArtifact.get(artifact).or(PSet.<NodeId> empty()).toList()) {
+                    node(h, node, 11L).follows(artifact);
+                }
+            }
+
+            h.drain();
+        }
+    }
+
+    private FsmHarness publishedOrdersAndBilling(DeploymentAtomicity atomicity) {
+        var h = leader(atomicity);
+
+        h.activate();
+        LcSupport.publish(h,
+                          blueprint("org.example:app:1.0.0",
+                                    false,
+                                    ATTEMPT,
+                                    slice(ORDERS, 1, 1, Set.of()),
+                                    slice(BILLING, 1, 1, Set.of())));
+        for (var artifact : new Artifact[]{ORDERS, BILLING}) {
+            for (var node : h.model().desiredByArtifact.get(artifact).or(PSet.<NodeId> empty()).toList()) {
+                node(h, node, 11L).writes(artifact, SliceObservedState.LOADING);
+            }
+        }
+
+        h.drain();
+        h.clearLog();
+
+        return h;
+    }
+
+    private static void failOnEveryHost(FsmHarness h, Artifact artifact, boolean fatal) {
+        var hosts = h.model().desiredByArtifact.get(artifact).or(PSet.<NodeId> empty()).toList();
+
+        assertThat(hosts).as("control: the slice was placed").isNotEmpty();
+        for (var node : hosts) {
+            node(h, node, 11L).fails(artifact, fatal);
+        }
+    }
+
     /// Red when: a fatal failure with a prior version recorded under ANOTHER blueprint id restores it by overwriting the failed id
     /// (the failed blueprint stays) instead of putting the prior id and removing the failed one in the same transaction.
     @Test
@@ -215,6 +394,8 @@ class GapFailureTest {
         assertThat(h.store.get(new AppBlueprintKey(prior.blueprint().id()))).as("the prior one is restored under its own id")
                   .isEqualTo(Option.some((AetherValue) prior));
         assertThat(h.store.get(new DeploymentOutcomeKey(nextId)).map(value -> ((DeploymentOutcomeValue) value).status())).isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
+        assertThat(h.store.get(new DeploymentOutcomeKey(nextId)).map(value -> ((DeploymentOutcomeValue) value).cause())).as("the outcome says why")
+                  .isEqualTo(Option.some("boom"));
         assertThat(h.store.get(new DeploymentApplyKey(nextId)).isPresent()).as("the apply record goes with the rollback")
                   .isFalse();
     }

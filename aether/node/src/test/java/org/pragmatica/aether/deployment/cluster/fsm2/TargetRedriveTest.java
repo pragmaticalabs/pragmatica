@@ -136,6 +136,24 @@ class TargetRedriveTest {
         assertThat(h.submits(SubmitKind.TARGETS)).as("re-sent by the awaited-target watch").hasSize(2);
     }
 
+    /// Red when: the wait that raised `slice-start-awaiting-target` ends without its recovery, so the operator's view keeps it open.
+    @Test
+    void anAwaitedTargetThatArrives_endsTheWarnedDeferral() {
+        var h = active();
+
+        h.policy = FsmHarness.SettlePolicy.FAIL_AND_HOLD;
+        h.seed(new AppBlueprintKey(blueprintId(APP)), blueprint(APP, false, ATTEMPT, slice(ORDERS, 3, 1, Set.of())));
+        h.drain();
+        h.policy = FsmHarness.SettlePolicy.APPLY;
+        h.held.clear();
+        h.advance(h.settings.timing().awaitedTarget() + 30_000L);
+        h.drain();
+
+        assertThat(h.warns("slice-start-awaiting-target")).as("control: the wait warned").hasSize(1);
+        assertThat(h.warns("slice-start-deferral-ended")).hasSize(1);
+        assertThat(h.warns("slice-start-deferral-ended").getFirst().message()).contains("the committed target now names it");
+    }
+
     /// Red when: a failed put is released while its blueprint's apply record is present but closed (a terminal outcome for its attempt): the
     /// re-drive serves open applies only, so the put must stay watched and be re-sent at the bound.
     @Test
