@@ -653,6 +653,8 @@ class GapDrainTest {
         drain(h, CORE_1);
         assertThat(hosts(h, ORDERS)).as("control: one replacement").containsExactly(CORE_1, CORE_2, CORE_3, CORE_5);
         losesItsGoal(h, CORE_3);
+        // The loss requests no pass: the next periodic one (30 s) sweeps the stray, while the drain goes on.
+        h.advanceBySeconds(30);
         assertThat(hosts(h, ORDERS)).as("still one replacement, the original waits for it")
                   .containsExactly(CORE_1, CORE_2, CORE_3, CORE_5);
         becomesActive(h, CORE_5, 15L);
