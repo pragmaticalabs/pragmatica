@@ -682,6 +682,33 @@ final class RuleFixtures {
                 }
                 """),
 
+        // JBCT-IO-04: business code names io types, never calls their factories.
+        fixture("JBCT-IO-04", 8,
+                """
+                package com.example.checkout;
+                import org.pragmatica.lang.UseCase;
+                import com.example.checkout.io.JooqOrders;
+                @UseCase
+                interface Checkout {
+                    String execute(String request);
+                    static Checkout wired() {
+                        return checkout(JooqOrders.jooqOrders());
+                    }
+                }
+                """,
+                """
+                package com.example.checkout;
+                import org.pragmatica.lang.UseCase;
+                import com.example.checkout.io.JooqOrders;
+                @UseCase
+                interface Checkout {
+                    String execute(String request);
+                    static Checkout checkout(JooqOrders orders) {
+                        return orders::load;
+                    }
+                }
+                """),
+
         // JBCT-ARCH-03: a use case importing another *UseCase type.
         fixture("JBCT-ARCH-03", 2,
                 """

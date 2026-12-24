@@ -250,6 +250,8 @@ public class CstLinter {
         // JBCT-IO-02
                                   new CstIoCompositionRule(),
         // JBCT-IO-03
+                                  new CstIoFactoryCallRule(),
+        // JBCT-IO-04
         // Architecture / layering (JBCT-ARCH-*, #452)
         // Dependency direction — imports point up only
                                   new CstArchDirectionRule(),

@@ -26,7 +26,8 @@ sealed interface StructureRules permits StructureRules.unused {
                               Entry.entry("JBCT-ANC-05", true, false),
                               Entry.entry("JBCT-IO-01", true, false),
                               Entry.entry("JBCT-IO-02", true, false),
-                              Entry.entry("JBCT-IO-03", true, false));
+                              Entry.entry("JBCT-IO-03", true, false),
+                              Entry.entry("JBCT-IO-04", true, false));
 
     /// The ids of the rules that read a root's base package, in registry order.
     static List<String> baseReaders() {

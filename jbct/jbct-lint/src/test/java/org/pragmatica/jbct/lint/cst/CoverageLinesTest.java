@@ -125,7 +125,8 @@ class CoverageLinesTest {
                              "JBCT-ANC-05: judged 2 of 2 file(s)",
                              "JBCT-IO-01: judged 2 of 2 file(s)",
                              "JBCT-IO-02: judged 2 of 2 file(s)",
-                             "JBCT-IO-03: judged 2 of 2 file(s)"),
+                             "JBCT-IO-03: judged 2 of 2 file(s)",
+                             "JBCT-IO-04: judged 2 of 2 file(s)"),
                      coverage(result));
     }
 
@@ -140,7 +141,8 @@ class CoverageLinesTest {
                              "JBCT-ANC-05: judged 0 of 2 file(s)",
                              "JBCT-IO-01: judged 2 of 2 file(s)",
                              "JBCT-IO-02: judged 2 of 2 file(s)",
-                             "JBCT-IO-03: judged 2 of 2 file(s)"),
+                             "JBCT-IO-03: judged 2 of 2 file(s)",
+                             "JBCT-IO-04: judged 2 of 2 file(s)"),
                      coverage(linted(plan(module))));
     }
 
@@ -154,7 +156,8 @@ class CoverageLinesTest {
                              "JBCT-ANC-05: judged 0 of 1 file(s)",
                              "JBCT-IO-01: judged 0 of 1 file(s)",
                              "JBCT-IO-02: judged 0 of 1 file(s)",
-                             "JBCT-IO-03: judged 0 of 1 file(s)"),
+                             "JBCT-IO-03: judged 0 of 1 file(s)",
+                             "JBCT-IO-04: judged 0 of 1 file(s)"),
                      coverage(linted(plan(module.resolve("src/test/java")))));
     }
 

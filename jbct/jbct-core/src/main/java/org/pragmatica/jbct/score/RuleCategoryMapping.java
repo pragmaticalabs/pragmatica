@@ -92,6 +92,7 @@ public sealed interface RuleCategoryMapping permits RuleCategoryMapping.unused {
     // dependency direction (imports point up only)
                                                        Map.entry("JBCT-IO-02", ScoreCategory.PATTERN_PURITY),
                                                        Map.entry("JBCT-IO-03", ScoreCategory.PATTERN_PURITY),
+                                                       Map.entry("JBCT-IO-04", ScoreCategory.PATTERN_PURITY),
     // lift(...) confined to adapter-boundary zone
                                                        Map.entry("JBCT-ARCH-03", ScoreCategory.PATTERN_PURITY),
     // use case must not call another use case

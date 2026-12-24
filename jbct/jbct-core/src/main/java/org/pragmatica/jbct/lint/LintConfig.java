@@ -119,6 +119,7 @@ public record LintConfig(Map<String, DiagnosticSeverity> ruleSeverities,
                                                                       Map.entry("JBCT-IO-01", DiagnosticSeverity.ERROR),
                                                                       Map.entry("JBCT-IO-02", DiagnosticSeverity.ERROR),
                                                                       Map.entry("JBCT-IO-03", DiagnosticSeverity.ERROR),
+                                                                      Map.entry("JBCT-IO-04", DiagnosticSeverity.ERROR),
     // I/O in domain
     // Architecture / layering (#452). ARCH-01 at design ERROR — corpus clean (2026-07-19);
     // ARCH-03 WARNING by design. ARCH-04 retired by #2526 (TREE-01 replaces it).
