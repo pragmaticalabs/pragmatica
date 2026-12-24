@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
@@ -674,7 +675,8 @@ class AetherCliEndpointPrecedenceTest {
     @Test
     void repl_sessionRequestTimeout_staysInForceForTheLines() throws Exception {
         var requests = new CopyOnWriteArrayList<String>();
-        var slow = slowListener(requests);
+        var clientGaveUp = new CountDownLatch(1);
+        var slow = slowListener(requests, clientGaveUp);
 
         try {
             var limited = runRepl("status --format json\nexit\n",
@@ -685,6 +687,8 @@ class AetherCliEndpointPrecedenceTest {
 
             assertThat(limited).contains("aether>").doesNotContain(SLOW_ANSWER);
             assertThat(requests).isNotEmpty();
+            // From here the listener answers at once: the control that its answer does reach the output.
+            clientGaveUp.countDown();
             var patient = runRepl("status --format json\nexit\n",
                                   "--connect",
                                   endpointOf(slow),
@@ -693,18 +697,19 @@ class AetherCliEndpointPrecedenceTest {
 
             assertThat(patient).contains(SLOW_ANSWER);
         } finally {
+            clientGaveUp.countDown();
             slow.stop(0);
         }
     }
 
-    /// A node that answers, but only after three seconds.
-    private static HttpServer slowListener(List<String> requests) throws IOException {
+    /// A node that holds its answer until `released`, or for ten seconds if the client is still waiting by then.
+    private static HttpServer slowListener(List<String> requests, CountDownLatch released) throws IOException {
         var server = HeldPort.httpServer();
 
         server.createContext("/",
                              exchange -> {
                                  requests.add(exchange.getRequestURI().getPath());
-                                 sleepBeforeAnswering();
+                                 holdUntil(released);
                                  var body = ("{\"clusterName\":\"" + SLOW_ANSWER + "\"}").getBytes(StandardCharsets.UTF_8);
 
                                  exchange.sendResponseHeaders(200, body.length);
@@ -717,9 +722,9 @@ class AetherCliEndpointPrecedenceTest {
         return server;
     }
 
-    private static void sleepBeforeAnswering() {
+    private static void holdUntil(CountDownLatch released) {
         try {
-            Thread.sleep(3_000);
+            released.await(10, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
