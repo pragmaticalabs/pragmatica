@@ -47,6 +47,7 @@ import org.pragmatica.dht.DHTConfig;
 import org.pragmatica.dht.DHTMessage;
 import org.pragmatica.dht.DHTNode;
 import org.pragmatica.hlc.HlcTimestamp;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.net.tcp.TlsConfig;
 
@@ -134,8 +135,9 @@ class AetherNodeAssemblyWiringBootTest {
         await().atMost(BOUND)
              .untilAsserted(() -> assertThat(node.endpointRegistry().findEndpoints(artifact, METHOD)).isNotEmpty());
         var outcome = node.sliceInvoker().invoke(artifact, METHOD, "request").await(timeSpan(30).seconds());
+        String answered = outcome.fold(Cause::message, _ -> "sent");
 
-        assertThat(outcome.fold(cause -> cause.message(), _ -> "sent")).isEqualTo("No endpoint found for slice/method");
+        assertThat(answered).isEqualTo("No endpoint found for slice/method");
     }
 
     /// Red without `spi.registerExtension(EntityCheckpointDriver.class, ...)` (`EntityAssembly`): a durable entity is then
@@ -203,13 +205,15 @@ class AetherNodeAssemblyWiringBootTest {
         node.route(new DHTMessage.ExistsResponse((String) pending.keySet().iterator().next(),
                                                  member,
                                                  true,
-                                                 DHTMessage.Readiness.READY,
+                                                 DHTMessage.Readiness.SERVING,
                                                  false,
                                                  1L,
                                                  0L,
                                                  0L,
                                                  0L));
-        assertThat(answer.await(timeSpan(30).seconds()).fold(cause -> cause.message(), String::valueOf)).isEqualTo("true");
+        String answered = answer.await(timeSpan(30).seconds()).fold(Cause::message, String::valueOf);
+
+        assertThat(answered).isEqualTo("true");
     }
 
     /// Red without `streamConsumerManager.setOperatorWarningSink(...)` (`StreamAssembly`): the warning of a group with no
