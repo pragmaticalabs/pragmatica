@@ -105,7 +105,8 @@ public sealed interface Drains {
     }
 
     /// C18: the original is unloaded once the ACTIVE instances on counted, non-draining nodes reach `required`; until then a replacement is
-    /// placed whenever fewer than that are placed, one per step.
+    /// placed whenever fewer than that are placed, one per step. As in placement (`Placement.reconcileTarget`), an artifact marked
+    /// permanently failed is not placed again: the original stays until a new attempt clears the mark (#4049).
     private static ClusterModel evict(ClusterModel m, Ctx ctx, SlicePair original) {
         var artifact = original.artifact();
         var target = committedTarget(m, artifact);
@@ -119,8 +120,8 @@ public sealed interface Drains {
             return m;
         }
 
-        if (elsewhere.size() < required) {
-            replacementNode(m, artifact, eligible).onPresent(node -> deployReplacement(m, ctx, artifact, node));
+        if (elsewhere.size() < required && !Slices.permanentlyFailed(m, artifact)) {
+            replacementNode(m, ctx, artifact, eligible).onPresent(node -> deployReplacement(m, ctx, artifact, node));
         }
 
         return m;
@@ -170,10 +171,9 @@ public sealed interface Drains {
                         .count();
     }
 
-    private static Option<NodeId> replacementNode(ClusterModel m, Artifact artifact, List<NodeId> eligible) {
+    private static Option<NodeId> replacementNode(ClusterModel m, Ctx ctx, Artifact artifact, List<NodeId> eligible) {
         return eligible.stream()
-                       .filter(node -> !Rows.occupies(m,
-                                                      SlicePair.slicePair(node, artifact)))
+                       .filter(node -> Placement.accepts(m, ctx, artifact, node))
                        .min(Comparator.<NodeId, Integer> comparing(node -> Placement.load(m, node)).thenComparing(Comparator.naturalOrder()))
                        .map(Option::some)
                        .orElse(Option.none());

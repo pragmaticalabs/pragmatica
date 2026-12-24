@@ -4,14 +4,22 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
+import java.util.Map;
 import java.util.Set;
 
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.UnresponsiveEntry;
 import org.pragmatica.lang.Option;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
 
 import org.junit.jupiter.api.Test;
 
@@ -147,7 +155,6 @@ class GapDrainTest {
         assertGoal(h, CORE_1, SliceGoal.ACTIVE, "two ACTIVE elsewhere, three desired: the original stays");
         becomesActive(h, CORE_4, 14L);
         steps(h);
-
         assertGoal(h, CORE_1, SliceGoal.UNLOADED, "three ACTIVE elsewhere: the original goes");
     }
 
@@ -163,7 +170,6 @@ class GapDrainTest {
         h.seedRemove(new SliceObservedKey(CORE_1, ORDERS));
         h.drain();
         steps(h);
-
         assertThat(h.model().drainLoops.contains(CORE_1)).as("the drain ended").isFalse();
         assertGoal(h, CORE_2, SliceGoal.ACTIVE, "core-2 keeps its instance");
         assertGoal(h, CORE_3, SliceGoal.ACTIVE, "core-3 keeps its instance");
@@ -179,7 +185,6 @@ class GapDrainTest {
         assertGoal(h, CORE_2, SliceGoal.ACTIVE, "one ACTIVE elsewhere, two needed");
         becomesActive(h, CORE_4, 14L);
         steps(h);
-
         assertGoal(h, CORE_1, SliceGoal.UNLOADED, "both eligible nodes are ACTIVE");
         assertGoal(h, CORE_2, SliceGoal.UNLOADED, "both eligible nodes are ACTIVE");
     }
@@ -197,7 +202,6 @@ class GapDrainTest {
         assertGoal(h, CORE_1, SliceGoal.ACTIVE, "three ACTIVE elsewhere, four desired");
         becomesActive(h, CORE_5, 15L);
         steps(h);
-
         assertGoal(h, CORE_1, SliceGoal.UNLOADED, "four ACTIVE elsewhere");
     }
 
@@ -209,7 +213,6 @@ class GapDrainTest {
         drain(h, CORE_1);
         assertGoal(h, CORE_1, SliceGoal.ACTIVE, "control: three desired, two ACTIVE elsewhere");
         desire(h, 2);
-
         assertGoal(h, CORE_1, SliceGoal.UNLOADED, "two desired, two ACTIVE elsewhere");
     }
 
@@ -221,9 +224,103 @@ class GapDrainTest {
         h.seedQuietly(new SliceTargetKey(ORDERS.base()), target(ORDERS, 1, 1, "WORKERS_ONLY"));
         activeOn(h, CORE_1, 11L);
         drain(h, CORE_1);
-
         assertGoal(h, CORE_1, SliceGoal.ACTIVE, "the last ACTIVE instance stays");
         assertThat(hosts(h, ORDERS)).as("no core is given a worker slice").containsExactly(CORE_1);
+    }
+
+    /// One ACTIVE instance on core-1, one desired, core-2 the only other core: the drain has exactly one place to go.
+    private static FsmHarness oneActiveOneFree() {
+        var h = harness(CORE_1, CORE_2);
+
+        seedTarget(h, ORDERS, 1, 1);
+        activeOn(h, CORE_1, 11L);
+
+        return h;
+    }
+
+    private static void replacementFails(FsmHarness h, boolean fatal) {
+        node(h, CORE_2, 12L).fails(ORDERS, fatal);
+        h.drain();
+        node(h, CORE_2, 12L).follows(ORDERS);
+        h.drain();
+    }
+
+    private static boolean isWanted(FsmHarness h, NodeId node) {
+        return goalOf(h, node, ORDERS).equals(Option.some(SliceGoal.LOADED));
+    }
+
+    private static long replacementsPlaced(FsmHarness h) {
+        return h.mutations(SliceDesiredKey.class)
+                .stream()
+                .filter(GapDrainTest::placesAnInstance)
+                .count();
+    }
+
+    private static boolean placesAnInstance(KVCommand.Mutation<AetherKey, AetherValue> mutation) {
+        return mutation.replacement()
+                       .filter(SliceDesiredValue.class::isInstance)
+                       .map(SliceDesiredValue.class::cast)
+                       .map(desired -> desired.goal() == SliceGoal.LOADED)
+                       .or(false);
+    }
+
+    /// Red when: the drain places an artifact marked permanently failed again at every later step (placement refuses it, #4049).
+    @Test
+    void replacementFailsFatally_theDrainPlacesNoOther_andTheOriginalStays() {
+        var h = oneActiveOneFree();
+
+        h.seams = h.seams.withDraining(Set.of(CORE_1));
+        h.activate();
+        assertThat(isWanted(h, CORE_2)).as("control: a replacement is placed").isTrue();
+        for (var round = 0; round < 10; round++) {
+            if (isWanted(h, CORE_2)) {
+                replacementFails(h, true);
+            }
+
+            h.advance(2_000L);
+        }
+
+        assertThat(h.model().judgment(ORDERS).map(ArtifactJudgmentValue::permanentFailure)).as("control: the mark is committed")
+                  .isEqualTo(Option.some(true));
+        assertThat(replacementsPlaced(h)).as("one replacement in ten drain steps").isEqualTo(1L);
+        assertGoal(h, CORE_1, SliceGoal.ACTIVE, "nothing replaced it");
+    }
+
+    /// Red when: the drain chooses a node again inside its retry delay (R-3.3.7), or never again after it.
+    @Test
+    void replacementFailsTransiently_theDrainWaitsForTheRetryDelay() {
+        var h = oneActiveOneFree();
+
+        seedJudgment(h,
+                     ORDERS,
+                     new ArtifactJudgmentValue(false, Map.of(CORE_2, 4), Map.of(), Set.of()));
+        h.seams = h.seams.withDraining(Set.of(CORE_1));
+        h.activate();
+        assertThat(isWanted(h, CORE_2)).as("control: a replacement is placed").isTrue();
+        replacementFails(h, false);
+        h.clearLog();
+        h.advance(2_000L);
+        h.advance(2_000L);
+        assertThat(replacementsPlaced(h)).as("the fifth delay is 8 s or more").isZero();
+        h.advanceBySeconds(30);
+        assertThat(replacementsPlaced(h)).as("the delay is over").isEqualTo(1L);
+    }
+
+    /// Red when: the drain chooses a node excluded for this artifact because it did not answer (R-4.2.5).
+    @Test
+    void onlyOtherNodeIsUnresponsive_theDrainPlacesNothingOnIt() {
+        var h = oneActiveOneFree();
+
+        seedJudgment(h,
+                     ORDERS,
+                     new ArtifactJudgmentValue(false,
+                                               Map.of(),
+                                               Map.of(CORE_2,
+                                                      new UnresponsiveEntry(G1, SliceGoal.LOADED, FsmHarness.START_WALL)),
+                                               Set.of()));
+        drain(h, CORE_1);
+        assertThat(replacementsPlaced(h)).as("core-2 is excluded").isZero();
+        assertGoal(h, CORE_1, SliceGoal.ACTIVE, "nothing replaced it");
     }
 
     private static NodeSim node(FsmHarness h, NodeId node, long token) {
