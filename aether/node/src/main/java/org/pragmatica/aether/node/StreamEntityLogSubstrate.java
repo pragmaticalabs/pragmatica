@@ -213,9 +213,9 @@ public final class StreamEntityLogSubstrate implements EntityLogSubstrate {
     ///
     /// The check runs on the freshly-created stream too, where it trivially passes — cheaper than
     /// threading "was it created or found" out of the outcome classification. #1564 R8: different replication
-    /// factors are refused typed ([org.pragmatica.aether.slice.ReplicationFactorsError.ChangedOnLiveResource]),
-    /// for a local entry not yet committed as well as the committed one
-    /// [StreamPartitionManager#createDeclaredStream] already refuses.
+    /// factors are refused typed ([org.pragmatica.aether.slice.ReplicationFactorsError.ChangedOnLiveResource]).
+    /// [StreamPartitionManager#createDeclaredStream] already refuses a changed fixed setting of a committed stream;
+    /// this check also covers a local entry not yet committed.
     private Result<Unit> assertExistingShape(String keyspace, int partitionCount, ReplicationFactors replication) {
         var streamName = EntityPartitionArc.arcName(keyspace);
 

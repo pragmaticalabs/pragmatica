@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.pragmatica.aether.api.routes.StreamApiRoutes.StreamCreateRequest;
 import org.pragmatica.aether.api.routes.StreamApiRoutes.StreamCreateResponse;
 import org.pragmatica.aether.node.ManageableNode;
+import org.pragmatica.aether.slice.StreamConfig;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
@@ -29,6 +30,7 @@ import org.pragmatica.http.HttpError;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -120,7 +122,7 @@ class StreamCreateCatalogRegistrationTest {
     }
 
     /// Ticket acceptance: the idempotent `"exists"` branch keeps working, and keeps reporting the
-    /// EXISTING partition count rather than the one the repeat asked for.
+    /// EXISTING partition count. A repeat that names no count declares none and is answered `"exists"`.
     @Test
     void legacyCreate_repeatedAddress_reportsExistsWithExistingPartitionsAndDoesNotReRegister() {
         var manager = streamPartitionManager(Long.MAX_VALUE);
@@ -129,7 +131,7 @@ class StreamCreateCatalogRegistrationTest {
             legacyCreate(manager, namespacesService, new StreamCreateRequest(ADDRESS, 2))
                 .onFailure(cause -> fail("first create must succeed: " + cause.message()));
 
-            var repeat = legacyCreate(manager, namespacesService, new StreamCreateRequest(ADDRESS, 4));
+            var repeat = legacyCreate(manager, namespacesService, new StreamCreateRequest(ADDRESS, null));
 
             repeat.onFailure(cause -> fail("repeated create must succeed: " + cause.message()));
             repeat.onSuccess(response -> {
@@ -141,6 +143,96 @@ class StreamCreateCatalogRegistrationTest {
         } finally {
             manager.close();
         }
+    }
+
+    /// #3564: the partition count is fixed for the life of a stream, so a create that names another one is refused like
+    /// any other changed fixed setting, never answered `"exists"`. The catalog already holds the address here.
+    @Test
+    void catalogCreate_overTheCatalogEntry_withAnotherPartitionCount_isRefusedNamingBoth() {
+        var manager = streamPartitionManager(Long.MAX_VALUE);
+        var namespacesService = StreamNamespacesService.inMemory();
+        try {
+            var routes = routesFor(manager, namespacesService);
+            routes.createStream(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.CreateRequest(2))
+                  .onFailure(cause -> fail("first create must succeed: " + cause.message()));
+
+            routes.createStream(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.CreateRequest(4))
+                  .onSuccess(response -> fail("another partition count must be refused, got: " + response))
+                  .onFailure(cause -> assertPartitionsConflict(cause, "from 2 to 4"));
+            routes.createStream(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.CreateRequest(2))
+                  .onFailure(cause -> fail("the committed count must be admitted: " + cause.message()))
+                  .onSuccess(response -> assertThat(response.status()).isEqualTo("exists"));
+        } finally {
+            manager.close();
+        }
+    }
+
+    /// The engine holds the stream and the catalog does not: an earlier publish auto-created it.
+    @Test
+    void catalogCreate_overAnEngineStreamWithoutCatalogEntry_withAnotherPartitionCount_isRefusedAndRegistersNothing() {
+        var manager = streamPartitionManager(Long.MAX_VALUE);
+        var namespacesService = StreamNamespacesService.inMemory();
+        try {
+            autoCreate(manager, 2);
+            var routes = routesFor(manager, namespacesService);
+
+            routes.createStream(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.CreateRequest(4))
+                  .onSuccess(response -> fail("another partition count must be refused, got: " + response))
+                  .onFailure(cause -> assertPartitionsConflict(cause, "from 2 to 4"));
+
+            assertThat(namespacesService.snapshot()).as("a refused create registers nothing").isEmpty();
+            routes.createStream(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.CreateRequest(null))
+                  .onFailure(cause -> fail("a create naming no count takes the committed one: " + cause.message()))
+                  .onSuccess(response -> assertThat(response.status()).isEqualTo("created"));
+            assertThat(manager.committedPartitions(ADDRESS)).isEqualTo(Option.some(2));
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    void legacyCreate_overAnEngineStreamWithoutCatalogEntry_withAnotherPartitionCount_isRefused() {
+        var manager = streamPartitionManager(Long.MAX_VALUE);
+        var namespacesService = StreamNamespacesService.inMemory();
+        try {
+            autoCreate(manager, 2);
+
+            legacyCreate(manager, namespacesService, new StreamCreateRequest(ADDRESS, 4))
+                .onSuccess(response -> fail("another partition count must be refused, got: " + response))
+                .onFailure(cause -> assertPartitionsConflict(cause, "from 2 to 4"));
+
+            assertThat(namespacesService.snapshot()).isEmpty();
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    void legacyCreate_overTheCatalogEntry_withAnotherPartitionCount_isRefused() {
+        var manager = streamPartitionManager(Long.MAX_VALUE);
+        var namespacesService = StreamNamespacesService.inMemory();
+        try {
+            legacyCreate(manager, namespacesService, new StreamCreateRequest(ADDRESS, 2))
+                .onFailure(cause -> fail("first create must succeed: " + cause.message()));
+
+            legacyCreate(manager, namespacesService, new StreamCreateRequest(ADDRESS, 4))
+                .onSuccess(response -> fail("another partition count must be refused, got: " + response))
+                .onFailure(cause -> assertPartitionsConflict(cause, "from 2 to 4"));
+        } finally {
+            manager.close();
+        }
+    }
+
+    /// The publish auto-create path, as far as it leaves the engine: a stream and no catalog entry.
+    private static void autoCreate(StreamPartitionManager manager, int partitions) {
+        manager.ensureStreamMaterialized(StreamConfig.streamConfig(ADDRESS).withPartitions(partitions))
+               .onFailure(cause -> fail("auto-create must succeed: " + cause.message()));
+    }
+
+    private static void assertPartitionsConflict(Cause cause, String change) {
+        assertThat(cause).isInstanceOf(HttpStatusAware.class);
+        assertThat(((HttpStatusAware) cause).httpStatus()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(cause.message()).contains("partitions " + change);
     }
 
     /// The catalog put is a consensus write. When consensus refuses it the client must hear so —
