@@ -180,7 +180,9 @@ class RebuildEquivalenceTest {
                                                                       Map.entry("activationWrites",
                                                                                 "numbers the activation windows of one incarnation; read only at Communities.java:87 and compared at :108 with a draft of the same incarnation"),
                                                                       Map.entry("schemaDispatchedAt",
-                                                                                "the successor dispatches a pending migration again and stamps it (#2773); read only at Schemas.java:206, the start of the quiet time"));
+                                                                                "the successor dispatches a pending migration again and stamps it (#2773); read only at Schemas.java:206, the start of the quiet time"),
+                                                                      Map.entry("drainReplacements",
+                                                                                "leader memory; decides only the count held for the old version of a rollout (Drains.heldOld): a takeover before the replacement is ACTIVE holds one more old instance for each waiting original, never one fewer; pinned by GapDrainTest.rollout_leaderChangesBeforeTheReplacementIsActive_oneMoreOldInstanceIsKept_untilTheRolloutEnds"));
 
     /// The fields of which only a part may differ: what is compared of them.
     private static final Map<String, UnaryOperator<Object>> COMPARED_PART = Map.of("leader",

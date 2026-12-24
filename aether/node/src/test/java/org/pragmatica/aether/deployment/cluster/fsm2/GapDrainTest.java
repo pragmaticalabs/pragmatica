@@ -665,6 +665,44 @@ class GapDrainTest {
         assertThat(h.warns("stray-instance")).isEmpty();
     }
 
+    /// A leader with no memory of the drain takes over: the committed rows, the seams and the admissions are all it has.
+    private static void takeOver(FsmHarness h) {
+        h.mailbox.clear();
+        h.timers.clear();
+        h.state = h.fsm.step(ClusterState.initial(), new ClusterInput.Activate()).state();
+        h.notifying = false;
+        h.commitLeader(FsmHarness.SELF, 2L);
+        h.notifying = true;
+        h.deliver(new ClusterInput.Rebuild(h.snapshot()));
+        steps(h);
+    }
+
+    /// The known limit of `drainReplacements` (leader memory): the new leader counts the replacement as one more instance to hold.
+    /// Red when: a leader change in the middle of a drain leaves fewer old instances than the rollout had, releases the original before the
+    /// held count is ACTIVE elsewhere, keeps more than one extra, or the extra one outlives the rollout.
+    @Test
+    void rollout_leaderChangesBeforeTheReplacementIsActive_oneMoreOldInstanceIsKept_untilTheRolloutEnds() {
+        var h = threeOldInACanary();
+
+        drain(h, CORE_1);
+        assertThat(hosts(h, ORDERS)).as("control: one replacement is on its way").containsExactly(CORE_1, CORE_2, CORE_3, CORE_5);
+        takeOver(h);
+        assertThat(hosts(h, ORDERS)).as("the new leader places a second replacement")
+                  .containsExactly(CORE_1, CORE_2, CORE_3, CORE_4, CORE_5);
+        becomesActive(h, CORE_5, 15L);
+        steps(h);
+        assertGoal(h, CORE_1, SliceGoal.ACTIVE, "three ACTIVE elsewhere, four held");
+        becomesActive(h, CORE_4, 14L);
+        steps(h);
+        assertGoal(h, CORE_1, SliceGoal.UNLOADED, "four ACTIVE elsewhere: the original goes");
+        leaves(h, CORE_1, 11L);
+        assertThat(hosts(h, ORDERS)).as("one more than the three the rollout had").containsExactly(CORE_2, CORE_3, CORE_4, CORE_5);
+        h.seedRemove(new VersionRoutingKey(ORDERS.base()));
+        h.drain();
+        steps(h);
+        assertThat(hosts(h, ORDERS)).as("the extra instance goes with the rollout").isEmpty();
+    }
+
     private static NodeSim node(FsmHarness h, NodeId node, long token) {
         return new NodeSim(h, node, process(token));
     }
