@@ -108,7 +108,7 @@ baseline_post() {
         BASELINE_STATUS=$(printf '%s' "$out" | grep -oE '__API_HTTP_STATUS:[0-9]+__' | tail -1 | sed 's/__API_HTTP_STATUS://;s/__//')
         BASELINE_BODY=$(printf '%s' "$out" | sed '$d')
         case "$BASELINE_BODY" in
-            *"requires the leader node"*) log_info "baseline attempt ${attempt}: SchemaNotLeader at ${endpoint}; retrying against the leader"; sleep "${BASELINE_RETRY_SLEEP:-1}" ;;
+            *"requires the leader node"*) log_info "baseline attempt ${attempt}: SchemaNotLeader at ${endpoint}; retrying against the leader"; sleep "${BASELINE_RETRY_SLEEP:-1}" ;;  # sleep-ok: retry pause, not the leader; attempts are bounded
             *) return 0 ;;
         esac
     done
