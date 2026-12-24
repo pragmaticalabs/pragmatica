@@ -110,9 +110,10 @@ class RebuildEquivalenceTest {
     private static final Generation NEW_GENERATION = new Generation(SUCCESSOR_VIEW, 0L);
     private static final int SETTLED = 12;
     private static final int LONG_ENOUGH = 40;
+    /// An operator's community id: `<source>-w-<number>` is reserved for derived communities.
+    private static final String PLACED_COMMUNITY = "pool-a";
 
-    /// A whole config: the parser refuses the text without a cluster section and the source the placement names, and a refused text reads as
-    /// no policy.
+    /// A whole config, because the parser refuses a fragment and a refused text reads as no policy.
     private static final String COMMUNITY_TOML = """
         config_version = "1.0.0"
         [cluster]
@@ -134,7 +135,7 @@ class RebuildEquivalenceTest {
         source = "source-1"
         minimum = 0
         weight = 1
-        """.formatted(MbWorld.C, MbWorld.C);
+        """.formatted(PLACED_COMMUNITY, PLACED_COMMUNITY);
 
     /// The fields that may differ, each with its reason.
     private static final Map<String, String> HARMLESS = Map.ofEntries(Map.entry("incarnationStart",
@@ -203,8 +204,56 @@ class RebuildEquivalenceTest {
     /// [#f2_takeoverBeforeTheFirstTargetOfTwoDeploys_runsTheLowerBlueprintId] and left out of the general comparison.
     private static final Set<State> TWO_OPEN_DEPLOYS = Set.of(State.NEWER_LAST_IN_FLIGHT, State.OLDER_LAST_IN_FLIGHT);
 
-    /// The fields that stay empty in every state here.
-    private static final Set<String> NEVER_FILLED = Set.of();
+    /// The fields that stay empty in every state here, so the comparison says nothing about them.
+    private static final Set<String> NEVER_FILLED = Set.of(
+    // Work queued inside a step or waiting for a commit, empty once a state is drained.
+    "inPass",
+                                                           "reconcileQueued",
+                                                           "flushQueued",
+                                                           "auditDue",
+                                                           "joinWarningsDue",
+                                                           "warningsDirty",
+                                                           "artifactIntents",
+                                                           "goalIntents",
+                                                           "outbox",
+                                                           "parked",
+                                                           "parkedOps",
+    // Warning episodes this leader opened, and what it keeps to close them: no state raises these warnings.
+                                                           "applyDeadlineWarned",
+                                                           "emptyAudienceWarned",
+                                                           "growthBlocked",
+                                                           "invalidPlacementWarned",
+                                                           "noPolicyWarned",
+                                                           "retryExhaustedWarned",
+                                                           "schemaStalledWarned",
+                                                           "schemaUnknownWarned",
+                                                           "suppressedWarned",
+                                                           "unmatchedWarned",
+                                                           "unplacedWarned",
+                                                           "closeText",
+                                                           "withheldBlocked",
+    // Clocks, counters and observations of this leader for conditions no state reaches.
+                                                           "absentSince",
+                                                           "activationDeadline",
+                                                           "assignmentRefusals",
+                                                           "exclusionEndReasons",
+                                                           "imbalancedTicks",
+                                                           "livenessVetoed",
+                                                           "orphanTargets",
+                                                           "pendingJoins",
+                                                           "redriveAt",
+                                                           "reissues",
+                                                           "retryAt",
+                                                           "unnotifiedAttempts",
+    // Derived from committed rows (`Indexer`), and a gap of this test: no state ends with such a pair.
+                                                           "failedPairs",
+                                                           "stray",
+    // Filled only by a rebuild, and [#HARMLESS] says why it may differ.
+                                                           "inherited",
+    // Written by a test hook only.
+                                                           "unforeseenJoins",
+    // Declared and copied, but no code writes it.
+                                                           "blockingSchemasByOwner");
 
     // -- the states ------------------------------------------------------------------------------------------------
     private enum State {
@@ -889,13 +938,13 @@ class RebuildEquivalenceTest {
                new ClusterConfigValue(Option.some(COMMUNITY_TOML), "test", "1.0.0", List.of(), 3, 3, "forge", 1L, 0L));
         h.seed(AdmissionEpochKey.INSTANCE, new AdmissionEpochValue(7L));
         h.seed(new DirectiveReceiptKey(CORE_1), new DirectiveReceiptValue(ActivationDirectiveValue.CORE));
-        h.seed(new CommunityPlacementOperationKey(MbWorld.C), placementOperation(h));
+        h.seed(new CommunityPlacementOperationKey(PLACED_COMMUNITY), placementOperation(h));
         h.drain();
     }
 
     private static CommunityPlacementOperationValue placementOperation(FsmHarness h) {
         return new CommunityPlacementOperationValue("op-1",
-                                                    MbWorld.C,
+                                                    PLACED_COMMUNITY,
                                                     WORKER,
                                                     "source-1",
                                                     Option.none(),
