@@ -41,12 +41,12 @@ final class HistoryOperations {
         run(out, type, 0, "queryApplied", repository::queryApplied);
         run(out, type, 0, "recordMigration", connector -> repository.recordMigration(connector, migration));
         run(out, type, 0, "recordInProgress", connector -> repository.recordInProgress(connector, migration, 3));
-        run(out, type, 0, "updateProgress", connector -> repository.updateProgress(connector, 7, MigrationType.VERSIONED, 2));
-        run(out, type, 0, "markStatus", connector -> repository.markStatus(connector, 7, MigrationType.VERSIONED, "FAILED"));
+        run(out, type, 0, "updateProgress", connector -> repository.updateProgress(connector, migration.key(), 2));
+        run(out, type, 0, "markStatus", connector -> repository.markStatus(connector, migration.key(), "FAILED"));
         run(out, type, 0, "finalizeSuccess", connector -> repository.finalizeSuccess(connector, migration, 3));
-        run(out, type, 0, "queryProgress", connector -> repository.queryProgress(connector, 7, MigrationType.VERSIONED));
-        run(out, type, 0, "removeMigration", connector -> repository.removeMigration(connector, 7, MigrationType.VERSIONED));
-        run(out, type, 0, "queryRepeatableChecksum", connector -> repository.queryRepeatableChecksum(connector, "desc"));
+        run(out, type, 0, "queryProgress", connector -> repository.queryProgress(connector, migration.key()));
+        run(out, type, 0, "removeMigration", connector -> repository.removeMigration(connector, migration.key()));
+        run(out, type, 0, "queryRepeatableChecksum", connector -> repository.queryRepeatableChecksum(connector, "R__desc.sql"));
         return out;
     }
 
@@ -93,6 +93,10 @@ final class HistoryOperations {
         public <T> Promise<Option<T>> queryOptional(String sql, RowMapper<T> mapper, Object... params) {
             record(sql, params);
 
+            if (sql.contains("AS constraint_name")) {
+                return mapper.map(new KeyRow()).async().map(Option::some);
+            }
+
             return metaVersion > 0 && sql.contains(SchemaHistoryEvolution.META_TABLE)
                    ? mapper.map(new MetaRow(metaVersion)).async().map(Option::some)
                    : Promise.success(none());
@@ -123,6 +127,44 @@ final class HistoryOperations {
         @Override
         public Promise<Boolean> isHealthy() {
             return Promise.success(true);
+        }
+    }
+
+    /// The history table's original primary key, so the key change is recorded.
+    record KeyRow() implements RowMapper.RowAccessor {
+        @Override
+        public Result<Integer> getInt(String column) {
+            return MetaRow.unscripted(column);
+        }
+
+        @Override
+        public Result<String> getString(String column) {
+            return Result.success("aether_schema_history_pkey");
+        }
+
+        @Override
+        public Result<Long> getLong(String column) {
+            return Result.success(0L);
+        }
+
+        @Override
+        public Result<Double> getDouble(String column) {
+            return MetaRow.unscripted(column);
+        }
+
+        @Override
+        public Result<Boolean> getBoolean(String column) {
+            return MetaRow.unscripted(column);
+        }
+
+        @Override
+        public Result<byte[]> getBytes(String column) {
+            return MetaRow.unscripted(column);
+        }
+
+        @Override
+        public <V> Result<V> getObject(String column, Class<V> type) {
+            return MetaRow.unscripted(column);
         }
     }
 
