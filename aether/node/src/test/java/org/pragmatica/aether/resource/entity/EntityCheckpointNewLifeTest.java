@@ -217,6 +217,21 @@ class EntityCheckpointNewLifeTest {
         assertThat(seeded.get(0, "old").isPresent()).as("the new pointer names no state of the ended life").isFalse();
     }
 
+    /// The entity stays registered with the same driver, which remembers what it saved for the ended life: that offset does not hold back
+    /// the checkpoints of the new life below it.
+    @Test
+    void aNewLifeBelowTheOldCheckpoint_isCheckpointedByTheSameDriver() {
+        var loaded = loadAheadOfItsCheckpoint();
+
+        destroyAndCreate();
+        assertThat(append("new", 3)).as("control: below the old checkpoint").isEqualTo(2L);
+        assertThat(loaded.fold().ready(0).await().isSuccess()).as("control: rebuilt").isTrue();
+        assertThat(loaded.fold().checkpointableThrough(0)).as("control: the fold covers the new log").isEqualTo(2L);
+        loaded.driver().tick();
+        eventually("the new life is checkpointed below the old offset",
+                   () -> claim().equals(Option.some(2L)));
+    }
+
     /// The destroy lands after the driver has taken its candidate and before the substrate is asked to save it.
     @Test
     void aCandidateTakenBeforeADestroy_publishesNoPointer() {
