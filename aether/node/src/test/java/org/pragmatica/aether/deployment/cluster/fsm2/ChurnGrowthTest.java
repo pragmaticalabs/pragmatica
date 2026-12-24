@@ -196,6 +196,8 @@ class ChurnGrowthTest {
                                                     "strayWarned",
                                                     "submitted",
                                                     "suppressedWarned",
+    // One report per voter; the churn delivers none.
+                                                    "suspicions.held",
                                                     "targets",
                                                     "topicRows",
                                                     "topicRowsByNode",

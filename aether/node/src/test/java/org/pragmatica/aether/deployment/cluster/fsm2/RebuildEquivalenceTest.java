@@ -257,6 +257,9 @@ class RebuildEquivalenceTest {
                                                            "stray",
     // Filled only by a rebuild, and [#HARMLESS] says why it may differ.
                                                            "inherited",
+    // Failure departures (#4434): no state delivers a suspicion report, and a rebuild starts with an empty tally and a free slot by design.
+                                                           "suspicions",
+                                                           "unplannedInFlight",
     // Written by a test hook only.
                                                            "unforeseenJoins",
     // Declared and copied, but no code writes it.
@@ -1321,12 +1324,13 @@ class RebuildEquivalenceTest {
             changeLeader(h, Order.SORTED);
         }
 
-        passDeadline(h, SLICES.stream().filter(slice -> !slice.equals(ORDERS)).toList());
-
+        passDeadline(h,
+                     SLICES.stream().filter(slice -> !slice.equals(ORDERS)).toList());
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
         assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo("apply-deadline-exceeded");
         assertThat(versionOf(h, ORDERS)).as("0.9.0 has its slice back").isEqualTo(Option.some(ORDERS_OLD.version()));
-        assertThat(versionOf(h, BILLING)).as("the slice both versions declare stays").isEqualTo(Option.some(BILLING.version()));
+        assertThat(versionOf(h, BILLING)).as("the slice both versions declare stays")
+                  .isEqualTo(Option.some(BILLING.version()));
     }
 
     /// 0.9.0 runs, 1.0.0 is overtaken by 2.0.0 and ends at its deadline: its rollback does not put 0.9.0 over 2.0.0.
