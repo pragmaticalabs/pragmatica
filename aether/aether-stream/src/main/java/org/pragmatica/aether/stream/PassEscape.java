@@ -17,7 +17,7 @@ import org.pragmatica.utility.warning.OperatorWarnings.SplitText;
 /// used to drop the throwable, so a deterministic recursion was reported with no frame of it anywhere; the frames
 /// are what an operator needs to find the defect. A throw is a defect, not a routine read failure, which is why a
 /// consumer's run of these is reported ([ConsumerRuntimeState]) while a failed read stays a DEBUG line.
-record PassEscape(String thrown, List<String> topFrames) implements Cause {
+record PassEscape(String thrown, String thrownType, List<String> topFrames) implements Cause {
     /// How many frames of the throwable are kept: enough to show a recursion's repeating frame and what entered it.
     static final int TOP_FRAMES = 8;
     /// How many frames a call's overflow carries in its failure message, which reaches the retry log and the
@@ -25,7 +25,7 @@ record PassEscape(String thrown, List<String> topFrames) implements Cause {
     static final int CALL_FRAMES = 3;
 
     static PassEscape passEscape(Throwable thrown) {
-        return new PassEscape(thrown.toString(), frames(thrown, TOP_FRAMES));
+        return new PassEscape(thrown.toString(), thrown.getClass().getName(), frames(thrown, TOP_FRAMES));
     }
 
     /// #1934: a foreign call (handler, sink) that overflowed its stack fails that call with its top frames, so the
@@ -46,15 +46,15 @@ record PassEscape(String thrown, List<String> topFrames) implements Cause {
         return "Delivery pass threw " + thrown;
     }
 
-    /// `thrown` is the throwable's own text (#4109): an event gets the fixed client text in its place.
+    /// `thrown` is the throwable's own text (#4109): an event gets its type name in its place.
     @Override
     public String clientMessage() {
-        return "Delivery pass threw " + Causes.ThrowableCause.CLIENT_TEXT;
+        return "Delivery pass threw " + thrownType;
     }
 
     /// The bare thrown part, for a warning whose sentence already says that a pass threw.
     Cause thrownText() {
-        return SplitText.splitText(thrown, Causes.ThrowableCause.CLIENT_TEXT);
+        return SplitText.splitText(thrown, thrownType);
     }
 
     /// The kept frames on one line, innermost first; `(no frames)` for a throwable the JVM created without a trace.
