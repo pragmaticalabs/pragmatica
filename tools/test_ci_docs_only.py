@@ -112,8 +112,8 @@ class VerdictTest(unittest.TestCase):
 
 
 class WorkflowTest(unittest.TestCase):
-    SKIPPED_WHOLE = {"forge-tests", "stub-suites", "quarantine"}
-    SHARDS = ("ember-shard", "consensus-shard")
+    SKIPPED_WHOLE = {"quarantine"}  # not a required context
+    GUARDED = ("forge-tests", "stub-suites", "ember-shard", "consensus-shard")
     GUARD = "needs.push-dedupe.outputs.docs_only != 'true'"
     DOCS = {"result": "success", "outputs": {"skip": "false", "skip_tests": "false", "docs_only": "true"}}
     EVENTS = {"pull_request": pull_request(draft=False),
@@ -122,18 +122,22 @@ class WorkflowTest(unittest.TestCase):
     def setUp(self):
         self.jobs = jobs(WORKFLOW.read_text())
 
-    def test_a_documentation_change_skips_exactly_the_single_jobs_and_still_satisfies_their_contexts(self):
+    def test_a_documentation_change_skips_only_the_job_no_context_requires(self):
         for event, github in self.EVENTS.items():
             outcomes = {ident: job.outcome(github, self.DOCS) for ident, job in workflow_jobs("ci.yml").items()}
             with self.subTest(event=event):
                 self.assertEqual({i for i, (runs, _) in outcomes.items() if not runs}, self.SKIPPED_WHOLE)
-                # a job skipped by `if:` posts its name, and a skipped check satisfies a required context
-                self.assertEqual({outcomes[i][1] for i in self.SKIPPED_WHOLE}, self.SKIPPED_WHOLE)
-                self.assertLessEqual(DraftTest.REQUIRED, {name for _, name in outcomes.values()}
-                                     | {f"{s}-{n}" for s in self.SHARDS for n in range(1, 7)})
 
-    def test_shard_jobs_start_and_every_step_of_theirs_is_guarded(self):
-        for job in self.SHARDS:
+    def test_a_required_job_is_never_skipped_for_documentation(self):
+        # GitHub does not evaluate the `name:` expression of a job skipped by `if:`, so the required context never reports
+        for ident, block in self.jobs.items():
+            condition = re.search(r"(?m)^    if: .*$", block)
+            if condition and "docs_only" in condition.group():
+                with self.subTest(job=ident):
+                    self.assertIn(ident, self.SKIPPED_WHOLE)
+
+    def test_guarded_jobs_start_and_every_step_of_theirs_is_guarded(self):
+        for job in self.GUARDED:
             steps = re.split(r"^      - ", self.jobs[job], flags=re.M)[1:]
             self.assertGreater(len(steps), 5)
             for step in steps:
@@ -142,7 +146,7 @@ class WorkflowTest(unittest.TestCase):
 
     def test_no_other_job_reads_the_verdict(self):
         readers = {ident for ident, block in self.jobs.items() if "push-dedupe.outputs.docs_only" in block}
-        self.assertEqual(readers, self.SKIPPED_WHOLE | set(self.SHARDS))
+        self.assertEqual(readers, self.SKIPPED_WHOLE | set(self.GUARDED))
 
     def test_push_dedupe_publishes_the_verdict_and_cannot_fail_on_it(self):
         block = self.jobs["push-dedupe"]
