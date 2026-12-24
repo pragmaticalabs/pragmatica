@@ -174,8 +174,9 @@ public sealed interface DHTError extends Cause {
         }
     }
 
-    /// One replica's refusal of a write because it does not know the committed replication change yet (restarted, before
-    /// its state restore and consensus catch-up; v1882 round 4). Says nothing about the writer.
+    /// One replica's refusal of a write because it takes no writes now: it does not know the committed replication change yet
+    /// (restarted, before its state restore and consensus catch-up; v1882 round 4), or it is leaving and closed its storage to
+    /// writes (#3256). It stored nothing. Says nothing about the writer.
     static DHTError replicaFenceUnknown(NodeId replica) {
         return new ReplicaFenceUnknown(replica);
     }
@@ -185,6 +186,20 @@ public sealed interface DHTError extends Cause {
     /// Retriable, and says nothing about the WRITER.
     static DHTError replicaWritePending(NodeId replica) {
         return new ReplicaWritePending(replica);
+    }
+
+    /// This node's storage refuses the write because it is closed to writes: the node is leaving (#3256). Nothing was stored.
+    /// Retriable, and says nothing about the writer.
+    static DHTError storageClosedToWrites() {
+        return StorageClosedToWrites.CLOSED;
+    }
+
+    enum StorageClosedToWrites implements DHTError, Cause.Transient {
+        CLOSED;
+        @Override
+        public String message() {
+            return "Write refused: this node is leaving and its storage takes no more writes";
+        }
     }
 
     record ReplicaWritePending(NodeId replica) implements DHTError, Cause.Transient {
@@ -198,12 +213,12 @@ public sealed interface DHTError extends Cause {
         @Override
         public String message() {
             return "Replica " + replica.id()
-                 + " refused the write: it does not know the committed replication change yet";
+                 + " refused the write: it is leaving, or does not know the committed replication change yet";
         }
     }
 
-    /// A write that did not reach its quorum because replicas that do not know the committed replication change yet
-    /// refused it. Retriable; the writer is not stale.
+    /// A write that did not reach its quorum because replicas that take no writes now refused it: they do not know the committed
+    /// replication change yet, or they are leaving (#3256). Retriable; the writer is not stale.
     static DHTError replicationFenceUnknown(int required, int achieved, int refused) {
         return new ReplicationFenceUnknown(required, achieved, refused);
     }
@@ -214,7 +229,7 @@ public sealed interface DHTError extends Cause {
             return "Write refused: required " + required
                  + " acks, got " + achieved
                  + ", " + refused
-                 + " replicas do not know the committed replication change yet; retry";
+                 + " replicas take no writes now (leaving, or not yet aware of the committed replication change); retry";
         }
     }
 

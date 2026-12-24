@@ -205,8 +205,8 @@ public final class QuorumCollector<T> {
         if (cause instanceof DHTError.ReplicaOnNewerReplication) {
             replicationStale.incrementAndGet();
         }
-
-        if (cause instanceof DHTError.ReplicaFenceUnknown) {
+        // this node's own slot, closed because it is leaving, takes no write either (#3256)
+        if (cause instanceof DHTError.ReplicaFenceUnknown || cause instanceof DHTError.StorageClosedToWrites) {
             fenceUnknown.incrementAndGet();
         }
 

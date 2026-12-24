@@ -102,7 +102,10 @@ public final class DHTRebalancer {
     /// is still reachable: enumerates every locally-held chunk directly from the storage engine (independent of whether self is
     /// still in the ring), and for each pushes only to the node(s) that NEWLY become responsible post-departure — the delta
     /// `newSet \ oldSet`, never to nodes that were already replicas (storm guard, guards against the reverted `d3e54717e` class).
-    /// FULL replication mode is a no-op (every node already holds everything). The promise ALWAYS succeeds — a departure push must
+    /// The node's storage is closed to writes first ([org.pragmatica.dht.storage.StorageEngine#closeToWrites], #3256): every write admitted before is in the
+    /// first inventory, every later one is refused, so writers cannot keep the push from ending. There is no reopening: a drain
+    /// that started its push ends in a halt.
+    /// FULL replication mode pushes nothing (every node already holds everything). The promise ALWAYS succeeds — a departure push must
     /// never gate the halt.
     ///
     /// Each key is owed until a holder of it sits in its deliverer set (#3345, [DeparturePushRun]): owed keys are paged to their
@@ -120,6 +123,8 @@ public final class DHTRebalancer {
                                                         Supplier<Set<NodeId>> drainSet,
                                                         DeparturePushObserver observer) {
         var t0 = System.nanoTime();
+
+        node.storage().closeToWrites();
 
         return config.get()
                      .isFullReplication()

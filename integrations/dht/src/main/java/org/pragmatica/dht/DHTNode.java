@@ -1051,7 +1051,7 @@ public final class DHTNode {
                                           false,
                                           cause instanceof DHTError.StaleEpochWrite,
                                           false,
-                                          false);
+                                          cause instanceof DHTError.StorageClosedToWrites);
     }
 
     /// Handle a remove request: store a tombstone stamped with the remover's version and owner epoch, fenced like a
@@ -1101,7 +1101,7 @@ public final class DHTNode {
                                                                                         false,
                                                                                         cause instanceof DHTError.StaleEpochWrite,
                                                                                         false,
-                                                                                        false)));
+                                                                                        cause instanceof DHTError.StorageClosedToWrites)));
     }
 
     /// Handle an exists request (for message routing integration), carrying this node's [Readiness] for

@@ -303,7 +303,7 @@ public final class DHTAntiEntropy {
     /// [#CATCH_UP_ROUND_TIMEOUT]. Cheap when nothing is pending. Run every [#CATCH_UP_INTERVAL].
     @Contract
     public void catchUpNow() {
-        if (config.get().isFullReplication() || !node.replicationResolved()) {
+        if (closedToWrites() || config.get().isFullReplication() || !node.replicationResolved()) {
             return;
         }
 
@@ -317,8 +317,14 @@ public final class DHTAntiEntropy {
         return refusedPulls.get();
     }
 
+    /// A leaving node that closed its storage stores no copy, so it runs no round of its own (#3256).
+    private boolean closedToWrites() {
+        return node.storage()
+                   .closedToWrites();
+    }
+
     private void runAntiEntropy() {
-        if (config.get().isFullReplication() || !node.replicationResolved()) {
+        if (closedToWrites() || config.get().isFullReplication() || !node.replicationResolved()) {
             return;
         }
 
@@ -1264,7 +1270,15 @@ public final class DHTAntiEntropy {
                  reason);
     }
 
+    /// The closed check comes first, for data pages and empty probes alike: a node that is leaving is no holder, whoever asks and
+    /// wherever the entries belong (#3256).
     private void onUnsolicited(DHTMessage.MigrationDataResponse response) {
+        if (closedToWrites()) {
+            acknowledge(response, false);
+
+            return;
+        }
+
         if (response.ackRequested()) {
             acceptDeparturePush(response);
         } else {
@@ -1441,6 +1455,8 @@ public final class DHTAntiEntropy {
         return node.applyMigrationData(response.entries());
     }
 
+    /// A refusal by a closed storage is answered `draining`, also when the close came while the page was being applied: a plain nack
+    /// would make the pusher send the page to this node again (#3256).
     private void acknowledge(DHTMessage.MigrationDataResponse response, boolean applied) {
         if (!response.ackRequested()) {
             return;
@@ -1453,7 +1469,12 @@ public final class DHTAntiEntropy {
         }
 
         network.send(response.sender(),
-                     new DHTMessage.MigrationDataAck(response.requestId(), node.nodeId(), applied, 0L, 0L, false));
+                     new DHTMessage.MigrationDataAck(response.requestId(),
+                                                     node.nodeId(),
+                                                     applied,
+                                                     0L,
+                                                     0L,
+                                                     !applied && closedToWrites()));
     }
 
     /// Get the count of pending digest comparisons (for testing).

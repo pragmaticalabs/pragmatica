@@ -192,6 +192,8 @@ class DHTDepartureStaleDrainSetTest {
             public long size() { return d.size(); }
             public Promise<Unit> clear() { return d.clear(); }
             public Promise<Unit> shutdown() { return d.shutdown(); }
+            public Unit closeToWrites() { return d.closeToWrites(); }
+            public boolean closedToWrites() { return d.closedToWrites(); }
             public Promise<List<byte[]>> keys() { return d.keys(); }
             public Promise<List<DHTMessage.KeyValue>> entries() { return d.entries(); }
             public Promise<List<DHTMessage.KeyValue>> entriesForPartition(ConsistentHashRing<?> ring, Partition p) {
@@ -219,6 +221,8 @@ class DHTDepartureStaleDrainSetTest {
             public long size() { return d.size(); }
             public Promise<Unit> clear() { return d.clear(); }
             public Promise<Unit> shutdown() { return d.shutdown(); }
+            public Unit closeToWrites() { return d.closeToWrites(); }
+            public boolean closedToWrites() { return d.closedToWrites(); }
             public Promise<List<byte[]>> keys() { return d.keys(); }
             public Promise<List<DHTMessage.KeyValue>> entries() { return d.entries(); }
             public Promise<List<DHTMessage.KeyValue>> entriesForPartition(ConsistentHashRing<?> ring, Partition p) {
