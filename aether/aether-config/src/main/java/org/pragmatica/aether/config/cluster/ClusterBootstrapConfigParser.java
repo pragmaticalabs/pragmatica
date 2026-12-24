@@ -740,8 +740,9 @@ public final class ClusterBootstrapConfigParser {
         var image = doc.getString(section, "image");
         var jvmArgs = doc.getString(section, "jvm_args");
         var jarUrl = doc.getString(section, "jar_url");
+        var jarSha256 = doc.getString(section, "jar_sha256");
 
-        return RuntimeProfile.runtimeProfile(type, image, jvmArgs, jarUrl);
+        return RuntimeProfile.runtimeProfile(type, image, jvmArgs, jarUrl, jarSha256);
     }
 
     private static InfrastructureConfig parseInfrastructure(TomlDocument doc) {

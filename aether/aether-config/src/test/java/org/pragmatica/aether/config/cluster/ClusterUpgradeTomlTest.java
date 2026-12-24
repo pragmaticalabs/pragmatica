@@ -102,6 +102,20 @@ class ClusterUpgradeTomlTest {
                                "runtime = \"bare-metal\""))).containsExactly("bare-metal");
     }
 
+    /// A hash names one build, so after a version change the node would refuse the JAR the URL then serves.
+    @Test
+    void pinnedRuntimeProfiles_namesAJvmProfileWhoseJarHashIsFixed() {
+        assertThat(pinned(toml("[runtime.bare-metal]\ntype = \"jvm\"\njar_url = \"https://h/v{version}/x.jar\"\njar_sha256 = \"ab\"",
+                               "runtime = \"bare-metal\""))).containsExactly("bare-metal");
+    }
+
+    @Test
+    void upgradeRefusal_namesTheJarHashAsAPin() {
+        var refusal = new ClusterConfigError.UpgradeVersionPinned("1.1.0", List.of("bare-metal"));
+
+        assertThat(refusal.message()).contains("set jar_sha256").contains("leave jar_sha256 unset");
+    }
+
     /// An image on a JVM profile (or a jar_url on a container profile) is never what the renderer launches, so it
     /// does not make the version ineffective.
     @Test

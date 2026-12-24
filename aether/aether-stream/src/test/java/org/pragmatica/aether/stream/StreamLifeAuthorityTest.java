@@ -110,8 +110,8 @@ class StreamLifeAuthorityTest {
     }
 
     /// #1883: what a committed config will make [StreamPartitionManager#confirmationFactorFor] report, read BEFORE
-    /// the config is applied, follows the adoption rule: only a strictly stronger config of the same life and shape
-    /// changes the factor. A lowering stays at the old factor, because that is what acks keep enforcing.
+    /// the config is applied, follows the adoption rule: the factors of a committed life never change (#3564), so a raise and a
+    /// lowering both stay at the old factor, because that is what acks keep enforcing.
     @Test
     void confirmationFactorAfter_followsTheAdoptionRule_andAgreesWithWhatIsEnforcedOnceApplied() {
         var node = manager(new RecordingClusterNode(), AppendLog.Opener.directory(walDir));
@@ -126,7 +126,7 @@ class StreamLifeAuthorityTest {
         var lowered = life.withReplication(new ReplicationFactors(3, 1));
         var anotherLife = raised.withIncarnation(COMMITTED_LIFE + 1);
 
-        assertThat(node.confirmationFactorAfter(raised)).as("a raise is adopted").isEqualTo(3);
+        assertThat(node.confirmationFactorAfter(raised)).as("a raise is not adopted: acks keep the old factor").isEqualTo(2);
         assertThat(node.confirmationFactorAfter(lowered)).as("a lowering is not adopted: acks keep the old factor").isEqualTo(2);
         assertThat(node.confirmationFactorAfter(rf3cf2)).as("an unchanged config moves nothing").isEqualTo(2);
         assertThat(node.confirmationFactorAfter(anotherLife)).as("a new life is a recreate, not a factor change").isEqualTo(2);
@@ -134,12 +134,12 @@ class StreamLifeAuthorityTest {
         node.onStreamConfigPut(committed(lowered));
         assertThat(node.confirmationFactorFor(STREAM)).as("the prediction held: the lowering was not enforced").isEqualTo(2);
         node.onStreamConfigPut(committed(raised));
-        assertThat(node.confirmationFactorFor(STREAM)).as("the prediction held: the raise was enforced").isEqualTo(3);
+        assertThat(node.confirmationFactorFor(STREAM)).as("the prediction held: the raise was not enforced").isEqualTo(2);
         node.close();
     }
 
     /// #1883: why a committed config is not applied over the enforced one follows the adoption rule exactly, and names
-    /// the actual cause: a partition-count change (either direction) first, otherwise either factor lowered (#3490).
+    /// the actual cause: a partition-count change (either direction) first, otherwise either factor changed, higher or lower (#3490, #3564).
     @Test
     void notAppliedReason_followsTheAdoptionRule_andNamesTheCause() {
         var enforced = config().withIncarnation(COMMITTED_LIFE).withReplication(new ReplicationFactors(3, 3));
@@ -147,11 +147,13 @@ class StreamLifeAuthorityTest {
         var mixedRfUp = enforced.withReplication(new ReplicationFactors(5, 1));
         var stronger = enforced.withReplication(new ReplicationFactors(5, 4));
 
-        assertThat(StreamPartitionManager.notAppliedReason(weaker, enforced).or("")).startsWith("durability only increases online");
+        assertThat(StreamPartitionManager.notAppliedReason(weaker, enforced).or("")).startsWith("replication factors of an existing stream cannot change");
         assertThat(StreamPartitionManager.notAppliedReason(enforced, enforced).isEmpty()).as("unchanged").isTrue();
-        assertThat(StreamPartitionManager.notAppliedReason(stronger, enforced).isEmpty()).as("adopted").isTrue();
+        assertThat(StreamPartitionManager.notAppliedReason(stronger, enforced).or("")).as("a raise is not adopted, named")
+                                                                                     .startsWith("replication factors of an existing stream cannot change");
+        assertThat(enforcedAfter(enforced, stronger)).as("the raise is not enforced").isEqualTo(enforced);
         assertThat(StreamPartitionManager.notAppliedReason(mixedRfUp, enforced).or("")).as("RF up with CF down is not adopted, named")
-                                                                                     .startsWith("durability only increases online");
+                                                                                     .startsWith("replication factors of an existing stream cannot change");
         assertThat(enforcedAfter(enforced, mixedRfUp)).as("the CF lowering is not enforced").isEqualTo(enforced);
         assertThat(StreamPartitionManager.notAppliedReason(enforced.withIncarnation(COMMITTED_LIFE + 1).withReplication(new ReplicationFactors(3, 1)), enforced).isEmpty())
             .as("another life is a recreate").isTrue();
@@ -164,8 +166,8 @@ class StreamLifeAuthorityTest {
     }
 
     /// T-162 (#3334, ST 2.5): a committed change of `[retention]`, `[hot]` or `expected_ingress` at equal partitions and
-    /// equal durability is ADOPTED; stronger durability is adopted too; weaker durability is not; a `[truncation]` change
-    /// alone is not, and neither is a retention change that rides with a `[truncation]`, `max_event_size` or `encryption_key_id` change (#3490). `notAppliedReason` stays silent for each storage change (nothing to refuse) and speaks for the weaker one.
+    /// equal factors is ADOPTED; with other factors, higher or lower, it is not (#3564); a `[truncation]` change
+    /// alone is not, and neither is a retention change that rides with a `[truncation]`, `max_event_size` or `encryption_key_id` change (#3490). `notAppliedReason` stays silent for each storage change (nothing to refuse) and speaks for the two with other factors.
     @Test
     void storageKeyChanges_areAdoptedAtEqualDurability_weakerIsNot_truncationAloneIsNot() {
         var life = config().withIncarnation(COMMITTED_LIFE).withReplication(new ReplicationFactors(3, 2));
@@ -183,7 +185,7 @@ class StreamLifeAuthorityTest {
         assertThat(enforcedAfter(life, biggerRetention).retention()).as("retention change").isEqualTo(biggerRetention.retention());
         assertThat(enforcedAfter(life, hot).declaration()).as("hot change").isEqualTo(hot.declaration());
         assertThat(enforcedAfter(life, ingress).declaration()).as("expected_ingress change").isEqualTo(ingress.declaration());
-        assertThat(enforcedAfter(life, strongerWithBiggerRetention)).as("stronger durability").isEqualTo(strongerWithBiggerRetention);
+        assertThat(enforcedAfter(life, strongerWithBiggerRetention)).as("stronger durability with a storage change is not adopted").isEqualTo(life);
         assertThat(enforcedAfter(life, weakerWithBiggerRetention)).as("weaker durability with a storage change is not adopted").isEqualTo(life);
         assertThat(enforcedAfter(life, truncation)).as("a truncation change alone is not adopted").isEqualTo(life);
 
@@ -197,10 +199,12 @@ class StreamLifeAuthorityTest {
         assertThat(enforcedAfter(life, retentionAndKey)).as("retention + encryption_key_id change is not adopted").isEqualTo(life);
         assertThat(enforcedAfter(life, strongerAndTruncation)).as("stronger durability + truncation change is not adopted").isEqualTo(life);
 
-        for (var changed : List.of(biggerRetention, hot, ingress, truncation, strongerWithBiggerRetention)) {
+        for (var changed : List.of(biggerRetention, hot, ingress, truncation)) {
             assertThat(StreamPartitionManager.notAppliedReason(changed, life).isEmpty()).as("nothing to refuse: %s", changed).isTrue();
         }
-        assertThat(StreamPartitionManager.notAppliedReason(weakerWithBiggerRetention, life).or("")).startsWith("durability only increases online");
+        for (var refused : List.of(weakerWithBiggerRetention, strongerWithBiggerRetention)) {
+            assertThat(StreamPartitionManager.notAppliedReason(refused, life).or("")).startsWith("replication factors of an existing stream cannot change");
+        }
     }
 
     /// The hazard behind adoption (#3334): adoption swaps the whole config, so a held-floor release that read
@@ -210,7 +214,7 @@ class StreamLifeAuthorityTest {
     void adoptingALargerRetention_thenEndingTheLife_returnsExactlyWhatWasReserved() {
         var node = manager(new RecordingClusterNode(), AppendLog.Opener.directory(walDir));
         var life = config().withIncarnation(COMMITTED_LIFE).withReplication(new ReplicationFactors(3, 2));
-        var larger = variant(life.withReplication(new ReplicationFactors(4, 2)), RetentionPolicy.retentionPolicy(100_000, 64L * 1024 * 1024, 600_000), life.declaration());
+        var larger = variant(life, RetentionPolicy.retentionPolicy(100_000, 64L * 1024 * 1024, 600_000), life.declaration());
 
         node.onStreamConfigPut(committed(life));
         var reserved = node.totalAllocatedBytes();
