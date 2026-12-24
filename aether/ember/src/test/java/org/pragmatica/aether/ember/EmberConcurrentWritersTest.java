@@ -37,6 +37,7 @@ import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.NewBatch
 import org.pragmatica.consensus.rabia.SubmissionOutcome;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.Message;
@@ -160,7 +161,7 @@ class EmberConcurrentWritersTest {
 
     @Test
     @Timeout(900)
-    void oneStreamCreatedFromThreeNodesTogether_answersEveryCreator() throws Exception {
+    void oneStreamCreatedFromThreeNodesTogether_answersEveryCreator() {
         contended = StreamConfigKey.class;
         assertThat(startRound(true)).as("the cluster starts").isEmpty();
         var failures = new ArrayList<String>();
@@ -349,7 +350,7 @@ class EmberConcurrentWritersTest {
                      .id() + ": no encryption marker, so the boot had no contended write";
     }
 
-    private List<String> createTogether(String stream) throws Exception {
+    private List<String> createTogether(String stream) {
         var config = StreamTripwireSupport.smallRingStream(stream, 1, 100, 60_000L);
         var barrier = new CyclicBarrier(CREATORS);
 
@@ -373,8 +374,8 @@ class EmberConcurrentWritersTest {
                                .toList();
             var failures = new ArrayList<String>();
 
-            for (var answer : executor.invokeAll(calls)) {
-                failures.add(answer.get());
+            for (var answer : Result.lift(() -> executor.invokeAll(calls)).expect("the creates of " + stream + " ran")) {
+                failures.add(Result.lift(() -> answer.get()).expect("a create of " + stream + " answered"));
             }
 
             failures.removeIf(String::isEmpty);
@@ -439,14 +440,10 @@ class EmberConcurrentWritersTest {
     }
 
     private static Object field(Object owner, String name) {
-        try {
-            var field = owner.getClass().getDeclaredField(name);
-
-            field.setAccessible(true);
-
-            return field.get(owner);
-        } catch (ReflectiveOperationException e) {
-            throw new AssertionError("no field " + name + " in " + owner.getClass(), e);
-        }
+        return Result.lift(() -> owner.getClass()
+                                      .getDeclaredField(name))
+                     .onSuccess(field -> field.setAccessible(true))
+                     .flatMap(field -> Result.lift(() -> field.get(owner)))
+                     .expect("field " + name + " in " + owner.getClass());
     }
 }
