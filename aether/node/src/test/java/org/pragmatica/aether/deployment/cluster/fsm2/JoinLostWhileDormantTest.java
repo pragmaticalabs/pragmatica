@@ -25,6 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// #4049, quorum flap: a core departs, the leader's FSM goes Dormant, and the core's return (`NodeJoined`) arrives before the FSM is activated
 /// again, so it is dropped. The `Rebuild` snapshot carries the admission and the core view, not the join. The instance the core lost comes back
 /// without an operator, but only once the core has been listed for `AbsenceBounds#coreSuspicion` (264.6 s with these bounds).
+/// This test pins the healing, not the time: the wait is read from the bounds, and the seconds above are calculated from them, not measured.
 class JoinLostWhileDormantTest {
     private static final Set<NodeId> ALL_CORES = Set.of(CORE_1, CORE_2, CORE_3);
     private static final long TOKEN_2 = 0x2222L;
