@@ -276,12 +276,31 @@ class AhsePartitionStorageRestartTest {
         assertTailReadRefused(AhsePartitionStorage::epochWindowProbe);
     }
 
+    /// A block is found by its content, so a read that began before the restart is answered as of its beginning: old records under
+    /// their old epoch, none of the new ones that hold offsets 1 and 2 by then. A read that begins later finds the new log.
     @Test
-    void aSealedReadOvertakenBeforeItsGet_findsTheCursorExpired() {
+    void aSealedReadOvertakenBeforeItsGet_answersOldRecordsOnly() {
         var fixture = StreamsFixture.over(root);
 
         try (var storage = filled(fixture)) {
-            fixture.getOverride = get -> () -> storage.restartAt(START, some(LAST)).flatMap(_ -> get.get());
+            fixture.getOverride = get -> () -> storage.restartAt(1L, some(LAST))
+                                                      .onSuccess(_ -> appendFresh(storage, RECORDS))
+                                                      .flatMap(_ -> get.get());
+
+            var records = storage.read(0L, 10, 1_000).await().unwrap().records();
+
+            assertThat(records).extracting(StoredRecord::offset).containsExactly(0L, 1L, 2L);
+            assertThat(records).extracting(StoredRecord::epoch).containsOnly(OLD);
+            assertExpired(storage, 0L);
+        }
+    }
+
+    @Test
+    void aSealedReadWhoseBlockIsGoneAfterTheRestart_findsTheCursorExpired() {
+        var fixture = StreamsFixture.over(root);
+
+        try (var storage = filled(fixture)) {
+            fixture.getOverride = _ -> () -> storage.restartAt(START, some(LAST)).map(_ -> Option.none());
 
             assertExpired(storage, 0L);
         }
