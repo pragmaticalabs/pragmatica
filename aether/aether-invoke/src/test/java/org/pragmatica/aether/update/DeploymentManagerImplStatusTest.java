@@ -28,6 +28,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
@@ -261,20 +262,28 @@ class DeploymentManagerImplStatusTest {
         kvStore.process(kvStore.createBatch(commands));
     }
 
-    /// Only `apply` is reached by the manager; it commits into the shared store and acknowledges.
-    @SuppressWarnings("unchecked")
     static RabiaNode<KVCommand<AetherKey>> committingNode(KVStore<AetherKey, AetherValue> kvStore) {
+        return committingNode(kvStore, SliceTargetOverridePreservationTest.SELF);
+    }
+
+    /// Only `self` and `apply` are reached by the manager; `apply` commits into the shared store and acknowledges.
+    @SuppressWarnings("unchecked")
+    static RabiaNode<KVCommand<AetherKey>> committingNode(KVStore<AetherKey, AetherValue> kvStore, NodeId self) {
         return (RabiaNode<KVCommand<AetherKey>>) Proxy.newProxyInstance(RabiaNode.class.getClassLoader(),
                                                                          new Class[]{RabiaNode.class},
                                                                          (_, method, args) -> applyCommitting(kvStore,
+                                                                                                              self,
                                                                                                               method.getName(),
                                                                                                               args));
     }
 
     @SuppressWarnings("unchecked")
-    private static Object applyCommitting(KVStore<AetherKey, AetherValue> kvStore, String methodName, Object[] args) {
+    private static Object applyCommitting(KVStore<AetherKey, AetherValue> kvStore,
+                                          NodeId self,
+                                          String methodName,
+                                          Object[] args) {
         if ("self".equals(methodName)) {
-            return SliceTargetOverridePreservationTest.SELF;
+            return self;
         }
 
         if (!"apply".equals(methodName)) {

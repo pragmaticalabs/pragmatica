@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Assertions;
 
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.BASE;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.OWNER;
+import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.SELF;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.V1;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.V2;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.ownerBlueprint;
@@ -73,7 +74,11 @@ final class CanaryRollouts {
     }
 
     static DeploymentManager activeManager(KVStore<AetherKey, AetherValue> store) {
-        var manager = DeploymentManager.deploymentManager(DeploymentManagerImplStatusTest.committingNode(store), store);
+        return activeManager(store, SELF);
+    }
+
+    private static DeploymentManager activeManager(KVStore<AetherKey, AetherValue> store, NodeId self) {
+        var manager = DeploymentManager.deploymentManager(DeploymentManagerImplStatusTest.committingNode(store, self), store);
 
         activate(manager);
 
@@ -95,7 +100,7 @@ final class CanaryRollouts {
                                                                            new LeaderValue(NEXT_LEADER, 2)))));
         deactivate(current);
 
-        return activeManager(store);
+        return activeManager(store, NEXT_LEADER);
     }
 
     static String startCanary(DeploymentManager manager) {
