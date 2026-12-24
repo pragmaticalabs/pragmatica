@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
@@ -31,6 +32,8 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.PreviousVersionValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
+import org.pragmatica.aether.slice.kvstore.SliceOwnership;
+import org.pragmatica.aether.slice.kvstore.SliceTargetFence.TargetWrite;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -933,7 +936,7 @@ public interface RollbackManager {
                                                                          decision,
                                                                          configWitness,
                                                                          now))
-                                     .onEmpty(() -> log.debug("[requestId={}] Rollback of {} not attempted: the target no longer names {} or this node is not the committed leader",
+                                     .onEmpty(() -> log.debug("[requestId={}] Rollback of {} not attempted: the target no longer names {}, no blueprint owns the slice, or this node is not the committed leader",
                                                               event.requestId(),
                                                               rollbackArtifact.base(),
                                                               decision.failedVersion()))
@@ -950,7 +953,8 @@ public interface RollbackManager {
             }
 
             /// Empty when a committed target already names another version: someone moved it since the
-            /// decision, and rolling it back would undo a newer target. An absent target is written fresh.
+            /// decision, and rolling it back would undo a newer target. Empty too when no target is committed and no blueprint owns the
+            /// slice (see [#createdTarget]).
             private Option<KVCommand.LeaderTransaction<AetherKey, AetherValue>> fencedRollback(LeaderValue leader,
                                                                                                ArtifactBase artifactBase,
                                                                                                RollbackDecision decision,
@@ -963,7 +967,54 @@ public interface RollbackManager {
 
                 return movedOn
                        ? Option.none()
-                       : Option.some(rollbackTransaction(leader, artifactBase, target, decision, configWitness, now));
+                       : rolledBackTarget(artifactBase, target, decision).map(write -> rollbackTransaction(leader,
+                                                                                                           artifactBase,
+                                                                                                           write,
+                                                                                                           decision,
+                                                                                                           configWitness,
+                                                                                                           now));
+            }
+
+            private Option<TargetWrite> rolledBackTarget(ArtifactBase artifactBase,
+                                                         Option<SliceTargetValue> target,
+                                                         RollbackDecision decision) {
+                return target.map(current -> targetWrite(artifactBase,
+                                                         target,
+                                                         current.withVersion(decision.targetVersion()),
+                                                         List.of()))
+                             .orElse(() -> createdTarget(artifactBase,
+                                                         decision.targetVersion()));
+            }
+
+            /// The target of a slice that has none names the blueprint declaring the restored version, and the write is refused if a blueprint
+            /// it was chosen from changed or was deleted since. Empty when no blueprint, or more than one, declares the slice: a target that
+            /// names no owner could be changed and removed by no blueprint.
+            private Option<TargetWrite> createdTarget(ArtifactBase artifactBase, Version restored) {
+                var declarers = SliceOwnership.declarers(kvStore, artifactBase);
+                var witnesses = declarers.stream().map(SliceOwnership.Declarer::witness).toList();
+
+                return SliceOwnership.declaringOwner(declarers,
+                                                     Artifact.artifact(artifactBase, restored))
+                                     .onEmpty(() -> log.warn("Rollback of {} to {} not made: the slice has no target, and {} committed blueprints declare it, so no single owner is known",
+                                                             artifactBase,
+                                                             restored,
+                                                             declarers.size()))
+                                     .map(owner -> targetWrite(artifactBase,
+                                                               Option.none(),
+                                                               SliceTargetValue.ownedTarget(restored,
+                                                                                            SliceSpec.MIN_INSTANCES,
+                                                                                            owner),
+                                                               witnesses));
+            }
+
+            private static TargetWrite targetWrite(ArtifactBase artifactBase,
+                                                   Option<SliceTargetValue> before,
+                                                   SliceTargetValue after,
+                                                   List<KVCommand.ReadWitness<AetherKey>> guards) {
+                return new TargetWrite(new KVCommand.Mutation<>(SliceTargetKey.sliceTargetKey(artifactBase),
+                                                                before.map(AetherValue.class::cast),
+                                                                Option.some(after)),
+                                       guards);
             }
 
             private Option<SliceTargetValue> currentTarget(ArtifactBase artifactBase) {
@@ -974,7 +1025,7 @@ public interface RollbackManager {
 
             private KVCommand.LeaderTransaction<AetherKey, AetherValue> rollbackTransaction(LeaderValue leader,
                                                                                             ArtifactBase artifactBase,
-                                                                                            Option<SliceTargetValue> target,
+                                                                                            TargetWrite target,
                                                                                             RollbackDecision decision,
                                                                                             Option<AetherValue> configWitness,
                                                                                             long now) {
@@ -986,24 +1037,19 @@ public interface RollbackManager {
                                                        decision.targetVersion(),
                                                        now);
                 var recordKey = PreviousVersionKey.previousVersionKey(artifactBase);
-                var targetKey = SliceTargetKey.sliceTargetKey(artifactBase);
                 var recordMutation = new KVCommand.Mutation<AetherKey, AetherValue>(recordKey,
                                                                                     recordBefore.map(AetherValue.class::cast),
                                                                                     Option.<AetherValue> some(record));
-                var rolledBackTarget = target.map(current -> current.withVersion(decision.targetVersion()))
-                                             .or(() -> SliceTargetValue.sliceTargetValue(decision.targetVersion(),
-                                                                                         SliceSpec.MIN_INSTANCES));
-                var targetMutation = new KVCommand.Mutation<AetherKey, AetherValue>(targetKey,
-                                                                                    target.map(AetherValue.class::cast),
-                                                                                    Option.<AetherValue> some(rolledBackTarget));
                 var configGuard = new KVCommand.ReadWitness<AetherKey>(ClusterConfigKey.CURRENT,
                                                                        configWitness.map(Object.class::cast));
+                var guards = Stream.concat(Stream.of(configGuard),
+                                           target.guards().stream()).toList();
 
-                return new KVCommand.LeaderTransaction<AetherKey, AetherValue>(targetKey,
+                return new KVCommand.LeaderTransaction<AetherKey, AetherValue>(target.mutation().key(),
                                                                                UUID.randomUUID().toString(),
                                                                                leader,
-                                                                               List.of(configGuard),
-                                                                               List.of(recordMutation, targetMutation));
+                                                                               guards,
+                                                                               List.of(recordMutation, target.mutation()));
             }
 
             @Contract

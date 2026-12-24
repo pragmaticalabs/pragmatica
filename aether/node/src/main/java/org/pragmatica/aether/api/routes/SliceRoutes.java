@@ -719,10 +719,9 @@ public final class SliceRoutes implements RouteSource {
 
         return ownerAmong(declarers).toResult(severalOwners(artifact.base(),
                                                             declarers))
-                         .map(owner -> SliceTargetValue.sliceTargetValue(artifact.version(),
-                                                                         instances,
-                                                                         SliceTargetValue.defaultMinInstances(instances),
-                                                                         Option.some(owner))
+                         .map(owner -> SliceTargetValue.ownedTarget(artifact.version(),
+                                                                    instances,
+                                                                    owner)
                                                        .withPlacement(placement.or("CORE_ONLY")))
                          .map(created -> new TargetWrite(new Mutation<>(key,
                                                                         Option.none(),

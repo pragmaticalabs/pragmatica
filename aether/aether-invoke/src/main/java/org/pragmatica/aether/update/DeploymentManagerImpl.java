@@ -547,9 +547,9 @@ final class DeploymentManagerImpl implements DeploymentManager {
         return BlueprintId.blueprintId(deployment.blueprintId()).flatMap(blueprint -> SliceTargetFence.createWrite(kvStore,
                                                                                                                    key,
                                                                                                                    blueprint,
-                                                                                                                   SliceTargetValue.sliceTargetValue(version,
-                                                                                                                                                     deployment.newInstances(),
-                                                                                                                                                     Option.some(blueprint))));
+                                                                                                                   SliceTargetValue.ownedTarget(version,
+                                                                                                                                                deployment.newInstances(),
+                                                                                                                                                blueprint)));
     }
 
     private Result<Deployment> commitPromote(TrackedDeployment before) {

@@ -304,6 +304,13 @@ public sealed interface AetherValue {
         /// (`minInstances`) and #937 (`placement`) were three instances of it at one such producer;
         /// `ClusterDeploymentState.handleAppBlueprintChange` was a second (#983) and now rebuilds through
         /// [#withBlueprintDeclaration].
+        ///
+        /// Production code outside the blueprint's own apply creates a target through [#ownedTarget]: a target that names no owner can be
+        /// changed and removed by no blueprint, and the overloads that accept a missing owner cannot tell.
+        public static SliceTargetValue ownedTarget(Version version, int instances, BlueprintId owner) {
+            return sliceTargetValue(version, instances, Option.some(owner));
+        }
+
         public static SliceTargetValue sliceTargetValue(Version version, int instances, Option<BlueprintId> owner) {
             return new SliceTargetValue(version,
                                         instances,
