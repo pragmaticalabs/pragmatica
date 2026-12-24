@@ -14,6 +14,7 @@ import java.util.function.Function;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import org.pragmatica.aether.node.ClusterIncarnationRegistrar.RetryScheduler;
 import org.pragmatica.aether.slice.ReplicationFactors;
 import org.pragmatica.aether.slice.StreamConfig;
 import org.pragmatica.aether.slice.StreamDeclaration;
@@ -76,6 +77,7 @@ class StreamCatalogWriterTest {
     private final List<OperatorWarning> warnings = new ArrayList<>();
     private final List<Runnable> scheduled = new ArrayList<>();
     private final List<TimeSpan> delays = new ArrayList<>();
+    private final List<ScheduledFuture<?>> retries = new ArrayList<>();
     private KVStore<AetherKey, AetherValue> kvStore;
     private long view;
     private long minted;
@@ -439,6 +441,48 @@ class StreamCatalogWriterTest {
         assertThat(scheduled).hasSize(1);
     }
 
+    /// The scheduler is shared by the whole process, so a timer nobody cancels outlives the node.
+    @Test
+    void stop_endsTheRetries_withoutALeaderChange() {
+        putConfig(ORDERS, FIRST);
+        var writer = writer(this::dropped);
+
+        lead(writer);
+        assertThat(scheduled).as("control: a retry is armed").hasSize(1);
+        var before = submitted.size();
+
+        writer.stop();
+        assertThat(retries.getLast().isCancelled()).as("the armed retry is cancelled").isTrue();
+        fireLastRetry();
+        assertThat(submitted).as("a retry that was already firing submits nothing").hasSize(before);
+        assertThat(scheduled).hasSize(1);
+    }
+
+    /// The timer fires before the call that arms it returns, so its handle is stored after it is spent.
+    @Test
+    void retryThatFiresWhileItIsArmed_doesNotStopTheNextOne() {
+        putConfig(ORDERS, FIRST);
+        lead(writer(this::dropped, this::firstFiresAtOnce));
+        assertThat(transactions()).as("the retry ran a pass").hasSize(2);
+        assertThat(scheduled).as("the pass of the spent retry arms the next one").hasSize(2);
+    }
+
+    /// The node that leads now raises these; this one would never close them.
+    @Test
+    void leadershipLostDuringTheNoop_endsThePass_withoutAnAlarmOrAWrite() {
+        commitDefinition(ORDERS, FIRST);
+        var barrier = Promise.<List<Object>> promise();
+        var writer = writer(commands -> heldNoop(commands, barrier));
+
+        lead(writer);
+        assertThat(submitted).as("control: the pass waits for its no-op").hasSize(1);
+        putConfig("No_Address", FIRST);
+        follow(writer);
+        complete(barrier);
+        assertThat(warnings).isEmpty();
+        assertThat(transactions()).isEmpty();
+    }
+
     @Test
     void nameThatFitsNoAddress_isAlarmed_andTheOthersAreWritten() {
         putConfig("No_Address", FIRST);
@@ -471,6 +515,28 @@ class StreamCatalogWriterTest {
         assertThat(uidOf(ALIAS)).isEqualTo(uid);
         assertNotResolved(ALIAS_ADDRESS);
         assertWarned(OperatorWarningCode.STREAM_CATALOG_ENTRY_REFUSED, ALIAS_ADDRESS, "'" + ALIAS + "'");
+    }
+
+    /// Without the name that has the entry the other one ends it. The name comes back after the read and before the transaction, with the
+    /// incarnation it had: a create from the configuration read before the delete.
+    @Test
+    void endOfAnEarlierStream_isRefused_whenItsOwnNameIsConfiguredAgainMeanwhile() {
+        putConfig(ALIAS_ADDRESS, SECOND);
+        commitDefinition(ALIAS_ADDRESS, FIRST);
+        lead(writer(beforeTheFirstTransaction(() -> putConfig(ALIAS, FIRST))));
+        assertThat(transactions()).as("control: the end of the earlier stream was submitted").isNotEmpty();
+        assertThat(definition(EARLIER_UID).state()).isEqualTo(StreamLifecycleState.ACTIVE);
+        assertThat(uidOf(ALIAS)).isEqualTo(EARLIER_UID);
+        assertNotResolved(ALIAS_ADDRESS);
+    }
+
+    @Test
+    void entryOfAnAlias_isNotWritten_whenTheFullNameIsConfiguredMeanwhile() {
+        putConfig(ALIAS, FIRST);
+        lead(writer(beforeTheFirstTransaction(() -> putConfig(ALIAS_ADDRESS, SECOND))));
+        assertThat(definitions()).as("only the full name got a definition").hasSize(1);
+        assertThat(definition(uidOf(ALIAS_ADDRESS)).incarnation()).isEqualTo(SECOND);
+        assertNotResolved(ALIAS);
     }
 
     @Test
@@ -512,12 +578,16 @@ class StreamCatalogWriterTest {
     }
 
     private StreamCatalogWriter writer(Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier) {
+        return writer(applier, this::capture);
+    }
+
+    private StreamCatalogWriter writer(Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier, RetryScheduler scheduler) {
         return StreamCatalogWriter.streamCatalogWriter(SELF,
                                                        kvStore,
                                                        applier,
                                                        () -> StreamUid.streamUid(1L, ++minted),
                                                        warnings::add,
-                                                       this::capture);
+                                                       scheduler);
     }
 
     private static void lead(StreamCatalogWriter writer) {
@@ -579,8 +649,19 @@ class StreamCatalogWriterTest {
     private ScheduledFuture<?> capture(Runnable runnable, TimeSpan delay) {
         scheduled.add(runnable);
         delays.add(delay);
+        retries.add(new NeverFires());
 
-        return new NeverFires();
+        return retries.getLast();
+    }
+
+    private ScheduledFuture<?> firstFiresAtOnce(Runnable runnable, TimeSpan delay) {
+        var retry = capture(runnable, delay);
+
+        if (retries.size() == 1) {
+            runnable.run();
+        }
+
+        return retry;
     }
 
     private void fireLastRetry() {

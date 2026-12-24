@@ -35,6 +35,7 @@ import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 
 import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.Option.some;
 
 
@@ -86,20 +87,33 @@ record StreamCatalogPlan(List<Step> steps, List<Step> retirements, Set<OperatorW
         boolean hasIncarnation() {
             return incarnation() != StreamConfig.NO_INCARNATION;
         }
-
-        ReadWitness<AetherKey> witness() {
-            return new ReadWitness<>(StreamConfigKey.streamConfigKey(name), some(row));
-        }
     }
 
     /// The catalog entry of one address as read: the uid its name row names and the definition under that uid.
-    private record Entry(StreamAddress address, Option<StreamUid> uid, Option<StreamDefValue> definition) {
+    ///
+    /// @param configurations every configuration name that means the address, present or absent. Which name has the entry, and whether one has it
+    ///                       at all, is derived from all of them, so every step on the entry expects all of them unchanged
+    private record Entry(StreamAddress address,
+                         Option<StreamUid> uid,
+                         Option<StreamDefValue> definition,
+                         List<ReadWitness<AetherKey>> configurations) {
         static Entry entry(Map<AetherKey, AetherValue> rows, StreamAddress address) {
             var uid = StreamCatalog.namedUid(rows, address);
 
             return new Entry(address,
                              uid,
-                             uid.flatMap(named -> StreamCatalog.definition(rows, named)));
+                             uid.flatMap(named -> StreamCatalog.definition(rows, named)),
+                             StreamCatalog.configNames(address)
+                                          .stream()
+                                          .map(name -> configurationWitness(rows, name))
+                                          .toList());
+        }
+
+        private static ReadWitness<AetherKey> configurationWitness(Map<AetherKey, AetherValue> rows, String name) {
+            var key = StreamConfigKey.streamConfigKey(name);
+
+            return new ReadWitness<>(key,
+                                     option(rows.get(key)).map(Object.class::cast));
         }
 
         Option<StreamDefValue> active() {
@@ -289,13 +303,13 @@ record StreamCatalogPlan(List<Step> steps, List<Step> retirements, Set<OperatorW
                                  configured.row().createdAt());
 
         return definition.admitsFrom(none())
-               ? stepOnly(newStream(entry, configured, definition, mint.get()))
+               ? stepOnly(newStream(entry, definition, mint.get()))
                : entryRefused(configured.name(),
                               "its partition count, replication factor or confirmation factor is not positive");
     }
 
-    private static Step newStream(Entry entry, Configured configured, StreamDefValue definition, StreamUid uid) {
-        var guards = Stream.concat(Stream.of(configured.witness()),
+    private static Step newStream(Entry entry, StreamDefValue definition, StreamUid uid) {
+        var guards = Stream.concat(entry.configurations().stream(),
                                    entry.definitionWitness().stream()).toList();
 
         return Step.step(StreamNameIndexKey.streamNameIndexKey(entry.address()),
@@ -308,14 +322,12 @@ record StreamCatalogPlan(List<Step> steps, List<Step> retirements, Set<OperatorW
     private static StreamCatalogPlan existingStream(Entry entry, Configured configured, StreamDefValue active) {
         return active.incarnation() == configured.incarnation()
                ? sameStream(entry, configured, active, desired(entry, configured, active.createdAtMs()))
-               : stepOnly(earlierStream(entry, configured));
+               : stepOnly(earlierStream(entry));
     }
 
     /// The name belongs to another stream now. The new one gets its uid in a later step, from rows read after this one.
-    private static Step earlierStream(Entry entry, Configured configured) {
-        return ending(entry,
-                      List.of(configured.witness()),
-                      none());
+    private static Step earlierStream(Entry entry) {
+        return ending(entry, none());
     }
 
     private static StreamCatalogPlan sameStream(Entry entry,
@@ -328,7 +340,9 @@ record StreamCatalogPlan(List<Step> steps, List<Step> retirements, Set<OperatorW
 
         return desired.admitsFrom(some(active))
                ? stepOnly(Step.step(StreamNameIndexKey.streamNameIndexKey(entry.address()),
-                                    List.of(configured.witness(), entry.nameWitness()),
+                                    Stream.concat(entry.configurations().stream(),
+                                                  Stream.of(entry.nameWitness()))
+                                          .toList(),
                                     entry.definitionMutation(desired),
                                     none()))
                : alarmOnly(OperatorWarningCode.STREAM_SETTINGS_CHANGE_REFUSED,
@@ -359,20 +373,10 @@ record StreamCatalogPlan(List<Step> steps, List<Step> retirements, Set<OperatorW
 
     /// Guarded by the absence of every configuration name that means the address, so a stream created meanwhile keeps its entry.
     private static StreamCatalogPlan retirement(Entry entry) {
-        var absent = StreamCatalog.configNames(entry.address())
-                                  .stream()
-                                  .map(StreamCatalogPlan::absentConfiguration)
-                                  .toList();
-
         return streamCatalogPlan(List.of(),
                                  List.of(ending(entry,
-                                                absent,
                                                 entry.active().map(_ -> retired(entry.address())))),
                                  Set.of());
-    }
-
-    private static ReadWitness<AetherKey> absentConfiguration(String name) {
-        return new ReadWitness<>(StreamConfigKey.streamConfigKey(name), none());
     }
 
     /// What closes the alarms of an earlier plan that this one does not have. An alarm that only gives another reason now is not closed.
@@ -409,14 +413,15 @@ record StreamCatalogPlan(List<Step> steps, List<Step> retirements, Set<OperatorW
     }
 
     /// Ends the active definition, if there is one, and frees the name.
-    private static Step ending(Entry entry, List<ReadWitness<AetherKey>> guards, Option<OperatorWarning> event) {
+    private static Step ending(Entry entry, Option<OperatorWarning> event) {
         var tombstone = entry.tombstone();
         var witnesses = tombstone.isEmpty()
                         ? entry.definitionWitness()
                         : List.<ReadWitness<AetherKey>> of();
 
         return Step.step(StreamNameIndexKey.streamNameIndexKey(entry.address()),
-                         Stream.concat(guards.stream(), witnesses.stream()).toList(),
+                         Stream.concat(entry.configurations().stream(),
+                                       witnesses.stream()).toList(),
                          Stream.concat(tombstone.stream(),
                                        Stream.of(entry.nameMutation(none()))).toList(),
                          event);

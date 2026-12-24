@@ -42,7 +42,9 @@ import static org.pragmatica.lang.Option.some;
 /// the stream's committed configuration ([StreamConfigKey]). This type only reads and maps; the leader writes the rows.
 ///
 /// A stream deleted and created again under one name is another stream: its configuration carries another incarnation, and its definition is
-/// found under another uid. That is why [#resolve] compares incarnations and never answers from the name row alone.
+/// found under another uid. That is why [#resolve] compares incarnations and never answers from the name row alone. A create made from a
+/// configuration that was read before the delete is the exception: it commits the deleted incarnation again, so it is the deleted stream again.
+/// It keeps the uid if the leader did not act on the delete before, and gets another one if it did.
 public sealed interface StreamCatalog {
     record unused() implements StreamCatalog {}
 

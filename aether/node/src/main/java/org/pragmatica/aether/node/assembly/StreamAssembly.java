@@ -1133,11 +1133,12 @@ public sealed interface StreamAssembly {
         // committed ownership records. See wireReplicaSetInputTriggers.
         wireReplicaSetInputTriggers(allEntries, streamReplicaSetController::reconcile, clusterNode::onVoterConfiguration);
         // #4470: the leader keeps the definition and name rows of every stream equal to the committed stream configurations.
-        wireStreamCatalogWriter(allEntries,
-                                StreamCatalogWriter.streamCatalogWriter(config.self(),
-                                                                        kvStore,
-                                                                        clusterCommandApplier,
-                                                                        operatorWarningSink));
+        var streamCatalogWriter = StreamCatalogWriter.streamCatalogWriter(config.self(),
+                                                                          kvStore,
+                                                                          clusterCommandApplier,
+                                                                          operatorWarningSink);
+
+        wireStreamCatalogWriter(allEntries, streamCatalogWriter);
         // Initial reconcile once membership is available; serialized on the controller executor, so
         // this is a safe no-op until the topology observer reports core members.
         streamReplicaSetController.reconcile();
@@ -1149,7 +1150,8 @@ public sealed interface StreamAssembly {
         // #932: one thread each per node, both daemon and neither closed on stop — nine of each survived a
         // nine-node stop. The controller's close() is shutdownNow on the executor it owns; the backfill
         // executor is this method's own. Controller first: its reconcile is what submits to the backfill.
-        Runnable streamReplicationShutdown = () -> stopStreamReplication(streamReplicaSetController,
+        Runnable streamReplicationShutdown = () -> stopStreamReplication(streamCatalogWriter,
+                                                                         streamReplicaSetController,
                                                                          streamPartitionBackfill,
                                                                          streamBackfillExecutor);
 
@@ -1160,12 +1162,15 @@ public sealed interface StreamAssembly {
                                           streamReplicationShutdown);
     }
 
-    /// The node stop's end of the stream replication: the controller (its reconcile is what submits to the backfill), then the
+    /// The node stop's end of the stream replication: the catalog writer (its retry timer re-arms
+    /// itself on the process-wide scheduler), the controller (its reconcile is what submits to the backfill), then the
     /// backfill's own timers (#3754: the refusal hold and the idle watch must not start a re-run after the stop), then the
     /// backfill executor.
-    static Unit stopStreamReplication(ReplicaSetController streamReplicaSetController,
+    static Unit stopStreamReplication(StreamCatalogWriter streamCatalogWriter,
+                                      ReplicaSetController streamReplicaSetController,
                                       PartitionBackfill streamPartitionBackfill,
                                       ExecutorService streamBackfillExecutor) {
+        streamCatalogWriter.stop();
         streamReplicaSetController.close();
         streamPartitionBackfill.close();
         streamBackfillExecutor.shutdownNow();

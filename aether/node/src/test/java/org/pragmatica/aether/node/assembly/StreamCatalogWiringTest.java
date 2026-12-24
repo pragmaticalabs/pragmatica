@@ -6,6 +6,7 @@ package org.pragmatica.aether.node.assembly;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
 import java.util.function.Consumer;
 
 import org.pragmatica.aether.node.stream.StreamCatalogWriter;
@@ -18,6 +19,8 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.StreamConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamLifecycleState;
 import org.pragmatica.aether.slice.kvstore.StreamCatalog;
 import org.pragmatica.aether.slice.stream.StreamAddress;
+import org.pragmatica.aether.stream.replication.PartitionBackfill;
+import org.pragmatica.aether.stream.replication.ReplicaSetController;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
@@ -39,6 +42,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
 
 /// The three routes that start the stream catalog writer (#4470), driven through the entries [StreamAssembly#wireStreamCatalogWriter] registers.
@@ -54,16 +58,14 @@ class StreamCatalogWiringTest {
 
     private final List<MessageRouter.Entry<?>> entries = new ArrayList<>();
     private KVStore<AetherKey, AetherValue> kvStore;
+    private StreamCatalogWriter writer;
 
     @BeforeEach
     void setUp() {
         kvStore = emptyStore();
         commitLeader();
-        StreamAssembly.wireStreamCatalogWriter(entries,
-                                               StreamCatalogWriter.streamCatalogWriter(SELF,
-                                                                                       kvStore,
-                                                                                       this::applyToStore,
-                                                                                       OperatorWarningSink.logOnly()));
+        writer = StreamCatalogWriter.streamCatalogWriter(SELF, kvStore, this::applyToStore, OperatorWarningSink.logOnly());
+        StreamAssembly.wireStreamCatalogWriter(entries, writer);
     }
 
     @Test
@@ -95,6 +97,18 @@ class StreamCatalogWiringTest {
         fire(new ValueRemove<AetherKey, AetherValue>(removal, Option.some(ORDERS_VALUE)));
         assertThat(kvStore.get(nameKey())).isEqualTo(Option.none());
         assertThat(StreamCatalog.definition(StreamCatalog.rows(kvStore), uid).unwrap().state()).isEqualTo(StreamLifecycleState.TOMBSTONED);
+    }
+
+    /// `gainedLeadership_writesTheRowsOfExistingStreams` is the control: the same leadership writes the rows when nothing was stopped.
+    @Test
+    void stoppedReplication_endsTheWriter_andALaterLeadershipStartsNothing() {
+        process(putOrders());
+        StreamAssembly.stopStreamReplication(writer,
+                                             mock(ReplicaSetController.class),
+                                             mock(PartitionBackfill.class),
+                                             mock(ExecutorService.class));
+        fire(LeaderNotification.leaderChange(Option.some(SELF), true));
+        assertThat(isResolved()).as("a stopped writer writes no catalog row").isFalse();
     }
 
     /// The message router's dispatch: every route entry registered for this message's class.

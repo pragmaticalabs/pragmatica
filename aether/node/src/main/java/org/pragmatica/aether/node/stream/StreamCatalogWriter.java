@@ -58,7 +58,7 @@ import org.slf4j.LoggerFactory;
 ///   - **A missing configuration** ends a stream only from a read made after a no-op of this leader was applied here: the no-op is ordered behind
 ///     every row committed before it, so a configuration missing from that read is missing from the log.
 ///   - **Until when.** Passes run one at a time and repeat at once while the rows change, on bounded backoff while they do not. A leadership that
-///     ends stops them.
+///     ends stops them, and so does [#stop].
 public final class StreamCatalogWriter {
     private static final Logger LOG = LoggerFactory.getLogger(StreamCatalogWriter.class);
     static final TimeSpan INITIAL_BACKOFF = TimeSpan.timeSpan(500L).millis();
@@ -75,8 +75,13 @@ public final class StreamCatalogWriter {
     private final Consumer<OperatorWarning> warnings;
     private final RetryScheduler scheduler;
     private final AtomicBoolean leader = new AtomicBoolean(false);
+    /// Set once by [#stop] and never cleared: a leadership announced after the stop starts nothing.
+    private final AtomicBoolean stopped = new AtomicBoolean(false);
     /// Passes asked for and not yet covered by one that ended; a pass runs exactly while this is positive.
     private final AtomicInteger requests = new AtomicInteger(0);
+    /// True from before a retry timer is armed until it fires or is cancelled. Kept apart from [#pendingRetry], which can only be stored after the
+    /// timer is armed: a timer that fires before that leaves its own spent handle there, and the handle says nothing about a retry to come.
+    private final AtomicBoolean retryArmed = new AtomicBoolean(false);
 
     private final AtomicReference<Option<ScheduledFuture<?>>> pendingRetry = new AtomicReference<>(Option.none());
 
@@ -167,6 +172,18 @@ public final class StreamCatalogWriter {
         requestPass();
     }
 
+    /// The node stop's end of the writer, for good. The stop also announces the end of the leadership, but waits for that announcement only for a
+    /// bounded time, and a retry left armed would run on the process-wide scheduler without end.
+    @Contract
+    public void stop() {
+        stopped.set(true);
+        deactivate();
+    }
+
+    private boolean isActive() {
+        return leader.get() && !stopped.get();
+    }
+
     @Contract
     private void activate() {
         if (leader.compareAndSet(false, true)) {
@@ -185,7 +202,7 @@ public final class StreamCatalogWriter {
 
     @Contract
     private void requestPass() {
-        if (leader.get() && requests.getAndIncrement() == 0) {
+        if (isActive() && requests.getAndIncrement() == 0) {
             runPass();
         }
     }
@@ -214,8 +231,8 @@ public final class StreamCatalogWriter {
         }
     }
 
-    /// FER: a failed pass is dropped and run again on backoff. Nothing is lost by it: the next pass plans from the committed rows, whether or not
-    /// this one's writes landed.
+    /// FER: a failed pass is dropped and run again on backoff. No row is lost by it: the next pass plans from the committed rows, whether or not
+    /// this one's writes landed. The event of a write that landed without an answer is lost: nothing is left to write, so nothing reports it.
     @Contract
     private void onFailedPass(Cause cause) {
         LOG.debug("Stream catalog: {}; will retry", cause.message());
@@ -229,7 +246,7 @@ public final class StreamCatalogWriter {
     }
 
     private Promise<Outcome> pass() {
-        if (!leader.get()) {
+        if (!isActive()) {
             return Promise.success(Outcome.SETTLED);
         }
 
@@ -246,8 +263,13 @@ public final class StreamCatalogWriter {
         return applier.apply(List.of(new KVCommand.Noop<>(plan.retirements().getFirst().key())));
     }
 
-    /// The plan made before the no-op is dropped: a configuration it missed may have been applied since.
+    /// The plan made before the no-op is dropped: a configuration it missed may have been applied since. So is the pass, when the leadership ended
+    /// meanwhile: its alarms would be raised by a node that never closes them.
     private Promise<Outcome> submitCurrent() {
+        if (!isActive()) {
+            return Promise.success(Outcome.SETTLED);
+        }
+
         var rows = StreamCatalog.rows(kvStore);
 
         return submit(rows, StreamCatalogPlan.streamCatalogPlan(rows, mint));
@@ -332,7 +354,7 @@ public final class StreamCatalogWriter {
 
     @Contract
     private void scheduleRetry() {
-        if (pendingRetry.get().isPresent()) {
+        if (!retryArmed.compareAndSet(false, true)) {
             return;
         }
 
@@ -341,19 +363,20 @@ public final class StreamCatalogWriter {
 
         cancel(pendingRetry.getAndSet(retry));
         nextBackoff.set(nextBackoffAfter(delay));
-        if (!leader.get()) {
+        if (!isActive()) {
             cancelPendingRetry();
         }
     }
 
     @Contract
     private void onRetryFire() {
-        pendingRetry.set(Option.none());
+        retryArmed.set(false);
         requestPass();
     }
 
     @Contract
     private void cancelPendingRetry() {
+        retryArmed.set(false);
         cancel(pendingRetry.getAndSet(Option.none()));
     }
 
