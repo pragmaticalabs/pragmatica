@@ -552,6 +552,21 @@ class SliceRuntimeAdapterTest {
         assertThat(store.calls).containsExactly("deactivate " + ORDERS, "unload " + ORDERS);
     }
 
+    /// The FSM has already recorded the slice as not loaded, so a failed forced cleanup is visible to the operator only through this line.
+    @Test
+    void forcedCleanup_thatFails_isWarnedAbout_withTheArtifactTheNodeAndTheCause() {
+        store.unloadFailure = Causes.cause("class loader would not close");
+        store.withLoaded(ORDERS, new RuntimeFixtures.BareSlice());
+
+        try (var logs = LogCapture.capture(SliceRuntimeAdapter.class, Level.ALL, false)) {
+            assertThat(run(LocalStep.FORCED_CLEANUP)).isInstanceOf(LocalOutcome.Failed.class);
+            assertThat(logs.entries()).anySatisfy(line -> {
+                assertThat(line.level()).isEqualTo(Level.WARN);
+                assertThat(line.message()).contains("Forced cleanup of " + ORDERS).contains(SELF.id()).contains("class loader would not close");
+            });
+        }
+    }
+
     /// Which legs a forced cleanup may remove: the node-scoped ones (this node's topic subscription row, its stream reference counts), and none of
     /// the cluster-scoped ones (stream registration, scheduled task).
     @Test

@@ -35,6 +35,7 @@ import org.pragmatica.config.ConfigService;
 import org.pragmatica.config.ProviderBasedConfigService;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -344,7 +345,19 @@ public final class SliceRuntimeAdapter implements LocalOpExecutor.StepRunner {
     }
 
     private Promise<LocalOutcome> unloadAfter(Artifact artifact, LocalOutcome deactivated) {
-        return unload(artifact).map(unloaded -> firstFailure(deactivated, unloaded));
+        return unload(artifact).map(unloaded -> firstFailure(deactivated, unloaded))
+                     .onSuccess(outcome -> warnOfFailure(artifact, outcome));
+    }
+
+    /// The FSM has already recorded the slice as not loaded and does not retry a forced cleanup, so this line is what tells the operator.
+    @Contract
+    private void warnOfFailure(Artifact artifact, LocalOutcome outcome) {
+        if (outcome instanceof LocalOutcome.Failed failed) {
+            log.warn("Forced cleanup of {} on {} failed: {}",
+                     artifact,
+                     c.self().id(),
+                     failed.cause().message());
+        }
     }
 
     private static LocalOutcome firstFailure(LocalOutcome first, LocalOutcome second) {
