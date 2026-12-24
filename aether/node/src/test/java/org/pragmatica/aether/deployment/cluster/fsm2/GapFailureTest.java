@@ -319,7 +319,7 @@ class GapFailureTest {
     private static void activateAll(FsmHarness h) {
         for (var artifact : new Artifact[]{ORDERS, BILLING}) {
             for (var node : h.model().desiredByArtifact.get(artifact).or(PSet.<NodeId> empty()).toList()) {
-                node(h, node, 11L).settle(artifact, SliceObservedState.LOADED);
+                node(h, node, 11L).writes(artifact, SliceObservedState.LOADED);
             }
         }
 
