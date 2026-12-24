@@ -119,7 +119,7 @@ record ClusterConfigApplierRecord(ClusterTopologyManager topologyManager) implem
 
     private static Option<ClusterConfigError> rejection(DiffAction action) {
         return switch (action) {
-            case DiffAction.ScaleUp _, DiffAction.ScaleDown _, DiffAction.CommunityPlacementChange _ -> Option.none();
+            case DiffAction.ScaleUp _, DiffAction.ScaleDown _, DiffAction.CommunityPlacementChange _, DiffAction.NodeConfigChange _ -> Option.none();
             case DiffAction.ImmutableFieldChange change -> Option.some(new ClusterConfigError.ImmutableFieldChange(change.field()));
             case DiffAction.ClusterLevelChange change when VERSION_FIELD.equals(change.field()) -> Option.some(new ClusterConfigError.VersionChangeViaApply(change.from(),
                                                                                                                                                             change.to()));

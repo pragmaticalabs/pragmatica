@@ -198,6 +198,9 @@ public final class ClusterBootstrapConfigDiff {
         checkSourceField(sourceName, "preference", stored.preference(), desired.preference(), modifications);
         checkSourceField(sourceName, "costClass", stored.costClass(), desired.costClass(), modifications);
         checkSourceField(sourceName, "fallback", stored.fallback(), desired.fallback(), modifications);
+        if (!Objects.equals(stored.nodeConfig(), desired.nodeConfig())) {
+            modifications.add(new DiffAction.NodeConfigChange(sourceName));
+        }
     }
 
     private static void checkSourceField(SourceName sourceName,

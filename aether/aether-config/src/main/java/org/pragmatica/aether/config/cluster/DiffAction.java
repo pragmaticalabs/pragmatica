@@ -121,6 +121,19 @@ public sealed interface DiffAction {
         }
     }
 
+    /// A changed `node_config` of a source. It changes no pool, so apply only stores it: running nodes keep their configuration.
+    record NodeConfigChange(SourceName sourceName) implements DiffAction {
+        @Override
+        public String symbol() {
+            return "~";
+        }
+
+        @Override
+        public String description() {
+            return sourceName + "  node_config changed";
+        }
+    }
+
     record ClusterLevelChange(String field, String from, String to) implements DiffAction {
         @Override
         public String symbol() {
