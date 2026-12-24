@@ -588,7 +588,8 @@ A node installs a downloaded JAR only after it passed every check that applies t
 A refused node does not start. Its cloud-init log (`/var/log/cloud-init-output.log`) says
 `aether-node.jar refused: <reason>`. How to recover depends on when it happened:
 
-- At bootstrap: run `aether cluster destroy`, correct `cluster.version`, `jar_url` or `jar_sha256`, and bootstrap again.
+- At bootstrap: a failed bootstrap normally cleans up its servers itself. If any are left, run
+  `aether cluster destroy --cluster <name>`. Then correct `cluster.version`, `jar_url` or `jar_sha256`, and bootstrap again.
 - On a running cluster: replacement nodes are rendered from the committed config. `aether cluster apply` refuses a
   change to `jar_url` or `jar_sha256`, and `aether cluster upgrade --version` is refused while a JVM profile pins
   `jar_url` without `{version}` or sets `jar_sha256`. Correct what the URL serves instead (the JAR the committed config
