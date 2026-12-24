@@ -61,14 +61,22 @@ class UnreadableDeploymentRecordTest {
         CANARY_STAGES,
         THRESHOLDS,
         CLEANUP_POLICY,
-        ARTIFACTS
+        ARTIFACTS,
+        /// The thresholds text is empty, which the writer never produces.
+        EMPTY_THRESHOLDS,
+        /// The manual approval flag alone is corrupt.
+        APPROVAL_FLAG,
+        /// The slice list is empty, which no started deployment has.
+        EMPTY_ARTIFACTS
     }
 
     /// The fields a rollback does without: a record corrupt in one of these can still be rolled back, so it holds its slices.
     private static final Set<StoredField> BLOCKING = Set.of(StoredField.ROUTING,
                                                             StoredField.CANARY_STAGES,
                                                             StoredField.THRESHOLDS,
-                                                            StoredField.CLEANUP_POLICY);
+                                                            StoredField.CLEANUP_POLICY,
+                                                            StoredField.EMPTY_THRESHOLDS,
+                                                            StoredField.APPROVAL_FLAG);
 
     /// A canary whose committed record has one corrupt field, served by a manager that took over after the corruption.
     private record Resumed(DeploymentManager manager,
@@ -146,6 +154,46 @@ class UnreadableDeploymentRecordTest {
         assertReportedUnreadable(StoredField.ARTIFACTS);
     }
 
+    @Test
+    void promoteCompleteStatus_emptyThresholds_reportTheRecordUnreadable() {
+        assertReportedUnreadable(StoredField.EMPTY_THRESHOLDS);
+    }
+
+    @Test
+    void promoteCompleteStatus_corruptApprovalFlag_reportTheRecordUnreadable() {
+        assertReportedUnreadable(StoredField.APPROVAL_FLAG);
+    }
+
+    @Test
+    void promoteCompleteStatus_emptyArtifacts_reportTheRecordUnreadable() {
+        assertReportedUnreadable(StoredField.EMPTY_ARTIFACTS);
+    }
+
+    /// Without its slices there is nothing a rollback could restore.
+    @Test
+    void rollback_emptyArtifacts_reportsTheRecordUnreadableAndChangesNothing() {
+        var resumed = Resumed.resumed(StoredField.EMPTY_ARTIFACTS);
+        var before = resumed.store().snapshot();
+
+        assertThat(outcome(resumed.manager().rollback(resumed.deploymentId()))).contains(CANNOT_BE_READ);
+        assertThat(resumed.store().snapshot()).isEqualTo(before);
+    }
+
+    /// The manager that started the rollout holds a readable copy, which must not outlive the record becoming unreadable.
+    @Test
+    void reload_recordThatBecameUnreadable_dropsTheReadableCopy() {
+        var store = clusterStore();
+        var manager = activeManager(store);
+        var deploymentId = startCanary(manager);
+
+        seed(store,
+             DeploymentKey.deploymentKey(deploymentId),
+             corrupt(committedRecord(store, deploymentId), StoredField.ROUTING));
+        manager.reloadRestoredState();
+        assertThat(manager.list()).isEmpty();
+        assertThat(manager.listUnreadable()).extracting(Deployment::deploymentId).containsExactly(deploymentId);
+    }
+
     /// A rollback needs the versions, not the stages: the way out of a canary stays open, and what could not be read is left as found.
     @Test
     void rollback_corruptCanaryStages_restoresTheOldVersionAndChangesOnlyTheRecordsState() {
@@ -204,9 +252,9 @@ class UnreadableDeploymentRecordTest {
 
         seed(resumed.store(),
              DeploymentKey.deploymentKey(resumed.deploymentId()),
-             resumed.stored().withState(DeploymentState.DRAINING.name(), resumed.stored().updatedAt()));
+             resumed.stored().withState(DeploymentState.DRAINING.name(),
+                                        resumed.stored().updatedAt()));
         seed(resumed.store(), AppBlueprintKey.appBlueprintKey(OTHER_APP), otherBlueprint());
-
         assertThat(resumed.manager().rollback(resumed.deploymentId()).isFailure()).isTrue();
         assertThat(outcome(startOther(resumed.manager()))).startsWith("succeeded");
     }
@@ -225,8 +273,7 @@ class UnreadableDeploymentRecordTest {
                       .isEqualTo(refusedAsUnreadable
                                  ? List.of(resumed.deploymentId())
                                  : List.of());
-            assertThat(refusedAsUnreadable).as("corrupt %s", corrupted)
-                      .isEqualTo(BLOCKING.contains(corrupted));
+            assertThat(refusedAsUnreadable).as("corrupt %s", corrupted).isEqualTo(BLOCKING.contains(corrupted));
         }
     }
 
@@ -235,7 +282,6 @@ class UnreadableDeploymentRecordTest {
         var resumed = Resumed.resumed(StoredField.CANARY_STAGES);
 
         succeeded(resumed.manager().rollback(resumed.deploymentId()));
-
         assertThat(resumed.manager().listUnreadable()).isEmpty();
     }
 
@@ -319,12 +365,22 @@ class UnreadableDeploymentRecordTest {
                                                ? FALLING_PERCENTS
                                                : value.canaryStagePercents(),
                                                value.canaryStageMinutes(),
-                                               stored(StoredField.THRESHOLDS, corrupted, value.thresholds()),
+                                               storedThresholds(corrupted, value.thresholds()),
                                                stored(StoredField.CLEANUP_POLICY, corrupted, value.cleanupPolicy()),
-                                               stored(StoredField.ARTIFACTS, corrupted, value.artifacts()),
+                                               corrupted == StoredField.EMPTY_ARTIFACTS
+                                               ? ""
+                                               : stored(StoredField.ARTIFACTS, corrupted, value.artifacts()),
                                                value.newInstances(),
                                                value.createdAt(),
                                                value.updatedAt());
+    }
+
+    private static String storedThresholds(StoredField corrupted, String value) {
+        return switch (corrupted) {
+            case EMPTY_THRESHOLDS -> "";
+            case APPROVAL_FLAG -> "0.01:500:tr#e";
+            default -> stored(StoredField.THRESHOLDS, corrupted, value);
+        };
     }
 
     private static String stored(StoredField field, StoredField corrupted, String value) {
