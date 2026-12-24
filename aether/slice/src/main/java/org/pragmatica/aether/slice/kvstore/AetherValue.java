@@ -4376,14 +4376,36 @@ public sealed interface AetherValue {
         }
     }
 
+    /// The capacity one node holds. `instanceId` is the provider's id of the machine observed for the node (#2146), present from the first
+    /// observation on: an OBSERVED reservation is released only when the provider's read of that id says the machine is gone. Absent while
+    /// the create is unconfirmed, and for a node the operator started.
     record CapacityReservationValue(String sourceName,
                                     String sourceBinding,
                                     String intendedRole,
-                                    CapacityReservationPhase phase) implements AetherValue, org.pragmatica.cluster.state.kvstore.LeaderAuthorized {}
+                                    CapacityReservationPhase phase,
+                                    Option<String> instanceId) implements AetherValue, org.pragmatica.cluster.state.kvstore.LeaderAuthorized {
+        /// A reservation with no observed instance.
+        public CapacityReservationValue(String sourceName,
+                                        String sourceBinding,
+                                        String intendedRole,
+                                        CapacityReservationPhase phase) {
+            this(sourceName, sourceBinding, intendedRole, phase, Option.none());
+        }
+
+        /// The same reservation in another phase; the recorded instance is kept.
+        public CapacityReservationValue withPhase(CapacityReservationPhase next) {
+            return new CapacityReservationValue(sourceName, sourceBinding, intendedRole, next, instanceId);
+        }
+
+        /// The same reservation with the provider's instance recorded.
+        public CapacityReservationValue withInstanceId(String id) {
+            return new CapacityReservationValue(sourceName, sourceBinding, intendedRole, phase, Option.some(id));
+        }
+    }
 
     /// #2062: the admission marker of an EXTERNAL node's capacity reservation. A node that joins while its reservation is present bumps the marker; a release of
     /// the reservation is committed only against the marker value it read (a read witness), so a release that began before the join cannot commit after it.
-    /// It is a separate value, so [CapacityReservationValue] keeps its wire shape and an older writer's bytes still decode (a rolling upgrade is mixed-version).
+    /// It is a separate value because it outlives the reservation: a release deletes the reservation, and a join after it still reads the marker.
     /// `released` is the EXTERNAL reservation the last release of the node deleted, written by the release itself in the same transaction: a node that joins
     /// when its reservation is already gone (whichever leader released it, however long before) is admitted again from it.
     /// `supersededBy` is the retirement tombstone: the node was retired by a replacement (the id of the node that replaced it), so its identity is SUPERSEDED. A
@@ -5884,8 +5906,9 @@ public sealed interface AetherValue {
             }
         }
 
-        /// The settings of a stream a redeploy may replace, copied from its [StreamConfig]. `encryptionKeyId` NAMES the key records are encrypted
-        /// with; the key itself is never stored here.
+        /// Settings of a stream copied from its [StreamConfig]. `maxEventSizeBytes`, `encryptionKeyId` and the truncation of `declaration` are
+        /// fixed for the stream's life; the remaining settings may change. `encryptionKeyId` NAMES the key records are encrypted with; the key itself
+        /// is never stored here.
         @Codec
         record StreamSettings(long maxEventSizeBytes,
                               ConsistencyMode consistencyMode,
@@ -5899,12 +5922,23 @@ public sealed interface AetherValue {
                                                         Option<StreamDeclaration> declaration) {
                 return new StreamSettings(maxEventSizeBytes, consistencyMode, compression, encryptionKeyId, declaration);
             }
+
+            /// The first fixed setting `incoming` changes against these, none when it may replace them: [StreamConfigChange#immutableKeyChange].
+            public Option<StreamConfigChange> refusedChange(StreamSettings incoming) {
+                return StreamConfigChange.immutableKeyChange(maxEventSizeBytes,
+                                                             incoming.maxEventSizeBytes,
+                                                             encryptionKeyId,
+                                                             incoming.encryptionKeyId,
+                                                             declaration,
+                                                             incoming.declaration);
+            }
         }
 
-        /// The authoritative configuration and lifecycle of one stream (spec 3.2, `StreamDefKey`). `incarnation` is that of the [StreamConfig] the
-        /// definition is derived from: a stream deleted and created again under the same address has another one, and another definition. `cf` is the REQUESTED confirmation factor; each
-        /// partition's effective one is `PartitionMetaValue.cf` (A-STR-1 Q8). [LeaderAuthorized] and [TransitionFenced]: durability only
-        /// increases (#1883), decided by [#admitsFrom], the one enforcer.
+        /// The authoritative configuration and lifecycle of one stream (`StreamDefKey`). `incarnation` is that of the [StreamConfig] the definition
+        /// is derived from: a stream deleted and created again under the same address has another one, and another definition. `cf` is the REQUESTED
+        /// confirmation factor; each partition's effective one is `PartitionMetaValue.cf` (A-STR-1 Q8). [LeaderAuthorized] and [TransitionFenced]:
+        /// durability only increases (#1883) and the settings fixed for a stream's life stay (see [StreamSettings]), decided by [#admitsFrom], the
+        /// one enforcer.
         record StreamDefValue(StreamAddress address,
                               int partitions,
                               int rf,
@@ -5977,7 +6011,9 @@ public sealed interface AetherValue {
                        && storageInstance.equals(from.storageInstance)
                        && address.equals(from.address)
                        && createdAtMs == from.createdAtMs
-                       && incarnation == from.incarnation;
+                       && incarnation == from.incarnation
+                       && from.settings.refusedChange(settings)
+                                       .isEmpty();
             }
         }
 
