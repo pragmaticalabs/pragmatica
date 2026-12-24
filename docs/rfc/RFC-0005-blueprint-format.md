@@ -48,14 +48,10 @@ instances = 3
 [[slices]]
 artifact = "org.example:payment-service:1.0.0"
 instances = 3
-timeout_ms = 30000
-memory_mb = 512
 
 [[slices]]
 artifact = "org.example:commerce-order-service:1.0.0"
 instances = 5
-load_balancing = "least_connections"
-affinity_key = "customerId"
 ```
 
 ### 3. Top-Level Properties
@@ -72,31 +68,14 @@ Each `[[slices]]` entry supports:
 |----------|------|----------|---------|-------------|
 | `artifact` | string | Yes | - | Full Maven coordinates `groupId:artifactId:version` |
 | `instances` | integer | Yes | 3 | Number of slice instances to deploy (minimum 3, #1495) |
-| `timeout_ms` | integer | No | runtime default | Request timeout in milliseconds |
-| `memory_mb` | integer | No | runtime default | Memory allocation per instance |
-| `load_balancing` | string | No | `round_robin` | Load balancing strategy |
-| `affinity_key` | string | No | none | Request field for sticky routing |
 
 ### 5. Load Balancing Strategies
 
-| Strategy | Description |
-|----------|-------------|
-| `round_robin` | Distribute requests evenly across instances |
-| `least_connections` | Route to instance with fewest active requests |
-| `random` | Random instance selection |
+Not implemented. A blueprint has no `load_balancing` setting, and publish refuses the name.
 
 ### 6. Affinity Routing
 
-When `affinity_key` is specified, requests with the same value in that field are routed to the same instance:
-
-```toml
-[[slices]]
-artifact = "org.example:session-service:1.0.0"
-instances = 4
-affinity_key = "sessionId"
-```
-
-Aether extracts `sessionId` from the request object and hashes it to determine instance routing.
+Not implemented. A blueprint has no `affinity_key` setting, and publish refuses the name. The same holds for `timeout_ms` and `memory_mb`.
 
 ### 7. Slice Ordering
 
@@ -175,28 +154,19 @@ id = "org.example:commerce:1.0.0"
 [[slices]]
 artifact = "org.example:user-service:1.0.0"
 instances = 3
-timeout_ms = 5000
-memory_mb = 256
 
 [[slices]]
 artifact = "org.example:inventory-service:1.0.0"
 instances = 3
-memory_mb = 512
 # transitive dependency
 
 [[slices]]
 artifact = "org.example:payment-service:1.0.0"
 instances = 4
-timeout_ms = 30000
-memory_mb = 1024
-load_balancing = "least_connections"
 
 [[slices]]
 artifact = "org.example:order-service:1.0.0"
 instances = 5
-timeout_ms = 10000
-memory_mb = 512
-affinity_key = "customerId"
 ```
 
 ### Deployment Flow
