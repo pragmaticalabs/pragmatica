@@ -10,13 +10,20 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.aether.config.ApiKeyEntry;
+import org.pragmatica.aether.http.handler.HttpRequestContext;
+import org.pragmatica.aether.http.handler.security.SecurityPolicy;
+import org.pragmatica.aether.http.security.Authenticated;
+import org.pragmatica.aether.http.security.SecurityValidator;
+import org.pragmatica.aether.http.security.SessionCredential;
 import org.pragmatica.aether.http.security.StoredApiKeys;
 import org.pragmatica.http.websocket.WebSocketSession;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -127,30 +134,29 @@ class WebSocketSessionKeyLifetimeTest {
 
     @Test
     void stop_endsTheTick() throws InterruptedException {
-        authenticator = authenticator(TICK);
+        var checks = new AtomicReference<>(new CountDownLatch(2));
+
+        authenticator = authenticator(TICK, new CountingValidator(keys.validator(Map.of()), checks));
         keys.putActive(KEY_ID, KEY);
-        keys.putActive("other-key", OTHER_KEY);
-        var first = authenticated("s1", KEY);
-        var second = authenticated("s2", OTHER_KEY);
+        authenticated("s1", KEY);
 
         authenticator.start();
-        keys.remove(KEY_ID);
-        assertThat(first.closed.await(WAIT_SECONDS, TimeUnit.SECONDS)).as("control: the tick runs").isTrue();
+        assertThat(checks.get().await(WAIT_SECONDS, TimeUnit.SECONDS)).as("control: the tick runs").isTrue();
         authenticator.stop();
-        // One tick may already be running when stop() is called; the record goes only after it is over.
-        Thread.sleep(200);
-        keys.remove("other-key");
+        // One tick may already be running when stop() is called: it checks the only session once more, never twice.
+        checks.set(new CountDownLatch(2));
 
-        assertThat(second.closed.await(500, TimeUnit.MILLISECONDS)).as("no tick after stop").isFalse();
+        assertThat(checks.get().await(500, TimeUnit.MILLISECONDS)).as("ticks after stop").isFalse();
     }
 
     private WebSocketAuthenticator authenticator(TimeSpan recheckInterval) {
         var configured = Map.of(CONFIG_KEY, new ApiKeyEntry("config-key", Set.of("service"), "VIEWER"));
 
-        return WebSocketAuthenticator.webSocketAuthenticator(keys.validator(configured),
-                                                             true,
-                                                             AUTH_TIMEOUT_MS,
-                                                             recheckInterval);
+        return authenticator(recheckInterval, keys.validator(configured));
+    }
+
+    private static WebSocketAuthenticator authenticator(TimeSpan recheckInterval, SecurityValidator validator) {
+        return WebSocketAuthenticator.webSocketAuthenticator(validator, true, AUTH_TIMEOUT_MS, recheckInterval);
     }
 
     private RecordingSession authenticated(String id, String key) {
@@ -173,6 +179,27 @@ class WebSocketSessionKeyLifetimeTest {
         assertThat(session.isOpen()).as("closed").isFalse();
         assertThat(session.sent.getLast()).isEqualTo("{\"type\":\"AUTH_FAILED\",\"reason\":\"key_ended\"}");
         assertThat(authenticator.onMessage(session, "{}")).as("a later message is refused, not passed on").isTrue();
+    }
+
+    /// Counts down the current latch on every re-check of a session it opened.
+    private record CountingValidator(SecurityValidator delegate, AtomicReference<CountDownLatch> checks) implements SecurityValidator {
+        @Override
+        public Result<Authenticated> validate(HttpRequestContext request, SecurityPolicy policy) {
+            return delegate.validate(request, policy);
+        }
+
+        @Override
+        public Result<SessionCredential> sessionCredential(HttpRequestContext request) {
+            return delegate.sessionCredential(request)
+                           .map(credential -> SessionCredential.sessionCredential(credential.context(),
+                                                                                  () -> counted(credential)));
+        }
+
+        private boolean counted(SessionCredential credential) {
+            checks.get().countDown();
+
+            return credential.stillHolds();
+        }
     }
 
     private static final class RecordingSession implements WebSocketSession {
