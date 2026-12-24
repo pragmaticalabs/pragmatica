@@ -29,13 +29,16 @@ public final class HeldAwait {
     private final Thread thread;
     private final TaskCount.Task task;
     private final Consumer<Thread> unpark;
+    /// Runs between the two steps of `recount`, so a test can stop a resolver there.
+    private final Runnable betweenSteps;
     private final AtomicReference<State> state = new AtomicReference<>(State.NEW);
 
-    private HeldAwait(Time.Control control, Thread thread, TaskCount.Task task, Consumer<Thread> unpark) {
+    private HeldAwait(Time.Control control, Thread thread, TaskCount.Task task, Consumer<Thread> unpark, Runnable betweenSteps) {
         this.control = control;
         this.thread = thread;
         this.task = task;
         this.unpark = unpark;
+        this.betweenSteps = betweenSteps;
     }
 
     /// The await of the calling thread.
@@ -44,7 +47,11 @@ public final class HeldAwait {
     }
 
     static HeldAwait heldAwait(Time.Control control, Consumer<Thread> unpark) {
-        return new HeldAwait(control, Thread.currentThread(), TaskCount.current(), unpark);
+        return heldAwait(control, unpark, () -> {});
+    }
+
+    static HeldAwait heldAwait(Time.Control control, Consumer<Thread> unpark, Runnable betweenSteps) {
+        return new HeldAwait(control, Thread.currentThread(), TaskCount.current(), unpark, betweenSteps);
     }
 
     /// Returns when `wake` was called or `resolved` already holds, when `timeoutNanos` has passed on the controlled clock
@@ -105,6 +112,7 @@ public final class HeldAwait {
     @Contract
     private void recount() {
         if (state.compareAndSet(State.PARKED, State.WOKEN) && task != null) {
+            betweenSteps.run();
             task.resume();
         }
     }

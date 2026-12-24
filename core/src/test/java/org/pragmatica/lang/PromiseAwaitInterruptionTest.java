@@ -21,6 +21,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 
 import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.lang.utils.Retry;
@@ -211,5 +212,17 @@ class PromiseAwaitInterruptionTest {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    @Test
+    void await_timeoutTooLargeToAdd_stillWaits() {
+        var promise = Promise.<Unit>promise();
+        Thread.ofVirtual()
+              .start(() -> {
+                  LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100));
+                  promise.succeed(Unit.unit());
+              });
+
+        assertThat(promise.await(timeSpan(Long.MAX_VALUE).nanos()).isSuccess()).isTrue();
     }
 }

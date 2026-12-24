@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.lang.utils.TaskCount;
 import org.pragmatica.lang.utils.Time;
@@ -25,6 +26,7 @@ import org.pragmatica.lang.utils.TimeSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.fail;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 
@@ -245,6 +247,31 @@ class ControlledTimeTest {
             time.advance(timeSpan(1).millis());
 
             assertThat(TaskCount.running()).isZero();
+        }
+
+        @Test
+        void continueOn_executorFailsAfterRunningTheTask_isCountedOnce() {
+            Executor failing = task -> {
+                task.run();
+                throw new IllegalStateException("expected by the test");
+            };
+
+            Promise.<Unit>promise()
+                   .succeed(Unit.unit())
+                   .continueOn(failing);
+            time.advance(timeSpan(1).millis());
+
+            assertThat(TaskCount.running()).isZero();
+        }
+
+        @Test
+        void timeout_tooLargeToAdd_doesNotFireAtOnce() {
+            var promise = Promise.<Unit>promise()
+                                 .timeout(timeSpan(Long.MAX_VALUE).nanos());
+
+            time.advance(timeSpan(1).seconds());
+
+            assertThat(promise.isResolved()).isFalse();
         }
 
         @Test
@@ -549,6 +576,96 @@ class ControlledTimeTest {
             assertThat(ControlledClock.pendingTimers()).isZero();
             assertThat(Time.nanos()).isGreaterThanOrEqualTo(held);
             assertThat(fired).isFalse();
+        }
+
+        @Test
+        void release_wallClockGoesBackToTheSystems_nanosStaysAhead() {
+            var time = ControlledTime.controlledTime();
+
+            time.hold(1);
+            var nanos = Time.nanos();
+            time.advance(timeSpan(1).hours());
+            time.release();
+
+            assertThat(Math.abs(Time.millis() - System.currentTimeMillis())).isLessThan(60_000);
+            assertThat(Time.nanos() - nanos).isGreaterThanOrEqualTo(timeSpan(1).hours().nanos());
+        }
+
+        @Test
+        void hold_taskStuckSinceAnEarlierTest_doesNotFailTheNext() {
+            var time = ControlledTime.controlledTime(timeSpan(200).millis());
+            var latch = new CountDownLatch(1);
+
+            time.hold(1);
+            Time.start("earlier-test", () -> await(latch));
+            time.release();
+            time.hold(2);
+
+            try {
+                time.advance(timeSpan(1).seconds());
+                assertThat(TaskCount.running()).isZero();
+            } finally {
+                time.release();
+                latch.countDown();
+            }
+        }
+
+        @Test
+        void advance_notQuiet_namesOnlyTheTasksOfThisTest() {
+            var time = ControlledTime.controlledTime(timeSpan(200).millis());
+            var latch = new CountDownLatch(1);
+
+            time.hold(1);
+            Time.start("earlier-test", () -> await(latch));
+            time.release();
+            time.hold(2);
+
+            try {
+                Time.start("this-test", () -> await(latch));
+                assertThatThrownBy(() -> time.advance(timeSpan(1).seconds())).hasMessageContaining("this-test")
+                                                                             .hasMessageNotContaining("earlier-test");
+            } finally {
+                time.release();
+                latch.countDown();
+            }
+        }
+
+        @Test
+        void hold_waiterOfAnEarlierTestResumed_isNotCountedInTheNext() {
+            var time = ControlledTime.controlledTime(timeSpan(200).millis());
+            var promise = Promise.<Unit>promise();
+            var latch = new CountDownLatch(1);
+
+            time.hold(1);
+            Time.start("earlier-test", () -> {
+                promise.await();
+                await(latch);
+            });
+            time.advance(timeSpan(1).millis());
+            time.release();
+            time.hold(2);
+
+            try {
+                promise.succeed(Unit.unit());
+                time.advance(timeSpan(1).seconds());
+                assertThat(TaskCount.running()).isZero();
+            } finally {
+                time.release();
+                latch.countDown();
+            }
+        }
+
+        @Test
+        void await_notHeld_timeAlreadyOverAndInterrupted_isTimeout() {
+            var promise = Promise.<Unit>promise();
+
+            Thread.currentThread().interrupt();
+            var result = promise.await(timeSpan(0).nanos());
+            var flag = Thread.interrupted();
+
+            assertThat(flag).isTrue();
+            result.onSuccess(_ -> fail("resolved"))
+                  .onFailure(cause -> assertThat(cause).isInstanceOf(CoreError.Timeout.class));
         }
 
         private List<String> orderWithSeed(long seed) {

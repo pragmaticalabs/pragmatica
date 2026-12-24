@@ -1,5 +1,6 @@
 package org.pragmatica.lang.utils;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -171,6 +172,34 @@ class HeldAwaitTest {
         assertThat(TaskCount.running()).isEqualTo(base);
         join.get().wake();
         thread.join();
+
+        assertThat(TaskCount.running()).isEqualTo(base);
+    }
+
+    @Test
+    void wake_resolverStoppedBetweenItsTwoSteps_waiterCannotLeaveUncounted() throws InterruptedException {
+        var base = TaskCount.running();
+        var stopped = new AtomicBoolean();
+        var release = new AtomicBoolean();
+        var waiter = start(() -> {
+            join.set(HeldAwait.heldAwait(SYSTEM_STUB, LockSupport::unpark, () -> {
+                stopped.set(true);
+                spinUntil(release);
+            }));
+            join.get().await(() -> false, Long.MAX_VALUE);
+        });
+
+        parked(waiter);
+        var resolver = Thread.ofPlatform().start(() -> join.get().wake());
+
+        spinUntil(stopped);
+        // A wake-up of its own: whatever the waiter reads now decides whether it can end.
+        LockSupport.unpark(waiter);
+        waiter.join(Duration.ofMillis(200));
+        assertThat(TaskCount.running()).isGreaterThanOrEqualTo(base + 1);
+        release.set(true);
+        resolver.join();
+        waiter.join();
 
         assertThat(TaskCount.running()).isEqualTo(base);
     }
