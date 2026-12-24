@@ -144,7 +144,7 @@ class EmberQuorumFlapServesAgainTest {
         while (!nodes.stream().allMatch(node -> "served".equals(call(node))) && System.currentTimeMillis() < deadline) {
             StreamTripwireSupport.sleepQuietly(200L);
         }
-        assertThat(nodes).as("every node listed ACTIVE answers with its own instance: %s", nodes.stream().map(this::described).toList())
+        assertThat(nodes).as("every node listed ACTIVE answers with its own instance: %s%n%s", nodes.stream().map(this::described).toList(), clusterView())
                          .allMatch(node -> "served".equals(call(node)));
     }
 
@@ -153,6 +153,11 @@ class EmberQuorumFlapServesAgainTest {
         return "\n" + node.self() + " call=" + call(node) + " local=" + serves(node) + " held=" + HELD.get() + " record="
                + node.deploymentWiring().system().map(system -> String.valueOf(system.nodeInterpreter().model().instances().get(SLICE))).or("no system")
                + " leaderView=" + leaderView(node.self());
+    }
+
+    /// Every node that runs and every row of the slice on the leader: a node provisioned during a loss can hold an instance too.
+    private String clusterView() {
+        return "running=" + ids(cluster.allNodes()) + " rows=" + cluster.currentLeader().flatMap(cluster::getNode).map(leader -> String.valueOf(leader.deploymentMap().byArtifact(SLICE))).or("no leader");
     }
 
     /// The goal, the committed row and the departure record of a node, as the leader sees them.
