@@ -428,6 +428,6 @@ class RoutesPublishFailTest {
         return AppBlueprintValue.appBlueprintValue(expanded,
                                                    false,
                                                    attempt,
-                                                   Map.of(ORDERS, List.of(routes)));
+                                                   Map.of(ORDERS, List.of(routes)), 1L);
     }
 }

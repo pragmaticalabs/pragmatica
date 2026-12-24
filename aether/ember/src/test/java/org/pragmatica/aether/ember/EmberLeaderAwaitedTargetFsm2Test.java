@@ -127,8 +127,8 @@ class EmberLeaderAwaitedTargetFsm2Test {
         var slice = ResolvedSlice.resolvedSlice(SLICE, 1, 1, false, Set.of()).unwrap();
         var expanded = ExpandedBlueprint.expandedBlueprint(OWNER, List.of(slice), Option.none());
         var key = AppBlueprintKey.appBlueprintKey(OWNER);
-        List<KVCommand<AetherKey>> batch = List.of(new KVCommand.Put<AetherKey, AetherValue>(key, AppBlueprintValue.appBlueprintValue(expanded)),
-                                                   new KVCommand.Put<AetherKey, AetherValue>(key, AppBlueprintValue.appBlueprintValue(expanded, true)));
+        List<KVCommand<AetherKey>> batch = List.of(new KVCommand.Put<AetherKey, AetherValue>(key, AppBlueprintValue.appBlueprintValue(expanded, 1L)),
+                                                   new KVCommand.Put<AetherKey, AetherValue>(key, AppBlueprintValue.appBlueprintValue(expanded, true, 1L)));
 
         leader.<Object>apply(batch).await(APPLY_BOUND).onFailure(cause -> throwAssertion("the blueprint batch must commit: " + cause.message()));
     }

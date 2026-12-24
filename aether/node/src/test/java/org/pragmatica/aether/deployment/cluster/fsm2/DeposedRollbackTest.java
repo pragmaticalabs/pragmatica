@@ -96,7 +96,7 @@ class DeposedRollbackTest {
     @Test
     void aFatalFailureWhileLeading_restoresThePreviousBlueprintWithItsDeclaredRoutes() {
         var routes = Map.of(ORDERS, List.of(DeclaredRoute.declaredRoute("GET", "/orders/{id}")));
-        var first = AppBlueprintValue.appBlueprintValue(FIRST.blueprint(), false, "attempt-1", routes);
+        var first = AppBlueprintValue.appBlueprintValue(FIRST.blueprint(), false, "attempt-1", routes, 1L);
         var h = active();
 
         republished(h, first).fails(ORDERS_V2, true);
@@ -117,7 +117,7 @@ class DeposedRollbackTest {
                                                            false);
         var h = active();
 
-        republished(h, AppBlueprintValue.appBlueprintValue(optedOut, false, "attempt-1", Map.of()))
+        republished(h, AppBlueprintValue.appBlueprintValue(optedOut, false, "attempt-1", Map.of(), 1L))
             .fails(ORDERS_V2, true);
         h.drain();
 

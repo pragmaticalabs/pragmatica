@@ -175,7 +175,7 @@ final class Fixtures {
     static AppBlueprintValue blueprint(String id, boolean registerOnly, String attempt, ResolvedSlice... slices) {
         var expanded = ExpandedBlueprint.expandedBlueprint(blueprintId(id), List.of(slices));
 
-        return AppBlueprintValue.appBlueprintValue(expanded, registerOnly, attempt);
+        return AppBlueprintValue.appBlueprintValue(expanded, registerOnly, attempt, 1L);
     }
 
     static ActivationDirectiveValue worker(String community) {

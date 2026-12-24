@@ -258,6 +258,6 @@ class SliceRoutesScaleOrderingTest {
     private static AppBlueprintValue blueprintOf(Artifact slice) {
         var resolved = ResolvedSlice.resolvedSlice(slice, 3, false).unwrap();
 
-        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(BLUEPRINT_ID, List.of(resolved)));
+        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(BLUEPRINT_ID, List.of(resolved)), 1L);
     }
 }

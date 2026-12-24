@@ -239,7 +239,7 @@ class SliceTargetWriterOrderingTest {
             commit(new KVCommand.Put<AetherKey, AetherValue>(BLUEPRINT_KEY,
                                                              AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER,
                                                                                                                                      List.of(first,
-                                                                                                                                             second)))));
+                                                                                                                                             second)), 1L)));
             commit(new KVCommand.Put<AetherKey, AetherValue>(TARGET_KEY, SliceTargetValue.sliceTargetValue(V1, 3)));
             manager = DeploymentManager.deploymentManager(node, store);
             manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
@@ -334,7 +334,7 @@ class SliceTargetWriterOrderingTest {
 
         commit(new KVCommand.Put<AetherKey, AetherValue>(BLUEPRINT_KEY,
                                                          AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER,
-                                                                                                                                 List.of(slice)))));
+                                                                                                                                 List.of(slice)), 1L)));
         commit(new KVCommand.Put<AetherKey, AetherValue>(TARGET_KEY,
                                                          committedTarget().unwrap()
                                                                           .withPlacement(REPUBLISHED_PLACEMENT)));

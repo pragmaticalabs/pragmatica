@@ -884,7 +884,7 @@ class BackupEntryCodecTest {
 
         return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(BlueprintId.blueprintId("org.example:orders-app:1.2.3")
                                                                                                   .unwrap(),
-                                                                                       List.of(slice)));
+                                                                                       List.of(slice)), 1L);
     }
 
     private static boolean roundTripsAlone(Fixture fixture) {

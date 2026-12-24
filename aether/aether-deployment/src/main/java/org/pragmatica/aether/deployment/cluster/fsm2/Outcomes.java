@@ -400,7 +400,8 @@ public sealed interface Outcomes {
             var value = AppBlueprintValue.appBlueprintValue(restored.blueprint(),
                                                             restored.registerOnly(),
                                                             attempt,
-                                                            restored.declaredRoutes());
+                                                            restored.declaredRoutes(),
+                                                            restored.publishedAt());
 
             mutations.add(new KVCommand.Mutation<>(new AppBlueprintKey(id),
                                                    rolledBack.map(v -> (AetherValue) v),

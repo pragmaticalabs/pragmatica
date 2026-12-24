@@ -331,7 +331,7 @@ class DeploymentStartTargetsTest {
 
         DeploymentManagerImplStatusTest.commit(store,
                                                List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
-                                                                                                 AppBlueprintValue.appBlueprintValue(blueprint))));
+                                                                                                 AppBlueprintValue.appBlueprintValue(blueprint, 1L))));
     }
 
     private static KVStore<AetherKey, AetherValue> storeRunning(Artifact first, Artifact second) {
@@ -350,7 +350,7 @@ class DeploymentStartTargetsTest {
 
         DeploymentManagerImplStatusTest.commit(store,
                                                List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
-                                                                                                 AppBlueprintValue.appBlueprintValue(blueprint)),
+                                                                                                 AppBlueprintValue.appBlueprintValue(blueprint, 1L)),
                                                        runningTarget(first, firstRunning),
                                                        runningTarget(second, secondRunning)));
         SliceTargetOverridePreservationTest.seedLeaderAndOwner(store);

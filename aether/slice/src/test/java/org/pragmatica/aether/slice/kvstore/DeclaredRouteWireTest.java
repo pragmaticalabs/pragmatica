@@ -148,7 +148,7 @@ class DeclaredRouteWireTest {
 
         @Test
         void appBlueprintValue_roundTrips_withoutRoutes() {
-            var original = AppBlueprintValue.appBlueprintValue(blueprint(), true, "attempt-7");
+            var original = AppBlueprintValue.appBlueprintValue(blueprint(), true, "attempt-7", 1L);
 
             var decoded = roundTrip(original);
 
@@ -164,7 +164,7 @@ class DeclaredRouteWireTest {
                                         DeclaredRoute.declaredRoute("DELETE", "/orders/{id}")),
                                 OTHER,
                                 List.of(DeclaredRoute.declaredRoute("GET", "/stock")));
-            var original = AppBlueprintValue.appBlueprintValue(blueprint(), false, "attempt-8", routes);
+            var original = AppBlueprintValue.appBlueprintValue(blueprint(), false, "attempt-8", routes, 1L);
 
             var decoded = roundTrip(original);
 
@@ -178,17 +178,15 @@ class DeclaredRouteWireTest {
 
         @Test
         void appBlueprintValue_conveniencePaths_defaultTheRoutesToEmpty() {
-            assertThat(AppBlueprintValue.appBlueprintValue(blueprint()).declaredRoutes()).isEmpty();
-            assertThat(AppBlueprintValue.appBlueprintValue(blueprint(), true).declaredRoutes()).isEmpty();
-            assertThat(AppBlueprintValue.appBlueprintValue(blueprint(), true, "a").declaredRoutes()).isEmpty();
-            assertThat(new AppBlueprintValue(blueprint()).declaredRoutes()).isEmpty();
-            assertThat(new AppBlueprintValue(blueprint(), true).declaredRoutes()).isEmpty();
+            assertThat(AppBlueprintValue.appBlueprintValue(blueprint(), 1L).declaredRoutes()).isEmpty();
+            assertThat(AppBlueprintValue.appBlueprintValue(blueprint(), true, 1L).declaredRoutes()).isEmpty();
+            assertThat(AppBlueprintValue.appBlueprintValue(blueprint(), true, "a", 1L).declaredRoutes()).isEmpty();
         }
 
         @Test
         void appBlueprintValue_doesNotSeeLaterChangesToTheRouteLists() {
             var source = new ArrayList<>(List.of(DeclaredRoute.declaredRoute("GET", "/orders")));
-            var value = AppBlueprintValue.appBlueprintValue(blueprint(), false, "a", Map.of(ARTIFACT, source));
+            var value = AppBlueprintValue.appBlueprintValue(blueprint(), false, "a", Map.of(ARTIFACT, source), 1L);
 
             source.add(DeclaredRoute.declaredRoute("DELETE", "/injected"));
 

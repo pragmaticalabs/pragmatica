@@ -346,7 +346,7 @@ class AppHttpServerOverrideEnforcementTest {
         var id = BlueprintId.blueprintId(Artifact.artifact("com.example:test-blueprint:1.0.0").unwrap());
         var blueprint = ExpandedBlueprint.expandedBlueprint(id, List.of(), Option.none(), overrides);
         var command = new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(id),
-                                                                 AppBlueprintValue.appBlueprintValue(blueprint, false));
+                                                                 AppBlueprintValue.appBlueprintValue(blueprint, false, 1L));
 
         store.process(store.createBatch(List.of(command)));
 

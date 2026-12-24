@@ -164,7 +164,7 @@ class DeploymentManagerImplStatusTest {
 
             commit(store,
                    List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
-                                                                     AppBlueprintValue.appBlueprintValue(blueprint)),
+                                                                     AppBlueprintValue.appBlueprintValue(blueprint, 1L)),
                            new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(QUALIFIED_SLICE.base()),
                                                                      SliceTargetValue.sliceTargetValue(OLD_QUALIFIED, 3))));
             SliceTargetOverridePreservationTest.seedLeaderAndOwner(store);

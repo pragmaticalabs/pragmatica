@@ -55,7 +55,7 @@ class SecurityOverrideSynchronizerTest {
 
         var command = new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(id),
                                                                  AppBlueprintValue.appBlueprintValue(blueprint,
-                                                                                                     registerOnly));
+                                                                                                     registerOnly, 1L));
 
         store.process(store.createBatch(List.of(command)));
     }

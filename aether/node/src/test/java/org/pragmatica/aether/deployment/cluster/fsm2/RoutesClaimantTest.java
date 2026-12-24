@@ -53,7 +53,7 @@ class RoutesClaimantTest {
     private static AppBlueprintValue version(BlueprintId id, String attempt, DeclaredRoute... routes) {
         var expanded = ExpandedBlueprint.expandedBlueprint(id, List.of(slice(ORDERS, 1, 1, Set.of())));
 
-        return AppBlueprintValue.appBlueprintValue(expanded, false, attempt, Map.of(ORDERS, List.of(routes)));
+        return AppBlueprintValue.appBlueprintValue(expanded, false, attempt, Map.of(ORDERS, List.of(routes)), 1L);
     }
 
     private static Option<String> ownerOf(FsmHarness h, DeclaredRoute route) {

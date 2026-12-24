@@ -70,7 +70,7 @@ class GapSchemaTest {
                                                              SecurityOverrides.EMPTY,
                                                              false);
 
-        h.seed(new AppBlueprintKey(OWNER), AppBlueprintValue.appBlueprintValue(unrequired, false, "attempt-1"));
+        h.seed(new AppBlueprintKey(OWNER), AppBlueprintValue.appBlueprintValue(unrequired, false, "attempt-1", 1L));
         h.drain();
 
         assertThat(Schemas.blocking(h.model(), ORDERS)).isEmpty();

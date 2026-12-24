@@ -250,7 +250,7 @@ class ControlLoopTargetOrderingTest {
     private static AppBlueprintValue blueprintOf(Artifact slice) {
         var resolved = ResolvedSlice.resolvedSlice(slice, 2, false).unwrap();
 
-        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER, List.of(resolved)));
+        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER, List.of(resolved)), 1L);
     }
 
     private ControlLoop buildControlLoop() {

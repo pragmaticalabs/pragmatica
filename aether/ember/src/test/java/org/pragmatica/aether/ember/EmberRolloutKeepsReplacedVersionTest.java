@@ -185,7 +185,7 @@ class EmberRolloutKeepsReplacedVersionTest {
         var slice = ResolvedSlice.resolvedSlice(NEW, CORES, CORES, false, Set.of()).unwrap();
         var expanded = ExpandedBlueprint.expandedBlueprint(NEW_APP, List.of(slice), Option.none());
         List<KVCommand<AetherKey>> registration = List.of(new KVCommand.Put<AetherKey, AetherValue>(AetherKey.AppBlueprintKey.appBlueprintKey(NEW_APP),
-                                                                                                    AetherValue.AppBlueprintValue.appBlueprintValue(expanded, true)));
+                                                                                                    AetherValue.AppBlueprintValue.appBlueprintValue(expanded, true, 1L)));
 
         leader().<Object> apply(registration).await(CALL_BOUND).onFailure(cause -> failed("the blueprint of 2.0.0 must commit: " + cause.message()));
 
