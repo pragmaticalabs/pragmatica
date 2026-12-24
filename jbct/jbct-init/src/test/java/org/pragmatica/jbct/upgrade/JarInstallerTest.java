@@ -26,6 +26,7 @@ import java.util.zip.ZipOutputStream;
 import org.pragmatica.http.HttpOperations;
 import org.pragmatica.http.HttpResult;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -52,6 +53,7 @@ class JarInstallerTest {
     private final Map<String, String> served = new ConcurrentHashMap<>();
     private final List<Path> downloadedFiles = new ArrayList<>();
     private Path target;
+    private String brokenUrl = "";
 
     @BeforeEach
     void installAnOlderJar() throws IOException {
@@ -90,6 +92,14 @@ class JarInstallerTest {
     void install_wrongHash_isRefused() {
         serveSums(sha256("another build") + "  jbct.jar\n");
         assertRefused("checksum mismatch for jbct.jar");
+    }
+
+    @Test
+    void install_jarRequestFails_leavesNoTempFile() {
+        serveSums(sha256(JAR) + "  jbct.jar\n");
+        brokenUrl = JAR_URL;
+        assertRefused("connection reset");
+        assertThat(downloadedFiles).isNotEmpty();
     }
 
     /// A temp directory on another file system cannot be renamed into place; a zip file system stands in for it.
@@ -193,6 +203,10 @@ class JarInstallerTest {
 
             if (body instanceof Path file) {
                 downloadedFiles.add(file);
+            }
+
+            if (request.uri().toString().equals(brokenUrl)) {
+                return Causes.cause("connection reset").promise();
             }
 
             return Promise.success(new HttpResult<>(status, request.headers(), body));

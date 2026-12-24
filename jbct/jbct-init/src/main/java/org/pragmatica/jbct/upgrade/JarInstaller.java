@@ -179,20 +179,11 @@ public final class JarInstaller {
             return http.send(request(uri, JAR_TIMEOUT),
                              HttpResponse.BodyHandlers.ofFile(tempFile))
                        .await()
-                       .flatMap(response -> handleDownloadResponse(response, tempFile));
+                       .flatMap(HttpResult::toResult)
+                       .onFailure(_ -> cleanupTempFile(tempFile));
         } catch (Exception e) {
             return Causes.cause("Download failed: " + e.getMessage()).result();
         }
-    }
-
-    private Result<Path> handleDownloadResponse(HttpResult<Path> response, Path tempFile) {
-        if (response.isSuccess()) {
-            return Result.success(response.body());
-        }
-
-        cleanupTempFile(tempFile);
-
-        return response.toResult();
     }
 
     private void cleanupTempFile(Path tempFile) {
