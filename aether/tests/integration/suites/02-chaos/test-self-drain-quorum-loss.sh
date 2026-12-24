@@ -8,7 +8,7 @@
 # Outcome by engine (SURVIVOR_OUTCOME, below). FSM2 is the default engine of every node: an ARMED
 # FSM2 core (its quorum monitor has returned serving at least once) that loses the majority does
 # NOT exit. It closes its serving gate: new slice execution is refused (503), management stays
-# answerable, the process stays up, and it resumes on the next majority heartbeat. Only a LEGACY
+# answerable, the process stays up, and it resumes after a majority heartbeat and a voter's record read. Only a LEGACY
 # core, a worker or a never-armed FSM2 core keeps the QUORUM_LOSS drain and its exit code 2
 # (AETHER_S19_SURVIVOR_OUTCOME=exit asserts that path, S19 text below). The default, "gate",
 # asserts the gate: both survivors refuse slice calls with 503 and are still up after the

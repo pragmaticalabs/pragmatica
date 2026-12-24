@@ -5,8 +5,8 @@
   inter-node invoke) with its own reason, and each closing edge raises the `quorum-serving-gate-closed` warning (the
   reopening edge raises `quorum-serving-gate-reopened`). Management, DHT and stream reads keep answering during the cut.
   LEGACY cores, workers and an FSM2 core that has not yet served keep the QUORUM_LOSS drain. Known gap
-  (#4502): nothing ensures that a core that is out of the voters after the heal is voted in again, and nothing stops it; until it
-  votes again or an operator replaces it, it stays up with its gate closed.
+  (#4502): nothing ensures that a core that is out of the voters after the heal is voted in again, and nothing stops it; a core whose
+  closed gate finds it out of the voters stays up and closed until it is voted in again or an operator replaces it.
 - **A closed serving gate does not reopen unless the core is a voter then.** It reopens only when a consensus read of the node's own
   record, submitted after the gate closed, answers ACTIVE or DRAINING while the voter roster its consensus engine has installed
   contains the node. Neither a heartbeat committed before the removal nor a record that still reads ACTIVE after it reopens a
