@@ -61,6 +61,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 
 /// #569 — `POST /api/v1/deploy` answered `500 Internal Server Error` for client errors. Both halves of
@@ -645,7 +646,7 @@ class DeployRouteStatusTest {
         var node = (ClusterNode<KVCommand<AetherKey>>) Proxy.newProxyInstance(ClusterNode.class.getClassLoader(),
                                                                               new Class[]{ClusterNode.class},
                                                                               (_, method, _) -> unsupported(method.getName()));
-        var manager = DeploymentManager.deploymentManager(node, store);
+        var manager = DeploymentManager.deploymentManager(node, store, timeSpan(15).minutes());
 
         store.process(store.createBatch(List.<KVCommand<AetherKey>>of(new KVCommand.Put<AetherKey, AetherValue>(DeploymentKey.deploymentKey(stored.deploymentId()),
                                                                                                                 stored))));

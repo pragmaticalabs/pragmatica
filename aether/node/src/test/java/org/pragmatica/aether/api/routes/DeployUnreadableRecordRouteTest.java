@@ -46,6 +46,7 @@ import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 
 /// #4401: what an operator does about a deployment record that cannot be read, through [DeployRoutes] over the real
@@ -143,7 +144,7 @@ class DeployUnreadableRecordRouteTest {
         var resolved = ResolvedSlice.resolvedSlice(slice(version), 3, false).unwrap();
 
         put(AppBlueprintKey.appBlueprintKey(id),
-            AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(id, List.of(resolved))));
+            AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(id, List.of(resolved)), 1L));
     }
 
     private void put(AetherKey key, AetherValue value) {
@@ -167,7 +168,9 @@ class DeployUnreadableRecordRouteTest {
     /// A leader that has just restored its deployments from the store.
     private DeploymentManager manager() {
         var node = proxy(ClusterNode.class, this::clusterCall);
-        var manager = DeploymentManager.deploymentManager((ClusterNode<KVCommand<AetherKey>>) node, store);
+        var manager = DeploymentManager.deploymentManager((ClusterNode<KVCommand<AetherKey>>) node,
+                                                          store,
+                                                          timeSpan(15).minutes());
 
         manager.activate().await();
 
