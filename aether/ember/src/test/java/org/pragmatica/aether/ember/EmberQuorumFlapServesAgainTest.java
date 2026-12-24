@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.AfterEach;
@@ -44,7 +45,8 @@ import static org.pragmatica.aether.ember.StreamTripwireSupport.awaitUntil;
 /// keeps being served: calls from a node that serves it succeed. Two stronger claims do not hold yet and are disabled beside it: that every
 /// node serves again within a minute (#4509), and that every node notices each loss in time (#4508).
 ///
-/// The gate holds the reactivation in the bridge registration, the call of [Slice#codec] made there, so the second loss always lands inside it.
+/// The gate holds the reactivation in the bridge registration, the call of [Slice#codec] made there, so the second cut always falls inside it.
+/// After a short cut only one node has noticed the loss, and the second cut can reach another node than the first.
 ///
 /// The cuts are short on purpose. A node that stays without a majority for the split timeout (15 s) stops itself and never returns, by design
 /// (aether/docs/architecture/14-consistency-and-partitions.md), so a cluster is promised to serve again only after cuts that end before that.
@@ -135,7 +137,7 @@ class EmberQuorumFlapServesAgainTest {
         startWithTheSlice();
         var nodes = List.copyOf(cluster.allNodes());
 
-        flapTwice(nodes);
+        flapTwice(nodes, EmberQuorumFlapServesAgainTest::cut);
 
         awaitUntil(() -> !servingNodes().isEmpty(), STATE_BOUND_MS, "a node serves the slice after the second return");
         StreamTripwireSupport.sleepQuietly(SETTLE_MS);
@@ -151,7 +153,7 @@ class EmberQuorumFlapServesAgainTest {
         startWithTheSlice();
         var nodes = List.copyOf(cluster.allNodes());
 
-        flapTwice(nodes);
+        flapTwice(nodes, EmberQuorumFlapServesAgainTest::cutUntilAllNotice);
 
         awaitUntil(() -> activeRows() == CORES, STATE_BOUND_MS, "the slice is listed ACTIVE on every node");
         assertEveryNodeAnswers(nodes);
@@ -160,7 +162,7 @@ class EmberQuorumFlapServesAgainTest {
 
     @Test
     @Timeout(600)
-    @Disabled("#4508: enable when every node notices a second loss in time; today one can notice it after more than 60 s, and nodes drain meanwhile")
+    @Disabled("#4508: enable when every node notices a second loss in time; today one can notice it after more than 60 s, and nodes drain meanwhile. A loss that every node notices lasts 16 to 18 s, about as long as a node waits before it stops itself, so the second return cannot be asserted as it stands")
     void secondLoss_whileTheSlicesRegisterAgain_quorumReturnsOnEveryNode() throws IOException {
         startWithTheSlice();
         var nodes = List.copyOf(cluster.allNodes());
@@ -174,9 +176,9 @@ class EmberQuorumFlapServesAgainTest {
     }
 
     /// Two cuts, the second one while at least one node is held in the registration of its slice. The gate keeps it there while the views settle.
-    private static void flapTwice(List<AetherNode> nodes) {
+    private static void flapTwice(List<AetherNode> nodes, Consumer<List<AetherNode>> firstCut) {
         closeGate();
-        cut(nodes);
+        firstCut.accept(nodes);
         awaitUntil(() -> HELD.get() > 0, STATE_BOUND_MS, "a node registers the slice again after the first return");
         StreamTripwireSupport.sleepQuietly(SETTLE_MS);
         cut(nodes);
@@ -198,6 +200,13 @@ class EmberQuorumFlapServesAgainTest {
 
         nodes.forEach(node -> node.blackhole(false));
         assertThat(noticed).as("nodes that noticed the loss within %d ms", CUT_MS).isPositive();
+    }
+
+    /// A first cut that every node notices, 16 to 18 s: the nodes do not stop themselves in it only because they started less than 75 s ago. After
+    /// two short cuts all three nodes served again in 4 of 4 runs, so those do not show #4509.
+    private static void cutUntilAllNotice(List<AetherNode> nodes) {
+        loseQuorum(nodes);
+        returnQuorum(nodes);
     }
 
     /// Typed calls through the normal endpoint selection. A node that starts or stops serving during its call is not a serving node, so its
