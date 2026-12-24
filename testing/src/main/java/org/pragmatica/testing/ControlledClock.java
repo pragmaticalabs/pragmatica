@@ -130,10 +130,10 @@ public final class ControlledClock implements Time.Control {
         }
     }
 
+    @Contract
     static Unit hold(long chosenSeed, long limitNanos) {
         synchronized (LOCK) {
             if (holder != null) {
-    @Contract
                 throw new IllegalStateException("Time is already held by " + holder.getName()
                                                + ": one controlled test at a time per JVM");
             }
@@ -221,9 +221,9 @@ public final class ControlledClock implements Time.Control {
         }
     }
 
+    @Contract
     private static void requireHolder() {
         if (Thread.currentThread() != holder) {
-    @Contract
             throw new IllegalStateException("Only the thread that holds time may move it");
         }
     }
@@ -292,6 +292,7 @@ public final class ControlledClock implements Time.Control {
     }
 
     /// Runs the earliest timer due by `end`; of several due at one instant, a random one. False if there is none.
+    @Contract
     private static boolean fireNext(long end) {
         Timer timer;
         TaskCount.Task task;
@@ -321,7 +322,6 @@ public final class ControlledClock implements Time.Control {
                           ? 1
                           : sameInstant + 1;
             if (sameInstant > SAME_INSTANT_LIMIT) {
-    @Contract
                 throw failure("More than " + SAME_INSTANT_LIMIT
                              + " timers ran at one instant: a timer re-arms itself "
                              + "with no delay");
