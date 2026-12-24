@@ -66,6 +66,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
@@ -215,6 +216,39 @@ class ServingGateQuorumLossTest {
         assertThat(closed.message()).contains(SELF.id())
                                     .contains("stop it or let the provider reap it")
                                     .contains("resumes on the next majority heartbeat");
+        fixture.close();
+    }
+
+    /// A reopening whose own-record read is refused raises one warning with the reason and the action, and its recovery when the read
+    /// is answered. The gate refuses in between although majority heartbeats arrive.
+    @Test
+    void refusedOwnRecordRead_raisesOneBlockedWarning_andTheAnswerRaisesItsRecovery() {
+        var answer = new AtomicReference<Promise<Option<NodePhase>>>(Causes.cause("node is not a voter").promise());
+        var monitor = QuorumServingMonitor.quorumServingMonitor(NodeSideHolder.nodeSideHolder(activeSide()), answer::get, Runnable::run);
+
+        monitor.onDelivered(majority(1));
+        var fixture = Fixture.bound(monitor);
+
+        fixture.tick(TIMEOUT.ticks());
+        for (var slot = 2; slot < 2 + TIMEOUT.ticks() * 2; slot++) {
+            fixture.heartbeat(slot);
+            fixture.tick(1);
+        }
+        assertThat(fixture.gate.open()).as("a refused read keeps the gate closed").isFalse();
+        answer.set(Promise.success(Option.some(NodePhase.ACTIVE)));
+        fixture.tick(1);
+
+        assertThat(fixture.gate.open()).isTrue();
+        await().atMost(5, TimeUnit.SECONDS)
+               .untilAsserted(() -> assertThat(fixture.warnings.stream().map(OperatorWarning::code).toList())
+                                        .containsExactly(OperatorWarningCode.QUORUM_SERVING_GATE_CLOSED,
+                                                         OperatorWarningCode.QUORUM_SERVING_GATE_REOPEN_BLOCKED,
+                                                         OperatorWarningCode.QUORUM_SERVING_GATE_REOPEN_UNBLOCKED,
+                                                         OperatorWarningCode.QUORUM_SERVING_GATE_REOPENED));
+        assertThat(fixture.warnings.get(1).subject()).isEqualTo(SELF.id());
+        assertThat(fixture.warnings.get(1).message()).contains(SELF.id())
+                                                     .contains("node is not a voter")
+                                                     .contains("restart it");
         fixture.close();
     }
 

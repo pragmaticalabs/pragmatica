@@ -16,7 +16,10 @@ import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.R
 import org.pragmatica.aether.slice.kvstore.AetherValue.QuorumHeartbeatValue;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 
 
 /// The node side of the quorum monitor (lane L9): it holds this node's [NodeSide] and drives the pure
@@ -27,10 +30,18 @@ import org.pragmatica.lang.Unit;
 /// - **Armed** ([#armed]) is a one-way latch: set the first time a step leaves this node serving. An unarmed monitor keeps the
 ///   gate open, so a core that never had a committed serving record is not refused for ever; such a core keeps the node's
 ///   quorum-loss drain instead. The latch mirrors `QuorumLossDetector`'s arm-after-first-quorum.
-/// - **Gate open** ([#gateOpen]) is `not armed OR serves(ORDINARY)`, read live from the held side.
-/// - **Edges** are found after each heartbeat or tick step, under this monitor's lock, so two steps never report one edge
-///   twice or out of order. A record apply that clears serving between steps is reported by the next step (at most one
-///   quorum tick later); [#gateOpen] reads it at once.
+/// - **Gate open** ([#gateOpen]) is `not armed OR (serves(ORDINARY) AND not reopening)`, read live from the held side.
+/// - **Reopening** starts when the rule stops serving, and ends only on an ordered read of this node's own record
+///   ([OwnRecordRead]) submitted after that closing, answered ACTIVE or DRAINING while the rule serves again. A majority
+///   heartbeat alone does not reopen the gate: a node that catches up can apply an old one before the record that removed it.
+///   What the read does not cover: a node whose rule never stopped serving reads nothing, so a node removed while its gate is
+///   open serves until it applies its record.
+/// - **One read per closing** is in flight. The heartbeat that makes the rule serve again starts it; a read that did not open
+///   the gate is repeated by a later tick while the rule serves. Each closing has its own generation, and the answer to a read
+///   of an older generation is dropped.
+/// - **Edges** are found around each heartbeat or tick step and at each answer, under this monitor's lock, so two steps never
+///   report one edge twice or out of order. A record apply that clears serving between steps is reported by the next step (at
+///   most one quorum tick later); [#gateOpen] reads it at once.
 ///
 /// - A delivered [QuorumHeartbeatValue] ([#onDelivered]) is the model's delivered `Heartbeat`: its slot, its committed
 ///   voters and the ballots it CARRIES. Ballots are read from the value, never from its voters, so a heartbeat counts as a
@@ -40,12 +51,22 @@ import org.pragmatica.lang.Unit;
 ///   last observed slot changes nothing ([QuorumServingRule#onHeartbeat]), so only a heartbeat that advances the slot
 ///   counts as progress (C-L9-2).
 /// - A timer tick ([#onTick]) is `NodeQuorumTick`: `QuorumTimeout` ticks without a majority heartbeat halt the node
-///   (MinorityEventuallyHalts); a later majority heartbeat with a higher slot lets it serve again.
+///   (MinorityEventuallyHalts); a later majority heartbeat with a higher slot lets the rule serve again.
 ///
 /// Steps are pure functions of the held side, applied atomically to the node's one copy in its [NodeSideHolder]
 /// (OneNodeSidePerNode): the record apply that reaches the same holder is seen by the next heartbeat and tick, so a
 /// node whose record turns DEPARTED stops serving.
 public final class QuorumServingMonitor {
+    private static final Cause NO_RECORD = Causes.cause("no record of this node is committed, although this node applied one");
+
+    /// Where the read of the current closing stands: to be started by the next step, unanswered, or answered without opening the
+    /// gate and to be repeated by a tick.
+    private enum ReadState {
+        DUE,
+        IN_FLIGHT,
+        RETRY
+    }
+
     private final NodeSideHolder side;
     private final OwnRecordRead ownRecord;
     private final Executor submitter;
@@ -53,8 +74,22 @@ public final class QuorumServingMonitor {
     private final List<Consumer<Option<Cause>>> reopenBlockedListeners = new CopyOnWriteArrayList<>();
     /// Written under this monitor's lock, read by any thread.
     private volatile boolean armed;
-    /// The gate state the last step reported; guarded by this monitor's lock.
+    /// Whether the gate waits for an ordered read; written under this monitor's lock, read by any thread.
+    private volatile boolean reopening;
+    // Everything below is guarded by this monitor's lock.
+    /// The gate state the last step reported.
     private boolean reportedOpen = true;
+    /// Whether the rule served when last observed: its change to false is a closing.
+    private boolean ruleServed;
+    /// Counts the closings.
+    private long generation;
+    private ReadState readState = ReadState.DUE;
+    /// Why the last answered read did not say whether this node may serve; none after an answer that did.
+    private Option<Cause> refusal = Option.none();
+    /// Serving ticks since the first refusal.
+    private int refusedTicks;
+    /// Whether [#onReopenBlocked] listeners were told of a refusal and not yet of its end.
+    private boolean blockedReported;
 
     private QuorumServingMonitor(NodeSideHolder side, OwnRecordRead ownRecord, Executor submitter) {
         this.side = side;
@@ -82,17 +117,25 @@ public final class QuorumServingMonitor {
     /// A committed quorum heartbeat was delivered to this node: applied from a commit or replayed from a snapshot.
     public synchronized Unit onDelivered(QuorumHeartbeatValue value) {
         var heartbeat = deliveredHeartbeat(value);
-
+        // A record applied since the last step may have ended serving: that closing is counted before this heartbeat is.
+        observeGate();
         side.step(node -> QuorumServingRule.onHeartbeat(node, heartbeat));
+        observeGate();
 
-        return observeGate();
+        return awaitsRead() && readState == ReadState.DUE
+               ? startRead()
+               : Unit.unit();
     }
 
     /// The node's quorum timer fired once.
     public synchronized Unit onTick(QuorumTimeout timeout) {
+        observeGate();
         side.step(node -> QuorumServingRule.tick(node, timeout));
+        observeGate();
 
-        return observeGate();
+        return awaitsRead()
+               ? retryRead(timeout)
+               : Unit.unit();
     }
 
     /// Whether this monitor has seen this node serving at least once: the one-way latch.
@@ -100,13 +143,13 @@ public final class QuorumServingMonitor {
         return armed;
     }
 
-    /// Whether the serving gate is open now: not armed, or serving ordinary requests.
+    /// Whether the serving gate is open now: not armed, or serving ordinary requests and not waiting for an ordered read.
     public boolean gateOpen() {
-        return ! armed || serves(RequestClass.ORDINARY);
+        return ! armed || !reopening && serves(RequestClass.ORDINARY);
     }
 
     /// `listener` receives `false` on each open -> closed edge of the gate and `true` on each closed -> open edge. It runs on
-    /// the stepping thread (the quorum tick or the heartbeat apply) under this monitor's lock, so it must not block.
+    /// the stepping thread (the quorum tick, the heartbeat apply or the read's answer) under this monitor's lock, so it must not block.
     public Unit onGateEdge(Consumer<Boolean> listener) {
         gateEdgeListeners.add(listener);
 
@@ -122,7 +165,7 @@ public final class QuorumServingMonitor {
         return Unit.unit();
     }
 
-    /// Whether this node serves a request of `requestClass` now.
+    /// Whether the quorum rule serves a request of `requestClass` now. The gate can still be closed ([#gateOpen]).
     public boolean serves(RequestClass requestClass) {
         return QuorumServingRule.serves(side.nodeSide(), requestClass);
     }
@@ -133,12 +176,142 @@ public final class QuorumServingMonitor {
     }
 
     private Unit observeGate() {
-        armed = armed || serves(RequestClass.ORDINARY);
+        var serving = serves(RequestClass.ORDINARY);
+
+        if (ruleServed && !serving) {
+            closing();
+        }
+
+        ruleServed = serving;
+        armed = armed || serving;
+        if (side.departed()) {
+            clearRefusal();
+        }
+
+        return reportEdge();
+    }
+
+    private Unit closing() {
+        generation++;
+        reopening = true;
+        readState = ReadState.DUE;
+
+        return Unit.unit();
+    }
+
+    private Unit reportEdge() {
         var open = gateOpen();
 
         if (open != reportedOpen) {
             reportedOpen = open;
             gateEdgeListeners.forEach(listener -> listener.accept(open));
+        }
+
+        return Unit.unit();
+    }
+
+    private boolean awaitsRead() {
+        return reopening && serves(RequestClass.ORDINARY);
+    }
+
+    private Unit retryRead(QuorumTimeout timeout) {
+        countRefusedTick(timeout);
+
+        return readState == ReadState.IN_FLIGHT
+               ? Unit.unit()
+               : startRead();
+    }
+
+    /// One more serving tick with the last read refused. The tick that reaches the quorum timeout reports it (marked guess: the
+    /// bound that closes the gate is also how long a refused reopening may last before an operator hears of it).
+    private Unit countRefusedTick(QuorumTimeout timeout) {
+        if (refusal.isPresent()) {
+            refusedTicks++;
+        }
+
+        return refusedTicks >= timeout.ticks()
+               ? reportBlocked()
+               : Unit.unit();
+    }
+
+    /// Hands the read to the submitter, which must not run it on this thread in production: the engine's submit is synchronized,
+    /// and this monitor's lock is held here.
+    private Unit startRead() {
+        var closing = generation;
+
+        readState = ReadState.IN_FLIGHT;
+        submitter.execute(() -> submitRead(closing));
+
+        return Unit.unit();
+    }
+
+    private Promise<Option<NodePhase>> submitRead(long closing) {
+        return ownRecord.read()
+                        .onResult(answer -> onAnswer(closing, answer));
+    }
+
+    /// The answer to the read of closing `closing`. A record applied since the last step is observed first, so an answer that
+    /// raced it belongs to an older closing and is dropped.
+    private synchronized Unit onAnswer(long closing, Result<Option<NodePhase>> answer) {
+        observeGate();
+
+        return closing == generation
+               ? currentAnswer(answer)
+               : Unit.unit();
+    }
+
+    private Unit currentAnswer(Result<Option<NodePhase>> answer) {
+        readState = ReadState.RETRY;
+
+        return answer.fold(this::refused, phase -> phase.fold(this::absent, this::found));
+    }
+
+    private Unit found(NodePhase phase) {
+        if (phase.isVoter()) {
+            return reopen();
+        }
+
+        return NodeRecordApplier.isDeparted(phase)
+               ? clearRefusal()
+               : refused(Causes.cause("the committed record of this node is " + phase + ", which does not serve"));
+    }
+
+    /// The one place that ends `reopening`.
+    private Unit reopen() {
+        reopening = false;
+        clearRefusal();
+
+        return observeGate();
+    }
+
+    /// Armed means this node applied a record, and records are never deleted: reported at once.
+    private Unit absent() {
+        refused(NO_RECORD);
+
+        return reportBlocked();
+    }
+
+    private Unit refused(Cause cause) {
+        refusal = Option.some(cause);
+
+        return Unit.unit();
+    }
+
+    private Unit reportBlocked() {
+        if (!blockedReported) {
+            blockedReported = true;
+            reopenBlockedListeners.forEach(listener -> listener.accept(refusal));
+        }
+
+        return Unit.unit();
+    }
+
+    private Unit clearRefusal() {
+        refusal = Option.none();
+        refusedTicks = 0;
+        if (blockedReported) {
+            blockedReported = false;
+            reopenBlockedListeners.forEach(listener -> listener.accept(Option.none()));
         }
 
         return Unit.unit();

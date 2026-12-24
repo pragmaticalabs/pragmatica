@@ -276,7 +276,9 @@ public final class DeploymentWiring {
                                                           .or(0L),
                                                store::isReplaying,
                                                admissions,
-                                               OwnRecordRead.consensusRead(config.self(), OWN_RECORD_READ_TIMEOUT, cluster)),
+                                               OwnRecordRead.consensusRead(config.self(),
+                                                                           OWN_RECORD_READ_TIMEOUT,
+                                                                           cluster)),
                                       () -> ownDeparted(config.self(), draining, warnings, exit));
 
         return listeningForInstalls(wiring, store);

@@ -69,7 +69,8 @@ public final class NodeSideHolder {
         return unit();
     }
 
-    private boolean departed() {
+    /// Whether this node's applied record says it left the cluster.
+    boolean departed() {
         return side.get()
                    .applied()
                    .phase()

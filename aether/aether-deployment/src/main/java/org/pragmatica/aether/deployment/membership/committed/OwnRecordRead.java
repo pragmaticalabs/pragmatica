@@ -37,7 +37,6 @@ import org.pragmatica.lang.utils.Causes;
 @FunctionalInterface
 public interface OwnRecordRead {
     Promise<Option<NodePhase>> read();
-
     Cause NOT_WIRED = Causes.cause("no consensus-ordered read of this node's own record is wired");
 
     /// One [KVCommand.Get] of the record of `self` through `cluster` (the core's consensus `apply`), given up after `timeout`. The
@@ -59,7 +58,8 @@ public interface OwnRecordRead {
 
     private static Result<Option<NodePhase>> onlyAnswer(List<?> results) {
         return results.size() == 1 && results.getFirst() instanceof Option<?> answer
-               ? answer.fold(() -> Result.success(Option.none()), OwnRecordRead::foundPhase)
+               ? answer.fold(() -> Result.success(Option.none()),
+                             OwnRecordRead::foundPhase)
                : malformed(results).result();
     }
 
@@ -75,8 +75,7 @@ public interface OwnRecordRead {
         return Option.from(Stream.of(NodePhase.values())
                                  .filter(phase -> phase.name()
                                                        .equals(record.phase().name()))
-                                 .findFirst())
-                     .toResult(malformed(record.phase()));
+                                 .findFirst()).toResult(malformed(record.phase()));
     }
 
     private static Cause malformed(Object answer) {

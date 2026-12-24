@@ -712,6 +712,18 @@ public enum OperatorWarningCode {
                                  "consensus",
                                  WarningLevel.INFO,
                                  QUORUM_SERVING_GATE_CLOSED),
+    /// A core's closed serving gate stays closed although majority heartbeats arrive (#4271): before it reopens, the node reads its
+    /// own record through consensus, and that read was refused for a quorum timeout of serving ticks, or found no record. The usual
+    /// cause is a node whose consensus engine is an observer: it hears the majority but cannot submit. Raised once per blocked
+    /// reopening; the subject is the node and the message names it, the reason and the action: check that the node is a core voter
+    /// and reaches the majority, and restart it if it is not voted back in. Closed by [#QUORUM_SERVING_GATE_REOPEN_UNBLOCKED].
+    QUORUM_SERVING_GATE_REOPEN_BLOCKED("quorum-serving-gate-reopen-blocked", "consensus", WarningLevel.WARNING),
+    /// The recovery of [#QUORUM_SERVING_GATE_REOPEN_BLOCKED], same subject (#4271): the read was answered and the gate opened, or
+    /// the read or the node's own applied record says the node left the cluster, so its gate has nothing to reopen for.
+    QUORUM_SERVING_GATE_REOPEN_UNBLOCKED("quorum-serving-gate-reopen-unblocked",
+                                         "consensus",
+                                         WarningLevel.INFO,
+                                         QUORUM_SERVING_GATE_REOPEN_BLOCKED),
     /// A core voter stayed in one SYNCING episode for the stuck bound (5 minutes) while the leader led without interruption, its own
     /// consensus was active and the voter's reports kept arriving (#2136). From now on the leader counts it as failed evidence for the
     /// core voter reconciler: at most one such voter, only while no voter of the roster has other failure evidence, and it is replaced

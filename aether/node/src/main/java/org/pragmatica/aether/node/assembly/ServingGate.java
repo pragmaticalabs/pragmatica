@@ -13,6 +13,7 @@ import org.pragmatica.aether.deployment.membership.committed.QuorumServingMonito
 import org.pragmatica.aether.invoke.InvocationAdmission;
 import org.pragmatica.aether.node.stream.StreamConsumerManager;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.utility.warning.OperatorWarningCode;
@@ -56,10 +57,11 @@ public final class ServingGate {
 
     /// Binds the FSM2 core's quorum monitor, and the sink that carries the gate's warning and its resolved pair. Every closing
     /// edge of the armed gate raises one warning and runs the [#onClosing] actions; every reopening edge raises the resolved event
-    /// and runs the [#onReopening] actions.
+    /// and runs the [#onReopening] actions. A reopening blocked by the read of the node's own record raises its own warning pair.
     public Unit bind(QuorumServingMonitor quorumMonitor, OperatorWarningSink sink) {
         warnings = sink;
         monitor.set(Option.some(quorumMonitor));
+        quorumMonitor.onReopenBlocked(this::onReopenBlocked);
 
         return quorumMonitor.onGateEdge(this::onEdge);
     }
@@ -152,6 +154,29 @@ public final class ServingGate {
                                self.id());
 
         return runAll(reopeningActions, "serving-gate-reopened-");
+    }
+
+    private Unit onReopenBlocked(Option<Cause> reason) {
+        return reason.fold(this::reopenUnblocked, this::reopenBlocked);
+    }
+
+    private Unit reopenBlocked(Cause reason) {
+        return OperatorWarnings.raise(log,
+                                      warnings,
+                                      OperatorWarningCode.QUORUM_SERVING_GATE_REOPEN_BLOCKED,
+                                      self.id(),
+                                      "Node {} receives majority quorum heartbeats but keeps refusing slice execution and stream delivery: the consensus read of its own record that must precede reopening gives no usable answer ({}). The read is repeated on every quorum tick. Check that the node is a core voter and reaches the majority; if it is not voted back in, restart it",
+                                      self.id(),
+                                      reason.message());
+    }
+
+    private Unit reopenUnblocked() {
+        return OperatorWarnings.raise(log,
+                                      warnings,
+                                      OperatorWarningCode.QUORUM_SERVING_GATE_REOPEN_UNBLOCKED,
+                                      self.id(),
+                                      "Node {} is no longer blocked from reopening its serving gate: the read of its own record was answered, or its record says it left the cluster",
+                                      self.id());
     }
 
     private Unit runAll(List<Runnable> actions, String threadPrefix) {
