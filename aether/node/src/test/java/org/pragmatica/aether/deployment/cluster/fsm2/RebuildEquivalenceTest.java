@@ -1385,11 +1385,15 @@ class RebuildEquivalenceTest {
             changeLeader(h, Order.SORTED);
         }
 
+        passDeadline(h, SLICES);
+    }
+
+    private static void passDeadline(FsmHarness h, List<Artifact> starting) {
         for (var waited = 0L; waited <= h.settings.timing().applyDeadline(); waited += h.settings.timing().tick()) {
-            play(h, 1);
+            play(h, 1, starting);
         }
 
-        play(h, LONG_ENOUGH);
+        play(h, LONG_ENOUGH, starting);
     }
 
     private static void assertOvertakenApplyEnded(FsmHarness h) {
