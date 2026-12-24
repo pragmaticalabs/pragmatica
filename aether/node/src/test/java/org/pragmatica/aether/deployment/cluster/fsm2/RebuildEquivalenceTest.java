@@ -108,6 +108,7 @@ class RebuildEquivalenceTest {
     private static final List<NodeId> CORES = List.of(CORE_1, CORE_2, CORE_3);
     private static final Artifact ORDERS_V3 = artifact("org.example:orders:3.0.0");
     private static final Artifact ORDERS_OLD = artifact("org.example:orders:0.9.0");
+    private static final BlueprintId OTHER = blueprintId("org.example:other:1.0.0");
     private static final List<Artifact> SLICES = List.of(ORDERS_OLD, ORDERS, ORDERS_V2, ORDERS_V3, BILLING);
     private static final NodeId WORKER = NodeId.nodeId("worker-1").unwrap();
 
@@ -1493,6 +1494,36 @@ class RebuildEquivalenceTest {
         assertTarget(h, ORDERS_OLD, 3, Option.some(app("0.9.0")));
     }
 
+    /// BILLING, which 0.9.0 declares and 1.0.0 does not, was free when the rollback was drafted. Another blueprint takes it before the rollback
+    /// commits: the rollback expected no target, so it is refused; the next one leaves the slice to its new owner and says so. `slowClock`: the
+    /// other blueprint is published with a time before 0.9.0, so by publish order it overtakes nothing.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollback_anotherBlueprintTookTheFreeSlice_leavesItAndReports(boolean slowClock) {
+        var h = rolledBackAfterTheFreeSliceWasTaken(slowClock);
+
+        assertTarget(h, BILLING, 1, Option.some(OTHER));
+        assertThat(h.warns("rollback-slice-taken")).hasSize(1)
+                  .allSatisfy(warn -> assertThat(warn.subject()).isEqualTo(BILLING.base().asString()))
+                  .allSatisfy(warn -> assertThat(warn.message()).contains(OTHER.asString()));
+        play(h, LONG_ENOUGH);
+        assertTarget(h, BILLING, 1, Option.some(OTHER));
+    }
+
+    /// The same, for the rest of the restored version: it runs, and the leader knows it.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollback_anotherBlueprintTookTheFreeSlice_restoresTheOthers(boolean slowClock) {
+        var h = rolledBackAfterTheFreeSliceWasTaken(slowClock);
+
+        assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+        assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
+        assertThat(h.model().blueprints.containsKey(app("0.9.0"))).as("the leader knows the restored version").isTrue();
+        assertThat(h.warns("blueprint-rejected")).isEmpty();
+        play(h, LONG_ENOUGH);
+        assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
+    }
+
     /// 1.0.0 is published again while the rollback of its failed attempt is in flight: the refused rollback does not turn on the new attempt.
     @Test
     void rollback_publishedAgainMeanwhile_leavesTheNewAttempt() {
@@ -1545,9 +1576,9 @@ class RebuildEquivalenceTest {
         assertThat(h.warns("rollback-ownerless-target")).isEmpty();
     }
 
-    /// C-4395-OWNER am6: a target without an owner that was removed does not come back without one: the restored version owns the new target.
+    /// A target without an owner that was removed is an absent target like any other: the restored version declares the slice, so it owns the new one.
     @Test
-    void rollback_ownerlessTargetRemoved_isNotCreatedAgainWithoutAnOwner() {
+    void rollback_ownerlessTargetRemoved_isCreatedOwnedByTheRestoredVersion() {
         var h = overOwnerless(ORDERS.version());
 
         h.seedRemove(new SliceTargetKey(ORDERS.base()));
@@ -1565,6 +1596,12 @@ class RebuildEquivalenceTest {
         play(h, SETTLED);
         publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS);
         playWhileOrdersV1DoesNotStart(h);
+        failOrdersHoldingTheRollback(h);
+
+        return h;
+    }
+
+    private static void failOrdersHoldingTheRollback(FsmHarness h) {
         h.holdKinds = Set.of(SubmitKind.ROLLBACK);
         CORES.stream()
              .filter(core -> h.store.get(new SliceDesiredKey(core, ORDERS)).isPresent())
@@ -1572,6 +1609,31 @@ class RebuildEquivalenceTest {
              .forEach(core -> node(h, core, h.admissions.get(core).token()).fails(ORDERS, true));
         h.drain();
         assertThat(h.model().judgments.get(ORDERS).isPresent()).as("control: the judgment of the failure is committed").isTrue();
+    }
+
+    private static FsmHarness rolledBackAfterTheFreeSliceWasTaken(boolean slowClock) {
+        var h = world();
+        var old = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD, BILLING);
+
+        play(h, SETTLED);
+        publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS);
+        h.seedRemove(new AppBlueprintKey(app("0.9.0")));
+        h.seedRemove(new DeploymentOutcomeKey(app("0.9.0")));
+        h.drain();
+        playWhileOrdersV1DoesNotStart(h);
+        assertThat(versionOf(h, BILLING)).as("control: BILLING is free").isEqualTo(Option.none());
+        failOrdersHoldingTheRollback(h);
+        var rollback = heldRollback(h);
+        var other = blueprint(OTHER.asString(), false, "o1", slice(BILLING, 1, 1, Set.of()));
+
+        h.holdKinds = Set.of();
+        publish(h, slowClock
+                   ? AppBlueprintValue.appBlueprintValue(other.blueprint(), false, other.attemptId(), other.declaredRoutes(), 1L)
+                   : publishedNow(h, other));
+        assertTarget(h, BILLING, 1, Option.some(OTHER));
+        assertThat(h.applyHeld(rollback.correlationId())).as("control: the rollback expected no target of BILLING")
+                  .isInstanceOf(Settlement.Refused.class);
+        settleRefused(h, rollback);
 
         return h;
     }
