@@ -121,7 +121,7 @@ public final class DHTRebalancer {
     /// targets, re-planned on a change of the ring, a holder lost and each exit attempt, and the push resolves when nothing is owed
     /// and every holder answered the pre-exit probe, or at the window's deadline with what is still owed.
     ///
-    /// @param window   absolute drain-clock deadline, event floor, halt flag and the drain's fence time
+    /// @param window   absolute drain-clock deadline, event floor and halt flag
     /// @param tuning   the resend cadence and the event wait
     /// @param drainSet nodes named or seen draining, re-read at each re-plan (issue #1818, #3345); self need not be in it
     /// @param observer receives the at-risk, delivered and incomplete events

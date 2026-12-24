@@ -38,8 +38,8 @@ public interface DeparturePushObserver {
     @Contract
     void onIncomplete(int keysAtRisk, List<String> sampleKeys);
 
-    /// Sole-copy keys (no surviving replica holds them) are not yet acknowledged by any target (#2034). Called at most once
-    /// per push. `count` 0 means the inventory could not be enumerated before the drain deadline: the at-risk set is unknown.
+    /// Sole-copy keys (no node that is not leaving is known to hold them) are not yet acknowledged by any target (#2034).
+    /// Called at most once per push. `count` 0 means the inventory could not be enumerated before the drain deadline: the at-risk set is unknown.
     ///
     /// @param count      sole-copy keys not yet acknowledged, or 0 when the inventory is unknown
     /// @param sampleKeys bounded first-N sample of those keys (hex-encoded)
@@ -54,8 +54,8 @@ public interface DeparturePushObserver {
         return Promise.unitPromise();
     }
 
-    /// The push ended with keys unacknowledged (#2034): `soleCopyAtRisk` of the `keysAtRisk` have no surviving replica, so
-    /// the drain completed with data at risk when it is above zero. Defaults to [#onIncomplete].
+    /// The push ended with keys unacknowledged (#2034): `soleCopyAtRisk` of the `keysAtRisk` have no confirmed copy on a node
+    /// that is not leaving, so the drain completed with data at risk when it is above zero. Defaults to [#onIncomplete].
     ///
     /// @param keysAtRisk     every unacknowledged key, sole-copy and replicated
     /// @param soleCopyAtRisk the sole-copy share of `keysAtRisk`
