@@ -924,6 +924,7 @@ class CauseClientTextGuardTest {
                 "OperatorWarning.operatorWarning(CODE, \"p\", cause.message());",
                 "var why = \"x: \" + cause.message(); OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", why);",
                 "OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", SplitText.splitText(\"a\", cause.message()));",
+                "new ClusterEffect.Warn(CODE, \"p\", \"x: \" + cause.message());",
                 "forward(cause.message()); } void forward(String why) { OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", why);")
             .forEach(statement -> assertThat(flagged(site("void warn(Cause cause) { " + statement + " }"))).as(statement)
                                                                                                           .isNotEmpty());
@@ -972,6 +973,18 @@ class CauseClientTextGuardTest {
                  "NOT_A_CAUSE: `injection` is an AlertView (a value record) in a legacy path that returns no alerts; its message is alert text");
         rows.put(node + "api/routes/SliceRoutes.java#warning.message()",
                  "NOT_A_CAUSE: `warning` is a StreamValidationWarning (a value record), the deploy warning's own text, not another cause's");
+        rows.put(node + "node/deployment/EffectTranslator.java#warn.message()",
+                 "NOT_A_CAUSE: `warn` is an FSM Warn effect (a value record); its text is judged where the effect is constructed, which the sink form also scans");
+        rows.put(node + "node/deployment/EffectTranslator.java#resolved.message()",
+                 "NOT_A_CAUSE: `resolved` is an FSM WarnResolved effect (a value record); its text is judged where the effect is constructed");
+        rows.put(node + "node/NodeReplacementWiring.java#a.message()",
+                 "NOT_A_CAUSE: `a` is a replacement announcement (a value record) composed from the committed record, not a failure");
+        rows.put(node + "node/UpgradeRunWiring.java#a.message()",
+                 "NOT_A_CAUSE: `a` is an upgrade run announcement (a value record) composed from the committed run, not a failure");
+        rows.put("aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/BlueprintService.java#warning.message()",
+                 "NOT_A_CAUSE: `warning` is a StreamValidationWarning (a value record), the deploy warning's own text, not another cause's");
+        rows.put("integrations/utility/src/main/java/org/pragmatica/utility/warning/OperatorWarnings.java#arrayFormat(template, rendered).getMessage()",
+                 "NOT_A_CAUSE: SLF4J's FormattingTuple over arguments the sink has already rendered to client or log text, not a throwable");
 
         return rows;
     }
