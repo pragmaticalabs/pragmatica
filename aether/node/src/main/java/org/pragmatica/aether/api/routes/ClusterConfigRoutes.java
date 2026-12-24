@@ -44,6 +44,7 @@ import org.pragmatica.aether.deployment.cluster.ClusterConfigApplier;
 import org.pragmatica.aether.deployment.cluster.ClusterReplication;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
 import org.pragmatica.aether.deployment.cluster.UpgradeRunService;
+import org.pragmatica.aether.slice.kvstore.AetherValue.UpgradeRunState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.UpgradeRunValue;
 import org.pragmatica.aether.deployment.membership.view.MembershipView;
 import org.pragmatica.aether.metrics.NodeReportedState;
@@ -930,10 +931,7 @@ public final class ClusterConfigRoutes implements RouteSource {
         if (currentVersion.equals(targetVersion)) {
             // A re-issued upgrade: the version is already stored, so the only thing left to do is the run, if one is still owed.
             return runs.start(targetVersion)
-                       .map(_ -> new UpgradeResponse("INITIATED", currentVersion, targetVersion))
-                       .mapError(cause -> nothingOwed(cause)
-                                          ? new UpgradeError.AlreadyAtVersion(targetVersion)
-                                          : cause);
+                       .replaceResult(started -> reissued(runs, targetVersion, started));
         }
 
         if (runs.status().filter(UpgradeRunValue::live).isPresent()) {
@@ -960,10 +958,32 @@ public final class ClusterConfigRoutes implements RouteSource {
                                          });
     }
 
-    /// Nothing to start: every node already reports the version, a run towards it is already live, or this node has no run service. Any other
-    /// refusal (not the leader, a concurrent change) is a real answer and is surfaced.
-    private static boolean nothingOwed(Cause cause) {
-        return cause instanceof UpgradeRunService.Refusal.NothingToReplace || cause instanceof UpgradeRunService.Refusal.AlreadyRunning || cause instanceof UpgradeRunService.Refusal.Unavailable;
+    private static Result<UpgradeResponse> reissued(UpgradeRunService runs,
+                                                    String version,
+                                                    Result<UpgradeRunValue> started) {
+        return started.fold(refusal -> refusedReissue(runs, version, refusal),
+                            _ -> Result.success(new UpgradeResponse("INITIATED", version, version)));
+    }
+
+    /// A live run towards this version is the one the request asks for, so the request attaches to it: "already at version" would report a
+    /// cluster still being replaced as done (#3454). With every node on the version, or no run service on this node, there is nothing to
+    /// start. Any other refusal (a live run towards another version, not the leader, a concurrent change) is a real answer and is surfaced.
+    private static Result<UpgradeResponse> refusedReissue(UpgradeRunService runs, String version, Cause refusal) {
+        return switch (refusal) {
+            case UpgradeRunService.Refusal.AlreadyRunning live when live.targetVersion().equals(version) -> Result.success(new UpgradeResponse(attachedStatus(runs),
+                                                                                                                                               version,
+                                                                                                                                               version));
+            case UpgradeRunService.Refusal.NothingToReplace _, UpgradeRunService.Refusal.Unavailable _ -> new UpgradeError.AlreadyAtVersion(version).result();
+            default -> refusal.result();
+        };
+    }
+
+    /// Attaching never resumes a paused run, so the answer says that it is paused.
+    private static String attachedStatus(UpgradeRunService runs) {
+        return runs.status()
+                   .filter(run -> run.state() == UpgradeRunState.PAUSED)
+                   .fold(() -> "ATTACHED",
+                         _ -> "ATTACHED_PAUSED");
     }
 
     /// #1543 F: the version is stored, so the rolling replacement of the running nodes follows. Nothing to replace (every node already
