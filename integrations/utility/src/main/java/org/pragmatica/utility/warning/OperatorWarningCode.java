@@ -721,8 +721,8 @@ public enum OperatorWarningCode {
     /// A core's closed serving gate stays closed although majority heartbeats arrive (#4271): before it reopens, the node reads its
     /// own record through consensus, and that read was refused for a quorum timeout of serving ticks, or found no record. The usual
     /// cause is a node whose consensus engine is an observer: it hears the majority but cannot submit. Raised once per blocked
-    /// reopening; the subject is the node and the message names it, the reason and the action: check that the node is a core voter
-    /// and reaches the majority, and restart it if it is not voted back in. Closed by [#QUORUM_SERVING_GATE_REOPEN_UNBLOCKED].
+    /// reopening; the subject is the node and the message names the reason, the node's place in the installed voter roster, the phase
+    /// of its applied record, since when it refuses, and the action: replace a node that stays out of the voters. Closed by [#QUORUM_SERVING_GATE_REOPEN_UNBLOCKED].
     QUORUM_SERVING_GATE_REOPEN_BLOCKED("quorum-serving-gate-reopen-blocked", "consensus", WarningLevel.WARNING),
     /// The recovery of [#QUORUM_SERVING_GATE_REOPEN_BLOCKED], same subject (#4271): the read was answered and the gate opened, or
     /// the read or the node's own applied record says the node left the cluster, so its gate has nothing to reopen for.
