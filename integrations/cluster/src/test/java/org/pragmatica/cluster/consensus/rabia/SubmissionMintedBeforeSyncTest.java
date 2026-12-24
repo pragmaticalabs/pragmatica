@@ -31,8 +31,10 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 class SubmissionMintedBeforeSyncTest {
     private static final StringKey KEY = StringKey.key("k");
     private static final StringKey OTHER = StringKey.key("other");
+    private static final long HOUR_MILLIS = 3_600_000L;
 
-    private final SubmissionIds restartedIds = SubmissionIds.submissionIds();
+    /// Behind, so that the id minted before the sync is below the newer write's even when both are minted in one millisecond.
+    private final SubmissionIds restartedIds = SubmissionIds.submissionIds(() -> System.currentTimeMillis() - HOUR_MILLIS);
     private NodeId running;
     private NodeId restarted;
     private TestCluster cluster;
