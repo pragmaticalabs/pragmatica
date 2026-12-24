@@ -601,11 +601,11 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `entity-ownership-unsettled-mint` (WARNING — the leader minted a durable-entity keyspace's first ownership records over a hosting set that kept changing for the first-mint ceiling (6 tick intervals of time, 30 s); `subject` is the keyspace, the message gives the number of set changes seen. Owners may move once the set settles, each move opening a transient not-held window for that arc; nothing to clear, the state ends when the set has been quiet for 2 tick intervals (10 s), issue #1734)
 - `slice-start-awaiting-target` (WARNING — a LOAD, ACTIVATE or ACTIVE claim this node refused for want of a committed `SliceTarget` has stayed parked for 2 minutes on the node's clock; the park is untouched and is re-driven when the target arrives, issue #1109; `subject` is `<artifact>@<node>`)
 - `slice-start-deferral-ended` (INFO — the recovery: the target arrived, or the parked entry was superseded, removed or dropped as stale; raised only for a subject whose `slice-start-awaiting-target` was raised)
-- `apply-deadline-exceeded` (WARNING — an FSM2 blueprint apply (LEGACY ignores the deadline) did not resolve (every declared slice ACTIVE) within `[timeouts.deployment] apply_deadline` and was closed by the deadline: ROLLED_BACK under ALL_OR_NOTHING, FAILED under BEST_EFFORT, cause `apply-deadline-exceeded`, issue #970; `subject` is the blueprint; recovery: republish or delete the blueprint; leader churn shorter than the deadline can postpone it, see #3120)
+- `apply-deadline-exceeded` (WARNING — a blueprint apply did not resolve (every declared slice ACTIVE) within `[timeouts.deployment] apply_deadline` and was closed by the deadline: ROLLED_BACK under ALL_OR_NOTHING, FAILED under BEST_EFFORT, cause `apply-deadline-exceeded`, issue #970; `subject` is the blueprint; recovery: republish or delete the blueprint; leader churn shorter than the deadline can postpone it, see #3120)
 - `apply-deadline-cleared` (INFO — the recovery: the blueprint's outcome was replaced by a republish or removed; raised only for a subject whose `apply-deadline-exceeded` was raised)
 - `placement-audience-empty` (WARNING — a committed target is not placed because its placement audience is empty (#3815): under `WORKERS_ONLY`, no worker sits in an ACTIVE community, which on a small cluster means every community has fewer live members than `[community_policy] viability_floor` (default 3, the DHT replication factor); under the other policies, no core is ready; raised once per episode; `subject` is the target (the artifact without its version), the message names the policy, each community with its state and live members, and the floor. Add workers, or lower `viability_floor` and set `allow_below_rf = true`)
 - `placement-audience-available` (INFO — the recovery, same subject: the audience is no longer empty, the placement no longer parses, or the target was removed; published only after a published `placement-audience-empty` for the same `subject`)
-- `deployment-engine-mismatch` (WARNING — this node's deployment engine disagrees with the engine the cluster committed, or the cluster has an incarnation and no engine marker (formed by rc4 or earlier); the node refuses itself and exits when its window ends; `subject` is the node; recovery: a production node has no engine setting, so an rc4 cluster cannot be upgraded in place and its backups do not restore into rc5 (#3310): form a new cluster on this build started with `restore = "fresh"`; a wrong committed marker needs re-genesis; closed by `deployment-engine-matched`)
+- `deployment-engine-mismatch` (WARNING — the committed deployment engine marker names the removed legacy engine, or the cluster has an incarnation and no engine marker (formed by rc4 or earlier); the node refuses itself and exits when its window ends; `subject` is the node; recovery: there is no engine setting, so an rc4 cluster cannot be upgraded in place and its backups do not restore into rc5 (#3310): form a new cluster on this build started with `restore = "fresh"`; a wrong committed marker needs re-genesis; closed by `deployment-engine-matched`)
 - `route-unpublish-await-expired` (WARNING — a `PUBLISH_ROUTES` went ahead after waiting its whole 100 s bound for the same artifact's earlier `SUSPEND` route removal, which had not settled, so that removal may still delete the fresh routes; raised once per unsettled removal; subject: node and artifact)
 - `route-unpublish-await-settled` (INFO — the recovery, same subject: the removal that outlived the bound has settled)
 - `consensus-restore-refused` (CRITICAL — a node failed to restore responder consensus snapshots in three consecutive rounds, whatever the responder, phase or digest; raised once per run of failures; a snapshot is refused as a whole and never partially decoded; a snapshot that failed three times is no longer selected, and no snapshot below its phase is adopted; with no other candidate the node stays out of service in sync with no automatic exit; `subject` is the refusing node, the message names the latest responder, phase, digest and cause; repair or replace the responder's state, or replace the node, issue #2316)
@@ -3318,10 +3318,11 @@ Membership diagnostics — the responding node's authoritative `MembershipFsm` l
 > **Why core-absence is on a LOCAL endpoint and not the leader's.** A node approaching its core-absence
 > fence is, by definition, one the core is losing contact with — so a leader-forwarded answer is the one
 > answer nobody can obtain during the incident it describes. Query the suspect node's own management
-> port. The leader's complementary view (which communities the core has stopped counting, on the longer
-> `timeouts.cluster.community_absence` window) is what re-places slices; the two windows are ordered
-> `core_absence < community_absence`, refused at config load otherwise, so a community always stops
-> serving before its work is handed to anyone else.
+> port. The leader has no complementary cut-off: it counts a community member until that member departs,
+> and `timeouts.cluster.community_absence` alone does not remove one
+> ([Known Limitations](known-limitations.md), #4451). `core_absence >= community_absence` is refused at
+> config load; the ordering is a timing margin, not a guarantee that a community has stopped serving
+> before its work moves.
 
 ### GET /api/v1/ownership/{domain}
 
@@ -3498,13 +3499,13 @@ community known to only one of them shows the other half as `null`.
 - `state` is one of `FORMING`, `ACTIVE`, `DEGRADED`, `DISSOLVED`. `DISSOLVING` exists in the state enum
   but nothing writes it today (#1656), so it is not a state you will see.
 - `liveMembers` is **the leader's instantaneous view, not committed state**: roster members still directed
-  to the community that the leader has not observed absent. It is the same count the leader compares
-  against the viability floor to move a community between `ACTIVE` and `DEGRADED`. It is `null` when the
+  to the community that have not departed. A member that is only silent is still counted (#4451). It is
+  the same count the leader compares against the viability floor to move a community between `ACTIVE` and `DEGRADED`. It is `null` when the
   serving node cannot observe it (not the leader, or no roster), never a stand-in `0`.
 
 **What the core cannot see.** A worker that loses contact with the core fences itself locally: it stops
 serving and writes nothing, because it cannot reach the core. The core therefore never records that
-community as `DISSOLVED`. What it shows is the consequence it observes: `liveMembers` drops and the
+community as `DISSOLVED`. `liveMembers` drops only when a member departs, not on silence alone, and the
 community moves to `DEGRADED` once live membership falls below the floor. The worker's own fence is visible
 only on that worker, in the `coreAbsence` field of its `GET /api/v1/cluster/membership` (a LOCAL route; ask
 the worker directly).
