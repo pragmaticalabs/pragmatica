@@ -30,8 +30,7 @@ import org.slf4j.LoggerFactory;
 /// **A session ends with its key.** Every authenticated session is re-checked against the record of the key it was opened
 /// with when an API-key record changes ([#recheckSessions]) and on a periodic tick ([#start]); once the key has ended, or
 /// its record is gone, the session is dropped from the authenticated set and closed. The tick covers what no record
-/// change announces: a grace period or an expiry running out. A session opened with a config-file key has no record and
-/// stays.
+/// change announces: a grace period running out. A session opened with a config-file key has no record and stays.
 @SuppressWarnings({"JBCT-RET-01", "JBCT-RET-03"})
 public final class WebSocketAuthenticator {
     private static final Logger log = LoggerFactory.getLogger(WebSocketAuthenticator.class);
