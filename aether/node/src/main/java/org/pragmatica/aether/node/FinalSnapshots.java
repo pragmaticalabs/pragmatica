@@ -33,7 +33,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// snapshot was captured is not in it.
 ///
 /// **What it costs the stop.** [#settled] waits for each write no longer than the bound, counted from the start of the writes. A write that
-/// failed or is still running then is a failure naming the instance, which the stop logs once and goes on. The write itself is not
+/// failed or was not confirmed by then is a failure naming the instance, which the stop logs once and goes on. The write itself is not
 /// interrupted: it keeps the instance's volume until it ends.
 ///
 /// `writes` holds the write of each instance by its name, `settled` the bounded wait for all of them.
@@ -154,15 +154,15 @@ record FinalSnapshots(Map<String, Write> writes, Promise<Unit> settled) {
         }
     }
 
-    /// The final snapshot of `instance` was still being written when the stop's wait for it ended.
+    /// The write of the final snapshot of `instance` was not confirmed when the stop's wait for it ended: it may have written the snapshot.
     record StillWriting(String instance, TimeSpan bound, TimeSpan unsaved, String message) implements Cause {
         static StillWriting stillWriting(String instance, TimeSpan bound, TimeSpan unsaved) {
             return new StillWriting(instance,
                                     bound,
                                     unsaved,
                                     "The final metadata snapshot of storage '" + instance
-                                   + "' is not written after " + bound.millis()
-                                   + " ms, its changes of the last " + unsaved.millis()
+                                   + "' was not confirmed written within " + bound.millis()
+                                   + " ms: it may still have been written, and if it was not, its changes of the last " + unsaved.millis()
                                    + " ms may be lost; its volume is kept until the write ends");
         }
     }
