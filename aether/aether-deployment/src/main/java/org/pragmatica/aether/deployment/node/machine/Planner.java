@@ -21,6 +21,43 @@ import static org.pragmatica.lang.Option.some;
 /// store, and start the chain that closes the gap, park the start, or leave the pair alone. While a chain or a write is live,
 /// a changed goal is only recorded and re-evaluated when the work ends (R-3.4.2).
 sealed interface Planner {
+    /// Drops the committed row of a slice this node no longer holds, so that a goal to run it starts from nothing and loads it
+    /// again. `lastVersion` stays: the next write is still newer than the dropped row. UNKNOWN stays: it drives nothing (N18).
+    static Transition forgetUnbacked(Transition t, Artifact artifact) {
+        return isUnbacked(t, artifact)
+               ? t.update(artifact, rec -> rec.withObserved(none()))
+               : t;
+    }
+
+    private static boolean isUnbacked(Transition t, Artifact artifact) {
+        var rec = t.instance(artifact);
+
+        return ! t.model()
+                  .isLoaded(artifact)
+               && isWanted(rec)
+               && isClaimed(rec);
+    }
+
+    private static boolean isWanted(InstanceRecord rec) {
+        return rec.desired()
+                  .filter(Planner::wantsTheSlice)
+                  .isPresent();
+    }
+
+    private static boolean isClaimed(InstanceRecord rec) {
+        return Rows.stateOf(rec.observed())
+                   .filter(Planner::claimsTheSlice)
+                   .isPresent();
+    }
+
+    private static boolean wantsTheSlice(SliceDesiredValue desired) {
+        return desired.goal() == SliceGoal.LOADED || desired.goal() == SliceGoal.ACTIVE;
+    }
+
+    private static boolean claimsTheSlice(SliceObservedState state) {
+        return state != SliceObservedState.UNKNOWN && Rows.isLive(state);
+    }
+
     static Transition reconcile(NodeFsm fsm, Transition t, Artifact artifact) {
         var rec = t.instance(artifact);
 

@@ -515,6 +515,72 @@ class NodeFsmChainTest {
             assertThat(h.effectsOf(NodeFsmEffect.Submit.class)).isEmpty();
         }
 
+        /// Red when: the committed LOADED row of the removed goal counts as the slice being there, so the new goal starts no chain.
+        @Test
+        @DisplayName("NT-65 a goal set again after its removal loads the slice again")
+        void nt65_loadedGoalSetAgainAfterRemoval_loadsTheSlice() {
+            var h = new NodeHarness();
+
+            h.establish().permit(ARTIFACT).goal(ARTIFACT, SliceGoal.LOADED, G1).removeGoal(ARTIFACT).goal(ARTIFACT, SliceGoal.LOADED, G2);
+
+            assertThat(h.slicesInStore).contains(ARTIFACT);
+            assertThat(h.model.isLoaded(ARTIFACT)).isTrue();
+            assertThat(stateOf(h)).isEqualTo(SliceObservedState.LOADED);
+        }
+
+        /// Red when: the ACTIVE goal starts from the row of a slice that is gone, instead of loading it first.
+        @Test
+        @DisplayName("NT-65 an ACTIVE goal after a removal loads and activates")
+        void nt65_activeGoalAfterRemoval_loadsAndActivates() {
+            var h = new NodeHarness();
+
+            h.establish().permit(ARTIFACT).goal(ARTIFACT, SliceGoal.LOADED, G1).removeGoal(ARTIFACT).goal(ARTIFACT, SliceGoal.ACTIVE, G2);
+
+            assertThat(h.slicesInStore).contains(ARTIFACT);
+            assertThat(h.model.isLoaded(ARTIFACT)).isTrue();
+            assertThat(stateOf(h)).isEqualTo(SliceObservedState.ACTIVE);
+        }
+
+        /// Red when: a LOADED goal over the ACTIVE row of a slice that is gone deactivates nothing instead of loading it.
+        @Test
+        @DisplayName("NT-65 a LOADED goal after an ACTIVE one was removed loads the slice")
+        void nt65_loadedGoalAfterRemovedActive_loadsTheSlice() {
+            var h = new NodeHarness();
+
+            h.establish().permit(ARTIFACT).goal(ARTIFACT, SliceGoal.ACTIVE, G1).removeGoal(ARTIFACT).goal(ARTIFACT, SliceGoal.LOADED, G2);
+
+            assertThat(h.slicesInStore).contains(ARTIFACT);
+            assertThat(h.model.isLoaded(ARTIFACT)).isTrue();
+            assertThat(stateOf(h)).isEqualTo(SliceObservedState.LOADED);
+        }
+
+        /// Red when: the LOADED write of the dropped chain lands after the new goal and its row counts as the slice being there.
+        @Test
+        @DisplayName("NT-65 a write of the dropped chain that lands late does not satisfy the new goal")
+        void nt65_lateWriteOfTheDroppedChain_doesNotSatisfyTheNewGoal() {
+            var h = new NodeHarness();
+
+            h.establish().permit(ARTIFACT).loseWritesOf(SliceObservedState.LOADED);
+            h.goal(ARTIFACT, SliceGoal.LOADED, G1).removeGoal(ARTIFACT).goal(ARTIFACT, SliceGoal.LOADED, G2);
+            h.loseWritesOf().applyLate(h.submitsOf(SliceObservedState.LOADED).getFirst());
+
+            assertThat(h.slicesInStore).contains(ARTIFACT);
+            assertThat(h.model.isLoaded(ARTIFACT)).isTrue();
+            assertThat(stateOf(h)).isEqualTo(SliceObservedState.LOADED);
+        }
+
+        /// Control: an UNLOADED goal over the LOADED row of a slice that is gone still ends the row.
+        @Test
+        @DisplayName("NT-65 an UNLOADED goal after a removal still writes UNLOADED")
+        void nt65_unloadedGoalAfterRemoval_writesUnloaded() {
+            var h = new NodeHarness();
+
+            h.establish().permit(ARTIFACT).goal(ARTIFACT, SliceGoal.LOADED, G1).removeGoal(ARTIFACT).goal(ARTIFACT, SliceGoal.UNLOADED, G2);
+
+            assertThat(h.slicesInStore).doesNotContain(ARTIFACT);
+            assertThat(stateOf(h)).isEqualTo(SliceObservedState.UNLOADED);
+        }
+
         /// Red when: DeploymentFailed says "Unknown failure" although the row carries a reason. Control: a row with no reason.
         @Test
         @DisplayName("NT-66 B-149: DeploymentFailed carries the real reason")

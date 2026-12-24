@@ -332,7 +332,20 @@ sealed interface Writes {
                                                              .chain()
                                                              .isPresent()
                ? Chains.advance(fsm, t, artifact)
-               : settle(fsm, t, artifact);
+               : settle(fsm, grounded(t, artifact, write), artifact);
+    }
+
+    /// A chain write that lands after its chain was dropped (the goal was removed, N17) puts back the row of a slice that is
+    /// gone; a goal set meanwhile must not take it for the slice. A failure that waits keeps the row: it names the state the
+    /// pair failed at.
+    private static Transition grounded(Transition t, Artifact artifact, InFlight write) {
+        var rec = t.instance(artifact);
+
+        return write.purpose() == InFlight.Purpose.CHAIN && rec.chain()
+                                                               .isEmpty() && rec.deferredFailure()
+                                                                                .isEmpty()
+               ? Planner.forgetUnbacked(t, artifact)
+               : t;
     }
 
     /// Nothing is in flight: write the failure that waited, or re-evaluate a goal that changed meanwhile.
