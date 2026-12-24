@@ -4,6 +4,8 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.assembly;
 
+import java.util.Map;
+
 import org.pragmatica.aether.api.AlertManager;
 import org.pragmatica.aether.api.ClusterEventAggregator;
 import org.pragmatica.aether.api.NodeDepartureNotifier;
@@ -14,7 +16,6 @@ import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
-import org.pragmatica.consensus.net.NodeRole;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
@@ -40,7 +41,6 @@ class WorkerDepartureEventTest {
 
         fsm.onDrainRequested(WORKER);
         fsm.onSwimDeparted(WORKER, 1L);
-
         verify(aggregator).onAnnouncedDeparture(WORKER);
         verify(aggregator, never()).onConfirmedDeparture(WORKER);
     }
@@ -50,7 +50,6 @@ class WorkerDepartureEventTest {
         var fsm = wiredFsm();
 
         fsm.onSwimDeparted(WORKER, 1L);
-
         verify(aggregator).onConfirmedDeparture(WORKER);
         verify(aggregator, never()).onAnnouncedDeparture(WORKER);
     }
@@ -67,7 +66,9 @@ class WorkerDepartureEventTest {
 
         fsm.onTransition(record -> alerts.noteMembershipTransition(record.nodeId(), record.cause()));
         fsm.onReachableDeath(notifier::onConfirmedDeparture);
-        fsm.onMemberDescriptor(NodeInfo.nodeInfo(WORKER, NodeAddress.nodeAddress("127.0.0.1", 9001).unwrap(), NodeRole.PASSIVE));
+        fsm.onMemberDescriptor(NodeInfo.nodeInfo(WORKER,
+                                                 NodeAddress.nodeAddress("127.0.0.1", 9001).unwrap(),
+                                                 Map.of(NodeInfo.LABEL_ROLE, "worker")));
         fsm.onSwimHealthy(WORKER, 1L);
 
         return fsm;
