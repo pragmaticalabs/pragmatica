@@ -18,26 +18,51 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
+import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
-import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.generation.Epoch;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.CommunityKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.NodePlacementKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.TopicPublisherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.TopicSubscriptionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
-import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Generation;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodePlacementValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaReach;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaStatus;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaVersionValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.TopicPublisherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.TopicSubscriptionValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.TopicTier;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.CommunityState;
+import org.pragmatica.aether.slice.resource.ResourceAddress;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -61,101 +86,79 @@ class RebuildEquivalenceTest {
     private static final Artifact ORDERS_V3 = artifact("org.example:orders:3.0.0");
     private static final Artifact ORDERS_OLD = artifact("org.example:orders:0.9.0");
     private static final List<Artifact> SLICES = List.of(ORDERS_OLD, ORDERS, ORDERS_V2, ORDERS_V3, BILLING);
+    private static final NodeId WORKER = node("worker-1");
+
+    private static final ResourceAddress TOPIC = ResourceAddress.resourceAddress("org.example", "orders", "1.0.0").unwrap();
+
+    private static final MethodName ON_ORDER = MethodName.methodName("onOrder").unwrap();
+    private static final long SUCCESSOR_VIEW = 2L;
+    private static final Generation NEW_GENERATION = new Generation(SUCCESSOR_VIEW, 0L);
     private static final int SETTLED = 12;
     private static final int LONG_ENOUGH = 40;
 
     /// The fields that may differ, each with its reason.
-    private static final Map<String, String> HARMLESS = Map.of();
+    private static final Map<String, String> HARMLESS = Map.of("incarnationStart",
+                                                               "the clock of this incarnation: it starts at the rebuild",
+                                                               "tickCount",
+                                                               "counts the ticks of this incarnation",
+                                                               "txSeq",
+                                                               "numbers the submissions of one incarnation; a correlation id names the incarnation too",
+                                                               "genCounter",
+                                                               "a generation orders by the leader's view first, and the successor's view is higher",
+                                                               "submitted",
+                                                               "the submissions in flight belong to the old leader; the settled rows are compared",
+                                                               "sampledAfterRebuild",
+                                                               "false until the first seam sample after the rebuild (R-2.11)",
+                                                               "fresh",
+                                                               "the warning evidence of this incarnation, empty at the rebuild (#3274, rule O)",
+                                                               "orphanTargets",
+                                                               "the two-tick clock of an orphan target starts again at the rebuild",
+                                                               "orphanTargetScanTick",
+                                                               "the tick of the last orphan scan, in this incarnation's count");
+
+    /// The fields of which only a part may differ: what is compared of them.
+    private static final Map<String, UnaryOperator<Object>> COMPARED_PART = Map.of("leader",
+                                                                                   RebuildEquivalenceTest::leaderNode,
+                                                                                   "membership",
+                                                                                   RebuildEquivalenceTest::underOneLeader,
+                                                                                   "seenAt",
+                                                                                   RebuildEquivalenceTest::pairsOnly,
+                                                                                   "timers",
+                                                                                   RebuildEquivalenceTest::withoutPostActivation);
+
+    /// The fields that stay empty in every state here.
+    private static final Set<String> NEVER_FILLED = Set.of();
 
     // -- the states ------------------------------------------------------------------------------------------------
     private enum State {
-        PUBLISHED(h -> deploy(h, "1.0.0", ORDERS)),
-        LOADING_ON_ONE_NODE(h -> {
-            PUBLISHED.build.accept(h);
-            nodes(h).getFirst().follows(ORDERS).follows(BILLING);
-            h.drain();
-        }),
-        RUNNING(h -> {
-            PUBLISHED.build.accept(h);
-            play(h, SETTLED);
-        }),
-        FAILED_ONCE(h -> {
-            PUBLISHED.build.accept(h);
-            nodes(h).getFirst().fails(ORDERS, false);
-            h.drain();
-        }),
-        ROLLED_BACK(h -> {
-            PUBLISHED.build.accept(h);
-            nodes(h).getFirst().fails(ORDERS, true);
-            h.drain();
-            play(h, SETTLED);
-        }),
-        SCALED(h -> {
-            RUNNING.build.accept(h);
-            retarget(h, target -> target.withInstances(3));
-        }),
-        REGISTERED(h -> {
-            RUNNING.build.accept(h);
-            register(h, "2.0.0", ORDERS_V2);
-        }),
-        OLDER_REGISTERED(h -> {
-            RUNNING.build.accept(h);
-            register(h, "0.9.0", ORDERS_OLD);
-        }),
-        UPGRADED(h -> {
-            RUNNING.build.accept(h);
-            deploy(h, "2.0.0", ORDERS_V2);
-            play(h, SETTLED);
-        }),
-        DOWNGRADED(h -> {
-            RUNNING.build.accept(h);
-            deploy(h, "0.9.0", ORDERS_OLD);
-            play(h, SETTLED);
-        }),
-        ROLLOUT_STARTED(h -> {
-            REGISTERED.build.accept(h);
-            h.seed(new VersionRoutingKey(ORDERS.base()),
-                   new VersionRoutingValue(ORDERS.version(), ORDERS_V2.version(), 0, 100, h.wallMs));
-            retarget(h, target -> target.withVersion(ORDERS_V2.version()));
-        }),
-        ROLLOUT_HALF_WAY(h -> {
-            ROLLOUT_STARTED.build.accept(h);
-            play(h, SETTLED);
-        }),
-        DRAINING(h -> {
-            RUNNING.build.accept(h);
-            drainHost(h);
-        }),
-        DRAINED(h -> {
-            DRAINING.build.accept(h);
-            play(h, SETTLED);
-        }),
-        NODE_GONE(h -> {
-            RUNNING.build.accept(h);
-            depart(h);
-        }),
-        DELETE_PENDING(h -> {
-            RUNNING.build.accept(h);
-            h.holdKinds = Set.of(SubmitKind.BLUEPRINT_REMOVAL);
-            delete(h);
-            h.holdKinds = Set.of();
-            assertThat(h.held).as("control: the removal is in flight").isNotEmpty();
-        }),
-        DELETED_STILL_UNLOADING(h -> {
-            RUNNING.build.accept(h);
-            delete(h);
-        }),
-        DELETED(h -> {
-            DELETED_STILL_UNLOADING.build.accept(h);
-            play(h, SETTLED);
-        });
-
+        PUBLISHED(RebuildEquivalenceTest::published),
+        LOADING_ON_ONE_NODE(RebuildEquivalenceTest::loadingOnOneNode),
+        RUNNING(RebuildEquivalenceTest::running),
+        FAILED_ONCE(RebuildEquivalenceTest::failedOnce),
+        ROLLED_BACK(RebuildEquivalenceTest::rolledBack),
+        UNRESPONSIVE(RebuildEquivalenceTest::unresponsive),
+        SCALED(RebuildEquivalenceTest::scaled),
+        REGISTERED(RebuildEquivalenceTest::registered),
+        OLDER_REGISTERED(RebuildEquivalenceTest::olderRegistered),
+        UPGRADED(RebuildEquivalenceTest::upgraded),
+        DOWNGRADED(RebuildEquivalenceTest::downgraded),
+        ROLLOUT_STARTED(RebuildEquivalenceTest::rolloutStarted),
+        ROLLOUT_HALF_WAY(RebuildEquivalenceTest::rolloutHalfWay),
+        DRAINING(RebuildEquivalenceTest::draining),
+        DRAINED(RebuildEquivalenceTest::drained),
+        NODE_GONE(RebuildEquivalenceTest::nodeGone),
+        DELETE_PENDING(RebuildEquivalenceTest::deletePending),
+        DELETED_STILL_UNLOADING(RebuildEquivalenceTest::deletedStillUnloading),
+        DELETED(RebuildEquivalenceTest::deleted),
+        SCHEMA_PENDING(RebuildEquivalenceTest::schemaPending),
+        SCHEMA_FAILED(RebuildEquivalenceTest::schemaFailed),
+        NODE_ROWS(RebuildEquivalenceTest::nodeRows),
+        WORKERS(RebuildEquivalenceTest::workers),
+        WORKER_GONE(RebuildEquivalenceTest::workerGone);
         private final Consumer<FsmHarness> build;
-
         State(Consumer<FsmHarness> build) {
             this.build = build;
         }
-
         FsmHarness lived() {
             var world = MbWorld.world(CORE_1, CORE_2, CORE_3);
 
@@ -173,7 +176,6 @@ class RebuildEquivalenceTest {
     private enum Order {
         SORTED,
         REVERSED;
-
         ClusterInput.Snapshot of(ClusterInput.Snapshot sorted) {
             return ClusterInput.Snapshot.snapshot(this == SORTED
                                                   ? sorted.entries()
@@ -187,31 +189,21 @@ class RebuildEquivalenceTest {
 
     // -- the later actions -----------------------------------------------------------------------------------------
     private enum Action {
-        RECONCILE(h -> h.deliver(new ClusterInput.Reconcile())),
+        RECONCILE(RebuildEquivalenceTest::reconcile),
         TICK(RebuildEquivalenceTest::tick),
         DRAIN(RebuildEquivalenceTest::drainHost),
         DEPART(RebuildEquivalenceTest::depart),
+        REJOIN_SAME_PROCESS(RebuildEquivalenceTest::rejoinSameProcess),
+        REJOIN_NEW_PROCESS(RebuildEquivalenceTest::rejoinNewProcess),
         DELETE(RebuildEquivalenceTest::delete),
-        DELETE_OTHER_VERSION(h -> {
-            h.seedRemove(new AppBlueprintKey(app("2.0.0")));
-            h.seedRemove(new AppBlueprintKey(app("0.9.0")));
-            h.drain();
-        }),
-        PUBLISH_NEW(h -> deploy(h, "3.0.0", ORDERS_V3)),
-        ROLLOUT_COMPLETE(h -> {
-            h.seedRemove(new VersionRoutingKey(ORDERS.base()));
-            h.drain();
-        }),
-        ROLLOUT_ROLLBACK(h -> {
-            h.store.get(new SliceTargetKey(ORDERS.base()))
-                   .map(SliceTargetValue.class::cast)
-                   .onPresent(target -> h.seed(new SliceTargetKey(ORDERS.base()), target.withVersion(ORDERS.version())));
-            h.seedRemove(new VersionRoutingKey(ORDERS.base()));
-            h.drain();
-        });
-
+        DELETE_OTHER_VERSION(RebuildEquivalenceTest::deleteOtherVersions),
+        PUBLISH_NEW(RebuildEquivalenceTest::publishNew),
+        ROLLOUT_COMPLETE(RebuildEquivalenceTest::completeRollout),
+        ROLLOUT_ROLLBACK(RebuildEquivalenceTest::rollBackRollout),
+        SCHEMA_DONE(RebuildEquivalenceTest::completeSchema),
+        WORKER_LEAVE(RebuildEquivalenceTest::workerLeaves),
+        WORKER_JOIN(RebuildEquivalenceTest::workerJoins);
         private final Consumer<FsmHarness> run;
-
         Action(Consumer<FsmHarness> run) {
             this.run = run;
         }
@@ -231,15 +223,34 @@ class RebuildEquivalenceTest {
     }
 
     private static Stream<Arguments> orderedActions() {
-        return Stream.of(Order.values())
-                     .flatMap(order -> Stream.of(Action.values())
-                                             .map(action -> Arguments.of(order, action)));
+        return Stream.of(Order.values()).flatMap(order -> Stream.of(Action.values()).map(action -> Arguments.of(order,
+                                                                                                                action)));
     }
 
     /// A stale entry would hide a field that a later change makes decide something.
     @Test
     void everyHarmlessField_exists() {
         assertThat(fieldsOf(State.RUNNING.lived().model()).keySet()).containsAll(HARMLESS.keySet());
+    }
+
+    /// The fields no state fills: they are empty in both models, so the comparison says nothing about them.
+    @Test
+    void fieldsNoStateFills_areTheListedOnes() {
+        assertThat(neverFilled()).containsExactlyInAnyOrderElementsOf(NEVER_FILLED);
+    }
+
+    private static Set<String> neverFilled() {
+        var empty = fieldsOf(new ClusterModel());
+        var never = new TreeSet<>(empty.keySet());
+
+        for (var state : State.values()) {
+            var filled = fieldsOf(state.lived().model());
+
+            never.removeIf(field -> !empty.get(field)
+                                          .equals(filled.get(field)));
+        }
+
+        return never;
     }
 
     // -- the known bugs --------------------------------------------------------------------------------------------
@@ -275,7 +286,9 @@ class RebuildEquivalenceTest {
     private static List<AetherKey> unloads(FsmHarness h) {
         return h.submits()
                 .stream()
-                .flatMap(submit -> submit.transaction().mutations().stream())
+                .flatMap(submit -> submit.transaction()
+                                         .mutations()
+                                         .stream())
                 .filter(mutation -> mutation.replacement()
                                             .filter(value -> value instanceof SliceDesiredValue desired && desired.goal() == SliceGoal.UNLOADED)
                                             .isPresent())
@@ -293,7 +306,9 @@ class RebuildEquivalenceTest {
     private static List<State> general(Order order) {
         var known = twoVersions(order);
 
-        return Stream.of(State.values()).filter(state -> !known.contains(state)).toList();
+        return Stream.of(State.values())
+                     .filter(state -> !known.contains(state))
+                     .toList();
     }
 
     // -- the comparison --------------------------------------------------------------------------------------------
@@ -309,8 +324,11 @@ class RebuildEquivalenceTest {
             var after = fieldsOf(rebuilt.model());
 
             for (var field : before.keySet()) {
-                if (!HARMLESS.containsKey(field) && !Objects.equals(before.get(field), after.get(field))) {
-                    found.putIfAbsent(field, difference(before.get(field), after.get(field)));
+                var left = comparedPart(field, before.get(field));
+                var right = comparedPart(field, after.get(field));
+
+                if (!HARMLESS.containsKey(field) && !Objects.equals(left, right)) {
+                    found.putIfAbsent(field, difference(left, right));
                     where.computeIfAbsent(field, _ -> new ArrayList<>()).add(state);
                 }
             }
@@ -326,15 +344,18 @@ class RebuildEquivalenceTest {
         var found = new TreeMap<String, String>();
 
         for (var state : states) {
-            var lived = reconciled(state.lived());
+            var untouched = state.lived();
+            var firstNew = untouched.model().genCounter;
+            var lived = reconciled(untouched);
             var rebuilt = changeLeader(state.lived(), order);
 
-            compare(found, state + " takeover", commands(lived), commands(rebuilt));
+            compare(found, state + " takeover", commands(lived, firstNew), commands(rebuilt, firstNew));
+            settleInFlight(lived);
             lived.clearLog();
             rebuilt.clearLog();
             action.run.accept(lived);
             action.run.accept(rebuilt);
-            compare(found, state + " " + action, commands(lived), commands(rebuilt));
+            compare(found, state + " " + action, commands(lived, firstNew), commands(rebuilt, firstNew));
             play(lived, LONG_ENOUGH);
             play(rebuilt, LONG_ENOUGH);
             compare(found, state + " " + action + " settled", rows(lived), rows(rebuilt));
@@ -353,13 +374,15 @@ class RebuildEquivalenceTest {
         return lived instanceof Collection<?> left && rebuilt instanceof Collection<?> right
                ? "lived only " + brief(without(left, right)) + " rebuilt only " + brief(without(right, left))
                : lived instanceof Map<?, ?> before && rebuilt instanceof Map<?, ?> after
-                 ? "lived only " + brief(without(before.entrySet(), after.entrySet())) + " rebuilt only " + brief(without(after.entrySet(),
-                                                                                                                         before.entrySet()))
+                 ? "lived only " + brief(without(before.entrySet(), after.entrySet()))
+                  + " rebuilt only " + brief(without(after.entrySet(), before.entrySet()))
                  : "lived " + brief(lived) + " rebuilt " + brief(rebuilt);
     }
 
     private static List<?> without(Collection<?> all, Collection<?> removed) {
-        return all.stream().filter(element -> !removed.contains(element)).toList();
+        return all.stream()
+                  .filter(element -> !removed.contains(element))
+                  .toList();
     }
 
     private static String brief(Object value) {
@@ -412,15 +435,70 @@ class RebuildEquivalenceTest {
         return all;
     }
 
-    private static Set<List<Object>> commands(FsmHarness h) {
+    private static Object comparedPart(String field, Object value) {
+        return COMPARED_PART.getOrDefault(field,
+                                          UnaryOperator.identity())
+                            .apply(value);
+    }
+
+    /// The successor holds the leadership under a higher view; the node is the same.
+    private static Object leaderNode(Object leader) {
+        return ((Option<?>) leader).map(LeaderValue.class::cast)
+                                   .map(LeaderValue::leader);
+    }
+
+    private static Object underOneLeader(Object membership) {
+        return ((MembershipSlice) membership).withLeader(Option.some(new LeaderValue(FsmHarness.SELF, SUCCESSOR_VIEW)));
+    }
+
+    /// When a row was first seen is this incarnation's clock; which rows are watched is not.
+    private static Object pairsOnly(Object seenAt) {
+        return ((Map<?, ?>) seenAt).keySet();
+    }
+
+    /// The reconcile 2 s after an activation is one more pass of the new leader.
+    private static Object withoutPostActivation(Object timers) {
+        return ((Set<?>) timers).stream()
+                                .map(TimerId.class::cast)
+                                .filter(timer -> timer.kind() != TimerId.Kind.POST_ACTIVATION)
+                                .collect(Collectors.toSet());
+    }
+
+    private static Set<List<Object>> commands(FsmHarness h, long firstNew) {
         var commands = new HashSet<List<Object>>();
 
         for (var submit : h.submits()) {
-            submit.transaction().mutations().forEach(mutation -> commands.add(List.of(submit.kind(), mutation)));
+            submit.transaction()
+                  .mutations()
+                  .forEach(mutation -> commands.add(List.of(submit.kind(),
+                                                            mutation.key(),
+                                                            mutation.expected().map(value -> masked(value, firstNew)),
+                                                            mutation.replacement().map(value -> masked(value, firstNew)))));
             submit.transaction().guards().forEach(guard -> commands.add(List.of(submit.kind(), guard)));
         }
 
+        h.effects(ClusterEffect.DispatchMigration.class).forEach(dispatch -> commands.add(List.of(dispatch)));
+
         return commands;
+    }
+
+    /// A generation issued after the leaders parted differs by the leader that issued it; one committed before is compared as it is.
+    private static Object masked(Object value, long firstNew) {
+        return value instanceof SliceDesiredValue desired && issuedAfter(desired.generation(), firstNew)
+               ? new SliceDesiredValue(desired.goal(), NEW_GENERATION, desired.issuedAt())
+               : value;
+    }
+
+    private static boolean issuedAfter(Generation generation, long firstNew) {
+        return generation.viewSequence() == SUCCESSOR_VIEW || generation.counter() >= firstNew;
+    }
+
+    /// The writes the old leader has in flight commit.
+    private static void settleInFlight(FsmHarness h) {
+        for (var submit : List.copyOf(h.held.values())) {
+            h.settleHeld(submit,
+                         h.applyHeld(submit.correlationId()));
+        }
     }
 
     /// What the committed rows say, without the times and generations at which it was said.
@@ -456,9 +534,168 @@ class RebuildEquivalenceTest {
         h.timers.clear();
         h.held.clear();
         h.state = h.fsm.step(ClusterState.initial(), new ClusterInput.Activate()).state();
+        commitSuccessor(h);
         h.clearLog();
 
         return h.deliver(new ClusterInput.Rebuild(order.of(h.snapshot())));
+    }
+
+    private static void commitSuccessor(FsmHarness h) {
+        h.notifying = false;
+        h.commitLeader(FsmHarness.SELF, SUCCESSOR_VIEW);
+        h.notifying = true;
+    }
+
+    // -- how the states are reached --------------------------------------------------------------------------------
+    private static void published(FsmHarness h) {
+        deploy(h, "1.0.0", ORDERS);
+    }
+
+    private static void loadingOnOneNode(FsmHarness h) {
+        published(h);
+        nodes(h).getFirst().follows(ORDERS).follows(BILLING);
+        h.drain();
+    }
+
+    private static void running(FsmHarness h) {
+        published(h);
+        play(h, SETTLED);
+    }
+
+    private static void failedOnce(FsmHarness h) {
+        published(h);
+        nodes(h).getFirst().fails(ORDERS, false);
+        h.drain();
+    }
+
+    private static void rolledBack(FsmHarness h) {
+        published(h);
+        nodes(h).getFirst().fails(ORDERS, true);
+        h.drain();
+        play(h, SETTLED);
+    }
+
+    /// No node answers, until the leader gives up on the silent instances.
+    private static void unresponsive(FsmHarness h) {
+        published(h);
+        for (var round = 0; round < LONG_ENOUGH && h.model().unresponsiveByNode.isEmpty(); round++) {
+            tick(h);
+        }
+
+        assertThat(h.model().unresponsiveByNode.isEmpty()).as("control: a node is excluded as unresponsive").isFalse();
+    }
+
+    private static void scaled(FsmHarness h) {
+        running(h);
+        retarget(h, ORDERS.version(), 3);
+    }
+
+    private static void registered(FsmHarness h) {
+        running(h);
+        register(h, "2.0.0", ORDERS_V2);
+    }
+
+    private static void olderRegistered(FsmHarness h) {
+        running(h);
+        register(h, "0.9.0", ORDERS_OLD);
+    }
+
+    private static void upgraded(FsmHarness h) {
+        running(h);
+        deploy(h, "2.0.0", ORDERS_V2);
+        play(h, SETTLED);
+    }
+
+    private static void downgraded(FsmHarness h) {
+        running(h);
+        deploy(h, "0.9.0", ORDERS_OLD);
+        play(h, SETTLED);
+    }
+
+    private static void rolloutStarted(FsmHarness h) {
+        registered(h);
+        h.seed(new VersionRoutingKey(ORDERS.base()),
+               new VersionRoutingValue(ORDERS.version(), ORDERS_V2.version(), 0, 100, h.wallMs));
+        retarget(h, ORDERS_V2.version(), 2);
+    }
+
+    private static void rolloutHalfWay(FsmHarness h) {
+        rolloutStarted(h);
+        play(h, SETTLED);
+    }
+
+    private static void draining(FsmHarness h) {
+        running(h);
+        drainHost(h);
+    }
+
+    private static void drained(FsmHarness h) {
+        draining(h);
+        play(h, SETTLED);
+    }
+
+    private static void nodeGone(FsmHarness h) {
+        running(h);
+        depart(h);
+    }
+
+    private static void deletePending(FsmHarness h) {
+        running(h);
+        h.holdKinds = Set.of(SubmitKind.BLUEPRINT_REMOVAL);
+        delete(h);
+        h.holdKinds = Set.of();
+        assertThat(h.held).as("control: the removal is in flight").isNotEmpty();
+    }
+
+    private static void deletedStillUnloading(FsmHarness h) {
+        running(h);
+        delete(h);
+    }
+
+    private static void deleted(FsmHarness h) {
+        deletedStillUnloading(h);
+        play(h, SETTLED);
+    }
+
+    private static void schemaPending(FsmHarness h) {
+        schema(h, SchemaStatus.PENDING);
+        published(h);
+        play(h, 1);
+    }
+
+    private static void schemaFailed(FsmHarness h) {
+        schema(h, SchemaStatus.FAILED);
+        published(h);
+        play(h, 1);
+    }
+
+    /// The rows a node writes besides its slices.
+    private static void nodeRows(FsmHarness h) {
+        running(h);
+        var host = hostOfOrders(h);
+
+        h.seed(TopicSubscriptionKey.topicSubscriptionKey(TOPIC, ORDERS, ON_ORDER, host),
+               TopicSubscriptionValue.topicSubscriptionValue(host, TopicTier.ANY));
+        h.seed(TopicPublisherKey.topicPublisherKey(TOPIC, ORDERS, host),
+               TopicPublisherValue.topicPublisherValue(host, TopicTier.EPHEMERAL));
+        h.seed(new NodeRoutesKey(host, ORDERS), new NodeRoutesValue(List.of(), Epoch.ZERO));
+        h.seed(new NodePlacementKey(host), new NodePlacementValue("default", Option.none(), "instance-1"));
+        h.drain();
+    }
+
+    private static void workers(FsmHarness h) {
+        running(h);
+        h.seams = h.seams.withCoreView(Option.some(Set.copyOf(CORES)));
+        h.seed(new CommunityKey(MbWorld.C), community("default", 1, CommunityState.ACTIVE));
+        h.seed(new ActivationDirectiveKey(WORKER), worker(MbWorld.C));
+        workerJoins(h);
+        play(h, 1);
+    }
+
+    private static void workerGone(FsmHarness h) {
+        workers(h);
+        workerLeaves(h);
+        play(h, 1);
     }
 
     private static BlueprintId app(String version) {
@@ -487,18 +724,66 @@ class RebuildEquivalenceTest {
         h.drain();
     }
 
-    private static void retarget(FsmHarness h, UnaryOperator<SliceTargetValue> change) {
+    private static void deleteOtherVersions(FsmHarness h) {
+        h.seedRemove(new AppBlueprintKey(app("2.0.0")));
+        h.seedRemove(new AppBlueprintKey(app("0.9.0")));
+        h.drain();
+    }
+
+    private static void publishNew(FsmHarness h) {
+        deploy(h, "3.0.0", ORDERS_V3);
+    }
+
+    /// Stamped with the harness clock: the value's own `with` methods read the system clock, which differs between two runs.
+    private static void retarget(FsmHarness h, Version version, int instances) {
         var key = new SliceTargetKey(ORDERS.base());
 
-        h.seed(key, change.apply((SliceTargetValue) h.store.get(key).unwrap()));
+        h.store.get(key)
+               .map(SliceTargetValue.class::cast)
+               .onPresent(target -> h.seed(key,
+                                           targetOf(target, version, instances, h.wallMs)));
         h.drain();
+    }
+
+    private static SliceTargetValue targetOf(SliceTargetValue target, Version version, int instances, long updatedAt) {
+        return new SliceTargetValue(version,
+                                    instances,
+                                    target.minInstances(),
+                                    target.owningBlueprint(),
+                                    target.placement(),
+                                    updatedAt,
+                                    target.maxInstances(),
+                                    target.scaleUpThreshold(),
+                                    target.scaleDownThreshold());
+    }
+
+    private static void completeRollout(FsmHarness h) {
+        h.seedRemove(new VersionRoutingKey(ORDERS.base()));
+        h.drain();
+    }
+
+    private static void rollBackRollout(FsmHarness h) {
+        retarget(h, ORDERS.version(), 2);
+        completeRollout(h);
+    }
+
+    private static void schema(FsmHarness h, SchemaStatus status) {
+        h.seed(new SchemaVersionKey("ds"),
+               new SchemaVersionValue("ds", 1, "m1", status, "g:a:1", app("1.0.0"), 2, h.wallMs, SchemaReach.MIGRATED));
+        h.drain();
+    }
+
+    private static void completeSchema(FsmHarness h) {
+        schema(h, SchemaStatus.COMPLETED);
     }
 
     private static NodeId hostOfOrders(FsmHarness h) {
         return CORES.stream()
                     .filter(core -> SLICES.stream()
-                                          .filter(artifact -> artifact.base().equals(ORDERS.base()))
-                                          .anyMatch(artifact -> h.store.get(new SliceObservedKey(core, artifact)).isPresent()))
+                                          .filter(artifact -> artifact.base()
+                                                                      .equals(ORDERS.base()))
+                                          .anyMatch(artifact -> h.store.get(new SliceObservedKey(core, artifact))
+                                                                       .isPresent()))
                     .findFirst()
                     .orElse(CORE_1);
     }
@@ -518,6 +803,50 @@ class RebuildEquivalenceTest {
         h.deliver(new ClusterInput.NodeRemoved(gone));
     }
 
+    private static void rejoinSameProcess(FsmHarness h) {
+        rejoin(h, UnaryOperator.identity());
+    }
+
+    private static void rejoinNewProcess(FsmHarness h) {
+        rejoin(h, admission -> admission(admission.token() + 100L));
+    }
+
+    /// The core that is not counted comes back; where all are counted, a counted one announces itself again.
+    private static void rejoin(FsmHarness h, UnaryOperator<Admission> process) {
+        var back = CORES.stream().filter(core -> !h.seams.countedCores()
+                                                         .contains(core)).findFirst().orElse(CORE_2);
+
+        h.admissions.computeIfPresent(back, (_, admission) -> process.apply(admission));
+        h.seams = h.seams.withCountedCores(Set.copyOf(CORES)).withReady(Set.copyOf(CORES));
+        h.deliver(new ClusterInput.SeamsRefreshed(h.seams));
+        h.deliver(new ClusterInput.NodeJoined(back, h.admissions.get(back)));
+    }
+
+    private static void workerJoins(FsmHarness h) {
+        h.admissions.put(WORKER, admission(21L));
+        h.deliver(new ClusterInput.WorkerJoin(WORKER, h.admissions.get(WORKER)));
+        workerIsListed(h);
+    }
+
+    private static void workerIsListed(FsmHarness h) {
+        h.seed(new GovernorAnnouncementKey(MbWorld.C), roster(MbWorld.GOV, false, WORKER));
+        h.drain();
+        h.seams = h.seams.withLocalAlive(Option.some(Set.of(WORKER)));
+        h.deliver(new ClusterInput.SeamsRefreshed(h.seams));
+    }
+
+    private static void workerLeaves(FsmHarness h) {
+        h.seams = h.seams.withLocalAlive(Option.some(Set.of()));
+        h.deliver(new ClusterInput.SeamsRefreshed(h.seams));
+        h.deliver(new ClusterInput.WorkerLeave(WORKER));
+        h.seed(new GovernorAnnouncementKey(MbWorld.C), roster(MbWorld.GOV, false));
+        h.drain();
+    }
+
+    private static void reconcile(FsmHarness h) {
+        h.deliver(new ClusterInput.Reconcile());
+    }
+
     private static void tick(FsmHarness h) {
         h.advance(h.settings.timing().tick());
     }
@@ -525,7 +854,9 @@ class RebuildEquivalenceTest {
     private static List<NodeSim> nodes(FsmHarness h) {
         return CORES.stream()
                     .filter(h.seams.countedCores()::contains)
-                    .map(core -> node(h, core, 11L + CORES.indexOf(core)))
+                    .map(core -> node(h,
+                                      core,
+                                      h.admissions.get(core).token()))
                     .toList();
     }
 
