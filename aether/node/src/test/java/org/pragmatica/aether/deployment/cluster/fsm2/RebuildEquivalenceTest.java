@@ -1243,9 +1243,10 @@ class RebuildEquivalenceTest {
         assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS.version()));
     }
 
+    /// The apply of 1.0.0 cannot close without its ORDERS: BILLING is its target until the deadline, and its rollback then removes only BILLING.
     @Test
     void redrive_oneBaseOfTwoOvertaken_drivesTheOtherOnce() {
-        var h = undeclared(held -> {
+        var h = undeclared(SETTLED, held -> {
             publishNext(held, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
             publishNext(held, "2.0.0", "a2", Option.none(), ORDERS_V2);
         });
@@ -1253,12 +1254,16 @@ class RebuildEquivalenceTest {
         assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
         assertThat(versionOf(h, BILLING)).isEqualTo(Option.some(BILLING.version()));
         h.clearLog();
-        play(h, LONG_ENOUGH);
+        play(h, SETTLED);
+        assertThat(outcomeOf(h, "1.0.0").status()).as("control: the deadline of 1.0.0 did not pass").isEqualTo(DeploymentOutcomeStatus.IN_PROGRESS);
         assertThat(h.submits()
                     .stream()
                     .flatMap(submit -> submit.transaction().mutations().stream())
                     .filter(mutation -> mutation.key() instanceof SliceTargetKey)
                     .toList()).as("no target is written again").isEmpty();
+        passDeadline(h, SLICES);
+        assertOvertakenApplyEnded(h);
+        assertThat(versionOf(h, BILLING)).as("the rollback of 1.0.0 removes the target it set").isEqualTo(Option.none());
     }
 
     @Test
@@ -1350,11 +1355,15 @@ class RebuildEquivalenceTest {
 
     /// The publishes commit, the leader is lost before any of their targets does, and the new leader runs for a while.
     private static FsmHarness undeclared(Consumer<FsmHarness> publishes) {
+        return undeclared(LONG_ENOUGH, publishes);
+    }
+
+    private static FsmHarness undeclared(int rounds, Consumer<FsmHarness> publishes) {
         var h = world();
 
         holding(h, SubmitKind.TARGETS, publishes);
         changeLeader(h, Order.SORTED);
-        play(h, LONG_ENOUGH);
+        play(h, rounds);
 
         return h;
     }
