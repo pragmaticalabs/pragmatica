@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -26,6 +27,7 @@ import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.storage.DegradeReporter;
 import org.pragmatica.storage.EncryptionError;
+import org.pragmatica.testing.PollUntil;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,10 +40,11 @@ import static org.assertj.core.api.Assertions.fail;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #4334: every voter writes the same encryption marker at boot, so two nodes can mint their submissions at once and consensus
-/// can order the newer one first. The applier then refuses the older one by its stamp, although it carries the same value.
-/// Invariant pinned here: the refused node reads the committed marker and completes its boot check when the marker is its own
-/// mode, without a second write; the other mode still refuses it. Driven through [StorageFactory#verifyKvMarker] over a real
-/// [KVStore], whose own applier judges both batches.
+/// can order the newer one first. The older one is then judged by the fence of the write-once key and not by its stamp: the same mode
+/// is admitted and changes nothing, the other mode is refused in the write's own result.
+/// Invariant pinned here: the late node reads the committed marker and completes its boot check when the marker is its own
+/// mode, on a core without a second write; the other mode still refuses it. Driven through [StorageFactory#verifyKvMarker] over a
+/// real [KVStore], whose own applier judges both batches.
 class StorageFactoryKvMarkerConcurrentWriteTest {
     private static final SliceCodec NODE_CODEC = NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs());
     private static final String PREFIX = "vault-blocks";
@@ -57,6 +60,7 @@ class StorageFactoryKvMarkerConcurrentWriteTest {
     private final AtomicBoolean stopped = new AtomicBoolean();
     private final AtomicBoolean raced = new AtomicBoolean();
     private final AtomicInteger ownWrites = new AtomicInteger();
+    private final AtomicInteger lateWrites = new AtomicInteger();
     private final AtomicInteger refusals = new AtomicInteger();
     private final AtomicLong slot = new AtomicLong();
     private KVStore<AetherKey, AetherValue> kvStore;
@@ -78,20 +82,23 @@ class StorageFactoryKvMarkerConcurrentWriteTest {
         var check = keylessCheck();
 
         assertCompleted(verify(this::otherNodeFirst, check), check);
-        assertThat(refusals.get()).as("the older write must have been refused, or this test proves nothing")
-                                  .isEqualTo(1);
-        assertThat(ownWrites.get()).as("the refused node reads the committed marker; another write could refuse a third node")
+        assertThat(lateWrites.get()).as("the older write must have been ordered after the newer one, or this test proves nothing")
+                                    .isEqualTo(1);
+        assertThat(refusals.get()).as("the same mode over a committed marker is admitted and changes nothing")
+                                  .isZero();
+        assertThat(ownWrites.get()).as("the late node reads the committed marker and does not write again")
                                    .isEqualTo(1);
         assertThat(committedMarker()).isEqualTo(Option.some(PLAINTEXT));
     }
 
-    /// The control: in mint order nothing is refused.
+    /// The control: in mint order the own write is not late.
     @Test
     @Timeout(value = 60, unit = SECONDS)
     void verifyKvMarker_completes_whenItsOwnOlderWriteCommittedFirst() {
         var check = keylessCheck();
 
         assertCompleted(verify(this::ownNodeFirst, check), check);
+        assertThat(lateWrites.get()).isZero();
         assertThat(refusals.get()).isZero();
         assertThat(ownWrites.get()).isEqualTo(1);
         assertThat(committedMarker()).isEqualTo(Option.some(PLAINTEXT));
@@ -108,22 +115,33 @@ class StorageFactoryKvMarkerConcurrentWriteTest {
         check.readGate()
              .await(SETTLE_BOUND)
              .onSuccess(_ -> fail("the refused check must refuse the tier"));
-        assertThat(refusals.get()).isEqualTo(1);
+        assertThat(refusals.get()).as("the fence of the key refused the late write in its own result")
+                                  .isEqualTo(1);
         assertThat(committedMarker()).isEqualTo(Option.some(ENCRYPTED));
     }
 
-    /// A worker's mirror that does not show the newer write yet is not another mode: the committed marker is read through a core.
+    /// A worker's mirror that does not show the newer write yet is not another mode and not an open tier: the check stays pending, trying
+    /// again, and completes once the mirror shows the marker. The loop has no give-up bound, on purpose.
     @Test
     @Timeout(value = 60, unit = SECONDS)
-    void verifyKvMarker_completesOnAWorker_whoseMirrorDoesNotShowTheNewerWriteYet() {
+    void verifyKvMarker_staysPendingOnAWorker_untilItsMirrorShowsTheNewerWrite() {
         var check = keylessCheck();
         var mirror = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), NODE_CODEC, NODE_CODEC);
         var kv = EncryptionMarkerKv.workerMarkerKv(mirror, commands -> route(commands, this::otherNodeFirst), () -> true, false);
 
-        assertCompleted(StorageFactory.verifyKvMarker(kv, check, ATTEMPT_TIMEOUT, FAST_BACKOFF, stopped::get), check);
-        assertThat(refusals.get()).isEqualTo(1);
-        assertThat(ownWrites.get()).isEqualTo(1);
-        assertThat(mirror.getTyped(MARKER_KEY, EncryptionMarkerValue.class)).isEqualTo(Option.none());
+        var outcome = StorageFactory.verifyKvMarker(kv, check, ATTEMPT_TIMEOUT, FAST_BACKOFF, stopped::get);
+
+        PollUntil.pollUntil(ownWrites::get, writes -> writes >= 3, Duration.ofSeconds(10))
+                 .assertMet("the pending check must keep trying");
+        assertThat(outcome.isResolved()).as("the mirror shows no marker, so the check is neither passed nor refused").isFalse();
+        assertThat(check.readGate().isResolved()).as("the tier stays gated").isFalse();
+
+        mirror.<Object> applyCommitted(mirror.createBatch(markerWrite(PLAINTEXT)), 1L)
+              .onFailure(cause -> fail("the mirror must take the marker: " + cause.message()));
+        assertCompleted(outcome, check);
+        assertThat(lateWrites.get()).as("every write of the worker came after the committed marker").isEqualTo(ownWrites.get());
+        assertThat(refusals.get()).isZero();
+        assertThat(committedMarker()).isEqualTo(Option.some(PLAINTEXT));
         mirror.close();
     }
 
@@ -152,13 +170,24 @@ class StorageFactoryKvMarkerConcurrentWriteTest {
         return outcome;
     }
 
-    /// The answer a voter's `apply` gives once this node applied the slot: the results, or the refusal itself.
+    /// The answer a voter's `apply` gives once this node applied the slot. A refusal by the fence of the key is in the results.
     private Promise<List<Object>> commitOwn(Batch<KVCommand<AetherKey>> batch) {
+        committedMarker().onPresent(_ -> lateWrites.incrementAndGet());
         ownWrites.incrementAndGet();
 
         return kvStore.<Object> applyCommitted(batch, slot.incrementAndGet())
-                      .onFailure(_ -> refusals.incrementAndGet())
+                      .onSuccess(this::countRefusals)
                       .async();
+    }
+
+    private void countRefusals(List<Object> results) {
+        refusals.addAndGet((int) results.stream()
+                                        .filter(StorageFactoryKvMarkerConcurrentWriteTest::isRefused)
+                                        .count());
+    }
+
+    private static boolean isRefused(Object result) {
+        return result instanceof KVCommand.TransactionResult answer && !answer.accepted();
     }
 
     private void commitOther(Batch<KVCommand<AetherKey>> batch) {

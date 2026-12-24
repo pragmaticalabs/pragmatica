@@ -133,8 +133,9 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
         return mark(key, own).flatMap(outcome -> committedMode(key, outcome));
     }
 
-    /// A refused write read the committed marker through consensus, so that value needs no read of this node's store, which on a
-    /// worker may not show it yet.
+    /// A write refused as older ([EnsureWrite]) read the committed marker through consensus, so that value needs no read of this
+    /// node's store. A write over a committed marker is not refused that way: its own fence answers it in the applied results, so the
+    /// marker is read from this node's store, which on a worker may not show it yet (absent, retryable).
     private Promise<Option<EncryptionMarkerValue>> committedMode(EncryptionMarkerKey key,
                                                                  EnsureWrite.Outcome<EncryptionMarkerValue> outcome) {
         return switch (outcome) {
@@ -165,8 +166,9 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
     /// on an observer, which only reads ([#observedMarker]): an observer cannot decide a marker. On a backup-enabled cluster
     /// a write before the restore decision is refused [RestoreGate.RestorePending], which is retryable.
     ///
-    /// #4334: every voter writes the marker at boot, so another node's newer write can commit first and this one is then refused
-    /// as older; the outcome carries the marker that is committed ([EnsureWrite]).
+    /// #4334: every voter writes the marker at boot, so another node's newer write can commit first. This older one is then still
+    /// `Applied`: the same mode changes nothing, another mode is refused (ARM) in its results. Only a write refused as older while no
+    /// marker is committed is decided again ([EnsureWrite]).
     public Promise<EnsureWrite.Outcome<EncryptionMarkerValue>> mark(EncryptionMarkerKey key,
                                                                     EncryptionMarkerValue value) {
         return EnsureWrite.<AetherKey, EncryptionMarkerValue> ensureWrite(applier::apply,
