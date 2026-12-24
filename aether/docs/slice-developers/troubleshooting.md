@@ -300,13 +300,7 @@ TimeoutException: Timeout after 30000ms waiting for org.example:inventory-servic
 
 **Fix:**
 1. Check target slice health: `curl http://localhost:5150/api/v1/slices/status`
-2. Increase timeout if needed:
-```toml
-[[slices]]
-artifact = "org.example:order-service:1.0.0"
-timeout_ms = 60000
-```
-3. Check for blocking operations in slice code
+2. Check for blocking operations in slice code
 
 ### "Circuit breaker open"
 
