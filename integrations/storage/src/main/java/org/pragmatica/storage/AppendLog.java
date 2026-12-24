@@ -884,11 +884,16 @@ public final class AppendLog implements AutoCloseable {
     }
 
     private Result<Unit> cutRecords(long keepThrough) {
-        return keepThrough >= lastOffset
-               ? epochs.truncateAbove(keepThrough)
-               : readRegion().flatMap(buf -> keptPrefix(buf, keepThrough))
-                           .flatMap(this::shorten)
-                           .flatMap(_ -> epochs.truncateAbove(keepThrough));
+        if (keepThrough >= lastOffset) {
+            return epochs.truncateAbove(keepThrough);
+        }
+        // Below 0 no record is kept, so none is scanned for: a log with damage below its tail-index hint can still be emptied.
+        var kept = keepThrough < 0
+                   ? Result.success(new ScanResult(0L, -1L))
+                   : readRegion().flatMap(buf -> keptPrefix(buf, keepThrough));
+
+        return kept.flatMap(this::shorten)
+                   .flatMap(_ -> epochs.truncateAbove(keepThrough));
     }
 
     /// Runs under `markerLock`. The lowered marker names the epoch the history attributes `ceiling` to.

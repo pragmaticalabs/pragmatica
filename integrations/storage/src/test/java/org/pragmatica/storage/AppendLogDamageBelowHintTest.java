@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 /// Ruling C-A2-1: a read of the log that meets damage inside `[0, writePosition)` fails `LogDamaged`; it never returns success with a
 /// prefix shorter than the log. An open from a tail-index hint leaves damage below the hint in place (E2), so every reader that
 /// stops early on a bad frame is exercised here against such a file: the replay, the read-only inspect and the read-only range read.
-/// The suffix cut and the compaction refuse such a file (E2) through `intact`; their tests pin that refusal.
+/// The compaction refuses such a file (E2), and so does a suffix cut, unless it keeps no record.
 class AppendLogDamageBelowHintTest {
     private static final int HEADER_BYTES = 24;
 
@@ -115,6 +115,41 @@ class AppendLogDamageBelowHintTest {
 
         assertThat(extent.isSuccess()).as("inspect=%s", extent).isTrue();
         assertThat(extent.unwrap().headOffset()).isEqualTo(1L);
+    }
+
+    /// A cut that keeps no record has no prefix to measure, so the damaged log is emptied and takes appends from 0 again.
+    @Test
+    void truncateSuffix_keepingNothing_emptiesADamagedLog() {
+        hintedLogWithDamage(false);
+        var log = AppendLog.open(file()).unwrap();
+        var cut = log.truncateSuffix(-1L);
+        var last = log.lastOffset();
+
+        append(log, 0, 1, 1000);
+        log.close();
+        var reopened = AppendLog.open(file()).unwrap();
+        var delivered = new ArrayList<Long>();
+
+        reopened.replay(-1, record -> delivered.add(record.offset())).unwrap();
+        reopened.close();
+
+        assertThat(cut.isSuccess()).as("cut=%s", cut).isTrue();
+        assertThat(last).isEqualTo(-1L);
+        assertThat(delivered).containsExactly(0L);
+    }
+
+    /// The counter-pin: keeping even the first record needs the scan, so the cut is refused and the file is left as it was.
+    @Test
+    void truncateSuffix_keepingTheFirstRecord_refusesADamagedLog() {
+        hintedLogWithDamage(false);
+        var size = sizeOf(file());
+        var log = AppendLog.open(file()).unwrap();
+        Cause failure = log.truncateSuffix(0L).fold(cause -> cause, unit -> null);
+
+        log.close();
+
+        assertThat(failure).isInstanceOf(AppendLog.WalError.LogDamaged.class);
+        assertThat(sizeOf(file())).isEqualTo(size);
     }
 
     /// F5: the static range read over a length overrun below the hint, after a hinted open, must not return a short page as success.
