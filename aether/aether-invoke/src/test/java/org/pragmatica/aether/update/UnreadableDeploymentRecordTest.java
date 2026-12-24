@@ -51,7 +51,7 @@ class UnreadableDeploymentRecordTest {
     /// As many stages as the canary was started with, so only their order is wrong.
     private static final List<Integer> FALLING_PERCENTS = List.of(90, 40, 10, 3, 2);
 
-    private enum StoredField {
+    enum StoredField {
         NONE,
         OLD_VERSION,
         NEW_VERSION,
@@ -307,7 +307,7 @@ class UnreadableDeploymentRecordTest {
                            deployment -> "succeeded: " + deployment.state() + " at " + deployment.routing());
     }
 
-    private static DeploymentValue corrupt(DeploymentValue value, StoredField corrupted) {
+    static DeploymentValue corrupt(DeploymentValue value, StoredField corrupted) {
         return DeploymentValue.deploymentValue(value.deploymentId(),
                                                value.blueprintId(),
                                                stored(StoredField.OLD_VERSION, corrupted, value.oldVersion()),

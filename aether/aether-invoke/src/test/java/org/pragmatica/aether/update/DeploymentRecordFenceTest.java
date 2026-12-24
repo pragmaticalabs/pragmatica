@@ -27,6 +27,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.aether.update.UnreadableDeploymentRecordTest.StoredField;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
@@ -48,6 +49,7 @@ import static org.pragmatica.aether.update.DeploymentManagerImplStatusTest.commi
 import static org.pragmatica.aether.update.DeploymentManagerImplStatusTest.stubDeserializer;
 import static org.pragmatica.aether.update.DeploymentManagerImplStatusTest.stubSerializer;
 import static org.pragmatica.aether.update.SliceTargetOverridePreservationTest.seedLeaderAndOwner;
+import static org.pragmatica.aether.update.UnreadableDeploymentRecordTest.corrupt;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -512,6 +514,66 @@ class DeploymentRecordFenceTest {
             assertThat(causeOf(refused)).isEqualTo(DeploymentError.DeploymentAlreadyExists.deploymentAlreadyExists(holdingBlueprint,
                                                                                                                   activeRecords().getFirst().deploymentId(),
                                                                                                                   DeploymentState.valueOf(activeRecords().getFirst().state())));
+        }
+    }
+
+    /// A record that cannot be read back is ended by a rollback under the same fence as any other record, and holds its slices against a
+    /// start on every submission, not only on the first check.
+    @Nested
+    class UnreadableRecord {
+        @Test
+        void rollback_successorCommittedAndApplied_refused() {
+            var id = startUnreadable();
+
+            commitLeader(SUCCESSOR);
+            var before = kvStore.snapshot();
+
+            assertThat(causeOf(manager.rollback(id))).isEqualTo(DeploymentError.General.NOT_ASSIGNED);
+            assertThat(kvStore.snapshot()).isEqualTo(before);
+        }
+
+        @Test
+        void rollback_otherRollbackCommitsFirst_refusedNamingTheStateFound() {
+            var id = startUnreadable();
+
+            beforeNextCommit(() -> succeeded(manager.rollback(id)));
+            var late = causeOf(manager.rollback(id));
+
+            assertThat(late).isEqualTo(DeploymentError.DeploymentChanged.deploymentChanged(id,
+                                                                                          DeploymentState.ROLLED_BACK.name(),
+                                                                                          committedRecord(id).routing()));
+            assertEnded(id, DeploymentState.ROLLED_BACK, OLD);
+        }
+
+        @Test
+        void start_unreadableRolloutOfASharedSliceCommitsFirst_refusedNamingIt() {
+            commitTarget(SECOND_SLICE.base(), OLD);
+            commitTarget(THIRD_SLICE.base(), NEW);
+            publish(SLICE, THIRD_SLICE);
+            publish(OTHER_BLUEPRINT, SECOND_SLICE, THIRD_SLICE);
+            beforeNextCommit(() -> makeUnreadable(succeeded(start(OTHER_BLUEPRINT, NEW)).deploymentId()));
+
+            var refusal = causeOf(start());
+
+            assertThat(refusal).isInstanceOf(DeploymentError.DeploymentUnreadable.class);
+            assertThat(activeRecords()).extracting(DeploymentValue::blueprintId)
+                      .containsExactly(OTHER_BLUEPRINT);
+            assertThat(refusal.message()).contains(activeRecords().getFirst().deploymentId());
+            assertThat(committedTarget().currentVersion()).isEqualTo(OLD);
+        }
+
+        private String startUnreadable() {
+            var id = succeeded(start()).deploymentId();
+
+            makeUnreadable(id);
+
+            return id;
+        }
+
+        private void makeUnreadable(String id) {
+            commit(kvStore,
+                   List.of(new KVCommand.Put<AetherKey, AetherValue>(DeploymentKey.deploymentKey(id),
+                                                                     corrupt(committedRecord(id), StoredField.ROUTING))));
         }
     }
 
