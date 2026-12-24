@@ -13,6 +13,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -71,7 +72,7 @@ public final class StreamCatalogWriter {
     private final KVStore<AetherKey, AetherValue> kvStore;
     private final Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier;
     private final Supplier<StreamUid> mint;
-    private final OperatorWarningSink warnings;
+    private final Consumer<OperatorWarning> warnings;
     private final RetryScheduler scheduler;
     private final AtomicBoolean leader = new AtomicBoolean(false);
     /// Passes asked for and not yet covered by one that ended; a pass runs exactly while this is positive.
@@ -113,7 +114,7 @@ public final class StreamCatalogWriter {
                                 KVStore<AetherKey, AetherValue> kvStore,
                                 Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                 Supplier<StreamUid> mint,
-                                OperatorWarningSink warnings,
+                                Consumer<OperatorWarning> warnings,
                                 RetryScheduler scheduler) {
         this.self = self;
         this.kvStore = kvStore;
@@ -135,16 +136,16 @@ public final class StreamCatalogWriter {
                                    kvStore,
                                    applier,
                                    () -> StreamUid.mint(Clock.systemUTC(), random),
-                                   warnings,
+                                   warning -> raise(warnings, warning),
                                    SharedScheduler::schedule);
     }
 
-    /// Test factory accepting explicit uid and scheduler seams.
+    /// Test factory accepting explicit uid, warning and scheduler seams.
     static StreamCatalogWriter streamCatalogWriter(NodeId self,
                                                    KVStore<AetherKey, AetherValue> kvStore,
                                                    Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                                    Supplier<StreamUid> mint,
-                                                   OperatorWarningSink warnings,
+                                                   Consumer<OperatorWarning> warnings,
                                                    RetryScheduler scheduler) {
         return new StreamCatalogWriter(self, kvStore, applier, mint, warnings, scheduler);
     }
@@ -293,8 +294,8 @@ public final class StreamCatalogWriter {
     private void raiseChanges(StreamCatalogPlan plan) {
         var known = raised.getAndSet(plan.alarms());
 
-        plan.recoveriesOf(known).forEach(this::raise);
-        plan.alarms().stream().filter(alarm -> !known.contains(alarm)).forEach(this::raise);
+        plan.recoveriesOf(known).forEach(warnings);
+        plan.alarms().stream().filter(alarm -> !known.contains(alarm)).forEach(warnings);
     }
 
     @Contract
@@ -306,7 +307,7 @@ public final class StreamCatalogWriter {
                    .flatMap(submission -> submission.step()
                                                     .event()
                                                     .stream())
-                   .forEach(this::raise);
+                   .forEach(warnings);
     }
 
     private static Set<String> acceptedIds(List<Object> results) {
@@ -319,8 +320,8 @@ public final class StreamCatalogWriter {
     }
 
     @Contract
-    private void raise(OperatorWarning warning) {
-        OperatorWarnings.raise(LOG, warnings, warning.code(), warning.subject(), "{}", warning.message());
+    private static void raise(OperatorWarningSink sink, OperatorWarning warning) {
+        OperatorWarnings.raise(LOG, sink, warning.code(), warning.subject(), "{}", warning.message());
     }
 
     @Contract

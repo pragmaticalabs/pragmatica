@@ -12,9 +12,13 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.slice.ReplicationFactors;
 import org.pragmatica.aether.slice.StreamConfig;
+import org.pragmatica.aether.slice.StreamDeclaration;
+import org.pragmatica.aether.slice.TruncationDeclaration;
+import org.pragmatica.aether.slice.TruncationPolicy;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamDefKey;
@@ -46,6 +50,9 @@ import org.pragmatica.utility.warning.OperatorWarningCode;
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -250,8 +257,41 @@ class StreamCatalogWriterTest {
         assertThat(submitted).isEmpty();
     }
 
-    @Test
-    void refusedSettings_areAlarmedOncePerLeadership_andTheEntryStays() {
+    private static Stream<Arguments> refusedChanges() {
+        var stored = config(ORDERS, FIRST);
+        var untilConsumed = TruncationDeclaration.truncationDeclaration(Option.some(TruncationPolicy.UNTIL_CONSUMED),
+                                                                        Option.none());
+
+        return Stream.of(Arguments.of("partitions",
+                                      stored.withPartitions(stored.partitions() + 1)),
+                         Arguments.of("max event size",
+                                      withFixed(stored, stored.maxEventSizeBytes() + 1, Option.none())),
+                         Arguments.of("encryption key id",
+                                      withFixed(stored, stored.maxEventSizeBytes(), Option.some("key-1"))),
+                         Arguments.of("truncation",
+                                      stored.withDeclaration(StreamDeclaration.streamDeclaration(Option.none(),
+                                                                                                 Option.some(untilConsumed),
+                                                                                                 Option.none(),
+                                                                                                 Option.none()))));
+    }
+
+    private static StreamConfig withFixed(StreamConfig stored, long maxEventSizeBytes, Option<String> encryptionKeyId) {
+        return StreamConfig.streamConfig(stored.name(),
+                                         stored.partitions(),
+                                         stored.retention(),
+                                         stored.autoOffsetReset(),
+                                         maxEventSizeBytes,
+                                         stored.consistencyMode(),
+                                         stored.replicationFactor(),
+                                         stored.confirmationFactor(),
+                                         stored.compression(),
+                                         encryptionKeyId)
+                           .withIncarnation(stored.incarnation());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("refusedChanges")
+    void refusedSettings_areAlarmedOncePerLeadership_andTheEntryStays(String setting, StreamConfig changed) {
         var writer = writer();
 
         lead(writer);
@@ -259,13 +299,11 @@ class StreamCatalogWriterTest {
         var before = definition(uidOf(ORDERS));
 
         removeConfig(ORDERS);
-        put(ORDERS,
-            config(ORDERS, FIRST).withPartitions(before.partitions() + 1),
-            77L);
+        put(ORDERS, changed, 77L);
         submitted.clear();
         writer.onStreamConfigChange();
         writer.onStreamConfigChange();
-        assertThat(submitted).isEmpty();
+        assertThat(submitted).as("a changed %s is not submitted", setting).isEmpty();
         assertThat(definition(uidOf(ORDERS))).isEqualTo(before);
         assertWarned(OperatorWarningCode.STREAM_SETTINGS_CHANGE_REFUSED, ORDERS, "keeps the earlier settings");
         follow(writer);

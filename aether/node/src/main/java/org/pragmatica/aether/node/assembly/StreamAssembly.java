@@ -62,6 +62,7 @@ import org.pragmatica.aether.node.stream.ClusterCursorStore;
 import org.pragmatica.aether.node.stream.CommittedCursorRead;
 import org.pragmatica.aether.node.stream.ConsensusBatchCounters;
 import org.pragmatica.aether.node.stream.ConsumerAssignmentWriter;
+import org.pragmatica.aether.node.stream.StreamCatalogWriter;
 import org.pragmatica.aether.node.stream.StreamConsumerManager;
 import org.pragmatica.aether.node.stream.StreamConsumerRegistry;
 import org.pragmatica.aether.node.stream.TopicGroupDeclarationSource;
@@ -1131,6 +1132,12 @@ public sealed interface StreamAssembly {
         // #1339/#1732: the placement inputs the two triggers above do not announce — voter install, leadership,
         // committed ownership records. See wireReplicaSetInputTriggers.
         wireReplicaSetInputTriggers(allEntries, streamReplicaSetController::reconcile, clusterNode::onVoterConfiguration);
+        // #4470: the leader keeps the definition and name rows of every stream equal to the committed stream configurations.
+        wireStreamCatalogWriter(allEntries,
+                                StreamCatalogWriter.streamCatalogWriter(config.self(),
+                                                                        kvStore,
+                                                                        clusterCommandApplier,
+                                                                        operatorWarningSink));
         // Initial reconcile once membership is available; serialized on the controller executor, so
         // this is a safe no-op until the topology observer reports core members.
         streamReplicaSetController.reconcile();
@@ -2111,6 +2118,20 @@ public sealed interface StreamAssembly {
         allEntries.addAll(KVNotificationRouter.<AetherKey, AetherValue> builder(AetherKey.class)
                                               .onPut(AetherKey.StreamPartitionOwnershipKey.class,
                                                      _ -> reconcile.run())
+                                              .build()
+                                              .asRouteEntries());
+    }
+
+    /// The three inputs of the stream catalog (#4470): leadership, and a committed configuration row that appears or goes. The first covers every
+    /// row that was there before.
+    @Contract
+    static void wireStreamCatalogWriter(List<MessageRouter.Entry<?>> allEntries, StreamCatalogWriter writer) {
+        allEntries.add(MessageRouter.Entry.route(LeaderNotification.LeaderChange.class, writer::onLeaderChange));
+        allEntries.addAll(KVNotificationRouter.<AetherKey, AetherValue> builder(AetherKey.class)
+                                              .onPut(AetherKey.StreamConfigKey.class,
+                                                     _ -> writer.onStreamConfigChange())
+                                              .onRemove(AetherKey.StreamConfigKey.class,
+                                                        _ -> writer.onStreamConfigChange())
                                               .build()
                                               .asRouteEntries());
     }
