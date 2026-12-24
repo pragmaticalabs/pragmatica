@@ -5,8 +5,9 @@ package org.pragmatica.cluster.state.kvstore;
 /// fence of the guarded key cannot be undone by a removal and a first write while its subject exists.
 ///
 /// Unlike [AssignmentGuarded] and [HolderGuarded] it compares no token: which value the required key holds does not matter, only that it holds one.
-/// It judges puts against storage as committed BEFORE the command, so a leader transaction cannot create both keys at once, and it does not judge
-/// the removal of the required key: who removes that key removes this one in the same transaction, or the entry stays behind until it is removed.
+/// It judges puts against storage as committed BEFORE the command, so a leader transaction cannot create both keys at once, and it refuses a put in
+/// the leader transaction that removes the required key. It does not judge that removal itself: who removes the required key removes this one in the
+/// same transaction, or the entry stays behind until it is removed.
 ///
 /// Deterministic like every other arm: reads only committed storage. A rejected write or removal mutates nothing and emits NO notification (see
 /// [VersionFenced] for the caller-side caveat); a leader transaction reports it as [KVCommand.RefusalKind#ARM].

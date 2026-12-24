@@ -734,8 +734,8 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     /// The committed-state fences a mutation must pass once its expected value matches: no write to the [LeaderKey]; a
     /// removal never of a [RestoreAuthorityKey] cell, an [OwnerFenced] value, or a fenced value [#staleRemove] refuses
     /// (a [LeaderAuthorized] value or a [LeaderAuthorizedKey] key excepted: a leader transaction may delete them), nor of a committed
-    /// [WriteOnceKey] value ([#removesWriteOnce]), nor of a [PresenceGuarded] key whose required key stays ([#keepsRequiredKey]); a replacement as
-    /// [#replacementAdmits] says.
+    /// [WriteOnceKey] value ([#removesWriteOnce]), nor of a [PresenceGuarded] key whose required key stays ([#keepsRequiredKey]); a replacement never of a
+    /// [PresenceGuarded] key whose required key goes ([#removesRequiredKey]), else as [#replacementAdmits] says.
     private boolean armAdmits(KVCommand.LeaderTransaction<K, V> transaction, KVCommand.Mutation<K, V> mutation) {
         return ! (mutation.key() instanceof LeaderKey)
                && mutation.replacement()
@@ -746,7 +746,10 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                                       && !keepsRequiredKey(transaction,
                                                            mutation.key())
                                       && leaderMayRemove(mutation),
-                                value -> replacementAdmits(transaction, mutation, value));
+                                value -> !removesRequiredKey(transaction,
+                                                             mutation.key()) && replacementAdmits(transaction,
+                                                                                                  mutation,
+                                                                                                  value));
     }
 
     /// A replacement is admitted unless [#staleWrite] refuses it. One that [#restores] a backed-up value is judged by every arm but the step rule
@@ -1023,6 +1026,12 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
         return holdsRequiredKey(key)
                && key instanceof PresenceGuarded guarded
                && !removes(transaction, guarded.requiredKey());
+    }
+
+    /// #2981: a put to a [PresenceGuarded] key in the leader transaction that removes the key it requires; [#lacksRequiredKey] sees only the
+    /// storage before the transaction.
+    private boolean removesRequiredKey(KVCommand.LeaderTransaction<K, V> transaction, K key) {
+        return key instanceof PresenceGuarded guarded && removes(transaction, guarded.requiredKey());
     }
 
     /// #1278: a write that would replace the committed non-zero life of an [IncarnationFenced] value; see that type.

@@ -265,4 +265,20 @@ class RemoteBackupFenceTest {
             assertThat(store.get(MARK_KEY)).isEqualTo(Option.none());
         }
     }
+
+    /// The metadata is committed before the transaction and gone after it.
+    @Test
+    void mark_besideTheRemovalOfItsMetadata_isRefused_inEitherOrder() {
+        var metaKey = PartitionMetaKey.partitionMetaKey(UID, 2).unwrap();
+
+        committedPartition(UID, 2);
+        var metadata = store.get(metaKey);
+        var removal = new KVCommand.Mutation<StructuredKey, Object>(metaKey, metadata, Option.none());
+        var mark = new KVCommand.Mutation<StructuredKey, Object>(MARK_KEY, Option.none(), Option.some(MARK));
+
+        assertRefusedByTheArm(submit(List.of(removal, mark)), MARK_KEY);
+        assertRefusedByTheArm(submit(List.of(mark, removal)), MARK_KEY);
+        assertThat(store.get(metaKey)).as("the metadata stays").isEqualTo(metadata);
+        assertThat(store.get(MARK_KEY)).isEqualTo(Option.none());
+    }
 }

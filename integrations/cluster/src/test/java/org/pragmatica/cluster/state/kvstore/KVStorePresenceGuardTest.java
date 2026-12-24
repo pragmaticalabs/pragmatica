@@ -232,4 +232,38 @@ class KVStorePresenceGuardTest {
         assertThat(leaderTransaction(List.of(replaced, removal(MARK, "mark"))).refusal()).isEqualTo(armRefusal());
         assertThat(store.get(MARK)).isEqualTo(Option.some("mark"));
     }
+
+    /// The required key is committed before the transaction and gone after it, so the put would leave the guarded key alone.
+    @Test
+    void leaderTransaction_thatPutsTheGuardedKey_andRemovesTheRequiredOne_isRefusedArm_inEitherOrder() {
+        put(SUBJECT, "subject");
+
+        assertThat(leaderTransaction(List.of(removal(SUBJECT, "subject"), firstWrite(MARK, "mark"))).refusal()).isEqualTo(armRefusal());
+        assertThat(leaderTransaction(List.of(firstWrite(MARK, "mark"), removal(SUBJECT, "subject"))).refusal()).isEqualTo(armRefusal());
+        assertThat(store.get(SUBJECT)).as("a refused transaction removes nothing").isEqualTo(Option.some("subject"));
+        assertThat(store.get(MARK)).isEqualTo(Option.none());
+    }
+
+    @Test
+    void leaderTransaction_thatReplacesTheGuardedKey_andRemovesTheRequiredOne_isRefusedArm() {
+        committedPair();
+
+        var replaced = new Mutation<StructuredKey, Object>(MARK, Option.some("mark"), Option.some("mark, changed"));
+
+        assertThat(leaderTransaction(List.of(removal(SUBJECT, "subject"), replaced)).refusal()).isEqualTo(armRefusal());
+        assertThat(store.get(SUBJECT)).isEqualTo(Option.some("subject"));
+        assertThat(store.get(MARK)).isEqualTo(Option.some("mark"));
+    }
+
+    /// A transaction that writes both keys keeps the required one.
+    @Test
+    void leaderTransaction_thatReplacesBothKeys_isApplied() {
+        committedPair();
+
+        var subject = new Mutation<StructuredKey, Object>(SUBJECT, Option.some("subject"), Option.some("subject, changed"));
+        var mark = new Mutation<StructuredKey, Object>(MARK, Option.some("mark"), Option.some("mark, changed"));
+
+        assertThat(leaderTransaction(List.of(subject, mark)).accepted()).isTrue();
+        assertThat(store.get(MARK)).isEqualTo(Option.some("mark, changed"));
+    }
 }
