@@ -45,7 +45,7 @@ import org.slf4j.LoggerFactory;
 /// **A stored record is final.** The leg writes only when the store holds neither a [#KEY_ID] record, whatever its
 /// status or role, nor any record with role ADMIN, whatever its status. When there is such a record but no valid ADMIN
 /// key, the leg writes nothing and logs one WARN naming the way back: a key with role ADMIN in the configuration file of
-/// every node, then a restart. The read decides what the leg attempts; the applier decides what lands: record and audit
+/// every node, which takes new nodes (one at a time, or a whole-cluster restart). The read decides what the leg attempts; the applier decides what lands: record and audit
 /// entry are ONE [KVCommand.LeaderTransaction] that expects both keys absent under the committed leader, so a [#KEY_ID]
 /// record committed after the read, or a change of leader, refuses the write as a whole. A refused pass fails, and the
 /// registrar's next pass reads the store again.
@@ -102,10 +102,13 @@ public sealed interface BootstrapAdminKeyLeg {
                : generateAndCommit(kvStore, applier, clusterSecret);
     }
 
-    private static boolean holdsRecord(KVStore<AetherKey, AetherValue> kvStore, BiPredicate<ApiKeyKey, ApiKeyValue> matching) {
+    private static boolean holdsRecord(KVStore<AetherKey, AetherValue> kvStore,
+                                       BiPredicate<ApiKeyKey, ApiKeyValue> matching) {
         var found = new AtomicBoolean(false);
 
-        kvStore.forEach(ApiKeyKey.class, ApiKeyValue.class, (key, value) -> found.compareAndSet(false, matching.test(key, value)));
+        kvStore.forEach(ApiKeyKey.class,
+                        ApiKeyValue.class,
+                        (key, value) -> found.compareAndSet(false, matching.test(key, value)));
 
         return found.get();
     }
@@ -126,8 +129,9 @@ public sealed interface BootstrapAdminKeyLeg {
     private static Promise<Option<String>> leaveAsStored() {
         LOG.warn("Bootstrap admin key: the stored API key records include no valid ADMIN key, and a stored record is final, "
                 + "so no key is created. To get back in, declare an API key with role ADMIN (authorization_role = \"ADMIN\") "
-                + "under [app-http.api-keys] in the configuration file of EVERY node, restart the nodes, then create a new "
-                + "ADMIN key via /api/v1/cluster/keys.");
+                + "under [app-http.api-keys] in the configuration file of EVERY node: replace the nodes one at a time, or restart "
+                + "the whole cluster and restore. Then create a new ADMIN key via /api/v1/cluster/keys. While only some nodes "
+                + "have the entry, requests with that key are refused at times.");
 
         return Promise.success(Option.none());
     }
@@ -153,9 +157,13 @@ public sealed interface BootstrapAdminKeyLeg {
         var transactionId = UUID.randomUUID().toString();
 
         return applier.apply(List.of(creation(leader, transactionId, plaintext)))
-                      .flatMap(results -> accepted(results, transactionId)
-                                          ? Promise.success(Option.some(plaintext))
-                                          : LegError.WRITE_REFUSED.promise());
+                      .flatMap(results -> outcome(results, transactionId, plaintext));
+    }
+
+    private static Promise<Option<String>> outcome(List<Object> results, String transactionId, String plaintext) {
+        return accepted(results, transactionId)
+               ? Promise.success(Option.some(plaintext))
+               : LegError.WRITE_REFUSED.promise();
     }
 
     private static KVCommand<AetherKey> creation(LeaderValue leader, String transactionId, String plaintext) {
