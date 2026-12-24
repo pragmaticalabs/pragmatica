@@ -423,6 +423,16 @@ public sealed interface Placement {
                         .or(false);
     }
 
+    /// Whether a new instance of `artifact` may go to `node` now: no instance there, counted, not excluded (R-4.2.5), not backed off.
+    /// The drain asks the same question (`Drains.replacementNode`), or it would place again what placement refuses (#4049).
+    static boolean accepts(ClusterModel m, Ctx ctx, Artifact artifact, NodeId node) {
+        var pair = SlicePair.slicePair(node, artifact);
+
+        return ! Rows.occupies(m, pair)
+               && Rows.countsForPlacement(m, node, artifact)
+               && !backedOff(m, ctx, pair);
+    }
+
     private static ClusterModel scaleUp(ClusterModel m,
                                         Ctx ctx,
                                         Artifact artifact,
@@ -430,12 +440,7 @@ public sealed interface Placement {
                                         int toAdd,
                                         List<RoutedEvent> adjustment) {
         var chosen = audience.stream()
-                             .filter(node -> !Rows.occupies(m,
-                                                            SlicePair.slicePair(node, artifact)))
-                             .filter(node -> Rows.countsForPlacement(m, node, artifact))
-                             .filter(node -> !backedOff(m,
-                                                        ctx,
-                                                        SlicePair.slicePair(node, artifact)))
+                             .filter(node -> accepts(m, ctx, artifact, node))
                              .sorted(Comparator.<NodeId, Integer> comparing(node -> load(m, node)).thenComparing(Comparator.naturalOrder()))
                              .limit(toAdd)
                              .toList();
