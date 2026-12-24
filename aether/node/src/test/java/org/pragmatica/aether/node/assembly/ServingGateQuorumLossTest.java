@@ -217,7 +217,8 @@ class ServingGateQuorumLossTest {
 
         assertThat(closed.subject()).isEqualTo(SELF.id());
         assertThat(closed.message()).contains(SELF.id())
-                                    .contains("exits with code 78 when it applies that record: start it under a fresh NodeId")
+                                    .contains("no longer a voter stays closed and raises quorum-serving-gate-reopen-blocked")
+                                    .doesNotContain("exits")
                                     .contains("resumes after the next majority heartbeat, once a consensus read of its own record");
         fixture.close();
     }
