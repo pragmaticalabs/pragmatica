@@ -17,7 +17,7 @@ import static org.pragmatica.aether.deployment.cluster.fsm2.SlFixtures.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
-/// Core load levelling (B-061): one move per pass, after the hysteresis, from the most-loaded core hosting the artifact to the
+/// Core load levelling (B-061): one move per tick, after the hysteresis, from the most-loaded core hosting the artifact to the
 /// least-loaded core not hosting it.
 class GapRebalanceTest {
     private static final Artifact A = artifact("org.example:a:1.0.0");
@@ -37,25 +37,26 @@ class GapRebalanceTest {
         return h;
     }
 
-    /// Red when: a move is made on the first imbalanced tick (no hysteresis), more than one move is made in one pass (no budget),
+    /// Red when: a move is made on the first imbalanced tick (no hysteresis), more than one move is made in one tick (no budget),
     /// or the move is not "load the target, unload the donor" for the same artifact (B-061).
     @Test
     void imbalance_movesOneArtifactPerPass_afterTheHysteresis() {
         var h = lopsided();
 
         h.activate();
+        h.advance(h.settings.timing().tick());
         assertThat(h.submitsBesides(ClusterModel.SubmitKind.WARNINGS)).as("first imbalanced tick: hysteresis, no move")
                   .isEmpty();
         assertThat(h.warningPuts()).as("the worker-absence-unjudgeable warning of the core class is persisted: one write carries the open row (#3274: no marker clear follows)")
                   .containsExactly(new FsmWarningKey("worker-absence-unjudgeable", "core"));
         assertThat(h.model().imbalancedTicks.size()).isEqualTo(3);
-        h.deliver(new ClusterInput.Reconcile());
+        h.advance(h.settings.timing().tick());
         assertThat(h.submitsBesides(ClusterModel.SubmitKind.WARNINGS)).as("the second tick moves exactly one artifact: a load and an unload")
                   .hasSize(2);
         assertThat(goalOf(h, CORE_1, A)).isEqualTo(Option.some(SliceGoal.UNLOADED));
         assertThat(goalOf(h, CORE_2, A)).as("the least-loaded core, ties by id")
                   .isEqualTo(Option.some(SliceGoal.LOADED));
-        assertThat(goalOf(h, CORE_1, B)).as("B waits for the next pass (budget)")
+        assertThat(goalOf(h, CORE_1, B)).as("B waits for a later tick (budget)")
                   .isEqualTo(Option.some(SliceGoal.ACTIVE));
     }
 
@@ -91,8 +92,8 @@ class GapRebalanceTest {
         seedGoal(h, CORE_3, C, SliceGoal.ACTIVE, G1);
         seedRow(h, CORE_3, C, SliceObservedState.ACTIVE, G1, 13L);
         h.activate();
-        h.deliver(new ClusterInput.Reconcile());
-        h.deliver(new ClusterInput.Reconcile());
+        h.advance(h.settings.timing().tick());
+        h.advance(h.settings.timing().tick());
         assertThat(h.submitsBesides(ClusterModel.SubmitKind.WARNINGS)).isEmpty();
         assertThat(h.warningPuts()).as("the worker-absence-unjudgeable warning of the core class is persisted: one write carries the open row (#3274: no marker clear follows)")
                   .containsExactly(new FsmWarningKey("worker-absence-unjudgeable", "core"));
@@ -116,8 +117,8 @@ class GapRebalanceTest {
         }
 
         h.activate();
-        h.deliver(new ClusterInput.Reconcile());
-        h.deliver(new ClusterInput.Reconcile());
+        h.advance(h.settings.timing().tick());
+        h.advance(h.settings.timing().tick());
         assertThat(goalOf(h, CORE_1, A)).as("core-1 holds no instance of A: nothing is written for it")
                   .isEqualTo(Option.none());
         assertThat(goalOf(h, CORE_2, A)).as("A, hosted by the one core with a single instance, stays")
