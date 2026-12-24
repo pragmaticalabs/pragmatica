@@ -1,0 +1,4 @@
+### Fixed (2026-12-24 — #4049: a drain on a new leader unloaded an original early)
+- **After a leader change, a node drain could unload an instance before enough replacements were ACTIVE.** The number of nodes a slice can run on was read from the readiness view, which lists almost nobody on a new leader, so one ACTIVE instance elsewhere released the original.
+- That number now includes every counted, non-draining node the placement allows, ready or not; readiness only decides where a replacement goes. `[verified: aether/node/src/test/java/org/pragmatica/aether/deployment/cluster/fsm2/GapDrainTest.java]`
+- **Operator:** if a counted node never becomes ready and its place is needed to reach the desired count, the original stays ACTIVE and the drain does not complete until that node is ready, drained or removed, or the desired count is lowered. `[mechanism: Placement.eligibleCount, Drains.evict]`
