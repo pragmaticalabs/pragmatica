@@ -915,6 +915,75 @@ class BootstrapCleanupTest {
                                                 (_, _) -> Causes.cause("the ledger write failed: disk full").result());
     }
 
+    /// Workers and healed nodes are never in the ledger, so the sweep deletes them by label. The operator
+    /// has to see which machines those are, by name and address, while they still exist.
+    @Test
+    void vmSweep_namesTheMachinesNotInTheLedger_withAddress_beforeDeletingAnything() {
+        var out = new ByteArrayOutputStream();
+        var originalOut = System.out;
+        var servers = List.of(addressedServer(101L, "prod-core-0", publicNet("203.0.113.1"), "10.0.0.1"),
+                              addressedServer(102L, "prod-worker-0", publicNet("203.0.113.2"), "10.0.0.2"),
+                              addressedServer(103L, "prod-core-autoheal-1", null, "10.0.0.3"));
+        var printed = new PrintedAtDelete(out);
+        var client = new VmSweepingHetznerClient(servers, printed, Set.of(), new ArrayList<>(), Set.of());
+
+        System.setOut(new PrintStream(out, true, StandardCharsets.UTF_8));
+
+        var result = BootstrapCleanup.sweepClusterVms(stateWithRecordedVm("101"),
+                                                      clusterName("prod").unwrap(),
+                                                      recordingGetenv(Map.of(NON_DEFAULT_TOKEN_ENV, PROD_TOKEN_VALUE),
+                                                                      new ArrayList<>()),
+                                                      sweepingClientFactory(client, new ArrayList<>()),
+                                                      capturingRecorder(new ArrayList<>()));
+
+        System.setOut(originalOut);
+
+        assertTrue(result.isSuccess(), () -> "VM sweep must succeed: " + result);
+
+        var beforeFirstDelete = printed.snapshots.getFirst();
+
+        assertTrue(beforeFirstDelete.contains("prod-worker-0 (id=102, address 203.0.113.2) NOT in the cleanup ledger"),
+                   beforeFirstDelete);
+        assertTrue(beforeFirstDelete.contains(
+                       "prod-core-autoheal-1 (id=103, address 10.0.0.3) NOT in the cleanup ledger"),
+                   beforeFirstDelete);
+        assertTrue(beforeFirstDelete.contains("prod-core-0 (id=101, address 203.0.113.1)" + System.lineSeparator()),
+                   beforeFirstDelete);
+    }
+
+    private static Server.PublicNet publicNet(String ip) {
+        return new Server.PublicNet(new Server.Ipv4(ip), null);
+    }
+
+    private static Server addressedServer(long id, String name, Server.PublicNet publicNet, String privateIp) {
+        return new Server(id,
+                          name,
+                          "running",
+                          null,
+                          null,
+                          publicNet,
+                          List.of(new Server.PrivateNet(1L, privateIp)),
+                          Map.of("aether-cluster", "prod"),
+                          null);
+    }
+
+    /// The `deleteCalls` sink, noting what had been printed when each delete arrived.
+    static final class PrintedAtDelete extends ArrayList<Long> {
+        private final transient ByteArrayOutputStream out;
+        private final transient List<String> snapshots = new ArrayList<>();
+
+        PrintedAtDelete(ByteArrayOutputStream out) {
+            this.out = out;
+        }
+
+        @Override
+        public boolean add(Long serverId) {
+            snapshots.add(out.toString(StandardCharsets.UTF_8));
+
+            return super.add(serverId);
+        }
+    }
+
     /// Supersedes `destroy_vmSweep_blankClusterName_skipsWithoutProviderCalls`. A blank cluster name
     /// cannot scope a selector, so the sweep used to check for one and skip. `ClusterName` removes the
     /// input instead: the sweep's parameter cannot hold a blank, so the unscoped call it guarded

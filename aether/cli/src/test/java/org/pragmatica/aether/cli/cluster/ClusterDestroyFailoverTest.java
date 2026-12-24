@@ -401,7 +401,7 @@ class ClusterDestroyFailoverTest {
     /// `--force-undrained` over an identity refusal: what a provider is asked to delete comes from this cluster's own
     /// ledger. The address answers as another cluster and lists its own nodes; none of them reaches a call of any kind.
     @Test
-    void destroy_forcedAfterAnotherClusterAnswered_deletesFromThisClustersLedgerOnly() {
+    void destroy_forcedAfterAnotherClusterAnswered_handsTheProviderOnlyThisClustersLedgerAndName() {
         var ledger = BootstrapState.initialState(CLUSTER, "h", "now")
                                    .withResource(ProvisionedVm.provisionedVm("hetzner", "vm-mine", "core-source", "core"));
         var handed = new ArrayList<BootstrapState>();
