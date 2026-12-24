@@ -22,8 +22,8 @@ import org.pragmatica.lang.Result;
 /// Drain evictions (C18, reconcile step 4, B-060, B-072): a draining node's instances are replaced elsewhere, one at a time.
 ///
 /// For the first instance on the node, a replacement is placed on the least-loaded eligible node that does not hold the
-/// artifact; the original gets goal UNLOADED (NT-41) once the ACTIVE instances elsewhere reach the desired count, or the number of
-/// eligible nodes, ready or not, when that is smaller. The loop steps every
+/// artifact; the original gets goal UNLOADED (NT-41) once the ACTIVE instances elsewhere reach the desired count (for the old version of a
+/// rollout: the count it has, `heldOld`), or the number of eligible nodes, ready or not, when that is smaller. The loop steps every
 /// `drainStep` (2 s) until the node holds nothing, and is abandoned when the node is no longer draining. A drain report
 /// that repeats while the loop runs starts nothing new (the loop is a set member).
 public sealed interface Drains {
@@ -54,9 +54,18 @@ public sealed interface Drains {
     }
 
     private static ClusterModel abandon(ClusterModel m, Ctx ctx, NodeId node) {
-        m.drainLoops = m.drainLoops.remove(node);
+        return Lifecycle.cancel(endLoop(m, node), ctx, timer(node));
+    }
 
-        return Lifecycle.cancel(m, ctx, timer(node));
+    private static ClusterModel endLoop(ClusterModel m, NodeId node) {
+        m.drainLoops = m.drainLoops.remove(node);
+        m.drainReplacements.keys()
+                           .stream()
+                           .filter(original -> original.node()
+                                                       .equals(node))
+                           .forEach(original -> m.drainReplacements = m.drainReplacements.remove(original));
+
+        return m;
     }
 
     private static TimerId timer(NodeId node) {
@@ -80,10 +89,9 @@ public sealed interface Drains {
         var held = heldBy(m, node);
 
         if (held.isEmpty()) {
-            m.drainLoops = m.drainLoops.remove(node);
             ctx.emit(new ClusterEffect.Log("Drain complete for node " + node.id()));
 
-            return m;
+            return endLoop(m, node);
         }
 
         evict(m, ctx, held.getFirst());
@@ -109,10 +117,9 @@ public sealed interface Drains {
     /// permanently failed is not placed again: the original stays until a new attempt clears the mark (#4049).
     private static ClusterModel evict(ClusterModel m, Ctx ctx, SlicePair original) {
         var artifact = original.artifact();
-        var target = committedTarget(m, artifact);
-        var policy = policy(target);
-        var required = required(target, Placement.eligibleCount(m, policy));
+        var policy = policy(m.targets.get(artifact.base()));
         var elsewhere = instancesElsewhere(m, artifact);
+        var required = required(desired(m, artifact, elsewhere.size()), Placement.eligibleCount(m, policy));
 
         if (activeAmong(m, elsewhere) >= required) {
             Outbox.goal(m, original, SliceGoal.UNLOADED, GoalMode.FRESH, Option.none(), "drain");
@@ -122,19 +129,44 @@ public sealed interface Drains {
 
         if (elsewhere.size() < required && !Slices.permanentlyFailed(m, artifact)) {
             replacementNode(m, ctx, artifact, Placement.audience(m, policy)).onPresent(node -> deployReplacement(m,
-                                                                                                                 ctx,
-                                                                                                                 artifact,
+                                                                                                                 original,
                                                                                                                  node));
         }
 
         return m;
     }
 
-    /// The committed target that names this exact version. An older version (a rolling update) has none.
-    private static Option<SliceTargetValue> committedTarget(ClusterModel m, Artifact artifact) {
+    /// The count to hold: the committed target's when it names this exact version; for the old version of a rollout, whose target names the
+    /// new version, its own (`heldOld`); else one.
+    private static int desired(ClusterModel m, Artifact artifact, int elsewhere) {
         return m.targets.get(artifact.base())
                         .filter(target -> target.currentVersion()
-                                                .equals(artifact.version()));
+                                                .equals(artifact.version()))
+                        .map(SliceTargetValue::targetInstances)
+                        .orElse(() -> heldOld(m, artifact, elsewhere))
+                        .or(1);
+    }
+
+    /// C-4049-DRAIN am1 (D2): the old version of a rollout, while its routing names it, is held at the instances it has now: those elsewhere
+    /// plus the originals on draining nodes that have no replacement yet, so a replacement never raises the count. An instance lost by a
+    /// crash is not replaced. After a leader change, a replacement placed before it counts as one more instance: too many, never too few.
+    private static Option<Integer> heldOld(ClusterModel m, Artifact artifact, int elsewhere) {
+        return m.routings.get(artifact.base())
+                         .filter(routing -> routing.oldVersion()
+                                                   .equals(artifact.version()))
+                         .map(_ -> elsewhere + unreplaced(m, artifact).size());
+    }
+
+    /// The instances on draining nodes for which no replacement is placed (a replacement that is no longer wanted is none).
+    private static List<SlicePair> unreplaced(ClusterModel m, Artifact artifact) {
+        return Rows.allInstances(m, artifact)
+                   .stream()
+                   .filter(pair -> m.seams.draining()
+                                          .contains(pair.node()))
+                   .filter(pair -> !m.drainReplacements.get(pair)
+                                                       .map(replacement -> Rows.wantsInstance(m, replacement))
+                                                       .or(false))
+                   .toList();
     }
 
     /// The target's placement; the cores without a target or when it does not parse (FER: the drain goes on; the reconcile reports the
@@ -149,11 +181,8 @@ public sealed interface Drains {
     }
 
     /// The desired count, capped by the eligible nodes, ready or not (`Placement.eligibleCount`): without the cap a slice on every node would
-    /// hold the drain for ever. At least one while any is desired, so with no eligible node the last ACTIVE instance stays. No target counts
-    /// as one desired.
-    private static int required(Option<SliceTargetValue> target, int eligible) {
-        var desired = target.map(SliceTargetValue::targetInstances).or(1);
-
+    /// hold the drain for ever. At least one while any is desired, so with no eligible node the last ACTIVE instance stays.
+    private static int required(int desired, int eligible) {
         return Math.min(desired, Math.max(1, eligible));
     }
 
@@ -182,11 +211,16 @@ public sealed interface Drains {
                        .orElse(Option.none());
     }
 
-    private static ClusterModel deployReplacement(ClusterModel m, Ctx ctx, Artifact artifact, NodeId node) {
+    /// The replacement is recorded for an original that has none; with two nodes draining that need not be the one being stepped.
+    private static ClusterModel deployReplacement(ClusterModel m, SlicePair original, NodeId node) {
+        var artifact = original.artifact();
         var current = Rows.allInstances(m, artifact).size();
+        var replacement = SlicePair.slicePair(node, artifact);
 
+        m.drainReplacements = m.drainReplacements.put(Option.from(unreplaced(m, artifact).stream().findFirst()).or(original),
+                                                      replacement);
         Outbox.goalAnnouncing(m,
-                              SlicePair.slicePair(node, artifact),
+                              replacement,
                               SliceGoal.LOADED,
                               GoalMode.FRESH,
                               Option.none(),
