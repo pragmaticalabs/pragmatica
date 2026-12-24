@@ -124,9 +124,7 @@ public record AetherKeyWriteRule(List<Class<? extends AetherValue>> valueTypes,
             case SchemaVersionKey _ -> lastWriterWins(key,
                                                       "latest schema status of a datasource; no store-side fence",
                                                       SchemaVersionValue.class);
-            case SchemaMigrationLockKey _ -> lastWriterWins(key,
-                                                            "lock row without a store-side fence: the claimant reads its own value back",
-                                                            SchemaMigrationLockValue.class);
+            case SchemaMigrationLockKey _ -> fenced(key, SchemaMigrationLockValue.class);
             case GossipKeyRotationKey _ -> fenced(key, GossipKeyRotationValue.class);
             case GovernorAnnouncementKey _ -> fenced(key, GovernorAnnouncementValue.class);
             case CapacityLedgerKey _ -> fenced(key, CapacityLedgerValue.class);

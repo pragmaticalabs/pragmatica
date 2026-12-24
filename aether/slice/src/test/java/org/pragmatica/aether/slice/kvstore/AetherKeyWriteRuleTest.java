@@ -102,6 +102,12 @@ class AetherKeyWriteRuleTest {
             var second = value(valueType, false, merged);
 
             put(store, key, first);
+            // A leader-only or fenced-write-only key refuses every plain put, the first one included.
+            if (rule.fences().contains(Fence.LEADER_ONLY) || rule.fences().contains(Fence.FENCED_WRITE_ONLY)) {
+                assertThat(store.get(key).isEmpty()).as("plain put of %s", keyType.getSimpleName()).isTrue();
+                continue;
+            }
+
             assertThat(store.get(key).or(second)).as("first put of %s", keyType.getSimpleName()).isSameAs(first);
             put(store, key, second);
             var stored = store.get(key).or(first);
