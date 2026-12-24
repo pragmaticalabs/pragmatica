@@ -2684,6 +2684,8 @@ aether cluster revoke-key <keyId> [--immediate]
 |--------|-------------|
 | `--immediate` | Skip grace period, revoke immediately |
 
+The grace period never reaches past the expiry of the key, and revoking a key again can only bring its end closer.
+
 ### `aether cluster list-keys`
 
 List cluster API keys and optionally show audit trail.
