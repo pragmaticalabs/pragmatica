@@ -5,9 +5,12 @@ package org.pragmatica.aether.resource.entity;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +38,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 class EntityCommittedReadTest {
     private static final String KEYSPACE = "orders";
     private static final NodeId SELF = new NodeId("self-node");
+    private static final int RACE_KEYS = 2_000;
+    private static final int RACE_ROUNDS = 30;
+    private static final int RACE_BATCH = 500;
 
     private CommitGatedSubstrate substrate;
     private EntityFold fold;
@@ -468,6 +474,36 @@ class EntityCommittedReadTest {
         assertThat(fold.keptBeforeImages(0)).as("a checkpoint tick drops the rest, even when it offers no candidate").isEqualTo(0);
     }
 
+    /// Records applied while a candidate is encoded must not reach its contents: the state is copied BEFORE the before-images are read, and an image
+    /// is kept before its record is applied, so whatever the copy saw is rolled back. Everything applied after the preload is uncommitted, so every
+    /// candidate must hold exactly the preload. Many keys widen the copy; each round encodes while the writer is inside a batch.
+    @Test
+    void appliesRunningWhileTheCandidateIsEncoded_leaveNoUncommittedRecordInItsContents() {
+        fold.ready(0).await();
+        IntStream.range(0, RACE_KEYS).forEach(key -> applyRecord(upsert("k" + key, 0)));
+        substrate.commitThrough(RACE_KEYS - 1L);
+        var released = new AtomicInteger();
+        var writer = new Thread(() -> applyUncommitted(released));
+
+        writer.start();
+        try {
+            for (int round = 0; round < RACE_ROUNDS; round++) {
+                releaseBatch(released, writer);
+                assertHoldsExactlyThePreload(fold.checkpointCandidate(0, -1L).unwrap(),
+                                             round);
+            }
+
+            while (writer.isAlive()) {
+                Thread.onSpinWait();
+            }
+        } finally {
+            writer.interrupt();
+        }
+
+        assertThat(substrate.headOffset(KEYSPACE, 0)).as("control: every batch was applied")
+                  .isEqualTo(RACE_KEYS + RACE_ROUNDS * RACE_BATCH - 1L);
+    }
+
     /// A copy that cannot vouch for the owner epoch of the claim record (it holds the record, keeps no epoch history) cannot validate a checkpoint
     /// recorded elsewhere: it is discarded, whatever the digest says. The snapshot lacks `j`, so a seeded fold is observably wrong.
     @Test
@@ -514,6 +550,42 @@ class EntityCommittedReadTest {
 
     private void applyRecord(EntityLogRecord record) {
         fold.apply(0, substrate.appendRaw(record.encode()), record);
+    }
+
+    /// The writer of the race test: overwrites preloaded keys, only as far as `released` allows, until done or interrupted.
+    private void applyUncommitted(AtomicInteger released) {
+        for (int n = 0; n < RACE_ROUNDS * RACE_BATCH; n++) {
+            while (n >= released.get() && !Thread.currentThread().isInterrupted()) {
+                Thread.onSpinWait();
+            }
+
+            if (Thread.currentThread().isInterrupted()) {
+                return;
+            }
+
+            applyRecord(upsert("k" + n * 7919L % RACE_KEYS, 1));
+        }
+    }
+
+    /// Lets the writer apply one more batch and returns once its first record is in the log, so the rest of the batch runs beside the caller.
+    private void releaseBatch(AtomicInteger released, Thread writer) {
+        var head = substrate.headOffset(KEYSPACE, 0);
+
+        released.addAndGet(RACE_BATCH);
+        while (substrate.headOffset(KEYSPACE, 0) == head && writer.isAlive()) {
+            Thread.onSpinWait();
+        }
+    }
+
+    private static void assertHoldsExactlyThePreload(EntityFold.CheckpointCandidate candidate, int round) {
+        var state = EntityFoldSnapshot.decode(candidate.snapshot()).unwrap().state();
+
+        assertThat(candidate.throughOffset()).as("round %d: the claim", round).isEqualTo(RACE_KEYS - 1L);
+        assertThat(state).as("round %d: the keys", round).hasSize(RACE_KEYS);
+        assertThat(state.values().stream().filter(value -> !Arrays.equals(value,
+                                                                          bytes("0"))).count()).as("round %d: uncommitted values",
+                                                                                                   round)
+                  .isZero();
     }
 
     private static EntityLogRecord upsert(String key, int value) {
