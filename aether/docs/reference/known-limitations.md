@@ -118,7 +118,7 @@ Aether's behavior **under sustained overload is not yet characterized**, and **s
 
 ## Multi-community / hierarchical scaling barrier — under validation
 
-Aether's two-layer topology (a 5–9-node Rabia core plus SWIM-gossip worker communities that scale horizontally) is **designed and wired for the steady state** — communities form, elect governors, and receive placed work — but its **partition response only landed in #590**, and the **multi-community barrier has not yet been crossed under load and chaos**. The first crossing — a 3-node core with 3×3 worker communities, chaos aimed at the core — is **under validation** (#367) and is the headline GA gate.
+Aether's two-layer topology (a 5–9-node Rabia core plus SWIM-gossip worker communities that scale horizontally) is **designed and wired for the steady state** — communities form, elect governors, and receive placed work — but the **worker side of its partition response only landed in #590**, and the **multi-community barrier has not yet been crossed under load and chaos**. The first crossing — a 3-node core with 3×3 worker communities, chaos aimed at the core — is **under validation** (#367) and is the headline GA gate.
 
 > **Correction, 2026-08-15 (#590).** This section previously described dissolve-on-core-isolation as
 > awaiting *proof*. That was wrong in a way worth recording: there was no mechanism to prove. Neither
@@ -130,24 +130,26 @@ Aether's two-layer topology (a 5–9-node Rabia core plus SWIM-gossip worker com
 > wording implied a built mechanism waiting on a test run. The mechanism now exists (see below); the
 > end-to-end proof genuinely is still pending.
 
+> **Correction, 2026-12-24 (#4049).** The core side of that mechanism was part of the legacy deployment
+> engine and went with it. The core no longer drops a community member it has observed absent from the
+> community's live count (below, #4451). The worker side is unchanged.
+
 We neither claim it works nor hide that it is the open frontier. Until #367 produces its three outputs, the validated topology is a **single-community** deployment on a core of 5–9 nodes. Specifically pending:
 
-- **Worker-community dissolve-on-core-isolation** — the mechanism landed in #590 and is **unit- and
-  mutation-verified, not integration-verified**. The core broadcasts `ClusterSyncPing` cluster-wide and
-  every live node answers; that one exchange now carries liveness both ways. A worker that has seen no
-  term-accepted ping for `timeouts.cluster.core_absence` (default 10s) dissolves LOCALLY — it never has
-  to write to the core, which is the point, since announcing dissolve normally means a consensus write
-  the isolated community cannot complete. The core independently stops counting a member it has had no
-  pong from for `timeouts.cluster.community_absence` (default 20s) and re-places the community's slices.
-  `core_absence < community_absence` is refused at config load, and that inequality is the whole
-  no-double-active guarantee: the community stops serving before the core hands its work to anyone else.
-  `[verified: CoreAbsenceDetectorTest 16/16, ClusterDeploymentStateCommunityFsmTest$CoreObservedAbsence
-  6/6, ClusterTimeoutsAbsenceOrderingTest 7/7 — each mutation-checked: removing the cold-start latch or
-  the observed-absence read turns exactly the guarding tests red]`
-  `[design intent — unverified: the ORDERING under a real partition. No in-JVM harness can produce one —
-  Forge is single-JVM and cannot sever the cluster network — so "the community stopped serving before
-  the core re-placed its work" is believed, not demonstrated, until a docker/cloud partition run.
-  Gated on #367.]`
+- **Worker-community dissolve-on-core-isolation** — the worker side landed in #590 and is
+  **unit-tested, not integration-verified**. A worker that has received no ping or pong from a core for
+  `timeouts.cluster.core_absence` (default 10s) drains itself. The decision is local and needs no write to
+  the core, which an isolated community cannot complete.
+  `[mechanism: CoreAbsenceDetector starts its clock at the first core ping or pong and drains a worker once the silence reaches core_absence]`
+  `core_absence >= community_absence` (default 20s) is refused at config load. The ordering is a timing
+  margin, not a no-double-active guarantee.
+- **A community with silent members is not demoted (#4451).** The deployment engine counts every roster
+  member as live until that member departs, so a community whose members the core has observed absent
+  stays ACTIVE. New placements still require the member to be in the READY view. The legacy engine dropped
+  such members from the count; that behaviour has not been restored.
+  `[mechanism: the community live count is the roster members that are not departed or departing; silence alone does not remove one]`
+  `[design intent — unverified: behaviour under a real network partition. No in-JVM harness can produce one —
+  Forge is single-JVM and cannot sever the cluster network. Gated on #367.]`
 - **The dissolve-timeout tuning curve** for hierarchical topologies — the recommended
   `core_absence`/`community_absence` pair for multi-community clusters comes out of this run. The
   defaults are multiples of the 1s ping cadence, chosen to clear a leader-election gap (pings originate
