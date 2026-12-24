@@ -1513,7 +1513,7 @@ public class RabiaEngine<C extends Command> {
              persistence,
              phaseStallCheck,
              consensusEventListener,
-             SubmissionIds.submissionIds());
+             SubmissionIds.submissionIds(config.submissionClock()));
     }
 
     /// `submissionIds` is the node's one source of submission ids; everything on the node that submits takes it from [#submissionIds()].

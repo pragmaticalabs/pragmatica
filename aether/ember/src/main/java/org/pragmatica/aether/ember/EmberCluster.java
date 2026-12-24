@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntConsumer;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -380,6 +381,8 @@ public final class EmberCluster {
 
     /// Per-node engine overrides (phase-3 design 8.2, W-29's misconfigured-newcomer arms), by NodeId; a node absent here takes [#deploymentEngine].
     private final Map<String, DeploymentEngine> nodeEngines = new ConcurrentHashMap<>();
+    /// [#withSubmissionClock]: the submission clocks of the nodes that do not use the system clock.
+    private final Map<String, LongSupplier> submissionClocks = new ConcurrentHashMap<>();
     /// Per-node `[streaming]` overrides (#2923), keyed by node id; a node without an entry uses [#streamingConfig].
     private final Map<String, StreamingConfig> nodeStreamingConfigs = new ConcurrentHashMap<>();
 
@@ -716,6 +719,19 @@ public final class EmberCluster {
     @Contract
     public void withDeploymentEngine(String nodeIdStr, DeploymentEngine engine) {
         nodeEngines.put(nodeIdStr, engine);
+    }
+
+    /// TEST SEAM (#4334) — the node `nodeIdStr` mints its submission ids from `clock` (milliseconds since the epoch) instead of the system
+    /// clock, as a host whose clock is off does. MUST be called before that node is created. Harness-scoped; production paths never call this.
+    @Contract
+    public void withSubmissionClock(String nodeIdStr, LongSupplier clock) {
+        submissionClocks.put(nodeIdStr, clock);
+    }
+
+    private ProtocolConfig protocolOf(NodeId nodeId) {
+        var protocol = ProtocolConfig.testConfig(participationMarker(nodeId), identityLedgerFile(nodeId));
+
+        return Option.option(submissionClocks.get(nodeId.id())).fold(() -> protocol, protocol::withSubmissionClock);
     }
 
     private StreamingConfig streamingConfigOf(NodeId nodeId) {
@@ -2281,8 +2297,7 @@ public final class EmberCluster {
         var certificateProvider = SelfSignedCertificateProvider.selfSignedCertificateProvider(clusterSecret.get()).unwrap();
         var quicTls = buildForgeQuicTls(nodeId, certificateProvider);
         var config = new AetherNodeConfig(topology,
-                                          ProtocolConfig.testConfig(participationMarker(nodeId),
-                                                                    identityLedgerFile(nodeId)),
+                                          protocolOf(nodeId),
                                           SliceActionConfig.sliceActionConfig(),
                                           sliceConfig.get(),
                                           mgmtPort,
