@@ -21,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import org.pragmatica.aether.deployment.DeploymentMap;
 import org.pragmatica.aether.environment.AutoHealConfig;
@@ -579,6 +580,162 @@ class ClusterTopologyManagerMarkAnswersTest {
 
         awaitReapGivenUp(startFailingReap("i-2"));
         assertWarnedAndMarked(1);
+    }
+
+    /// Two clears of one mark in flight. The delete of the first committed, so the refusal of the second does not set the mark back, although it is
+    /// answered first.
+    @Test
+    void twoClears_refusalAnsweredBeforeTheCommit_nextFailureIsAnnounced() {
+        openWarning();
+        var secondRead = holdNext(heldRead);
+        var second = forcedClear();
+        var first = clearWithItsDeleteInFlight();
+
+        secondRead.succeed(shown.get());
+        assertClearFailed(second);
+        first.answer().succeed(Unit.unit());
+        assertClearSucceeded(first.outcome());
+        assertThat(marks).as("committed marks after the clears").isEmpty();
+
+        awaitReapGivenUp(startFailingReap("i-2"));
+        assertWarnedAndMarked(2);
+    }
+
+    /// The same, answered in the order the store decided.
+    @Test
+    void twoClears_refusalAnsweredAfterTheCommit_nextFailureIsAnnounced() {
+        openWarning();
+        var secondRead = holdNext(heldRead);
+        var second = forcedClear();
+        var first = clearWithItsDeleteInFlight();
+
+        first.answer().succeed(Unit.unit());
+        assertClearSucceeded(first.outcome());
+        secondRead.succeed(shown.get());
+        assertClearFailed(second);
+        assertThat(marks).as("committed marks after the clears").isEmpty();
+
+        awaitReapGivenUp(startFailingReap("i-2"));
+        assertWarnedAndMarked(2);
+    }
+
+    /// Between the two answers the store holds no mark, so a reap that fails for good there is announced.
+    @Test
+    void twoClears_reapFailsBetweenTheRefusalAndTheCommit_warnsAgain() {
+        openWarning();
+        var secondRead = holdNext(heldRead);
+        var second = forcedClear();
+        var first = clearWithItsDeleteInFlight();
+
+        secondRead.succeed(shown.get());
+        assertClearFailed(second);
+        awaitReapGivenUp(startFailingReap("i-2"));
+        assertWarnedAndMarked(2);
+
+        first.answer().succeed(Unit.unit());
+        assertClearSucceeded(first.outcome());
+        awaitReapGivenUp(startFailingReap("i-3"));
+        assertWarnedAndMarked(2);
+    }
+
+    /// The first delete is refused and the second commits: the mark is gone whichever is answered first.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void twoClears_firstRefusedSecondCommitted_nextFailureIsAnnounced(boolean refusalFirst) {
+        openWarning();
+        nextDeleteRefused.set(true);
+        var refused = clearWithItsDeleteInFlight();
+        var committed = clearWithItsDeleteInFlight();
+        assertThat(marks).as("committed marks after the second delete").isEmpty();
+
+        if (refusalFirst) {
+            answerRefusal(refused);
+            answerCommit(committed);
+        } else {
+            answerCommit(committed);
+            answerRefusal(refused);
+        }
+
+        awaitReapGivenUp(startFailingReap("i-2"));
+        assertWarnedAndMarked(2);
+    }
+
+    /// No delete committed, so the mark and its warning stand once the last refusal is in.
+    @Test
+    void twoClears_bothRefused_staysMarkedNoSecondWarning() {
+        openWarning();
+        nextDeleteRefused.set(true);
+        var first = clearWithItsDeleteInFlight();
+        nextDeleteRefused.set(true);
+        var second = clearWithItsDeleteInFlight();
+
+        answerRefusal(first);
+        answerRefusal(second);
+
+        awaitReapGivenUp(startFailingReap("i-2"));
+        assertWarnedAndMarked(1);
+    }
+
+    /// The second clear finds no mark left to delete, so both succeed, and the late answer of the first changes nothing.
+    @Test
+    void twoClears_bothCommitted_nextFailureIsAnnounced() {
+        openWarning();
+        var first = clearWithItsDeleteInFlight();
+
+        assertClearSucceeded(forcedClear());
+        answerCommit(first);
+
+        awaitReapGivenUp(startFailingReap("i-2"));
+        assertWarnedAndMarked(2);
+    }
+
+    /// A warning is raised between the two clears. The commit of the first delete took the earlier mark; the second is refused, so the later mark stands.
+    @Test
+    void raisedBetweenTwoClears_firstCommittedSecondRefused_staysMarkedNoThirdWarning() {
+        openWarning();
+        var first = clearWithItsDeleteInFlight();
+        awaitReapGivenUp(startFailingReap("i-2"));
+        assertWarnedAndMarked(2);
+        nextDeleteRefused.set(true);
+        var second = clearWithItsDeleteInFlight();
+
+        answerCommit(first);
+        answerRefusal(second);
+
+        awaitReapGivenUp(startFailingReap("i-3"));
+        assertWarnedAndMarked(2);
+    }
+
+    /// The other way round: the refusal of the first delete is about the earlier mark, and the second delete took the later one.
+    @Test
+    void raisedBetweenTwoClears_firstRefusedSecondCommitted_nextFailureIsAnnounced() {
+        openWarning();
+        nextDeleteRefused.set(true);
+        var first = clearWithItsDeleteInFlight();
+        awaitReapGivenUp(startFailingReap("i-2"));
+        assertWarnedAndMarked(2);
+        var second = clearWithItsDeleteInFlight();
+        assertThat(marks).as("committed marks after the second delete").isEmpty();
+
+        answerRefusal(first);
+        answerCommit(second);
+
+        awaitReapGivenUp(startFailingReap("i-3"));
+        assertWarnedAndMarked(3);
+    }
+
+    private static void answerCommit(ClearInFlight clear) {
+        clear.answer().succeed(Unit.unit());
+        assertClearSucceeded(clear.outcome());
+    }
+
+    private static void answerRefusal(ClearInFlight clear) {
+        clear.answer().succeed(Unit.unit());
+        assertClearFailed(clear.outcome());
+    }
+
+    private static void assertClearSucceeded(Promise<Unit> outcome) {
+        assertThat(outcome.await().isSuccess()).as("the clear succeeded").isTrue();
     }
 
     /// The clear as its operator sees it, and the answer of the store to its delete.
