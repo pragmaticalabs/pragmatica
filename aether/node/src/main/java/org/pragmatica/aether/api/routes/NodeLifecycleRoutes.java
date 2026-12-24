@@ -111,8 +111,10 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// (#2015). The refusal event fires on the transition into open, the recovery event on the transition out of it. Each transition
     /// takes the target's entry, chains on it and leaves its own in one atomic put, so transitions of one target run one at a time
     /// in the order they were asked for, also while one of them is still reading the cluster event log. The entry of a target that has
-    /// left the membership is removed once it settles closed ([#forgetDeparted]).
+    /// left the membership is removed once it settles closed and no departure of the target is still to be handled ([#forgetDeparted]).
     private final Map<String, Remembered> floorRefusals = new ConcurrentHashMap<>();
+    /// How many departure tasks of each target have been asked for and have not run ([#onMemberDeparted]).
+    private final Map<String, Integer> queuedDepartures = new ConcurrentHashMap<>();
 
     /// How long a read of the cluster event log may take before the target counts as unknown (#2015). No request waits for it.
     private static final TimeSpan REFUSAL_READ_BOUND = TimeSpan.timeSpan(5).seconds();
@@ -711,9 +713,26 @@ public final class NodeLifecycleRoutes implements RouteSource {
     }
 
     /// The recovery counterpart of the refusal event: only when this target WAS refused, by this leader or, per the event log, an
-    /// earlier one, and once.
+    /// earlier one, and once. This is the form a request asks for. For a target that has left and that this node holds nothing for it
+    /// does nothing: the departure task reads the log for that target, or has read it and forgotten it, and a second read before the
+    /// recovery landed there would raise it again. Membership is read after the entry is in place, so a departure that lands later
+    /// queues its task behind it.
     private Promise<Unit> raiseFloorRecovery(SliceFloor floor, String nodeId, String operation, String how) {
-        return floorTransition(floor, nodeId, open -> admitted(floor, nodeId, operation, how, open));
+        var next = Promise.<Option<Boolean>> promise();
+        var entry = Remembered.remembered(floor.history().term().getAsLong(), next);
+        var previous = Option.option(floorRefusals.put(nodeId, entry));
+
+        return previous.isEmpty() && hasLeft(nodeId)
+               ? leaveToDeparture(nodeId, entry)
+               : follow(floor, nodeId, previous, entry, open -> admitted(floor, nodeId, operation, how, open));
+    }
+
+    /// Answering "unknown" makes a departure task already queued behind this entry read the log itself.
+    private Promise<Unit> leaveToDeparture(String target, Remembered entry) {
+        floorRefusals.remove(target, entry);
+        entry.open().resolve(Option.none());
+
+        return Promise.unitPromise();
     }
 
     /// Runs `transition` on whether a refusal of `target` is open, after the transitions of the target asked for earlier. The answer
@@ -722,31 +741,56 @@ public final class NodeLifecycleRoutes implements RouteSource {
     private Promise<Unit> floorTransition(SliceFloor floor,
                                           String target,
                                           Fn1<Option<Boolean>, Option<Boolean>> transition) {
-        var term = floor.history().term().getAsLong();
         var next = Promise.<Option<Boolean>> promise();
-        var entry = Remembered.remembered(term, next);
-        var previous = Option.option(floorRefusals.put(target, entry));
+        var entry = Remembered.remembered(floor.history().term().getAsLong(), next);
 
-        return previous.filter(earlier -> earlier.term() == term)
+        return follow(floor, target, Option.option(floorRefusals.put(target, entry)), entry, transition);
+    }
+
+    private Promise<Unit> follow(SliceFloor floor,
+                                 String target,
+                                 Option<Remembered> previous,
+                                 Remembered entry,
+                                 Fn1<Option<Boolean>, Option<Boolean>> transition) {
+        return previous.filter(earlier -> earlier.term() == entry.term())
                        .map(Remembered::open)
                        .or(() -> Promise.success(Option.none()))
                        .flatMap(known -> knownOrRead(floor, target, known))
                        .map(transition)
-                       .withResult(next::resolve)
+                       .withResult(entry.open()::resolve)
                        .withSuccess(open -> forgetDeparted(target, entry, open))
                        .mapToUnit();
     }
 
     /// Every transition ends here, so no path leaves the closed entry of a target that had left by then. Kept: an open entry, which the
-    /// next drain request closes; an unknown one (the log could not be read), so that the next drain request reads again; and a newer
-    /// entry, whose own transition decides. A former leader keeps what it held when the target left, because it closes nothing: its
-    /// first drain request after leadership returns settles that entry, on one read.
+    /// next drain request closes; an unknown one (the log could not be read), so that the next drain request reads again; a newer
+    /// entry, whose own transition decides; and the entry of a target whose departure is still to be handled, which the departure task
+    /// settles. The FSM shows a member `Dead` before it tells anyone, so a dispatch of the member still running counts as that too. A
+    /// former leader keeps an open entry it held when the target left, because it closes nothing: its first drain request after
+    /// leadership returns settles that entry, on one read.
     @Contract
     private void forgetDeparted(String target, Remembered entry, Option<Boolean> open) {
-        if (!open.or(true) && hasLeftMembership(nodeSupplier.get().membershipFsm().memberStates(),
-                                                target)) {
+        if (!dispatchInFlight(target)) {
+            forgetClosed(target, entry, open);
+        }
+    }
+
+    @Contract
+    private void forgetClosed(String target, Remembered entry, Option<Boolean> open) {
+        if (!open.or(true) && !queuedDepartures.containsKey(target) && hasLeft(target)) {
             floorRefusals.remove(target, entry);
         }
+    }
+
+    private boolean dispatchInFlight(String target) {
+        return NodeId.nodeId(target)
+                     .map(nodeSupplier.get().membershipFsm()::dispatchInFlight)
+                     .or(false);
+    }
+
+    private boolean hasLeft(String target) {
+        return hasLeftMembership(nodeSupplier.get().membershipFsm().memberStates(),
+                                 target);
     }
 
     private Promise<Option<Boolean>> knownOrRead(SliceFloor floor, String target, Option<Boolean> known) {
@@ -855,14 +899,16 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// check.
     ///
     /// Called from the FSM's `onTransition` listener, which the FSM runs UNDER the member's transition guard. So this method takes NO
-    /// lock and does no work there: it only hands the departure to a virtual thread, which takes the routes monitor with nothing
-    /// else held. That monitor serialises departure tasks with each other only; admission holds none. Ordering: the transitions of one
-    /// target run one at a time, in the order they were asked for (see `floorRefusals`), and a recovery is raised only from the open
-    /// state, so it follows its refusal. A refusal asked for before the departure is closed by it; one that raced it and is asked for
-    /// after it stays open until the next drain request closes it ([#closeRefusalsOfDepartedTargets]). Only the leader reports a
-    /// departure.
+    /// lock and does no work there: it only marks the departure as still to be handled and hands it to a virtual thread, which takes
+    /// the routes monitor with nothing else held. While the mark stands the target's entry is kept, so a drain that closes the
+    /// refusal before the task runs leaves the task nothing to raise a second time. That monitor serialises departure tasks with each
+    /// other only; admission holds none. Ordering: the transitions of one target run one at a time, in the order they were asked for
+    /// (see `floorRefusals`), and a recovery is raised only from the open state, so it follows its refusal. A refusal asked for before
+    /// the departure is closed by it; one that raced it and is asked for after it stays open until the next drain request closes it
+    /// ([#closeRefusalsOfDepartedTargets]). Only the leader reports a departure.
     @SuppressWarnings("JBCT-RET-01")
     public void onMemberDeparted(NodeId node) {
+        queuedDepartures.merge(node.id(), 1, Integer::sum);
         Thread.ofVirtual().name("slice-floor-departure-" + node.id()).start(() -> closeRefusalOnDeparture(node));
     }
 
@@ -876,12 +922,30 @@ public final class NodeLifecycleRoutes implements RouteSource {
         if (hasLeftMembership(tracked, node.id())) {
             sliceFloor.onPresent(floor -> closeDepartedOnLeader(floor, node.id()));
         }
+
+        departureHandled(node.id());
+    }
+
+    /// Settles what was kept for this task, on every node and also when the task raised nothing.
+    @Contract
+    private void departureHandled(String target) {
+        queuedDepartures.computeIfPresent(target, (_, queued) -> queued == 1
+                                                                 ? null
+                                                                 : queued - 1);
+        Option.option(floorRefusals.get(target)).onPresent(entry -> forgetWhenSettled(target, entry));
+    }
+
+    @Contract
+    private void forgetWhenSettled(String target, Remembered entry) {
+        entry.open().withSuccess(open -> forgetClosed(target, entry, open));
     }
 
     /// Only the leader reports a departure: every node sees the edge, and a former leader still remembers what it refused (#2015).
     private void closeDepartedOnLeader(SliceFloor floor, String nodeId) {
         if (floor.history().leading().getAsBoolean()) {
-            raiseFloorRecovery(floor, nodeId, "drain", "the node left the membership");
+            floorTransition(floor,
+                            nodeId,
+                            open -> admitted(floor, nodeId, "drain", "the node left the membership", open));
         }
     }
 

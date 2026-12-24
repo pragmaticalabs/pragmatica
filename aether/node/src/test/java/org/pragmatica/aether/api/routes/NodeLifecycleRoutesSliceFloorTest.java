@@ -1022,7 +1022,7 @@ class NodeLifecycleRoutesSliceFloorTest {
     @Test
     void drainBeforeTheQueuedDepartureTask_raisesOneRecovery_andForgetsTheTarget() {
         var logged = new AtomicReference<>(Promise.success(false));
-        var routes = routesWithLog(target -> recordRead(target, logged.get()));
+        var routes = routesWithLog(showingNodeTwo(logged));
         refuseNodeTwo(routes, logged);
 
         synchronized (routes) {
@@ -1040,7 +1040,7 @@ class NodeLifecycleRoutesSliceFloorTest {
     @Test
     void drainBetweenTheDeadStateAndItsNotice_raisesOneRecovery_andForgetsTheTarget() {
         var logged = new AtomicReference<>(Promise.success(false));
-        var routes = routesWithLog(target -> recordRead(target, logged.get()));
+        var routes = routesWithLog(showingNodeTwo(logged));
         refuseNodeTwo(routes, logged);
         fsm.onTransition(record -> drainThenNotify(routes, record));
 
@@ -1069,6 +1069,10 @@ class NodeLifecycleRoutesSliceFloorTest {
                                      .containsExactly(OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED);
     }
 
+    private Fn1<Promise<Boolean>, String> showingNodeTwo(AtomicReference<Promise<Boolean>> logged) {
+        return target -> recordRead(target, target.equals(node(2).id()) ? logged.get() : Promise.success(false));
+    }
+
     private void refuseNodeTwo(NodeLifecycleRoutes routes, AtomicReference<Promise<Boolean>> logged) {
         host(slice("a", 3, 2), node(1), node(2), node(3));
         pendingDrains.add(node(1));
@@ -1078,9 +1082,12 @@ class NodeLifecycleRoutesSliceFloorTest {
         logged.set(Promise.success(true));
     }
 
+    /// The production wiring of the notice, with a drain of another node ahead of it.
     private void drainThenNotify(NodeLifecycleRoutes routes, MembershipTransitionRecord record) {
-        assertThat(routes.drainNodeForTest(node(4).id()).await().isSuccess()).isTrue();
-        routes.onMemberDeparted(record.nodeId());
+        if ("Dead".equals(record.toState())) {
+            assertThat(routes.drainNodeForTest(node(4).id()).await().isSuccess()).isTrue();
+            routes.onMemberDeparted(record.nodeId());
+        }
     }
 
     /// Forgotten is seen in a later term: a kept entry would be read from the log again by the next drain request.
