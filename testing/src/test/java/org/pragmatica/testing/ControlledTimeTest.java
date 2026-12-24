@@ -514,9 +514,9 @@ class ControlledTimeTest {
         @Test
         void advance_interruptedWaiterThatNeverResumes_isNamed() throws InterruptedException {
             var time = ControlledTime.controlledTime(timeSpan(200).millis());
-            var waiter = SlowToResume.slowToResume();
-
             time.hold(7);
+            // After hold: a task counts for the holder it was submitted under.
+            var waiter = SlowToResume.slowToResume();
 
             try {
                 waiter.finish.countDown();

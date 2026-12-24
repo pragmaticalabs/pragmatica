@@ -21,7 +21,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.LockSupport;
 
 import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.lang.utils.Retry;
@@ -215,14 +214,20 @@ class PromiseAwaitInterruptionTest {
     }
 
     @Test
-    void await_timeoutTooLargeToAdd_stillWaits() {
+    void await_timeoutTooLargeToAdd_stillWaits() throws InterruptedException {
         var promise = Promise.<Unit>promise();
-        Thread.ofVirtual()
-              .start(() -> {
-                  LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100));
-                  promise.succeed(Unit.unit());
-              });
+        var seen = new AtomicReference<Result<Unit>>();
+        var waiter = Thread.ofVirtual()
+                           .start(() -> seen.set(promise.await(timeSpan(Long.MAX_VALUE).nanos())));
 
-        assertThat(promise.await(timeSpan(Long.MAX_VALUE).nanos()).isSuccess()).isTrue();
+        // Resolved only once the waiter is parked, or has given up.
+        while (waiter.getState() != Thread.State.TIMED_WAITING && waiter.isAlive()) {
+            Thread.onSpinWait();
+        }
+
+        promise.succeed(Unit.unit());
+        waiter.join();
+
+        assertThat(seen.get().isSuccess()).isTrue();
     }
 }
