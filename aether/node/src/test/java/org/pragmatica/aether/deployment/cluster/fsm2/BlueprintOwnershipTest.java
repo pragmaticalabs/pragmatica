@@ -304,7 +304,7 @@ class BlueprintOwnershipTest {
                   .satisfies(warn -> assertThat(warn.message()).contains(ORDERS.base().asString(),
                                                                          V1,
                                                                          "delete that blueprint version"));
-        assertThat(Blueprints.conflictingOwner(h.model(), blueprintId(FOREIGN), foreign.blueprint())).isEqualTo(Option.some(held));
+        assertThat(Blueprints.conflictingOwner(h.model(), foreign)).isEqualTo(Option.some(held));
         assertThat(h.submits(SubmitKind.TARGETS)).as("the refused blueprint writes no target").isEmpty();
         assertOwner(h, V1);
     }

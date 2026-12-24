@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.Map;
 import java.util.function.Predicate;
@@ -94,8 +95,8 @@ public sealed interface Blueprints {
         var put = Routes.classify(m, id, value);
         var restored = restored(m, id, value, put);
         // A restored version lost no more than the slices another blueprint took meanwhile: `restoredSlices` leaves those out.
-        if (!restored && conflictingOwner(m, id, expanded).isPresent()) {
-            return rejected(m, ctx, id, expanded);
+        if (!restored && conflictingOwner(m, value).isPresent()) {
+            return rejected(m, ctx, id, value);
         }
 
         var slices = restored
@@ -153,7 +154,7 @@ public sealed interface Blueprints {
     private static List<ResolvedSlice> restoredSlices(ClusterModel m, AppBlueprintValue value) {
         return declared(value.blueprint()).stream()
                        .filter(slice -> heldByAnother(m,
-                                                      value.blueprint().id(),
+                                                      value,
                                                       slice.artifact().base()).isEmpty())
                        .filter(slice -> overtaker(m,
                                                   value,
@@ -200,7 +201,7 @@ public sealed interface Blueprints {
     private static boolean reportedTaken(ClusterModel m, Ctx ctx, AppBlueprintValue restored, ResolvedSlice slice) {
         var base = slice.artifact().base();
         var id = restored.blueprint().id();
-        var held = heldByAnother(m, id, base);
+        var held = heldByAnother(m, restored, base);
 
         held.onPresent(taken -> ctx.warn(TAKEN_ROLLBACK,
                                          base.asString(),
@@ -218,7 +219,7 @@ public sealed interface Blueprints {
                                                                           AppBlueprintValue restored,
                                                                           ResolvedSlice slice) {
         return heldByAnother(m,
-                             restored.blueprint().id(),
+                             restored,
                              slice.artifact().base()).map(held -> holderWitness(m, held))
                             .orElse(() -> rollbackOvertaker(m, rolledBack, restored, slice).map(overtaker -> ownerWitness(m,
                                                                                                                           overtaker)));
@@ -318,43 +319,92 @@ public sealed interface Blueprints {
     }
 
     /// C2: another blueprint (of a different base) already holds a slice of this one.
-    static Option<SliceHeld> conflictingOwner(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
-        return expanded.loadOrder()
-                       .stream()
+    static Option<SliceHeld> conflictingOwner(ClusterModel m, AppBlueprintValue value) {
+        var counted = storedBeforePublish(m, value);
+
+        return declared(value.blueprint()).stream()
                        .map(slice -> slice.artifact()
                                           .base())
-                       .flatMap(base -> heldByAnother(m, id, base).stream())
+                       .flatMap(base -> heldByAnother(m, value, base, counted).stream())
                        .findFirst()
                        .map(Option::some)
                        .orElse(Option.none());
     }
 
-    /// The holder of a committed target; without one only a declaration in progress holds the slice.
-    private static Option<SliceHeld> heldByAnother(ClusterModel m, BlueprintId id, ArtifactBase base) {
-        return targetHolder(m, base).orElse(() -> claimant(m, base))
+    private static Option<SliceHeld> heldByAnother(ClusterModel m, AppBlueprintValue value, ArtifactBase base) {
+        return heldByAnother(m, value, base, publishedBefore(value));
+    }
+
+    /// The holder of a committed target; without a target only a declaration in progress holds the slice.
+    private static Option<SliceHeld> heldByAnother(ClusterModel m,
+                                                   AppBlueprintValue value,
+                                                   ArtifactBase base,
+                                                   Predicate<AppBlueprintValue> counted) {
+        return targetHolder(m, base, counted).orElse(() -> claimant(m, base).filter(_ -> !m.targets.containsKey(base)))
                            .filter(owner -> !owner.base()
-                                                  .equals(id.base()))
+                                                  .equals(value.blueprint().id().base()))
                            .map(owner -> SliceHeld.sliceHeld(base, owner));
     }
 
     /// The committed target names the owner of its slice for as long as it exists, whether or not that blueprint still declares the slice or is
-    /// still published. A committed target without an owner is held by the first published blueprint that declares the slice (C-4395-OWNER am8):
-    /// a blueprint refused for it was published later and holds nothing.
-    private static Option<BlueprintId> targetHolder(ClusterModel m, ArtifactBase base) {
+    /// still published. A committed target without an owner is held by the first application that declares the slice (C-4395-OWNER am9), read from
+    /// the `counted` records: those stored before the judged one.
+    private static Option<BlueprintId> targetHolder(ClusterModel m,
+                                                    ArtifactBase base,
+                                                    Predicate<AppBlueprintValue> counted) {
         return m.targets.get(base)
                         .flatMap(target -> target.owningBlueprint()
-                                                 .orElse(() -> firstDeclarer(m, base)));
+                                                 .orElse(() -> firstDeclarer(m, base, counted)));
     }
 
-    private static Option<BlueprintId> firstDeclarer(ClusterModel m, ArtifactBase base) {
-        return Option.from(m.blueprints.values()
-                                       .stream()
-                                       .filter(value -> !value.registerOnly())
-                                       .filter(value -> declares(m,
-                                                                 value.blueprint().id(),
-                                                                 base))
-                                       .min(PUBLISH_ORDER)).map(value -> value.blueprint()
-                                                                              .id());
+    private static Option<BlueprintId> firstDeclarer(ClusterModel m,
+                                                     ArtifactBase base,
+                                                     Predicate<AppBlueprintValue> counted) {
+        return Option.from(storedRecords(m).filter(counted)
+                                        .sorted(PUBLISH_ORDER.reversed())
+                                        .collect(Collectors.groupingBy(other -> other.blueprint()
+                                                                                     .id()
+                                                                                     .base()))
+                                        .values()
+                                        .stream()
+                                        .flatMap(newestFirst -> declaringSince(newestFirst, base))
+                                        .min(PUBLISH_ORDER)).map(first -> first.blueprint()
+                                                                               .id());
+    }
+
+    /// The version since which an application declares `base` without a break; none when its last version does not declare it.
+    private static Stream<AppBlueprintValue> declaringSince(List<AppBlueprintValue> newestFirst, ArtifactBase base) {
+        return newestFirst.stream()
+                          .takeWhile(version -> declares(version, base))
+                          .reduce((_, older) -> older)
+                          .stream();
+    }
+
+    /// A version published again replaced its record; the apply it opened still has the replaced one.
+    private static Stream<AppBlueprintValue> storedRecords(ClusterModel m) {
+        var replaced = m.applies.keys()
+                                .stream()
+                                .filter(m.blueprints::containsKey)
+                                .flatMap(id -> m.applies.get(id)
+                                                        .flatMap(DeploymentApplyValue::previous)
+                                                        .stream());
+
+        return Stream.concat(m.blueprints.values().stream(),
+                             replaced)
+                     .filter(other -> !other.registerOnly());
+    }
+
+    /// While a publish is judged live its record is not in the model, so every record there was stored before it, whatever the clock of its node
+    /// said. A reindex can put the record there ahead of its notification (#3864); then only the publish order tells.
+    private static Predicate<AppBlueprintValue> storedBeforePublish(ClusterModel m, AppBlueprintValue value) {
+        return m.blueprints.get(value.blueprint().id())
+                           .filter(value::equals)
+                           .map(Blueprints::publishedBefore)
+                           .or(_ -> true);
+    }
+
+    private static Predicate<AppBlueprintValue> publishedBefore(AppBlueprintValue value) {
+        return other -> PUBLISH_ORDER.compare(other, value) < 0;
     }
 
     /// #4049: C2 refused `value`. No record says so, and a new leader indexes a refused blueprint like any other, so C2 is judged again from the
@@ -366,18 +416,22 @@ public sealed interface Blueprints {
                                                       slice.artifact().base()));
     }
 
-    /// Another application holds `base`: it holds the committed target ([#targetHolder]) or, without a holder, it published first and is still
+    /// Another application holds `base`: it holds the committed target ([#targetHolder]) or, without a target, it published first and is still
     /// deploying the slice.
     static boolean heldAgainst(ClusterModel m, AppBlueprintValue value, ArtifactBase base) {
         var application = value.blueprint().id().base();
 
-        return targetHolder(m, base).map(owner -> !owner.base()
-                                                        .equals(application))
+        return targetHolder(m,
+                            base,
+                            publishedBefore(value)).map(owner -> !owner.base()
+                                                                       .equals(application))
                            .or(() -> m.applies.keys()
                                               .stream()
                                               .filter(id -> !id.base()
                                                                .equals(application))
-                                              .filter(id -> declares(m, id, base) && hasOpenApply(m, id))
+                                              .filter(id -> !m.targets.containsKey(base)
+                                                            && declares(m, id, base)
+                                                            && hasOpenApply(m, id))
                                               .flatMap(id -> m.blueprints.get(id)
                                                                          .stream())
                                               .filter(other -> !other.registerOnly() && PUBLISH_ORDER.compare(other,
@@ -385,11 +439,11 @@ public sealed interface Blueprints {
                                               .anyMatch(other -> !refused(m, other)));
     }
 
-    private static ClusterModel rejected(ClusterModel m, Ctx ctx, BlueprintId id, ExpandedBlueprint expanded) {
+    private static ClusterModel rejected(ClusterModel m, Ctx ctx, BlueprintId id, AppBlueprintValue value) {
         ctx.warn("blueprint-rejected",
                  id.asString(),
                  "Blueprint '" + id.asString()
-                + "' rejected: " + conflictingOwner(m, id, expanded).map(SliceHeld::message).or(""));
+                + "' rejected: " + conflictingOwner(m, value).map(SliceHeld::message).or(""));
 
         return m;
     }
@@ -647,13 +701,15 @@ public sealed interface Blueprints {
 
     private static boolean declares(ClusterModel m, BlueprintId id, ArtifactBase base) {
         return m.blueprints.get(id)
-                           .filter(value -> value.blueprint()
-                                                 .loadOrder()
-                                                 .stream()
-                                                 .anyMatch(slice -> slice.artifact()
-                                                                         .base()
-                                                                         .equals(base)))
+                           .filter(value -> declares(value, base))
                            .isPresent();
+    }
+
+    private static boolean declares(AppBlueprintValue value, ArtifactBase base) {
+        return declared(value.blueprint()).stream()
+                       .anyMatch(slice -> slice.artifact()
+                                               .base()
+                                               .equals(base));
     }
 
     /// A completed rollout moves the target's version and leaves the replaced blueprint recorded as its owner: the slice belongs to the

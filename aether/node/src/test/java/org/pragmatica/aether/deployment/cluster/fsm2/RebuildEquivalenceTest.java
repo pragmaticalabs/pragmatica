@@ -1646,7 +1646,7 @@ class RebuildEquivalenceTest {
         assertThat(h.warns("blueprint-rejected")).singleElement()
                   .satisfies(warn -> assertThat(warn.message()).contains(BILLING.base().asString(),
                                                                          OTHER.asString()));
-        assertThat(Blueprints.conflictingOwner(h.model(), app("1.0.0"), published.blueprint()))
+        assertThat(Blueprints.conflictingOwner(h.model(), published))
                   .isEqualTo(Option.some(Blueprints.SliceHeld.sliceHeld(BILLING.base(), OTHER)));
     }
 
@@ -1775,11 +1775,23 @@ class RebuildEquivalenceTest {
     void redrive_refusedBlueprintAfterTheFirstDeclarerDroppedTheSlice_staysRefused() {
         var h = otherRunsOnAnOwnerlessTarget();
 
-        publishNext(h, "1.0.0", "a1", Option.none(), BILLING);
+        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
         publishOther(h, OTHER_NEXT, "o2", Option.none(), ORDERS_V2);
         changeLeader(h, Order.SORTED);
         assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("control: the apply of 1.0.0 is open").isTrue();
         play(h, SETTLED, othersThanOrdersV1());
+        assertTarget(h, BILLING, 1, Option.none());
+    }
+
+    /// C-4395-OWNER am9: 1.0.0 declares BILLING newly while OTHER holds it. The clock of its node is behind the clock that stamped OTHER.
+    @Test
+    void publish_newlyDeclaringApplicationWithASlowClock_isRefusedByName() {
+        var h = otherRunsOnAnOwnerlessTarget();
+        var newcomer = blueprint("org.example:app:1.0.0", false, "a1", slice(BILLING_NEXT, 1, 1, Set.of()));
+
+        publish(h, AppBlueprintValue.appBlueprintValue(newcomer.blueprint(), false, newcomer.attemptId(), newcomer.declaredRoutes(), 1L));
+        play(h, 1, othersThanOrdersV1());
+        assertRefusedForOther(h);
         assertTarget(h, BILLING, 1, Option.none());
     }
 
