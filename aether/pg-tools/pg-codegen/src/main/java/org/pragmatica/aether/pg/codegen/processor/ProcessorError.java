@@ -55,6 +55,12 @@ public final class ProcessorError {
              + "of either, never a JSON document or a value object stored in several columns";
     }
 
+    public static String compositeTooManyParts(String columnsType, int limit) {
+        return PREFIX + columnsType
+             + " has too many components to be read; a value object read from several columns has at most " + limit
+             + " parts";
+    }
+
     public static String compositeAlwaysNullable(String target, String type) {
         return PREFIX
              + "'" + target

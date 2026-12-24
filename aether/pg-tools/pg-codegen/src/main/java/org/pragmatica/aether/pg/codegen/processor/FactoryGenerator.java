@@ -29,21 +29,49 @@ public final class FactoryGenerator {
                              String innerTypeName,
                              List<MethodParam> signatureParams,
                              List<MethodParam> params,
-                             List<MapperColumn> mapperColumns,
+                             List<RowRead> mapperColumns,
                              boolean needsMapper,
                              Option<JavaTypeAccessor.AccessorInfo> scalarAccessor,
-                             Option<MapperColumn> documentColumn,
+                             Option<RowRead> documentColumn,
                              Option<String> scalarColumn,
                              boolean fallibleRecordFactory) {
         /// The type-named static factory the row mapper builds the result record through.
         BatchedAllRenderer.Factory recordFactory() {
             return BatchedAllRenderer.Factory.factory(innerTypeName, fallibleRecordFactory);
         }
+
+        /// Returns a copy for a result that is one value as a whole, which `read` produces without a row mapper method.
+        MethodInfo readingWhole(RowRead read) {
+            return new MethodInfo(methodName,
+                                  sqlConstantName,
+                                  sql,
+                                  returnKind,
+                                  returnTypeName,
+                                  innerTypeName,
+                                  signatureParams,
+                                  params,
+                                  List.of(),
+                                  false,
+                                  scalarAccessor,
+                                  Option.some(read),
+                                  scalarColumn,
+                                  false);
+        }
     }
 
     public record MethodParam(String name, String typeName, String accessor) {
         public static MethodParam simple(String name, String typeName) {
             return new MethodParam(name, typeName, name);
+        }
+    }
+
+    /// What a row mapper reads for one component, or for a result that is one value as a whole.
+    public sealed interface RowRead permits MapperColumn, CompositeRead {}
+
+    /// A composite value object read from one column per part; `expression` is the generated read, a `Result`.
+    public record CompositeRead(String expression) implements RowRead {
+        public static CompositeRead compositeRead(String expression) {
+            return new CompositeRead(expression);
         }
     }
 
@@ -54,7 +82,7 @@ public final class FactoryGenerator {
                                String accessorMethod,
                                String fieldName,
                                String typeArg,
-                               String liftExpr) {
+                               String liftExpr) implements RowRead {
         public static MapperColumn plain(String columnName, String accessorMethod, String fieldName, String typeArg) {
             return new MapperColumn(columnName, accessorMethod, fieldName, typeArg, "");
         }
@@ -147,7 +175,7 @@ public final class FactoryGenerator {
                 imports.add("org.pragmatica.lang.Unit");
             }
 
-            if (hasValueObjectColumn(method)) {
+            if (needsRowDecodeError(method)) {
                 imports.add("org.pragmatica.aether.resource.db.RowDecodeError");
             }
         }
@@ -325,7 +353,7 @@ public final class FactoryGenerator {
 
         if (columns.size() == 1) {
             sb.append("        return ");
-            appendColumnExpr(sb, columns.getFirst());
+            sb.append(columnExpr(columns.getFirst()));
             appendFactoryJoin(sb, method.recordFactory());
 
             return;
@@ -348,6 +376,13 @@ public final class FactoryGenerator {
           .append("::")
           .append(factory.methodName())
           .append(");\n");
+    }
+
+    static String columnExpr(RowRead read) {
+        return switch (read) {
+            case CompositeRead composite -> composite.expression();
+            case MapperColumn column -> columnExpr(column);
+        };
     }
 
     private static String columnExpr(MapperColumn col) {
@@ -383,10 +418,17 @@ public final class FactoryGenerator {
         sb.append(')');
     }
 
-    private static boolean hasValueObjectColumn(MethodInfo method) {
+    private static boolean needsRowDecodeError(MethodInfo method) {
         return method.mapperColumns.stream()
-                                   .anyMatch(MapperColumn::hasLift) || method.documentColumn.filter(MapperColumn::hasLift)
-                                                                                            .isPresent();
+                                   .anyMatch(FactoryGenerator::decodes) || method.documentColumn.filter(FactoryGenerator::decodes)
+                                                                                                .isPresent();
+    }
+
+    private static boolean decodes(RowRead read) {
+        return switch (read) {
+            case CompositeRead _ -> true;
+            case MapperColumn column -> column.hasLift();
+        };
     }
 
     /// One constant per `@Jsonb` type, taken from the generated codec holder: a record or enum by class, a `List`

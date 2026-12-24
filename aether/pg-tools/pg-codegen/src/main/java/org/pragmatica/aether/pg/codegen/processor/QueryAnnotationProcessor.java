@@ -4,6 +4,7 @@
 
 package org.pragmatica.aether.pg.codegen.processor;
 
+import org.pragmatica.aether.pg.codegen.BatchedAllRenderer;
 import org.pragmatica.aether.pg.codegen.NamingConvention;
 import org.pragmatica.aether.pg.codegen.TypeMapper;
 import org.pragmatica.aether.pg.codegen.annotation.Jsonb;
@@ -353,7 +354,14 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
                                                                 parsedCst,
                                                                 schema));
         validateRewrittenSql(execElement, methodName, rewritten.sql(), schemaOpt);
-        var mapperColumns = boundMapperColumns(execElement, resolved, resolveMapperColumns(execElement, resolved), Set.of());
+        var mapperColumns = boundMapperColumns(execElement,
+                                               methodName,
+                                               resolved,
+                                               resolveMapperColumns(execElement, resolved),
+                                               Set.of());
+        if (mapperColumns.isEmpty()) {
+            return null;
+        }
         var scalarNeeded = needsScalarColumn(resolved, documentRepr.isPresent());
         var scalarColumn = scalarNeeded
                            ? outputColumn(parsedCst)
@@ -369,20 +377,21 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         // parameter NAME, so declaration order and placeholder order are independent. Reordering
         // the signature too was "does not override" for a differently typed pair and, for a
         // same-typed pair, compiled and bound the caller's arguments to the wrong placeholders.
-        return new FactoryGenerator.MethodInfo(methodName,
-                                               FactoryGenerator.toSqlConstantName(methodName),
-                                               rewritten.sql(),
-                                               resolved.kind(),
-                                               resolved.innerTypeName(),
-                                               resolved.innerTypeName(),
-                                               originalParams,
-                                               bodyParams,
-                                               mapperColumns,
-                                               resolved.needsMapper(),
-                                               resolved.scalarAccessor(),
-                                               documentColumn,
-                                               scalarColumn,
-                                               fallibleRecordFactory(execElement, methodName, resolved));
+        var info = new FactoryGenerator.MethodInfo(methodName,
+                                                   FactoryGenerator.toSqlConstantName(methodName),
+                                                   rewritten.sql(),
+                                                   resolved.kind(),
+                                                   resolved.innerTypeName(),
+                                                   resolved.innerTypeName(),
+                                                   originalParams,
+                                                   bodyParams,
+                                                   mapperColumns.expect("checked with isEmpty above"),
+                                                   resolved.needsMapper(),
+                                                   resolved.scalarAccessor(),
+                                                   documentColumn,
+                                                   scalarColumn,
+                                                   fallibleRecordFactory(execElement, methodName, resolved));
+        return readingResult(execElement, methodName, info);
     }
 
     /// The single-column handling of a method's result: a `@Jsonb` document, or a value object that declares
@@ -433,7 +442,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
                                           TypeMirrorResolver.ResolvedReturn resolved) {
         var record = TypeMirrorResolver.innerTypeElement(execElement.getReturnType());
 
-        if (!resolved.needsMapper() || record == null) {
+        if (!resolved.needsMapper() || record == null || compositeReturn(execElement).isPresent()) {
             return false;
         }
 
@@ -588,7 +597,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         };
     }
 
-    private static FactoryGenerator.MapperColumn documentColumn(ColumnRepr repr, String columnName) {
+    private static FactoryGenerator.RowRead documentColumn(ColumnRepr repr, String columnName) {
         var accessor = repr.pAccessor();
         return new FactoryGenerator.MapperColumn(columnName,
                                                  accessor.method(),
@@ -721,13 +730,20 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
             return null;
         }
         var mapperColumns = boundMapperColumns(execElement,
+                                               methodName,
                                                resolved,
                                                resolved.needsMapper()
                                                ? FactoryGenerator.resolveMapperColumns(table,
-                                                                                       extractReturnFieldNames(execElement, resolved))
+                                                                                       returnComponents(execElement).stream()
+                                                                                                       .map(TypeMirrorResolver.FieldInfo::name)
+                                                                                                       .toList())
                                                : List.<FactoryGenerator.MapperColumn>of(),
                                                jsonColumnNames(extractReturnFieldNames(execElement, resolved), table));
-        return new FactoryGenerator.MethodInfo(methodName,
+
+        if (mapperColumns.isEmpty()) {
+            return null;
+        }
+        var info = new FactoryGenerator.MethodInfo(methodName,
                                                FactoryGenerator.toSqlConstantName(methodName),
                                                crudSql,
                                                resolved.kind(),
@@ -735,12 +751,13 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
                                                resolved.innerTypeName(),
                                                params,
                                                boundBody,
-                                               mapperColumns,
+                                               mapperColumns.expect("checked with isEmpty above"),
                                                resolved.needsMapper(),
                                                resolved.scalarAccessor(),
                                                Option.empty(),
                                                scalarColumn,
                                                fallibleRecordFactory(execElement, methodName, resolved));
+        return readingResult(execElement, methodName, info);
     }
 
     private FactoryGenerator.MethodInfo buildCrudMethodInfoWithoutSchema(
@@ -758,10 +775,17 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         if (needsScalarColumn(resolved, false) && scalarColumn.isEmpty()) {
             return null;
         }
-        var mapperColumns = boundMapperColumns(execElement, resolved, resolveMapperColumns(execElement, resolved), Set.of());
+        var mapperColumns = boundMapperColumns(execElement,
+                                               methodName,
+                                               resolved,
+                                               resolveMapperColumns(execElement, resolved),
+                                               Set.of());
+        if (mapperColumns.isEmpty()) {
+            return null;
+        }
         var rawBody = recordExpansion.bodyParams();
         var boundBody = boundBodyParams(execElement, rawBody, Set.of(), crudOutsideWholeValue(parsed, rawBody));
-        return new FactoryGenerator.MethodInfo(methodName,
+        var info = new FactoryGenerator.MethodInfo(methodName,
                                                FactoryGenerator.toSqlConstantName(methodName),
                                                sql,
                                                resolved.kind(),
@@ -769,12 +793,13 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
                                                resolved.innerTypeName(),
                                                params,
                                                boundBody,
-                                               mapperColumns,
+                                               mapperColumns.expect("checked with isEmpty above"),
                                                resolved.needsMapper(),
                                                resolved.scalarAccessor(),
                                                Option.empty(),
                                                scalarColumn,
                                                fallibleRecordFactory(execElement, methodName, resolved));
+        return readingResult(execElement, methodName, info);
     }
 
     private String generateCrudSqlWithoutSchema(
@@ -865,18 +890,30 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     TypeMirrorResolver.ResolvedReturn resolved) {
         if ( !resolved.needsMapper()) {
         return List.of();}
-        var fields = extractReturnFields(execElement, resolved);
-        return fields.stream().map(QueryAnnotationProcessor::toMapperColumn)
-                            .toList();
+        return returnComponents(execElement).stream()
+                               .map(QueryAnnotationProcessor::toMapperColumn)
+                               .toList();
     }
 
+    /// The components of the result record; none for a composite result, which is not a row record.
+    private static List<TypeMirrorResolver.FieldInfo> returnComponents(ExecutableElement execElement) {
+        var innerElement = TypeMirrorResolver.innerTypeElement(execElement.getReturnType());
+
+        return innerElement == null || compositeReturn(execElement).isPresent()
+               ? List.of()
+               : TypeMirrorResolver.extractFields(innerElement);
+    }
+
+    /// The fields a row of the result has, one per column: a composite result has one per part, and so has each
+    /// composite component of a result record.
     private List<TypeMirrorResolver.FieldInfo> extractReturnFields(
     ExecutableElement execElement,
     TypeMirrorResolver.ResolvedReturn resolved) {
         var innerElement = TypeMirrorResolver.innerTypeElement(execElement.getReturnType());
         if ( innerElement == null) {
         return List.of();}
-        return TypeMirrorResolver.extractFields(innerElement);
+        return compositeReturn(execElement).fold(() -> componentFields(innerElement),
+                                                 QueryAnnotationProcessor::wholeFields);
     }
 
     private List<String> extractReturnFieldNames(ExecutableElement execElement,
@@ -955,6 +992,187 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
                ? Option.empty()
                : ValueMappingResolver.descriptor(optionElement(type).or(type))
                                      .filter(ValueMappingResolver.Descriptor::isComposite);
+    }
+
+    // --- Reading composite value objects ---
+
+    /// The declaration of the composite value object a query result is, when it is one and not a `@Jsonb` document.
+    private static Option<ValueMappingResolver.Descriptor> compositeReturn(ExecutableElement execElement) {
+        var inner = TypeMirrorResolver.innerTypeElement(execElement.getReturnType());
+
+        return inner == null || isMarked(execElement) || isMarkedType(inner.asType())
+               ? Option.empty()
+               : ValueMappingResolver.descriptor(inner.asType())
+                                     .filter(ValueMappingResolver.Descriptor::isComposite);
+    }
+
+    // The name of a composite result in failures, and in the errors of its declaration.
+    private static String wholeLabel(ValueMappingResolver.Descriptor descriptor) {
+        return NamingConvention.toFactoryMethodName(descriptor.vo().getSimpleName().toString());
+    }
+
+    // A malformed composite has no fields here; `readingResult` reports it.
+    private static List<TypeMirrorResolver.FieldInfo> wholeFields(ValueMappingResolver.Descriptor descriptor) {
+        return CompositeMapping.resolve(descriptor, wholeLabel(descriptor), false)
+                               .map(mapping -> mapping.fields(Option.none()))
+                               .or(List.of());
+    }
+
+    private static List<Element> componentsOf(TypeElement record) {
+        return record.getEnclosedElements()
+                     .stream()
+                     .filter(element -> element.getKind() == ElementKind.RECORD_COMPONENT)
+                     .map(Element.class::cast)
+                     .toList();
+    }
+
+    private static List<TypeMirrorResolver.FieldInfo> componentFields(TypeElement record) {
+        return componentsOf(record).stream()
+                           .flatMap(component -> fieldsOf(component).stream())
+                           .toList();
+    }
+
+    // A malformed composite stays one field here; binding the columns reports it.
+    private static List<TypeMirrorResolver.FieldInfo> fieldsOf(Element component) {
+        var name = component.getSimpleName().toString();
+        var plain = List.of(new TypeMirrorResolver.FieldInfo(name, component.asType().toString()));
+
+        return compositeDescriptor(component).fold(() -> plain,
+                                                   descriptor -> partFields(descriptor, component).or(plain));
+    }
+
+    private static Result<List<TypeMirrorResolver.FieldInfo>> partFields(ValueMappingResolver.Descriptor descriptor,
+                                                                         Element component) {
+        var name = component.getSimpleName().toString();
+
+        return CompositeMapping.resolve(descriptor, name, optionElement(component.asType()).isPresent())
+                               .map(mapping -> mapping.fields(Option.some(name)));
+    }
+
+    /// `info` with the read of a composite result in place of a row mapper, and `info` itself for any other result.
+    /// Null, with the error reported, when the composite cannot be read.
+    private FactoryGenerator.MethodInfo readingResult(ExecutableElement execElement,
+                                                      String methodName,
+                                                      FactoryGenerator.MethodInfo info) {
+        return compositeReturn(execElement).fold(() -> info,
+                                                 descriptor -> readingComposite(execElement, methodName, descriptor, info));
+    }
+
+    private FactoryGenerator.MethodInfo readingComposite(ExecutableElement execElement,
+                                                         String methodName,
+                                                         ValueMappingResolver.Descriptor descriptor,
+                                                         FactoryGenerator.MethodInfo info) {
+        return compositeRead(execElement, methodName, descriptor, wholeLabel(descriptor), Option.none(), false)
+            .fold(() -> null, info::readingWhole);
+    }
+
+    private Option<List<FactoryGenerator.RowRead>> componentReads(ExecutableElement execElement,
+                                                                  String methodName,
+                                                                  List<FactoryGenerator.MapperColumn> columns) {
+        var record = TypeMirrorResolver.innerTypeElement(execElement.getReturnType());
+
+        if (record == null || componentsOf(record).stream().allMatch(component -> compositeDescriptor(component).isEmpty())) {
+            return Option.some(List.copyOf(columns));
+        }
+
+        if (!columnsNamedOnce(execElement, record)) {
+            return Option.none();
+        }
+
+        var byField = columns.stream()
+                             .collect(Collectors.toMap(FactoryGenerator.MapperColumn::fieldName, column -> column));
+        var reads = componentsOf(record).stream()
+                                .map(component -> componentRead(execElement, methodName, component, byField))
+                                .toList();
+
+        return Option.allOf(reads)
+                     .map(all -> all.stream().flatMap(List::stream).toList());
+    }
+
+    private boolean columnsNamedOnce(ExecutableElement execElement, TypeElement record) {
+        var seen = new HashSet<String>();
+        var clashes = componentFields(record).stream()
+                                     .map(field -> NamingConvention.toSnakeCase(field.name()))
+                                     .filter(column -> !seen.add(column))
+                                     .toList();
+
+        clashes.forEach(column -> error(ProcessorError.columnNamedTwice(record.getSimpleName().toString(), column),
+                                        execElement));
+
+        return clashes.isEmpty();
+    }
+
+    // A component without a table column has no read, as before.
+    private Option<List<FactoryGenerator.RowRead>> componentRead(ExecutableElement execElement,
+                                                                 String methodName,
+                                                                 Element component,
+                                                                 Map<String, FactoryGenerator.MapperColumn> byField) {
+        var name = component.getSimpleName().toString();
+        var plain = Option.option(byField.get(name))
+                          .map(column -> List.<FactoryGenerator.RowRead>of(column))
+                          .or(List.of());
+
+        return compositeDescriptor(component).fold(() -> Option.some(plain),
+                                                   descriptor -> compositeRead(execElement,
+                                                                               methodName,
+                                                                               descriptor,
+                                                                               name,
+                                                                               Option.some(name),
+                                                                               optionElement(component.asType()).isPresent())
+                                                       .map(List::of));
+    }
+
+    /// The read of one composite value, named `label` in failures: the record component `component`, or the whole result
+    /// when there is none. Empty, with the error reported, when it cannot be generated.
+    private Option<FactoryGenerator.RowRead> compositeRead(ExecutableElement execElement,
+                                                           String methodName,
+                                                           ValueMappingResolver.Descriptor descriptor,
+                                                           String label,
+                                                           Option<String> component,
+                                                           boolean optional) {
+        return CompositeMapping.resolve(descriptor, label, optional)
+                               .fold(cause -> refusedRead(execElement, cause.message()),
+                                     mapping -> columnsRead(execElement, methodName, descriptor, mapping, label, component));
+    }
+
+    private Option<FactoryGenerator.RowRead> refusedRead(ExecutableElement execElement, String message) {
+        error(message, execElement);
+
+        return Option.none();
+    }
+
+    private Option<FactoryGenerator.RowRead> columnsRead(ExecutableElement execElement,
+                                                         String methodName,
+                                                         ValueMappingResolver.Descriptor descriptor,
+                                                         CompositeMapping mapping,
+                                                         String label,
+                                                         Option<String> component) {
+        var columnsType = (TypeElement) ((DeclaredType) descriptor.columnSide()).asElement();
+
+        if (mapping.parts().size() > BatchedAllRenderer.MAX_FLAT_ARITY) {
+            return refusedRead(execElement,
+                               ProcessorError.compositeTooManyParts(columnsType.getQualifiedName().toString(),
+                                                                    BatchedAllRenderer.MAX_FLAT_ARITY));
+        }
+
+        var factory = recordFactory(columnsType);
+
+        if (factory.isEmpty()) {
+            return refusedRead(execElement,
+                               ProcessorError.missingRecordFactory(methodName,
+                                                                   columnsType.getQualifiedName().toString(),
+                                                                   expectedFactorySignature(columnsType)));
+        }
+
+        var fallible = factory.map(found -> isFallibleFactory(execElement, methodName, columnsType, found))
+                              .or(false);
+        var columns = mapping.fields(component)
+                             .stream()
+                             .map(field -> NamingConvention.toSnakeCase(field.name()))
+                             .toList();
+        var columnsFactory = BatchedAllRenderer.Factory.factory(columnsType.getQualifiedName().toString(), fallible);
+
+        return Option.some(FactoryGenerator.CompositeRead.compositeRead(mapping.readExpr(label, columns, columnsFactory)));
     }
 
     /// The columns some values are written to, with the compile errors of malformed composites among them. A malformed
@@ -1229,19 +1447,22 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     /// supported column type nor one with a column representation, then rewrites each represented column to read
     /// its column-side value and decode it (a value object's `lift` or a document's codec, guarded by a typed
     /// `RowDecode` cause; an `Option` through the nullable read).
-    private List<FactoryGenerator.MapperColumn> boundMapperColumns(ExecutableElement execElement,
-                                                                   TypeMirrorResolver.ResolvedReturn resolved,
-                                                                   List<FactoryGenerator.MapperColumn> rawColumns,
-                                                                   Set<String> jsonTargets) {
-        if (!resolved.needsMapper()) {
-            return rawColumns;
+    /// What the row mapper reads, one entry per component of the result record; empty, with the errors reported, when
+    /// a composite component cannot be read.
+    private Option<List<FactoryGenerator.RowRead>> boundMapperColumns(ExecutableElement execElement,
+                                                                      String methodName,
+                                                                      TypeMirrorResolver.ResolvedReturn resolved,
+                                                                      List<FactoryGenerator.MapperColumn> rawColumns,
+                                                                      Set<String> jsonTargets) {
+        if (!resolved.needsMapper() || compositeReturn(execElement).isPresent()) {
+            return Option.some(List.copyOf(rawColumns));
         }
 
         var reprs = collectDecodeReprs(execElement, jsonTargets);
 
         validateDecodeReprs(execElement, resolved, reprs);
 
-        return applyDecodeReprs(rawColumns, reprs);
+        return componentReads(execElement, methodName, applyDecodeReprs(rawColumns, reprs));
     }
 
     private Map<String, ColumnRepr> collectDecodeReprs(ExecutableElement execElement, Set<String> jsonTargets) {
@@ -1253,7 +1474,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         }
 
         for (var component : innerElement.getEnclosedElements()) {
-            if (component.getKind() == ElementKind.RECORD_COMPONENT) {
+            if (component.getKind() == ElementKind.RECORD_COMPONENT && compositeDescriptor(component).isEmpty()) {
                 var name = component.getSimpleName().toString();
                 reprFor(component, execElement, jsonTargets.contains(name), false)
                     .onPresent(repr -> reprs.put(name, repr));
@@ -1273,7 +1494,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         }
 
         for (var component : innerElement.getEnclosedElements()) {
-            if (component.getKind() != ElementKind.RECORD_COMPONENT) {
+            if (component.getKind() != ElementKind.RECORD_COMPONENT || compositeDescriptor(component).isPresent()) {
                 continue;
             }
 
@@ -2158,7 +2379,8 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     /// package. Non-importable types (primitives, java.lang, core types) are skipped downstream.
     private void collectReturnFieldImports(ExecutableElement method, Set<String> imports) {
         var innerElement = TypeMirrorResolver.innerTypeElement(method.getReturnType());
-        if ( innerElement == null) {
+        // A composite result is built from its parts alone; importing its component types could clash with theirs.
+        if ( innerElement == null || compositeReturn(method).isPresent()) {
             return;
         }
         collectComponentTypeImports(innerElement, imports);

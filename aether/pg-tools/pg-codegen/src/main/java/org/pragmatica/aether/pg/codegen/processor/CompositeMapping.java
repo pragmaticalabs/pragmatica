@@ -4,12 +4,14 @@
 package org.pragmatica.aether.pg.codegen.processor;
 
 import java.util.List;
+import java.util.stream.IntStream;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.TypeMirror;
 
+import org.pragmatica.aether.pg.codegen.BatchedAllRenderer;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
@@ -32,6 +34,14 @@ import org.pragmatica.lang.utils.Causes;
 /// - A `@Jsonb` marker comes first: a marked value object is one document in one column.
 /// - A composite is not a condition of a derived query (`findByPrice`): several columns have no single comparison.
 ///
+/// A query result, or a component of a result record, is read by the same parts:
+///
+/// - The columns of a record component are those above. A query whose result is the composite itself returns unprefixed
+///   columns, one per part (`amount`, `currency`).
+/// - The value is only ever built by the `lift` of its value object, from all its parts.
+/// - A plain `Vo` needs a value in the column of every part which is not an `Option`; otherwise the decode fails.
+/// - An `Option<Vo>` is empty when every column is NULL, and a partly NULL composite fails the decode.
+///
 /// Generated code names the value object and its parts by qualified name, since the nested `Columns` records of two value
 /// objects share a simple name and could not both be imported.
 ///
@@ -51,6 +61,11 @@ record CompositeMapping(String voName, List<Part> parts, boolean optional) {
     record Part(String name, String typeName, boolean optional, Option<ColumnRepr> binding) {
         static Part part(String name, String typeName, boolean optional, Option<ColumnRepr> binding) {
             return new Part(name, typeName, optional, binding);
+        }
+
+        private String columnType() {
+            return binding.map(ColumnRepr::pTypeName)
+                          .or(typeName);
         }
 
         private Option<ColumnRepr> repr(boolean nullable) {
@@ -114,6 +129,101 @@ record CompositeMapping(String voName, List<Part> parts, boolean optional) {
                    .isPrimitive()
                ? JavaTypeAccessor.boxedElement(type.toString())
                : type.toString();
+    }
+
+    /// The fields of a result row the value fills, one per part: named after the record component `target`, or after
+    /// the part itself when the value is the whole result. A field is an `Option` when its column may be NULL.
+    List<TypeMirrorResolver.FieldInfo> fields(Option<String> target) {
+        return parts.stream()
+                    .map(part -> field(part, target))
+                    .toList();
+    }
+
+    private TypeMirrorResolver.FieldInfo field(Part part, Option<String> target) {
+        var name = target.map(part::slotName).or(part.name());
+        var type = optional || part.optional()
+                   ? "org.pragmatica.lang.Option<" + part.typeName() + ">"
+                   : part.typeName();
+
+        return new TypeMirrorResolver.FieldInfo(name, type);
+    }
+
+    /// The expression reading the value, as a `Result`, from `columns` (one per part, in part order). `columnsFactory`
+    /// builds the `Columns` record the value object's `lift` takes, and `field` names the value in failures.
+    String readExpr(String field, List<String> columns, BatchedAllRenderer.Factory columnsFactory) {
+        var strict = strictExpr(field, columns, columnsFactory);
+
+        return optional
+               ? optionalExpr(field, columns, strict)
+               : strict;
+    }
+
+    private String strictExpr(String field, List<String> columns, BatchedAllRenderer.Factory columnsFactory) {
+        var reads = IntStream.range(0,
+                                    parts.size())
+                             .mapToObj(index -> partRead(parts.get(index),
+                                                         columns.get(index)))
+                             .toList();
+        var all = reads.size() == 1
+                  ? reads.getFirst()
+                  : "Result.all(" + String.join(", ", reads) + ")";
+        var join = columnsFactory.fallible()
+                   ? ".flatMap("
+                   : ".map(";
+
+        return "RowDecodeError.guard(\"" + field
+             + "\", " + all + join + columnsFactory.typeName()
+             + "::" + columnsFactory.methodName()
+             + ").flatMap(" + voName
+             + ".valueMapping().lift()))";
+    }
+
+    private String optionalExpr(String field, List<String> columns, String strict) {
+        var presences = IntStream.range(0,
+                                        parts.size())
+                                 .mapToObj(index -> presence(parts.get(index),
+                                                             columns.get(index)))
+                                 .toList();
+
+        return "RowDecodeError.optionalComposite(\"" + field
+             + "\", java.util.List.of(" + String.join(", ", presences)
+             + "), () -> " + strict
+             + ")";
+    }
+
+    private static String presence(Part part, String column) {
+        var kind = part.optional()
+                   ? "optional"
+                   : "required";
+
+        return "RowDecodeError." + kind
+             + "(\"" + column
+             + "\", row.getOptional(\"" + column
+             + "\", " + part.columnType()
+             + ".class))";
+    }
+
+    private static String partRead(Part part, String column) {
+        var binding = part.repr(part.optional());
+        var accessor = binding.map(ColumnRepr::pAccessor).or(() -> requiredAccessor(part.columnType()));
+        var lift = binding.map(ColumnRepr::liftExpr).or("");
+
+        return FactoryGenerator.columnExpr(new FactoryGenerator.MapperColumn(column,
+                                                                             accessor.method(),
+                                                                             part.name(),
+                                                                             accessor.typeArg(),
+                                                                             lift));
+    }
+
+    // A string or byte array read of SQL NULL yields an empty value, so a required part is read as an object, which fails.
+    private static JavaTypeAccessor.AccessorInfo requiredAccessor(String columnType) {
+        var accessor = JavaTypeAccessor.forField(columnType);
+
+        return accessor.method()
+                       .equals("getString") || accessor.method()
+                                                       .equals("getBytes")
+               ? new JavaTypeAccessor.AccessorInfo("getObject", columnType + ".class", "")
+               : accessor;
     }
 
     /// The columns of the value `valueExpr` reads, for the parameter or record component `target`.
