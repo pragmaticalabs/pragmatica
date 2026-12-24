@@ -23,6 +23,7 @@ import org.pragmatica.aether.environment.InstanceType;
 import org.pragmatica.aether.environment.ProviderDefaults;
 import org.pragmatica.aether.environment.ProvisionRequest;
 import org.pragmatica.aether.node.AetherNode;
+import org.pragmatica.aether.node.journal.TransitionJournal;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -49,8 +50,8 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 ///   - The verdict was false: the voter answers again while its replacement is still being created. Its departure is recorded
 ///     by then, so it is not taken back: it reads its own departed record and exits (`own-record-departed`), and the
 ///     replacement takes its seat.
-///   - The voter answers again before anything is decided, while the leader only has it `Departing`: it is taken back, no
-///     replacement is requested and no machine is added.
+///   - The voter answers again before anything is decided, while the leader only has it `Departing`: it is taken back
+///     without any other node having declared it dead, no replacement is requested and no machine is added.
 @PortBudget
 class EmberVoterReplacementEndStateTest {
     private static final int SIZE = 3;
@@ -125,8 +126,9 @@ class EmberVoterReplacementEndStateTest {
     void voterThatReturnsBeforeItsDepartureIsDecided_isTakenBack_andNoReplacementIsRequested() {
         start("vrc");
         var victim = silenceAVoter();
+        var leader = leaderOtherThan(victim);
 
-        PollUntil.pollUntil(() -> stateOn(leaderOtherThan(victim), victim), "Departing"::equals, VERDICT_BOUND, POLL)
+        PollUntil.pollUntil(() -> stateOn(leader, victim), "Departing"::equals, VERDICT_BOUND, POLL)
                  .assertMet("the leader has the silent voter as departing");
         victim.blackhole(false);
 
@@ -137,6 +139,10 @@ class EmberVoterReplacementEndStateTest {
         var lost = PollUntil.pollUntil(() -> takenBack(victim), held -> !held, STABLE_WINDOW, POLL);
 
         assertThat(lost.met()).as("the voter stays; %s; %s", lost.describe("losing it"), picture()).isFalse();
+        // The end state alone cannot tell a voter taken back from one declared dead and then let in again.
+        assertThat(statesEntered(leader, victim)).as("the leader's journal of the fault").contains("Departing");
+        assertThat(cluster.allNodes()).filteredOn(node -> !node.self().equals(victim.self()))
+                                      .allSatisfy(node -> assertThat(statesEntered(node, victim)).doesNotContain("Dead"));
     }
 
     private void start(String prefix) {
@@ -214,6 +220,16 @@ class EmberVoterReplacementEndStateTest {
                && createsRequested.get() == 0
                && settledAtTarget()
                && machinesMatchNodes();
+    }
+
+    /// The states `observer`'s membership view has moved `subject` into, from its transition journal.
+    private static List<String> statesEntered(AetherNode observer, AetherNode subject) {
+        return observer.transitionJournal()
+                       .snapshot(TransitionJournal.Layer.FSM, Integer.MAX_VALUE)
+                       .stream()
+                       .filter(entry -> subject.self().id().equals(entry.nodeId()))
+                       .map(TransitionJournal.Entry::to)
+                       .toList();
     }
 
     private void assertVoterReplaced(AetherNode victim) {
