@@ -4,6 +4,11 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.update;
 
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import org.pragmatica.aether.artifact.ArtifactBase;
+import org.pragmatica.aether.update.Deployment.SliceVersions;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.lang.Cause;
@@ -44,14 +49,119 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
 
     /// 409 — the request is well-formed and the blueprint exists; the conflict is with current
     /// cluster state (a deployment for it is already running), which is CONFLICT, not BAD_REQUEST.
-    record DeploymentAlreadyExists(String blueprintId) implements DeploymentError {
-        public static DeploymentAlreadyExists deploymentAlreadyExists(String blueprintId) {
-            return new DeploymentAlreadyExists(blueprintId);
+    record DeploymentAlreadyExists(String blueprintId, String deploymentId, DeploymentState state) implements DeploymentError {
+        public static DeploymentAlreadyExists deploymentAlreadyExists(String blueprintId,
+                                                                      String deploymentId,
+                                                                      DeploymentState state) {
+            return new DeploymentAlreadyExists(blueprintId, deploymentId, state);
         }
 
         @Override
         public String message() {
-            return "Deployment already in progress for blueprint: " + blueprintId;
+            return "Deployment already in progress for blueprint: " + blueprintId
+                 + " (deployment " + deploymentId
+                 + " in state " + state
+                 + ")";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
+    /// 409 — another command changed the deployment after this one was decided, so it was refused and nothing of it was written. The
+    /// message names what the record holds now. Sending the same command again would act on a state its sender has not seen.
+    record DeploymentChanged(String deploymentId, String state, String routing) implements DeploymentError {
+        public static DeploymentChanged deploymentChanged(String deploymentId, String state, String routing) {
+            return new DeploymentChanged(deploymentId, state, routing);
+        }
+
+        @Override
+        public String message() {
+            return "Deployment " + deploymentId
+                 + " was changed by another command and is now in state " + state
+                 + " with routing " + routing
+                 + "; this command wrote nothing. Check the deployment before sending another command.";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
+    /// 409 — the deployment is in a state the command does not apply to; for an ended deployment no command does. Nothing was written.
+    record InvalidTransition(String deploymentId, DeploymentState from, DeploymentState to) implements DeploymentError {
+        public static InvalidTransition invalidTransition(String deploymentId,
+                                                          DeploymentState from,
+                                                          DeploymentState to) {
+            return new InvalidTransition(deploymentId, from, to);
+        }
+
+        @Override
+        public String message() {
+            return "Deployment " + deploymentId
+                 + " is in state " + from
+                 + " and cannot move to " + to
+                 + "; this command wrote nothing";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
+    /// 409 — a slice target or its blueprint kept changing under the write until its rebuilds ran out. Nothing was written. A command sent
+    /// again is decided on the deployment as it is then, possibly after another command moved it, so the message asks for a look first
+    /// and carries no hint that a client repeats on its own.
+    record TargetContended(String write, int submissions) implements DeploymentError {
+        public static TargetContended targetContended(String write, int submissions) {
+            return new TargetContended(write, submissions);
+        }
+
+        @Override
+        public String message() {
+            return "Deployment write " + write
+                 + " was refused " + submissions
+                 + " times by concurrent changes to a slice target or its blueprint; nothing was written. Check the deployment before sending another command.";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
+    /// 409 — the blueprint's slices, or the old or new version of any of them, changed after the start was decided. Nothing was written.
+    /// `slices` holds every slice of the blueprint with its versions as found, because any one of them can be the one that changed.
+    record StartBasisChanged(String blueprintId, Map<ArtifactBase, SliceVersions> slices) implements DeploymentError {
+        public static StartBasisChanged startBasisChanged(String blueprintId, Map<ArtifactBase, SliceVersions> slices) {
+            return new StartBasisChanged(blueprintId, slices);
+        }
+
+        @Override
+        public String message() {
+            return "Blueprint " + blueprintId
+                 + " changed while its deployment was starting (its slices are now " + describedSlices()
+                 + "); no deployment was started. Check the blueprint before starting another deployment.";
+        }
+
+        private String describedSlices() {
+            return slices.entrySet()
+                         .stream()
+                         .map(slice -> describedSlice(slice.getKey(),
+                                                      slice.getValue()))
+                         .collect(Collectors.joining(", "));
+        }
+
+        private static String describedSlice(ArtifactBase base, SliceVersions versions) {
+            return base.asString()
+                 + " " + versions.oldVersion()
+                                 .withQualifier()
+                 + " -> " + versions.newVersion()
+                                    .withQualifier();
         }
 
         @Override

@@ -435,6 +435,18 @@ class SnapshotManagerTest {
             assertThat(older).doesNotExist();
         }
 
+        /// The inert manager never claims a snapshot on disk, and its restore finds none, which lets a readiness gate open.
+        @Test
+        void noopManager_failsASnapshotAskedForNow_andRestoresNone() {
+            SnapshotManager.NOOP.maybeSnapshot();
+            SnapshotManager.NOOP.forceSnapshot();
+
+            assertThat(SnapshotManager.NOOP.snapshotNow().isFailure()).isTrue();
+            assertThat(SnapshotManager.NOOP.restoreFromLatest().unwrap().isEmpty()).isTrue();
+            assertThat(SnapshotManager.NOOP.lastSnapshotEpoch()).isZero();
+            assertThat(SnapshotManager.NOOP.lastSnapshotTimestamp()).isZero();
+        }
+
         /// Resolves whatever `LATEST` currently names against the snapshot directory, WITHOUT
         /// asserting the target exists -- a dangling pointer is exactly what the tests above are
         /// looking for, so the resolution must survive it and let the assertion do the judging.

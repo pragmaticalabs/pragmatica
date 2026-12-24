@@ -275,7 +275,8 @@ public interface StorageInstance {
     /// name outside the log-name grammar (segments of letters, digits, `_`, `-`, and `.`, `@`, `:` after the first
     /// character, joined by single `/`), with [StorageError.ReservedLogName] for a name whose first segment is one
     /// the storage keeps for its own files (compared case-insensitively), and with [StorageError.LogsUnsupported] on an
-    /// instance without a log root. See [AppendLog] for what a log is, and what it is never used for.
+    /// instance without a log root. Fails with [WriterGate.Closed], creating nothing, once the instance's [WriterGate] is closed.
+    /// See [AppendLog] for what a log is, and what it is never used for.
     default Result<AppendLog> openLog(String name) {
         return openLog(name, AppendLog.NO_HELD_BOUND);
     }
@@ -503,6 +504,30 @@ public interface StorageInstance {
                                            Consumer<BlockId> accessListener,
                                            int maxBlockBytes,
                                            AnchorRetention anchorRetention) {
+        return storageInstance(name,
+                               tiers,
+                               metadataStore,
+                               writePolicy,
+                               logRoot,
+                               tornTailSink,
+                               accessListener,
+                               maxBlockBytes,
+                               anchorRetention,
+                               WriterGate.unguarded());
+    }
+
+    /// As above, with the gate every log this instance opens holds a permit of ([#openLog]). The caller closes the gate; an
+    /// instance built without one has a gate of its own that nobody closes.
+    static StorageInstance storageInstance(String name,
+                                           List<StorageTier> tiers,
+                                           MetadataStore metadataStore,
+                                           WritePolicy writePolicy,
+                                           Option<Path> logRoot,
+                                           AppendLog.TornTailSink tornTailSink,
+                                           Consumer<BlockId> accessListener,
+                                           int maxBlockBytes,
+                                           AnchorRetention anchorRetention,
+                                           WriterGate writerGate) {
         return new DefaultStorageInstance(name,
                                           tiers,
                                           metadataStore,
@@ -513,7 +538,8 @@ public interface StorageInstance {
                                           DefaultStorageInstance.CacheMarkerLimits.DEFAULT,
                                           System::currentTimeMillis,
                                           maxBlockBytes,
-                                          anchorRetention);
+                                          anchorRetention,
+                                          writerGate);
     }
 }
 
@@ -561,6 +587,7 @@ final class DefaultStorageInstance implements StorageInstance {
     private final MetadataStore metadataStore;
     private final WritePolicy writePolicy;
     private final Option<Path> logRoot;
+    private final WriterGate writerGate;
     private final AppendLog.TornTailSink tornTailSink;
     private final Option<WriteBehindQueue> writeBehindQueue;
 
@@ -702,7 +729,8 @@ final class DefaultStorageInstance implements StorageInstance {
              markerLimits,
              clockMillis,
              maxBlockBytes,
-             AnchorRetention.DEFAULT);
+             AnchorRetention.DEFAULT,
+             WriterGate.unguarded());
     }
 
     DefaultStorageInstance(String name,
@@ -715,7 +743,8 @@ final class DefaultStorageInstance implements StorageInstance {
                            CacheMarkerLimits markerLimits,
                            LongSupplier clockMillis,
                            int maxBlockBytes,
-                           AnchorRetention anchorRetention) {
+                           AnchorRetention anchorRetention,
+                           WriterGate writerGate) {
         this.maxBlockBytes = maxBlockBytes;
         this.anchorRetention = anchorRetention;
         this.accessListener = accessListener;
@@ -735,6 +764,7 @@ final class DefaultStorageInstance implements StorageInstance {
                                  ? none()
                                  : some(privateRequiredTiers.getLast().level());
         this.logRoot = logRoot;
+        this.writerGate = writerGate;
         this.tornTailSink = tornTailSink;
         this.writeBehindQueue = writePolicy == WritePolicy.WRITE_BEHIND
                                 ? some(WriteBehindQueue.writeBehindQueue())
@@ -1180,7 +1210,8 @@ final class DefaultStorageInstance implements StorageInstance {
     public Result<AppendLog> openLog(String logName, long processPromise) {
         return logRoot.toResult(StorageError.LogsUnsupported.logsUnsupported(name))
                       .flatMap(root -> logFileUnlessReserved(root, logName))
-                      .flatMap(file -> AppendLog.open(file, tornTailSink, processPromise));
+                      .flatMap(file -> writerGate.openLog(file,
+                                                          () -> AppendLog.open(file, tornTailSink, processPromise)));
     }
 
     @Override
