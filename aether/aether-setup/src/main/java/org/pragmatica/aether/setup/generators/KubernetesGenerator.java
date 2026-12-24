@@ -290,6 +290,7 @@ public final class KubernetesGenerator implements Generator {
                 app: aether-node
             spec:
               clusterIP: None
+              publishNotReadyAddresses: true
               selector:
                 app: aether-node
               ports:
