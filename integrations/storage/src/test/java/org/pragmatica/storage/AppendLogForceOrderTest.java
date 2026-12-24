@@ -122,10 +122,13 @@ class AppendLogForceOrderTest {
     @Test
     void open_forcesTheFileOfAnExistingLog() {
         var copy = logWithAnUnforcedRecord();
+        var opened = new ArrayList<AppendLog>();
+        // close() forces the file too, so it runs after the recording: only what open itself forced counts
         var forced = FileForceRecording.forcedFilesDuring(() -> AppendLog.open(copy)
-                                                                         .onSuccess(AppendLog::close)
+                                                                         .onSuccess(opened::add)
                                                                          .onFailure(c -> fail(c.message())));
 
+        opened.forEach(AppendLog::close);
         assertThat(forced.stream().map(FileForceRecording.ForcedFile::path).toList()).contains(copy.toAbsolutePath());
     }
 
