@@ -123,6 +123,7 @@ class CrossBlueprintDependencyTest {
         var jars = new HashMap<Artifact, Path>(Map.of(ORDERS, jar(ORDERS, ""),
                                                       ORDERS_V2, jar(ORDERS_V2, ""),
                                                       ORDERS_V3, jar(ORDERS_V3, ""),
+                                                      STOCK, jar(STOCK, ""),
                                                       BILLING, jar(BILLING, "[slices]\n" + ORDERS.asString() + "\n"),
                                                       artifact(PAYMENTS), blueprintJar(PAYMENTS, BILLING),
                                                       artifact(SHOP), blueprintJar(SHOP, ORDERS),
@@ -284,6 +285,34 @@ class CrossBlueprintDependencyTest {
 
         assertConflict(start(PAYMENTS));
         assertNothingOfPaymentsRuns();
+    }
+
+    /// The running version of the shop no longer declares ORDERS, whose target still names the version before. Red when: the slice counts as free
+    /// while its target exists, or stays taken once the delete of the version the target names has removed the target.
+    @Test
+    void publish_ofASliceItsOwnerNoLongerDeclares_isRefusedUntilItsTargetIsGone() {
+        nodesFollowTheirGoals();
+        publish(SHOP_V2, STOCK);
+        assertThat(ownerOf(ORDERS)).as("control: the target names the version before").isEqualTo(Option.some(blueprintId(SHOP)));
+        assertRefusedAndNotStored(publishText(PAYMENTS, BILLING));
+
+        delete(SHOP);
+        assertThat(targetOf(ORDERS)).as("control: the target is gone").isEqualTo(Option.none());
+        assertThat(storedSlices(SHOP_V2)).as("control: another version of the owner exists").containsExactly(STOCK);
+        publish(PAYMENTS, BILLING);
+
+        assertThat(h.warns("blueprint-rejected")).isEmpty();
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
+        assertThat(ownerOf(BILLING)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
+    }
+
+    /// Red when: the refusal leaves out how the slice becomes free without deleting the whole owner.
+    @Test
+    void publish_ofASliceAnotherBlueprintOwns_theRefusalNamesTheWayOut() {
+        publishText(PAYMENTS, BILLING).onSuccess(_ -> Assertions.fail("not refused; goals: " + goals()))
+                                      .onFailure(cause -> assertThat(cause.message())
+                                          .contains(ORDERS.base().asString(), SHOP)
+                                          .containsIgnoringCase("publish another version without the slice, then delete the version named by its target"));
     }
 
     /// The shop's target is still in flight when its next version is registered. Red when: the registration hides the shop's ownership, so
