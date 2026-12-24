@@ -26,9 +26,14 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.node.AetherNode;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.LogLevelKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamConfigKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.LogLevelValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.StreamConfigValue;
 import org.pragmatica.aether.stream.StreamCreateOutcome;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.StaleSubmission;
 import org.pragmatica.consensus.NodeId;
@@ -37,6 +42,7 @@ import org.pragmatica.consensus.rabia.RabiaProtocolMessage;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.NewBatch;
 import org.pragmatica.consensus.rabia.SubmissionOutcome;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -60,8 +66,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// the first other node that writes a contended key loses its outgoing links at that moment: for [#STALL_MS] its consensus messages are held,
 /// then delivered in order. The remaining nodes are a quorum and decide their writes of the key, with higher stamps, before they see its write.
 /// Both tests read the decision order from the committed ledgers of the engines and fail without one late write, that is one an older
-/// submission had decided after a newer one wrote the same marker or stream: such a run proves nothing. The refusals are only logged,
-/// because the store admits a late write that changes nothing, so the fixed cluster may refuse none.
+/// submission had decided after the store admitted a newer one of the same marker or stream: such a run proves nothing. The contention itself
+/// ends the same without the stamp check, because a late write of an equal marker changes nothing and a stream of another life is refused by
+/// its incarnation. So each test also submits, on its running nodes, an older id after a newer one wrote the same key, and requires the
+/// refusal. The refusals of the contention are only logged: the fixed cluster may have none.
 @PortBudget
 class EmberConcurrentWritersTest {
     private static final Logger log = LoggerFactory.getLogger(EmberConcurrentWritersTest.class);
@@ -113,10 +121,10 @@ class EmberConcurrentWritersTest {
     /// What the committed ledgers of one round hold: all submissions, the refused ones by key, and the late writes by key.
     private record Ledgers(int submissions, Map<String, Integer> refused, Map<String, Integer> late) {}
 
-    /// One batch in the decision order of one replica.
-    private record Decided(long position, Object batchId) {}
+    /// One batch in the decision order of one replica, and whether the replica refused it.
+    private record Decided(long position, Object batchId, boolean refused) {}
 
-    /// One key a batch wrote after a batch with a higher stamp had written it ([#contested]).
+    /// One key a batch wrote after the store admitted a write of it with a higher stamp ([#contested]).
     private record LateWrite(Object batchId, Object key) {}
 
     @Test
@@ -132,6 +140,10 @@ class EmberConcurrentWritersTest {
             var skewed = round % 2 == 0;
             var outcome = startRound(skewed);
             var ledgers = readLedgers();
+
+            if (round == 1 && outcome.isEmpty()) {
+                assertAnOlderSubmissionIsRefused();
+            }
 
             log.info("#4334 start {}/{} skewed={}: {}; {}",
                      round,
@@ -171,6 +183,7 @@ class EmberConcurrentWritersTest {
     void oneStreamCreatedFromThreeNodesTogether_answersEveryCreator() {
         contended = StreamConfigKey.class;
         assertThat(startRound(true)).as("the cluster starts").isEmpty();
+        assertAnOlderSubmissionIsRefused();
         var failures = new ArrayList<String>();
 
         for (int round = 1; round <= ROUNDS; round++) {
@@ -394,6 +407,25 @@ class EmberConcurrentWritersTest {
         }
     }
 
+    /// The control of the stamp check on whole nodes: an id minted first, submitted after a newer one wrote the same key, is refused.
+    @SuppressWarnings("unchecked")
+    private void assertAnOlderSubmissionIsRefused() {
+        var node = (ClusterNode<KVCommand<AetherKey>>) field(cluster.allNodes().getFirst(), "clusterNode");
+        var older = node.submissionIds().next();
+        var newer = node.submissionIds().next();
+
+        node.apply(newer, probe("DEBUG")).await(MARKER_BOUND).expect("the newer write of the probe key is applied");
+
+        var late = node.apply(older, probe("TRACE")).await(MARKER_BOUND);
+
+        assertThat(late.fold(StaleSubmission.class::isInstance, _ -> false)).as("the older submission is refused: %s", late)
+                  .isTrue();
+    }
+
+    private static List<KVCommand<AetherKey>> probe(String level) {
+        return List.of(new KVCommand.Put<>(LogLevelKey.forLogger(PREFIX), LogLevelValue.logLevelValue(PREFIX, level)));
+    }
+
     private void stopCluster() {
         if (cluster != null) {
             cluster.stop().await(STOP_BOUND);
@@ -444,6 +476,7 @@ class EmberConcurrentWritersTest {
     /// A batch id is a fixed prefix and then the stamp in fixed width, so their order as text is the order of the stamps.
     private Set<LateWrite> lateWrites(AetherNode node) {
         var newest = new HashMap<Object, String>();
+        var held = new HashMap<Object, Object>();
         var late = new HashSet<LateWrite>();
 
         for (var decided : decisionOrder(node)) {
@@ -452,7 +485,8 @@ class EmberConcurrentWritersTest {
             for (var write : contendedWrites.getOrDefault(decided.batchId(), List.of())) {
                 if (stamp.compareTo(newest.getOrDefault(contested(write), "")) < 0) {
                     late.add(new LateWrite(decided.batchId(), write.getKey()));
-                } else {
+                } else if (!decided.refused() && admits(Option.option(held.get(write.getKey())), write.getValue())) {
+                    held.put(write.getKey(), write.getValue());
                     newest.put(contested(write), stamp);
                 }
             }
@@ -466,6 +500,14 @@ class EmberConcurrentWritersTest {
         return write.getKey() instanceof StreamConfigKey stream
                ? stream
                : write;
+    }
+
+    /// Whether the fence of the key lets `value` follow what it holds: a marker is written once, a stream keeps the life it was created with.
+    private static boolean admits(Option<Object> held, Object value) {
+        return held.map(current -> current instanceof StreamConfigValue stored && value instanceof StreamConfigValue incoming
+                                   ? stored.fenceIncarnation() == 0 || stored.fenceIncarnation() == incoming.fenceIncarnation()
+                                   : current.equals(value))
+                   .or(true);
     }
 
     private static List<Decided> decisionOrder(AetherNode node) {
@@ -487,7 +529,11 @@ class EmberConcurrentWritersTest {
                                                          .mapToLong(entry -> (Long) field(entry, "sequence"))
                                                          .min()
                                                          .orElse(Long.MAX_VALUE),
-                           batch.getKey());
+                           batch.getKey(),
+                           ((Map<?, ?>) batch.getValue()).values()
+                                                         .stream()
+                                                         .anyMatch(entry -> ((SubmissionOutcome) field(entry, "outcome")).refusal()
+                                                                                                                      .isPresent()));
     }
 
     private static Stream<String> staleKeyOf(Object committed) {
