@@ -26,6 +26,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -34,6 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTAntiEntropy.dhtAntiEntropy;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancer.dhtRebalancer;
+import static org.pragmatica.dht.NeverClosedStorage.neverClosed;
 import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine;
 
 /// #1818 L1 (v1820 r4's probe): the drain set reaches the pusher and each receiver in separate leader pings,
@@ -41,8 +43,9 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 /// must still take the copy: a refusal that never clears loses it. Real rings of 5–9 nodes,
 /// under-replicated keys (one responsible replica lacks each, as run 7's joiners left them), two or three
 /// concurrent drainers, 120 random topologies. The pre-#1818 arm (no co-drain exclusion anywhere) is the
-/// positive control. The receiver's use of the carried leaving set is pinned apart, with one drainer more
-/// than the replication factor: with fewer, a first surviving target accepts even without it.
+/// positive control; its nodes also keep taking writes while they leave ([NeverClosedStorage]), or a co-drainer would refuse the copy
+/// and the push would go on to the next node (#3256). The receiver's use of the carried leaving set is pinned apart, with one drainer
+/// more than the replication factor: with fewer, a first surviving target accepts even without it.
 class DHTDepartureReceiverViewTest {
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
     private static final byte[] V0 = "v0".getBytes(StandardCharsets.UTF_8);
@@ -189,8 +192,7 @@ class DHTDepartureReceiverViewTest {
         /// The keys lost against the promise. A push whose window ends owes the operator the name of each key it could not confirm, so a
         /// reported key is not lost silently (#4426). A key a survivor refused counts even when reported: that is a delivery the
         /// receiver's view broke (#1818 L1), not a window that ended. The comparison is with the keys the reports NAME, never with
-        /// `dataAtRisk()` or the sole-copy count: those classify a key by ring membership, not by who holds it, so they can leave a lost
-        /// key out.
+        /// `dataAtRisk()` or the sole-copy count: a count does not say which key was lost.
         List<String> broken() {
             return lost.stream().filter(key -> !owedKeys.contains(key) || refused.contains(key)).toList();
         }
@@ -256,7 +258,8 @@ class DHTDepartureReceiverViewTest {
         arms.firstOnlyKnown += arms.zeroLossArm("firstOnlyKnown", losses(names, drainers, drainers, first));
         arms.staleAtPusher += arms.zeroLossArm("staleAtPusher", losses(names, drainers, Set.copyOf(stale), drainers));
         arms.staleKnownByAll += arms.zeroLossArm("staleKnownByAll", losses(names, drainers, Set.copyOf(stale), Set.copyOf(stale)));
-        arms.control += losses(names, drainers, Set.of(), Set.of()).broken().size();
+        arms.control += losses(names, drainers, Set.of(), Set.of(), new Cluster(names, _ -> neverClosed(memoryStorageEngine()), Set.of())).broken()
+                                                                                                                             .size();
     }
 
     /// Concurrent drain: every drainer pushes from its own pre-drain storage with `coDeparting` as the drain
@@ -275,8 +278,18 @@ class DHTDepartureReceiverViewTest {
                                   Set<NodeId> receiversKnow,
                                   NodeId slowEnumerator,
                                   Set<NodeId> silentSurvivors) {
+        var cluster = new Cluster(names, id -> Cluster.storage(id, slowEnumerator), silentSurvivors);
+
+        return losses(names, drainers, coDeparting, receiversKnow, cluster);
+    }
+
+    private static Outcome losses(List<String> names,
+                                  Set<NodeId> drainers,
+                                  Set<NodeId> coDeparting,
+                                  Set<NodeId> receiversKnow,
+                                  Cluster cluster) {
         try (var owedLines = LogCapture.capture(DeparturePushRun.class, Level.WARN, false)) {
-            return drain(new Cluster(names, slowEnumerator, silentSurvivors), names, drainers, coDeparting, receiversKnow, owedLines);
+            return drain(cluster, names, drainers, coDeparting, receiversKnow, owedLines);
         }
     }
 
@@ -335,14 +348,14 @@ class DHTDepartureReceiverViewTest {
         final Set<NodeId> departing = new HashSet<>();
         volatile boolean queueing = false;
 
-        private final NodeId slowEnumerator;
+        private final Function<NodeId, StorageEngine> storage;
         private final Set<NodeId> silentSurvivors;
         /// The keys of each departure page that arrived, by its request id, and the nacks that answered them.
         private final Map<String, List<String>> pageKeys = new ConcurrentHashMap<>();
         private final List<DHTMessage.MigrationDataAck> nacks = new CopyOnWriteArrayList<>();
 
-        Cluster(List<String> names, NodeId slowEnumerator, Set<NodeId> silentSurvivors) {
-            this.slowEnumerator = slowEnumerator;
+        Cluster(List<String> names, Function<NodeId, StorageEngine> storage, Set<NodeId> silentSurvivors) {
+            this.storage = storage;
             this.silentSurvivors = silentSurvivors;
 
             var ids = names.stream().map(NodeId::new).toList();
@@ -355,13 +368,13 @@ class DHTDepartureReceiverViewTest {
 
             ids.forEach(ring::addNode);
 
-            var node = dhtNode(id, storage(id), ring, CONFIG);
+            var node = dhtNode(id, storage.apply(id), ring, CONFIG);
             DHTNetwork network = AcceptingNetwork.accepting(this::deliver);
 
             return new Member(id, node, dhtRebalancer(node, network, CONFIG), dhtAntiEntropy(node, network, CONFIG, departing::contains));
         }
 
-        private StorageEngine storage(NodeId id) {
+        private static StorageEngine storage(NodeId id, NodeId slowEnumerator) {
             StorageEngine real = memoryStorageEngine();
 
             if (!id.equals(slowEnumerator)) {
