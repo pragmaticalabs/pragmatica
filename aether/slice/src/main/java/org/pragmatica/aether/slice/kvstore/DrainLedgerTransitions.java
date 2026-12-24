@@ -370,7 +370,8 @@ public interface DrainLedgerTransitions {
 
         /// Accepting a drain of core node `target` would leave fewer counted voters than a majority.
         record BudgetNotHeld(NodeId target, String message) implements Refusal {
-            /// The message opens with the phrase `aether cluster destroy` matches in the route's 409 (`ClusterDestroyCommand`).
+            /// The route answers this as a 409 whose problem `type` is derived from this record's name and its root's; `aether cluster
+            /// destroy` knows the refusal by that type (`DisruptionBudgetRefusal#PROBLEM_TYPE`), so a rename changes the contract.
             static final Fn1<BudgetNotHeld, NodeId> FACTORY = target -> new BudgetNotHeld(target,
                                                                                           "Disruption budget exceeded: draining " + target.id()
                                                                                          + " would leave less than a voter majority of cores (role=core; worker drains bypass this guard)");

@@ -232,6 +232,15 @@ org.pragmatica.aether.deployment.cluster.BlueprintRejected=about:blank
 org.pragmatica.aether.deployment.validation.StreamValidationFailures=about:blank
 org.pragmatica.aether.node.backup.RestoreGate$RestorePending=about:blank
 
+# root org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions$Refusal (6 leaves)
+org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions$Refusal$AttemptEnded=urn:pragmatica:problem:refusal.attempt-ended
+org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions$Refusal$BudgetNotHeld=urn:pragmatica:problem:refusal.budget-not-held
+org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions$Refusal$DuplicateOpenEntry=urn:pragmatica:problem:refusal.duplicate-open-entry
+org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions$Refusal$EntryReplaced=urn:pragmatica:problem:refusal.entry-replaced
+org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions$Refusal$FloorNotHeld=urn:pragmatica:problem:refusal.floor-not-held
+org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions$Refusal$TargetGone=urn:pragmatica:problem:refusal.target-gone
+# `aether cluster destroy` knows the budget refusal by its type above (`DisruptionBudgetRefusal#PROBLEM_TYPE`, #1032)
+
 # enum implementing Cause + HttpStatusAware only: no sealed Cause root
 org.pragmatica.aether.api.routes.BackupRoutes$BackupRouteError=about:blank
 org.pragmatica.aether.api.routes.ClusterConfigRoutes$ConfigNotFoundError=about:blank

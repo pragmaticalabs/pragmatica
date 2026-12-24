@@ -14,6 +14,7 @@ import java.util.regex.Pattern;
 
 import org.pragmatica.aether.cli.NonBlankTarget;
 import org.pragmatica.aether.environment.ClusterName;
+import org.pragmatica.aether.management.route.DisruptionBudgetRefusal;
 import org.pragmatica.aether.management.route.LeaderRefusal;
 import org.pragmatica.aether.environment.NodeAddress;
 import org.pragmatica.aether.cli.ExitCode;
@@ -1189,14 +1190,19 @@ class ClusterDestroyCommand implements Callable<Integer> {
     /// status (a 409 is the cluster's disruption budget or a non-READY node, a 401/403 the credential),
     /// anything else its cause text — the transcript above has the full body, the one-line summary
     /// has enough to tell "refused" from "unreachable".
-    /// The disruption budget's refusal carries no structured code: it is an HTTP 409 whose problem document `detail` begins
-    /// `Conflict: Disruption budget exceeded: draining` (`NodeLifecycleRoutes#budgetExceededError`). So it is recognised by status 409 plus that
-    /// exact phrase; any other 409, any 5xx, a timeout or an unreachable node is a failure.
+    /// The disruption budget's refusal is an HTTP 409 whose problem document carries [DisruptionBudgetRefusal#PROBLEM_TYPE].
+    /// Its wording is not read (#1032); any other 409, any 5xx, a timeout or an unreachable node is a failure.
     static boolean isDisruptionBudgetRefusal(Cause cause) {
         return cause instanceof ClusterHttpClient.HttpError.ApiError apiError
                && apiError.statusCode() == 409
-               && apiError.body()
-                          .contains("Disruption budget exceeded: draining");
+               && DisruptionBudgetRefusal.PROBLEM_TYPE.equals(problemType(apiError.body()));
+    }
+
+    private static String problemType(String body) {
+        return MAPPER.readTree(body)
+                     .map(problem -> problem.path("type")
+                                            .asText(""))
+                     .or("");
     }
 
     /// The typed refusal of a drain or a shutdown of the current leader: HTTP 409 whose problem body carries the wording

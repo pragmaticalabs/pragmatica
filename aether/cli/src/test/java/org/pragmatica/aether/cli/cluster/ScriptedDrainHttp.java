@@ -187,7 +187,7 @@ final class ScriptedDrainHttp implements HttpOperations {
     /// The 409 the core disruption budget answers (`NodeLifecycleRoutes#budgetExceededError`), as the management server renders it.
     static Step budgetRefused(String nodeId) {
         return new Step.Reply(409,
-                              "{\"type\":\"about:blank\",\"title\":\"Conflict\",\"status\":409,"
+                              "{\"type\":\"urn:pragmatica:problem:refusal.budget-not-held\",\"title\":\"Conflict\",\"status\":409,"
                               + "\"detail\":\"Conflict: Disruption budget exceeded: draining " + nodeId
                               + " would leave 1 core-scoped operational nodes, minimum is 2 (role=core; worker drains bypass this guard)\","
                               + "\"instance\":\"/api/v1/nodes/drain/" + nodeId + "\",\"requestId\":\"r-1\"}");
