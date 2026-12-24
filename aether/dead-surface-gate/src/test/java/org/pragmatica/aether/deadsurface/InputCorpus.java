@@ -43,11 +43,14 @@ final class InputCorpus {
     private final Map<String, List<ClassNode>> classes;
     private final Set<String> fieldReads = new HashSet<>();
     private final Set<String> calls = new HashSet<>();
+    private final Set<String> unloadableTypes;
 
     private InputCorpus(Map<String, List<ClassNode>> classes) {
         this.classes = classes;
-        var called = CalledMethods.of(classes);
+        var reachable = CalledMethods.of(classes);
+        var called = reachable.methods();
 
+        this.unloadableTypes = reachable.unloadable();
         for (var caller : classes()) {
             caller.methods.stream().filter(called::contains).forEach(method -> indexReads(caller, method));
         }
@@ -75,6 +78,10 @@ final class InputCorpus {
     /// A record's generated `equals`/`hashCode`/`toString`: it names every component and reads none for any purpose.
     static boolean isGeneratedIdentity(InvokeDynamicInsnNode indy) {
         return OBJECT_METHODS.equals(indy.bsm.getOwner());
+    }
+
+    Set<String> unloadableTypes() {
+        return unloadableTypes;
     }
 
     Collection<ClassNode> classes() {

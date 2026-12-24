@@ -117,6 +117,7 @@ class InputReaderLivenessTest {
         var unreadOptions = options.stream().filter(input -> !input.read()).count();
         var unreadFields = bodies.fields().stream().filter(input -> !input.read()).count();
 
+        System.out.printf("[#4545] outside types not on the test classpath: %s%n", corpus.unloadableTypes());
         System.out.printf("[#4545] CLI inputs examined: %d, unread: %d%n", options.size(), unreadOptions);
         System.out.printf("[#4545] request body types: %d, fields examined: %d, unread: %d%n",
                           bodies.bodyTypes().size(),
