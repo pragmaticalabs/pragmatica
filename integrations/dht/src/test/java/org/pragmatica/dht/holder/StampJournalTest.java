@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.zip.CRC32;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -26,6 +27,7 @@ import org.pragmatica.dht.api.RingId;
 import org.pragmatica.dht.api.RingView;
 import org.pragmatica.dht.holder.HolderError.CheckpointDamaged;
 import org.pragmatica.dht.holder.HolderError.JournalDamaged;
+import org.pragmatica.dht.holder.HolderError.JournalOlderFormat;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
@@ -38,6 +40,7 @@ import static org.pragmatica.dht.holder.HolderFixtures.B;
 import static org.pragmatica.dht.holder.HolderFixtures.C;
 import static org.pragmatica.dht.holder.HolderFixtures.block;
 import static org.pragmatica.dht.holder.HolderFixtures.ds;
+import static org.pragmatica.dht.holder.HolderFixtures.frameHeader;
 import static org.pragmatica.dht.holder.HolderFixtures.gs;
 import static org.pragmatica.dht.holder.HolderFixtures.node;
 import static org.pragmatica.dht.holder.HolderFixtures.refusal;
@@ -50,8 +53,8 @@ import static org.pragmatica.dht.holder.HolderFixtures.view;
 /// after the snapshot that an open replays was written again and forced by that open (snapshot records are not
 /// rewritten).
 class StampJournalTest {
-    /// A PUT or BUMP frame: length 4, kind 1, hash 32, stamp 16, CRC 4.
-    private static final int FRAME = 57;
+    /// A PUT or BUMP frame: header 8 (length and its CRC), kind 1, hash 32, stamp 16, CRC 4.
+    private static final int FRAME = 61;
     private static final BlockId X = block("x");
     /// A modification time no write in a test can leave behind.
     private static final FileTime BACKDATED = FileTime.from(Instant.parse("2001-01-01T00:00:00Z"));
@@ -178,7 +181,7 @@ class StampJournalTest {
     void tornTail_longFrameCutShortAtEof_isCut() throws Exception {
         var clean = twoRecords();
 
-        Files.write(journalFile(), ByteBuffer.allocate(100).putInt(200).array(), StandardOpenOption.APPEND);
+        Files.write(journalFile(), ByteBuffer.allocate(100).put(frameHeader(200)).array(), StandardOpenOption.APPEND);
 
         assertThat(journal().replayed()).isEqualTo(putThenBump());
         assertThat(Files.size(journalFile())).isEqualTo(clean.length);
@@ -264,6 +267,124 @@ class StampJournalTest {
         assertThat(Files.readAllBytes(journalFile())).as("the damaged file is left untouched").isEqualTo(content);
     }
 
+    /// #4200: a forced last frame whose length is corrupted to run past the end of the file has no frame after it, so only the
+    /// header's own checksum can tell it from a tear.
+    @Test
+    void corruptLengthOfTheForcedLastFrame_isDamage_andTheFileIsUnchanged() throws Exception {
+        var content = threeIncCloses();
+        var frame = content.length / 3;
+
+        content[2 * frame + 2] ^= 0x01;
+        Files.write(journalFile(), content);
+
+        assertThat(refusal(StampJournal.open(journalFile(), StampJournal.forcing())))
+            .as("an acknowledged record with a corrupted length read as a torn tail").isInstanceOf(JournalDamaged.class);
+        assertThat(Files.readAllBytes(journalFile())).as("the damaged file is left untouched").isEqualTo(content);
+    }
+
+    /// The same for a corrupted header CRC with the length intact.
+    @Test
+    void corruptHeaderCrcOfTheForcedLastFrame_isDamage_andTheFileIsUnchanged() throws Exception {
+        var content = threeIncCloses();
+        var frame = content.length / 3;
+
+        content[2 * frame + 5] ^= 0x01;
+        assertRefusedAsDamaged(content);
+    }
+
+    @Test
+    void corruptHeaderOfTheOnlyFrame_isDamage_notAnOlderFormat() throws Exception {
+        var journal = journal();
+
+        succeeded(journal.append(StateRecord.Put.put(X, gs(1)), true));
+        var content = Files.readAllBytes(journalFile());
+
+        content[3] ^= 0x01;
+        assertRefusedAsDamaged(content);
+    }
+
+    /// A tear inside the first frame holds no record: before the header is whole, and after it.
+    @Test
+    void tornFirstFrame_isCut_andTheJournalOpensEmpty() throws Exception {
+        var content = twoRecords();
+
+        for (var written : new int[]{1, 7, 8, FRAME - 1}) {
+            Files.write(journalFile(), Arrays.copyOf(content, written));
+
+            assertThat(journal().replayed()).as("%s bytes of the first frame", written).isEmpty();
+            assertThat(Files.size(journalFile())).isZero();
+        }
+    }
+
+    @Test
+    void emptyFile_opensEmpty() throws Exception {
+        journal().closed();
+        assertThat(Files.size(journalFile())).isZero();
+
+        assertThat(journal().replayed()).isEmpty();
+    }
+
+    // --- #4200: a journal in the layout without header checksums is refused by name, never cut and never called damaged
+
+    /// The frame of `record` as it was written without a header CRC: `length | body | CRC32 over both`.
+    private static byte[] olderFrame(StateRecord record) {
+        var current = JournalCodec.frame(record).unwrap();
+        var older = ByteBuffer.allocate(current.length - 4);
+        var crc = new CRC32();
+
+        older.putInt(current.length - 12).put(current, 8, current.length - 12);
+        crc.update(older.array(), 0, older.position());
+
+        return older.putInt((int) crc.getValue())
+                    .array();
+    }
+
+    private static byte[] olderJournal(int tornTail) {
+        var first = olderFrame(StateRecord.Put.put(X, gs(1)));
+        var second = olderFrame(StateRecord.Bump.bump(X, gs(2)));
+
+        return ByteBuffer.allocate(first.length + second.length + tornTail)
+                         .put(first)
+                         .put(second)
+                         .put(first, 0, tornTail)
+                         .array();
+    }
+
+    @Test
+    void olderFormatJournal_isRefusedByName_andTheFileIsUnchanged() throws Exception {
+        for (var tornTail : new int[]{0, 9}) {
+            var content = olderJournal(tornTail);
+
+            Files.createDirectories(journalFile().getParent());
+            Files.write(journalFile(), content);
+
+            assertThat(refusal(StampJournal.open(journalFile(), StampJournal.forcing()))).isInstanceOf(JournalOlderFormat.class);
+            assertThat(Files.readAllBytes(journalFile())).as("the older file is left untouched").isEqualTo(content);
+        }
+    }
+
+    /// The format is judged before the snapshot bound, so an older generation is not reported as a damaged checkpoint.
+    @Test
+    void olderFormatSnapshot_isRefusedByName_notAsADamagedCheckpoint() throws Exception {
+        var content = olderJournal(0);
+        var bound = StampJournal.SnapshotBound.snapshotBound(2, content.length);
+
+        Files.createDirectories(journalFile().getParent());
+        Files.write(journalFile(), content);
+
+        assertThat(refusal(StampJournal.open(journalFile(), StampJournal.forcing(), bound))).isInstanceOf(JournalOlderFormat.class);
+        assertThat(Files.readAllBytes(journalFile())).isEqualTo(content);
+    }
+
+    private Unit assertRefusedAsDamaged(byte[] content) throws Exception {
+        Files.write(journalFile(), content);
+
+        assertThat(refusal(StampJournal.open(journalFile(), StampJournal.forcing()))).isInstanceOf(JournalDamaged.class);
+        assertThat(Files.readAllBytes(journalFile())).as("the damaged file is left untouched").isEqualTo(content);
+
+        return Unit.unit();
+    }
+
     /// Control: a zero length followed by a valid frame is damage.
     @Test
     void zeroLength_followedByAValidFrame_isDamage() throws Exception {
@@ -276,11 +397,11 @@ class StampJournalTest {
         assertThat(Files.readAllBytes(journalFile())).isEqualTo(content);
     }
 
-    /// Control: a length above the largest frame at the end of the file is damage.
+    /// Control: a length above the largest frame at the end of the file is damage, even under a sound header CRC.
     @Test
     void lengthAboveTheLargestFrame_atEof_isDamage() throws Exception {
         twoRecords();
-        Files.write(journalFile(), ByteBuffer.allocate(8).putInt(JournalCodec.MAX_FRAME + 1).array(), StandardOpenOption.APPEND);
+        Files.write(journalFile(), frameHeader(JournalCodec.MAX_FRAME + 1), StandardOpenOption.APPEND);
 
         assertThat(refusal(StampJournal.open(journalFile(), StampJournal.forcing()))).isInstanceOf(JournalDamaged.class);
     }

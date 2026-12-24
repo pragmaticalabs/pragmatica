@@ -10,7 +10,6 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Supplier;
-import java.util.stream.IntStream;
 import java.util.zip.CRC32;
 
 import org.pragmatica.consensus.NodeId;
@@ -27,35 +26,38 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.BlockId;
 
 
-/// The frame of the holder journal (C-D9B-MECH, G13): `length (4) | body (length) | CRC32 over length and body (4)`, big
-/// endian, at most [#MAX_FRAME] bytes in all. The body is a one-byte kind and the record's fields.
+/// The frame of the holder journal (C-D9B-MECH, G13): `length (4) | CRC32 of the length (4) | body (length) | CRC32 of the
+/// body (4)`, big endian, at most [#MAX_FRAME] bytes in all. The first eight bytes are the frame's header. The body is a
+/// one-byte kind and the record's fields.
 ///
-/// Reading a journal ([#scan]) stops at the first invalid frame and judges it. An invalid frame that ends at the end of
-/// the file within [#MAX_FRAME] bytes is a torn tail, the one frame a crash cut short; anything else invalid is damage:
+/// Reading a journal ([#scan]) stops at the first invalid frame and judges it. A torn tail is the one frame a crash cut
+/// short, and is cut; anything else invalid is damage:
 ///
-/// - fewer than 4 bytes left: torn;
-/// - a length out of range: its end cannot be found, so it is torn only when every byte from it to the end of the file is
-///   zero (a tail the file system extended but never wrote) and that tail is within [#MAX_FRAME]; otherwise damage;
-/// - a frame running past the end of the file: torn only when its start is within [#MAX_FRAME] of the end and no whole,
-///   CRC-valid frame starts anywhere after its start; otherwise damage (B2: a corrupt length in the middle runs past the
-///   end too, but the frames written after it are still there, and the search finds them). The search tries every
-///   offset of a tail of at most [#MAX_FRAME] bytes; a CRC32 match by chance at one offset has odds of 2^-32;
-/// - a complete frame whose CRC fails: torn only when it ends exactly at the end of the file; otherwise damage (F-1);
+/// - fewer than 8 bytes left: torn;
+/// - a header whose CRC fails: its length cannot be trusted, so it is torn only when every byte from it to the end of the
+///   file is zero (a tail the file system extended but never wrote) and that tail is within [#MAX_FRAME]; otherwise damage;
+/// - a sound header with a length out of range: damage;
+/// - a sound header whose frame runs past the end of the file: torn (the body or its CRC was cut short);
+/// - a complete frame whose body CRC fails: torn only when it ends exactly at the end of the file; otherwise damage (F-1);
 /// - a frame whose CRC holds but whose body does not decode: damage (it was written whole, so no crash explains it).
 ///
-/// **Limit (C-D9B-TAIL).** The guarantee is crash-stop: a record that was forced and acknowledged survives any crash, and
-/// damage anywhere before the tail with a valid frame after it is refused loudly ([HolderError.JournalDamaged], file
-/// untouched). Media corruption of the final frame's length field is NOT detected: that record reads as a torn write and is
-/// lost. At the true tail a length that runs past the end of the file is byte-for-byte a torn final write, so the length
-/// alone cannot separate them. Detection is #4200 (a CRC over each frame header, length included).
+/// **Guarantee.** A record that was forced and acknowledged survives a crash, and corruption of its header, length
+/// included, is refused loudly ([HolderError.JournalDamaged], file untouched) wherever the frame sits, except a frame
+/// overwritten by zeros through to the end of the file, which reads as a tail never written.
 ///
-/// There is no reader for D9a's fixed 53-byte frames: D9a never ran in production and no compatibility is owed (G13).
+/// **Limit.** Media corruption of the FINAL frame's body or body CRC, with its header sound, is byte-for-byte what a torn
+/// final write can leave, so that record is cut without a signal. Before the last frame the same corruption is refused.
+///
+/// A file written without header checksums (`length | body | CRC32 over both`) is not read: it is refused by name
+/// ([HolderError.JournalOlderFormat]) and left as it is (#4200).
 final class JournalCodec {
     /// The largest frame, header and CRC included. A record that would not fit is refused at [#frame].
     static final int MAX_FRAME = 64 * 1024;
     private static final int LENGTH_BYTES = 4;
     private static final int CRC_BYTES = 4;
-    private static final int MAX_BODY = MAX_FRAME - LENGTH_BYTES - CRC_BYTES;
+    private static final int HEADER_BYTES = LENGTH_BYTES + CRC_BYTES;
+    private static final int MAX_BODY = MAX_FRAME - HEADER_BYTES - CRC_BYTES;
+    private static final int OLDER_MAX_BODY = MAX_FRAME - LENGTH_BYTES - CRC_BYTES;
     private static final int HASH_LENGTH = 32;
     private static final HexFormat HEX = HexFormat.of();
     private static final byte PUT = 1;
@@ -85,7 +87,8 @@ final class JournalCodec {
     enum Ending {
         CLEAN,
         TORN_TAIL,
-        DAMAGED
+        DAMAGED,
+        OLDER_FORMAT
     }
 
     /// The records of a journal in order, the offset each one ends at, the end of the last valid frame, the file size, and
@@ -118,10 +121,11 @@ final class JournalCodec {
     }
 
     private static byte[] framed(byte[] body) {
-        var frame = ByteBuffer.allocate(LENGTH_BYTES + body.length + CRC_BYTES);
+        var frame = ByteBuffer.allocate(HEADER_BYTES + body.length + CRC_BYTES);
 
-        frame.putInt(body.length).put(body);
-        frame.putInt((int) crcOf(frame.array(), 0, LENGTH_BYTES + body.length));
+        frame.putInt(body.length);
+        frame.putInt((int) crcOf(frame.array(), 0, LENGTH_BYTES)).put(body);
+        frame.putInt((int) crcOf(frame.array(), HEADER_BYTES, body.length));
 
         return frame.array();
     }
@@ -278,6 +282,27 @@ final class JournalCodec {
     // --- reading
     /// Every valid frame of `content` in order, up to the first invalid one, judged as above.
     static Scan scan(byte[] content) {
+        return olderFormat(content)
+               ? Scan.scan(List.of(), List.of(), 0, content.length, Ending.OLDER_FORMAT)
+               : scanFrames(content);
+    }
+
+    /// Whether the file starts with a whole frame of the layout that had no header CRC.
+    private static boolean olderFormat(byte[] content) {
+        if (content.length < LENGTH_BYTES + 1 + CRC_BYTES) {
+            return false;
+        }
+
+        var length = ByteBuffer.wrap(content).getInt(0);
+
+        return length >= 1
+               && length <= OLDER_MAX_BODY
+               && LENGTH_BYTES + length + CRC_BYTES <= content.length
+               && !headerHolds(content, 0)
+               && crcHolds(content, 0, LENGTH_BYTES + length);
+    }
+
+    private static Scan scanFrames(byte[] content) {
         var records = new ArrayList<StateRecord>();
         var ends = new ArrayList<Long>();
         var offset = 0;
@@ -304,48 +329,38 @@ final class JournalCodec {
     private static FrameRead frameAt(byte[] content, int offset) {
         var remaining = content.length - offset;
 
-        if (remaining < LENGTH_BYTES) {
+        if (remaining < HEADER_BYTES) {
             return FrameRead.Invalid.invalid(true);
+        }
+
+        if (!headerHolds(content, offset)) {
+            return FrameRead.Invalid.invalid(remaining <= MAX_FRAME && zeroFrom(content, offset));
         }
 
         var length = ByteBuffer.wrap(content).getInt(offset);
 
         if (length < 1 || length > MAX_BODY) {
-            return FrameRead.Invalid.invalid(remaining <= MAX_FRAME && zeroFrom(content, offset));
+            return FrameRead.Invalid.invalid(false);
         }
 
-        var end = offset + LENGTH_BYTES + length + CRC_BYTES;
+        var end = offset + HEADER_BYTES + length + CRC_BYTES;
 
         if (end > content.length) {
-            return FrameRead.Invalid.invalid(remaining <= MAX_FRAME && !wholeFrameFrom(content, offset + 1));
+            return FrameRead.Invalid.invalid(true);
         }
 
-        return crcHolds(content, offset, length, end)
-               ? decoded(content, offset + LENGTH_BYTES, length, end)
+        return crcHolds(content, offset + HEADER_BYTES, length)
+               ? decoded(content, offset + HEADER_BYTES, length, end)
                : FrameRead.Invalid.invalid(end == content.length);
     }
 
-    private static boolean crcHolds(byte[] content, int offset, int length, int end) {
-        return crcOf(content, offset, LENGTH_BYTES + length) == Integer.toUnsignedLong(ByteBuffer.wrap(content).getInt(end - CRC_BYTES));
+    private static boolean headerHolds(byte[] content, int offset) {
+        return content.length - offset >= HEADER_BYTES && crcHolds(content, offset, LENGTH_BYTES);
     }
 
-    /// Whether a whole, CRC-valid frame starts at any offset from `from` to the end of `content` (B2).
-    private static boolean wholeFrameFrom(byte[] content, int from) {
-        return IntStream.range(from, content.length).anyMatch(start -> wholeFrameAt(content, start));
-    }
-
-    private static boolean wholeFrameAt(byte[] content, int start) {
-        if (content.length - start < LENGTH_BYTES + 1 + CRC_BYTES) {
-            return false;
-        }
-
-        var length = ByteBuffer.wrap(content).getInt(start);
-        var end = (long) start + LENGTH_BYTES + length + CRC_BYTES;
-
-        return length >= 1
-               && length <= MAX_BODY
-               && end <= content.length
-               && crcHolds(content, start, length, (int) end);
+    /// Whether the CRC32 stored right after the `length` bytes at `offset` is theirs.
+    private static boolean crcHolds(byte[] content, int offset, int length) {
+        return crcOf(content, offset, length) == Integer.toUnsignedLong(ByteBuffer.wrap(content).getInt(offset + length));
     }
 
     private static boolean zeroFrom(byte[] content, int offset) {
