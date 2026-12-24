@@ -15,6 +15,7 @@ import org.pragmatica.db.migration.MigrationDialects.ExecutionDialect;
 import org.pragmatica.db.migration.ParsedMigration.MigrationType;
 import org.pragmatica.db.migration.AutocommitStatement.ConcurrentBuild;
 import org.pragmatica.db.migration.SchemaHistoryRepository.AppliedMigration;
+import org.pragmatica.db.migration.SchemaHistoryRepository.HistoryKey;
 import org.pragmatica.db.migration.SchemaHistoryRepository.MigrationProgress;
 import org.pragmatica.db.migration.SchemaHistoryRepository.MigrationStatus;
 import org.pragmatica.aether.pg.split.Statement;
@@ -47,7 +48,8 @@ public interface SchemaMigrations {
     /// migration ownership of the PHYSICAL database
     /// ([SchemaHistoryRepository#claimOwnership]) right after bootstrap and before reading applied
     /// history, so a database already claimed by a different blueprint is refused with
-    /// [MigrationError.PhysicalDatasourceOwnershipConflict] having written nothing.
+    /// [MigrationError.PhysicalDatasourceOwnershipConflict] having added, changed or removed no migration entry.
+    /// Bootstrap precedes the claim, so a refused blueprint can still create or change the history table's layout.
     Promise<SchemaResult> migrate(String datasource,
                                   List<MigrationScript> scripts,
                                   SqlConnector connector,
@@ -477,9 +479,11 @@ final class DefaultSchemaMigrations implements SchemaMigrations {
 
     private Promise<Integer> checkAndApplyRepeatable(ParsedMigration migration, SqlConnector connector, String nodeId) {
         return historyRepo.queryRepeatableChecksum(connector,
-                                                   migration.description())
+                                                   migration.entry().filename())
                           .flatMap(existing -> shouldApplyRepeatable(existing, migration)
-                                               ? executeSingle(migration, connector, nodeId)
+                                               ? executeSingle(migration.replacing(existing),
+                                                               connector,
+                                                               nodeId)
                                                : Promise.success(0));
     }
 
@@ -663,19 +667,18 @@ final class DefaultSchemaMigrations implements SchemaMigrations {
     }
 
     /// The history row, as the lock holder sees it now: applied means a `SUCCESS` row with this script's checksum
-    /// (a repeatable: the stored checksum of its description). A row with another checksum is NOT a skip: the insert
+    /// (a repeatable: the `SUCCESS` row of its script name). A row with another checksum is NOT a skip: the insert
     /// meets it and ends [MigrationError.HistoryRowCollision].
     private Promise<Boolean> appliedAlready(ParsedMigration migration, SqlConnector tx) {
         var checksum = migration.entry().checksum();
 
         return migration.type() == MigrationType.REPEATABLE
                ? historyRepo.queryRepeatableChecksum(tx,
-                                                     migration.description())
+                                                     migration.entry().filename())
                             .map(stored -> stored.fold(() -> false,
                                                        current -> current == checksum))
                : historyRepo.queryProgress(tx,
-                                           migration.version(),
-                                           migration.type())
+                                           historyKey(migration))
                             .map(progress -> progress.fold(() -> false,
                                                            row -> row.status()
                                                                      .equals(MigrationStatus.SUCCESS) && row.checksum() == checksum));
@@ -718,10 +721,10 @@ final class DefaultSchemaMigrations implements SchemaMigrations {
                                         String nodeId,
                                         long startNanos,
                                         boolean resumable) {
-        return resumable
+        return resumable || migration.type() == MigrationType.REPEATABLE
                ? historyRepo.queryProgress(connector,
-                                           migration.version(),
-                                           migration.type())
+                                           historyKey(migration))
+                            .map(progress -> progress.filter(row -> continues(migration, row)))
                             .flatMap(progress -> runAutocommitFrom(datasource,
                                                                    migration,
                                                                    connector,
@@ -730,6 +733,23 @@ final class DefaultSchemaMigrations implements SchemaMigrations {
                                                                    startNanos,
                                                                    progress))
                : runAutocommitFresh(migration, connector, statements, nodeId, startNanos);
+    }
+
+    /// A versioned row is always continued (a changed script is then refused). A repeatable's row is continued only
+    /// for the checksum that wrote it: a changed repeatable runs from the first statement.
+    private static boolean continues(ParsedMigration migration, MigrationProgress row) {
+        return migration.type() != MigrationType.REPEATABLE || row.checksum() == migration.entry()
+                                                                                          .checksum();
+    }
+
+    private static HistoryKey historyKey(ParsedMigration migration) {
+        return HistoryKey.historyKey(migration.version(),
+                                     migration.type(),
+                                     migration.entry().filename());
+    }
+
+    private static HistoryKey versionedKey(int version) {
+        return HistoryKey.historyKey(version, MigrationType.VERSIONED, "");
     }
 
     /// Routes a versioned autocommit execution by its checkpoint state: no row ⇒ fresh; `SUCCESS` ⇒
@@ -813,8 +833,7 @@ final class DefaultSchemaMigrations implements SchemaMigrations {
     /// untouched. The `markStatus` write is chained, not abandoned, so its own Promise is handled.
     private Promise<Unit> markFailedOnError(ParsedMigration migration, SqlConnector connector, Result<Unit> result) {
         return result.fold(cause -> historyRepo.markStatus(connector,
-                                                           migration.version(),
-                                                           migration.type(),
+                                                           historyKey(migration),
                                                            MigrationStatus.FAILED)
                                                .flatMap(_ -> cause.promise()),
                            Promise::success);
@@ -867,8 +886,7 @@ final class DefaultSchemaMigrations implements SchemaMigrations {
                                                int completed) {
         return tx.update(statement.text())
                  .flatMap(_ -> historyRepo.updateProgress(tx,
-                                                          migration.version(),
-                                                          migration.type(),
+                                                          historyKey(migration),
                                                           completed));
     }
 
@@ -884,8 +902,7 @@ final class DefaultSchemaMigrations implements SchemaMigrations {
                                                       _ -> Promise.unitPromise()))
                         .flatMap(_ -> requireValidIndex(migration, connector, statement))
                         .flatMap(_ -> historyRepo.updateProgress(connector,
-                                                                 migration.version(),
-                                                                 migration.type(),
+                                                                 historyKey(migration),
                                                                  completed));
     }
 
@@ -1033,7 +1050,11 @@ final class DefaultSchemaMigrations implements SchemaMigrations {
                                           SqlConnector connector,
                                           String nodeId,
                                           long startNanos) {
-        return historyRepo.recordMigration(connector, appliedRecord(migration, nodeId, startNanos));
+        var applied = appliedRecord(migration, nodeId, startNanos);
+
+        return migration.type() == MigrationType.REPEATABLE
+               ? historyRepo.recordRepeatable(connector, applied, migration.replaces())
+               : historyRepo.recordMigration(connector, applied);
     }
 
     private Promise<SchemaResult> executeUndo(String datasource,
@@ -1098,12 +1119,14 @@ final class DefaultSchemaMigrations implements SchemaMigrations {
     /// to be re-runnable.
     private Promise<Unit> undoAndForget(ParsedMigration undoScript, int version, SqlConnector tx) {
         return tx.update(undoScript.entry().sql())
-                 .flatMap(_ -> historyRepo.removeMigration(tx, version, MigrationType.VERSIONED));
+                 .flatMap(_ -> historyRepo.removeMigration(tx,
+                                                           versionedKey(version)));
     }
 
     /// Tier 3: under the lock the row is read again; a serialized second runner finds it already gone and skips.
     private Promise<Unit> undoIfRecorded(ParsedMigration undoScript, int version, SqlConnector tx) {
-        return historyRepo.queryProgress(tx, version, MigrationType.VERSIONED)
+        return historyRepo.queryProgress(tx,
+                                         versionedKey(version))
                           .flatMap(row -> row.fold(Promise::unitPromise,
                                                    _ -> undoAndForget(undoScript, version, tx)));
     }

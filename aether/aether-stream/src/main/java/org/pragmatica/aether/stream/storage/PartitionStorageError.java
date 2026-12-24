@@ -7,6 +7,7 @@ package org.pragmatica.aether.stream.storage;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Functions.Fn2;
+import org.pragmatica.lang.Functions.Fn3;
 import org.pragmatica.lang.utils.Causes;
 
 
@@ -285,6 +286,17 @@ public sealed interface PartitionStorageError extends Cause {
 
         static NothingToSeal nothingToSeal(long fromOffset, long toOffset) {
             return FACTORY.apply(fromOffset, toOffset);
+        }
+    }
+
+    /// The record at `offset`, packed alone, makes a block of `blockBytes`, over the instance's maximum block size of `maxBytes`:
+    /// no seal can cover it, so the log keeps it and every record after it.
+    record RecordExceedsBlock(long offset, long blockBytes, long maxBytes, String message) implements PartitionStorageError {
+        static final Fn3<RecordExceedsBlock, Long, Long, Long> FACTORY = Causes.forThreeValues("The record at offset %d needs a block of %d bytes, over the maximum block size of %d bytes",
+                                                                                               RecordExceedsBlock::new);
+
+        static RecordExceedsBlock recordExceedsBlock(long offset, long blockBytes, long maxBytes) {
+            return FACTORY.apply(offset, blockBytes, maxBytes);
         }
     }
 
