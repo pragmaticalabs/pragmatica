@@ -3461,7 +3461,8 @@ public interface AetherNode extends ManageableNode {
                                                                  deploymentMeters,
                                                                  operatorWarningSink,
                                                                  () -> drainProcedure.state() != DrainProcedure.DrainState.INACTIVE,
-                                                                 identityRefusedExit);
+                                                                 identityRefusedExit,
+                                                                 clusterNode::apply);
 
         sliceRowsRef.set(deploymentWiring.sliceRows());
         // #4271: an FSM2 core's quorum monitor drives the node's reversible serving gate; LEGACY and workers leave it unbound.

@@ -31,6 +31,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
 import org.pragmatica.aether.deployment.cluster.fsm2.MembershipSlice;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
 import org.pragmatica.aether.deployment.membership.committed.NodeSideHolder;
+import org.pragmatica.aether.deployment.membership.committed.OwnRecordRead;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmInput;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -139,7 +140,8 @@ class Fsm2RoutesTest {
             return new Rig((Function<Rig, Fsm2Routes.Targets>) rig -> DeploymentWiring.routeTargets(new DeploymentWiring.Node(SELF,
                                                                                           () -> rig.store.notificationRevision().or(0L),
                                                                                           rig.store::isReplaying,
-                                                                                          seam),
+                                                                                          seam,
+                                                                                          OwnRecordRead.unwired()),
                                                                 rig::toNode,
                                                                 rig::toCluster));
         }

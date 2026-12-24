@@ -24,6 +24,7 @@ import org.pragmatica.aether.config.AppHttpConfig;
 import org.pragmatica.aether.config.StreamingConfig;
 import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.aether.config.SliceConfig;
+import org.pragmatica.aether.deployment.membership.committed.OwnRecordRead;
 import org.pragmatica.aether.node.AetherNodeConfig;
 import org.pragmatica.aether.slice.SliceStore;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -158,7 +159,8 @@ final class Fsm2Harness implements AutoCloseable {
                                                             registry,
                                                             OperatorWarningSink.handingOffTo(warnings::add),
                                                             draining::get,
-                                                            () -> exits.add("exit"));
+                                                            () -> exits.add("exit"),
+                                                            cluster::apply);
             this.guard = wiring.guard();
         } else {
             this.guard = openGuard(engine);
@@ -166,7 +168,7 @@ final class Fsm2Harness implements AutoCloseable {
                                                             worker,
                                                             registry,
                                                             guard,
-                                                            new DeploymentWiring.Node(SELF, () -> store.notificationRevision().or(0L), store::isReplaying, AdmissionSeam.admissionSeam(bootTokens::tokenOf, _ -> 0L)),
+                                                            new DeploymentWiring.Node(SELF, () -> store.notificationRevision().or(0L), store::isReplaying, AdmissionSeam.admissionSeam(bootTokens::tokenOf, _ -> 0L), OwnRecordRead.unwired()),
                                                             () -> exits.add("own-departed"));
             DeploymentWiring.listeningForInstalls(wiring, store);
         }

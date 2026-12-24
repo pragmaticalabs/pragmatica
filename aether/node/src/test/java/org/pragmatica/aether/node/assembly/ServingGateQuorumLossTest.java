@@ -30,6 +30,7 @@ import org.pragmatica.aether.deployment.membership.committed.NodePhase;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecord;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
+import org.pragmatica.aether.deployment.membership.committed.NodeSideHolder;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingMonitor;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.QuorumTimeout;
 import org.pragmatica.aether.deployment.membership.committed.RingId;
@@ -160,7 +161,7 @@ class ServingGateQuorumLossTest {
                                                                 .isEqualTo(DrainState.INACTIVE);
         armed.close();
 
-        var neverServed = Fixture.bound(QuorumServingMonitor.quorumServingMonitor(activeSide()));
+        var neverServed = Fixture.bound(monitorOver(activeSide()));
 
         neverServed.tick(TIMEOUT.ticks());
         neverServed.quorumLossIntent();
@@ -181,7 +182,7 @@ class ServingGateQuorumLossTest {
     /// e: an FSM2 core with no committed record never arms, so quorum timeouts never refuse its slices. Red without the latch.
     @Test
     void fsm2CoreWithNoCommittedRecord_quorumTimeoutTicks_slicesExecute() {
-        var fixture = Fixture.bound(QuorumServingMonitor.quorumServingMonitor(NodeSide.nodeSide(SELF, RingId.ringId(0))));
+        var fixture = Fixture.bound(monitorOver(NodeSide.nodeSide(SELF, RingId.ringId(0))));
 
         fixture.tick(TIMEOUT.ticks() * 2);
 
@@ -223,6 +224,13 @@ class ServingGateQuorumLossTest {
         return NodeRecordApplier.applyRecord(NodeSide.nodeSide(SELF, RingId.ringId(0)), Effect.RecordUpdate.recordUpdate(SELF, record));
     }
 
+    /// The monitor of a core whose own-record read answers ACTIVE at once, on the stepping thread.
+    static QuorumServingMonitor monitorOver(NodeSide side) {
+        return QuorumServingMonitor.quorumServingMonitor(NodeSideHolder.nodeSideHolder(side),
+                                                         () -> Promise.success(Option.some(NodePhase.ACTIVE)),
+                                                         Runnable::run);
+    }
+
     static QuorumHeartbeatValue majority(long slot) {
         return QuorumHeartbeatValue.quorumHeartbeatValue(slot, VOTERS, Set.of(SELF, PEER_A));
     }
@@ -255,7 +263,7 @@ class ServingGateQuorumLossTest {
 
         /// An FSM2 core that served on the majority heartbeat of slot 1: armed.
         static Fixture armed() {
-            var monitor = QuorumServingMonitor.quorumServingMonitor(activeSide());
+            var monitor = monitorOver(activeSide());
 
             monitor.onDelivered(majority(1));
             return bound(monitor);

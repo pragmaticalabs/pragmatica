@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.pragmatica.aether.artifact.Artifact;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.pragmatica.aether.deployment.membership.committed.OwnRecordRead;
 import org.pragmatica.aether.deployment.node.NodeDeploymentManager;
 import org.pragmatica.aether.deployment.wiring.FsmTimers;
 import org.pragmatica.aether.node.deployment.AdmissionSeam;
@@ -433,7 +434,7 @@ class FalseDeathWorkerCatchUpTest {
                                                        true,
                                                        new SimpleMeterRegistry(),
                                                        openGuard(),
-                                                       new DeploymentWiring.Node(SELF, () -> 0L, () -> false, AdmissionSeam.admissionSeam(_ -> 0L, _ -> 0L)),
+                                                       new DeploymentWiring.Node(SELF, () -> 0L, () -> false, AdmissionSeam.admissionSeam(_ -> 0L, _ -> 0L), OwnRecordRead.unwired()),
                                                        () -> {});
 
         manager = NodeDeploymentManager.nodeDeploymentManagerFromSnapshot(SELF,

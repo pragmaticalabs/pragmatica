@@ -6,6 +6,7 @@ package org.pragmatica.aether.deployment.membership.committed;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
 import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
@@ -13,6 +14,8 @@ import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.D
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.QuorumTimeout;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.RequestClass;
 import org.pragmatica.aether.slice.kvstore.AetherValue.QuorumHeartbeatValue;
+import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Unit;
 
 
@@ -44,24 +47,36 @@ import org.pragmatica.lang.Unit;
 /// node whose record turns DEPARTED stops serving.
 public final class QuorumServingMonitor {
     private final NodeSideHolder side;
+    private final OwnRecordRead ownRecord;
+    private final Executor submitter;
     private final List<Consumer<Boolean>> gateEdgeListeners = new CopyOnWriteArrayList<>();
+    private final List<Consumer<Option<Cause>>> reopenBlockedListeners = new CopyOnWriteArrayList<>();
     /// Written under this monitor's lock, read by any thread.
     private volatile boolean armed;
     /// The gate state the last step reported; guarded by this monitor's lock.
     private boolean reportedOpen = true;
 
-    private QuorumServingMonitor(NodeSideHolder side) {
+    private QuorumServingMonitor(NodeSideHolder side, OwnRecordRead ownRecord, Executor submitter) {
         this.side = side;
+        this.ownRecord = ownRecord;
+        this.submitter = submitter;
     }
 
-    /// The monitor for `side`, the node's record-applied state and its quorum-monitor variables, in a holder of its own.
-    public static QuorumServingMonitor quorumServingMonitor(NodeSide side) {
-        return quorumServingMonitor(NodeSideHolder.nodeSideHolder(side));
+    /// The monitor over the node's one [NodeSideHolder], shared with the record apply. `ownRecord` is the ordered read a closed
+    /// gate waits for before it reopens; each one is submitted on a virtual thread of its own.
+    public static QuorumServingMonitor quorumServingMonitor(NodeSideHolder side, OwnRecordRead ownRecord) {
+        return quorumServingMonitor(side,
+                                    ownRecord,
+                                    read -> Thread.ofVirtual()
+                                                  .name("own-record-read")
+                                                  .start(read));
     }
 
-    /// The monitor over the node's one [NodeSideHolder], shared with the record apply.
-    public static QuorumServingMonitor quorumServingMonitor(NodeSideHolder side) {
-        return new QuorumServingMonitor(side);
+    /// The monitor whose reads are submitted by `submitter`, which is called under this monitor's lock.
+    public static QuorumServingMonitor quorumServingMonitor(NodeSideHolder side,
+                                                            OwnRecordRead ownRecord,
+                                                            Executor submitter) {
+        return new QuorumServingMonitor(side, ownRecord, submitter);
     }
 
     /// A committed quorum heartbeat was delivered to this node: applied from a commit or replayed from a snapshot.
@@ -94,6 +109,15 @@ public final class QuorumServingMonitor {
     /// the stepping thread (the quorum tick or the heartbeat apply) under this monitor's lock, so it must not block.
     public Unit onGateEdge(Consumer<Boolean> listener) {
         gateEdgeListeners.add(listener);
+
+        return Unit.unit();
+    }
+
+    /// `listener` receives `some(reason)` once when the gate stays closed although majority heartbeats arrive, because the read of
+    /// this node's own record gives no answer that lets it reopen, and `none()` once when that ends: the gate opened, or the
+    /// record says this node departed. It runs under this monitor's lock, so it must not block.
+    public Unit onReopenBlocked(Consumer<Option<Cause>> listener) {
+        reopenBlockedListeners.add(listener);
 
         return Unit.unit();
     }

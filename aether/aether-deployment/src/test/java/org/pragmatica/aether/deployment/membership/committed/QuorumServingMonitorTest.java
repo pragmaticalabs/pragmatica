@@ -90,7 +90,7 @@ class QuorumServingMonitorTest {
 
     /// `N` ACTIVE at ep 2, no heartbeat observed.
     private static QuorumServingMonitor activeMonitor() {
-        return QuorumServingMonitor.quorumServingMonitor(applied(NodePhase.ACTIVE, 2));
+        return NodeSideFixture.monitorOver(applied(NodePhase.ACTIVE, 2));
     }
 
     /// `N` ACTIVE at ep 2 and serving on the majority heartbeat of slot 1.

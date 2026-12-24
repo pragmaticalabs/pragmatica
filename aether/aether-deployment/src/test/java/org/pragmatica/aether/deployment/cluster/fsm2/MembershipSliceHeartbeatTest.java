@@ -11,6 +11,8 @@ import org.pragmatica.aether.deployment.membership.committed.Effect;
 import org.pragmatica.aether.deployment.membership.committed.Input;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
+import org.pragmatica.aether.deployment.membership.committed.NodeSideHolder;
+import org.pragmatica.aether.deployment.membership.committed.OwnRecordRead;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingMonitor;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.QuorumTimeout;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.RequestClass;
@@ -72,7 +74,7 @@ class MembershipSliceHeartbeatTest {
     void newLeaderFirstHeartbeat_afterACommittedSlot_advancesIt_andAHaltedNodeServesOnIt() {
         var committed = heartbeat(57L);
         var newLeader = leaderSlice().withCommittedHeartbeat(committed);
-        var monitor = QuorumServingMonitor.quorumServingMonitor(activeNode());
+        var monitor = QuorumServingMonitor.quorumServingMonitor(NodeSideHolder.nodeSideHolder(activeNode()), OwnRecordRead.unwired());
 
         monitor.onDelivered(committed);
         silentTicks(monitor);

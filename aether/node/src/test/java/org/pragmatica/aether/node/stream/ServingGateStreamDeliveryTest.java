@@ -23,6 +23,7 @@ import org.pragmatica.aether.deployment.membership.committed.NodePhase;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecord;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
+import org.pragmatica.aether.deployment.membership.committed.NodeSideHolder;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingMonitor;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.QuorumTimeout;
 import org.pragmatica.aether.deployment.membership.committed.RingId;
@@ -143,7 +144,9 @@ class ServingGateStreamDeliveryTest {
                                                           "earliest"))
                   .onFailure(cause -> fail(cause.message()));
         deadLetters = DeadLetterHandler.deadLetterHandler();
-        monitor = QuorumServingMonitor.quorumServingMonitor(activeSide());
+        monitor = QuorumServingMonitor.quorumServingMonitor(NodeSideHolder.nodeSideHolder(activeSide()),
+                                                            () -> Promise.success(Option.some(NodePhase.ACTIVE)),
+                                                            Runnable::run);
         monitor.onDelivered(majority(1));
         gate = ServingGate.servingGate(SELF);
         gate.bind(monitor, OperatorWarningSink.logOnly());
