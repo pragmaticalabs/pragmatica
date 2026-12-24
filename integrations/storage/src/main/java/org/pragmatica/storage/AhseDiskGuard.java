@@ -35,12 +35,21 @@ import static org.pragmatica.lang.Unit.unit;
 ///     has no floor: it takes no room and gives back the whole log, so it is never refused.
 ///
 /// The band is at least three maximum blocks plus two maximum anchor writes, refused at construction otherwise: with the
-/// volume at the critical watermark, one seal is written, the log it sealed is compacted down to a suffix of at most one
-/// block, and the room of one more seal is still left.
+/// volume at the critical watermark, one seal is written, the log it sealed is compacted if the suffix it leaves unsealed is at
+/// most one block, and the room of one more seal is still left.
+///
+/// Nothing bounds that suffix. A log gives space back only while its unsealed suffix fits in the room above the hard floor plus
+/// one seal, or once it has none: a log sealed in full is never refused its compaction. A seal takes at least as much room as
+/// it takes off the suffix, so when no suffix fits and the hard floor is reached before a log is sealed in full, nothing is
+/// freed, and an operator has to free space or grow the volume. Seals that run outside a turn are each admitted down to the
+/// hard floor, so together they can use the room a compaction needs.
+///
+/// A cut of a log's suffix that drops an epoch entry rewrites the epoch sidecar as well, and is refused whole while the volume
+/// has less than the sidecar's size above the hard floor plus one seal, although the cut would shorten the log.
 ///
 /// The volume is short of space ([#isShort]) while an ordinary write may not fit above the critical watermark: one maximum
 /// block, or a larger write that was refused. That begins above the watermark, because a write is refused there already when it
-/// would cross it, and nothing would free space otherwise. The size of a refused ordinary write is remembered until it would
+/// would cross it, and nothing would free space otherwise. The largest size of a refused ordinary write is remembered until it would
 /// fit, so the state ends without a retry; it is remembered up to the distance between the low and the critical watermark
 /// (one maximum block if that is more), so the state ends at the low watermark at the latest. A write still refused there is too
 /// large for the volume: each attempt is refused with a [StorageError.StorageFull] that names its size.
@@ -50,7 +59,9 @@ import static org.pragmatica.lang.Unit.unit;
 /// the volume becomes short finish: the ledger and the floors cover them, so one that does not fit is refused.
 ///
 /// A maximum block is counted in its size on disk, here and in the floors and the band: with encryption on, the content and the
-/// frame around it; with several storage instances on the volume, the largest of theirs. The caller of the factory passes it.
+/// frame around it; with several storage instances on the volume, the largest of theirs. The caller of the factory passes it,
+/// and must not pass the size of an instance without a limit (`Integer.MAX_VALUE`): the band check refuses it on a volume below
+/// about 258 GB with the default watermarks, and accepts it on a larger one.
 ///
 /// One guard serves one volume: every log and tier on it is given the same instance. Two guards on one volume each count only
 /// their own writes, and nothing here detects that.
@@ -61,8 +72,12 @@ import static org.pragmatica.lang.Unit.unit;
 ///
 /// What the guard provides, exactly (D2): AHSE's own ADMITTED writes -- the log's frames, the tier's block puts and anchor
 /// puts, the log compaction's temporary file and the rewrite of the epoch sidecar -- never take the volume below the hard
-/// floor minus what writers outside AHSE consumed within one refresh interval. The log's other small files (the acked
-/// marker, the tail index, the fail-stop mark) are not admitted and so are outside D2. Writes by other processes are not seen until the next reading, so
+/// floor minus what writers outside AHSE consumed within one refresh interval. An anchor put is counted by its value; the frame
+/// around it is not counted. These files are written without asking the guard, so none is refused, and each that shares the
+/// volume can take it below the hard floor: a log's acked marker, tail index and fail-stop mark; the metadata snapshots with
+/// their latest pointer, volume marker and sentinel; the encryption marker; the mount claim; and, written by the callers of this
+/// package, the storage id, the marker of abandoned stream data, the truncation witness beside a log, and the recovery segment,
+/// which holds every record a suffix cut removes. Writes by other processes are not seen until the next reading, so
 /// ENOSPC is not prevented: when a foreign writer fills the volume, a tier write that meets it fails with the ordinary
 /// storage write error and the block is not torn (the partial-then-rename write applies as before), and a log write
 /// that meets it fail-stops the log. Thread-safe: the ledger is one atomically replaced value.
