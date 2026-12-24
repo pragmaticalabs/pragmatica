@@ -15,7 +15,7 @@ import org.pragmatica.lang.Option;
 ///
 /// Ports are read from [PortMapping#defaultPortMapping] rather than re-spelled here. Re-spelling is
 /// exactly how they drifted: these constants said cluster=7100 / swim=7200 while the documented
-/// defaults (and `PortMapping`) say 8090 / 8190. Wizard-generated configs stayed self-consistent —
+/// defaults (and `PortMapping`) said 8090 / 8190. Wizard-generated configs stayed self-consistent —
 /// `ClusterConfigGenerator` wrote `[operations.ports]` from these same constants — so nothing broke;
 /// the defect was that the wizard disagreed with every other spelling of the same value.
 ///

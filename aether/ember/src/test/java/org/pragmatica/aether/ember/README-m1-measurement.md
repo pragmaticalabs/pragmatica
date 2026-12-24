@@ -31,7 +31,7 @@ mvn test -pl aether/ember -Dtest=M1MeasureTest -Dgroups=Benchmark -Dsurefire.exc
 | `m1.raisedSwim` | `true` = `withRaisedSwimTimeouts()` | false |
 | `m1.communitySize` | community `max_size` | 5 below N=50, 25 below 200, else 50 |
 | `m1.idleMs` | idle bracket before and after each event | 45000 |
-| `m1.base` | first port (QUIC; SWIM +100, mgmt +1000, app +2000, stride 3) | 36000 |
+| `m1.base` | first port (QUIC and SWIM; mgmt +1000, app +2000, stride 3) | 36000 |
 | `m1.label`, `m1.out` | run label, JSON-lines output | `run`, `/tmp/m1-<label>-n<N>.jsonl` |
 
 The M-1 report's situations map as: idle `idle`; one worker killed `crash`; 10 % or a community killed `kill-k`, `kill-community`; governor killed `kill-governor`; core leader killed `kill-leader`; 10 % scale-up `scale` (with `-Dm1.source=eu`). **One slice deployed to every community is not implemented** (Ember has no slice-artifact path).
@@ -53,4 +53,4 @@ Memory: about 90 MB resident per node (N=200 needed 18.7 GB RSS with a 7 GB heap
 - Record the host load (each sample carries `loadStart`/`loadEnd`) and the SWIM mode: with default SWIM timeouts on a loaded host, N >= 100 flaps and the counts are dominated by announcement commits.
 - A crash is only an event once the leader has committed the departure; the harness holds the window until then.
 - `N` is confounded with community shape; state communities x size next to every N.
-- `EmberCluster.withPortStride(3)` is required beyond 100 slots (SWIM port = cluster port + 100); `withAdditionalNodeSlots` now allows up to 256.
+- `EmberCluster.withPortStride(3)` was required beyond 100 slots while SWIM had its own port (cluster port + 100); SWIM shares the cluster port since #3899, the harness keeps the stride; `withAdditionalNodeSlots` now allows up to 256.

@@ -313,13 +313,7 @@ description = "Application HTTP"
 port = 8090
 protocol = "udp"
 source_cidr = "0.0.0.0/0"
-description = "Cluster QUIC"
-
-[[source.primary.firewall.allow_ingress]]
-port = 8190
-protocol = "udp"
-source_cidr = "0.0.0.0/0"
-description = "SWIM health detection"
+description = "Cluster QUIC and SWIM"
 ```
 
 ### 6.2 Restrictive
@@ -343,13 +337,7 @@ description = "Application HTTP (admin)"
 port = 8090
 protocol = "udp"
 source_cidr = "10.0.0.0/8"
-description = "Cluster QUIC (internal)"
-
-[[source.primary.firewall.allow_ingress]]
-port = 8190
-protocol = "udp"
-source_cidr = "10.0.0.0/8"
-description = "SWIM health detection (internal)"
+description = "Cluster QUIC and SWIM (internal)"
 ```
 
 ### 6.3 Open
@@ -467,13 +455,7 @@ description = "Application HTTP"
 port = 8090
 protocol = "udp"
 source_cidr = "10.0.0.0/8"
-description = "Cluster QUIC (internal)"
-
-[[source.primary.firewall.allow_ingress]]
-port = 8190
-protocol = "udp"
-source_cidr = "10.0.0.0/8"
-description = "SWIM health detection (internal)"
+description = "Cluster QUIC and SWIM (internal)"
 
 [runtime.default]
 type = "container"

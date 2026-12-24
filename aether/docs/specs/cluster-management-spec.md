@@ -155,7 +155,6 @@ strategy = "rolling"                          # REQ-CFG-22: rolling | blue-green
 | `deployment.ports.cluster` | `8090` | From `PortsConfig.DEFAULT_CLUSTER_PORT` |
 | `deployment.ports.management` | `8080` | From `PortsConfig.DEFAULT_MANAGEMENT_PORT` |
 | `deployment.ports.app-http` | `8070` | |
-| `deployment.ports.swim` | `deployment.ports.cluster + 100` | |
 | `deployment.tls.auto_generate` | `true` | |
 | `deployment.tls.cert_ttl` | `720h` | |
 | `cluster.core.min` | `3` | |
