@@ -4,6 +4,7 @@
 package org.pragmatica.aether.storage;
 
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
@@ -34,9 +35,10 @@ public final class DelegatedStorageAdapter {
     /// #800: what the latest `activate()` / `deactivate()` asked for, and how many retries of it remain. Guarded by `this`.
     private boolean wantActive = false;
     private int retriesLeft = 0;
-    /// #1736: a failed deactivation may have stopped one of the two managers while [#active] stays true, so the next activation must start
-    /// both again instead of taking the group for running. Guarded by `this`.
-    private boolean partlyStopped = false;
+    /// #1736: a stop failed, in a deactivation or in the rollback of a partial activation, so a manager may still run (or, with [#active]
+    /// still true, one of the two may already be stopped). The next activation starts both again and the next deactivation stops both,
+    /// whatever [#active] says. Cleared by a successful stop or activation. Guarded by `this`.
+    private boolean stopFailed = false;
 
     private DelegatedStorageAdapter(DemotionManager demotionManager,
                                     StorageGarbageCollector garbageCollector,
@@ -144,11 +146,10 @@ public final class DelegatedStorageAdapter {
     }
 
     private Unit attemptActivation() {
-        if (active.get() && !partlyStopped) {
+        if (active.get() && !stopFailed) {
             return unit();
         }
 
-        partlyStopped = false;
         active.set(false);
         var demotion = demotionManager.activate().onFailure(cause -> logActivationFailure("demotion manager", cause));
         var collector = garbageCollector.activate()
@@ -157,6 +158,7 @@ public final class DelegatedStorageAdapter {
         Result.all(demotion, collector)
               .map((_, _) -> unit())
               .onSuccessRun(() -> active.set(true))
+              .onSuccessRun(() -> stopFailed = false)
               .onSuccessRun(() -> log.info("STORAGE delegation group activated"))
               .onSuccessRun(this::reportActivated)
               .onFailure(this::reportNotActivated)
@@ -169,7 +171,7 @@ public final class DelegatedStorageAdapter {
     /// (FER: the failure is already raised as an operator warning; the retry only shortens the time to the next election).
     /// Driven by the maintenance tick, so the interval is the maintenance cadence. A no-op when the adapter is in the wanted state.
     public synchronized Unit retryPending() {
-        if (retriesLeft > 0 && wantActive != active.get()) {
+        if (retriesLeft > 0 && (wantActive != active.get() || stopFailed)) {
             retriesLeft--;
             log.info("STORAGE delegation group not in the wanted state (wanted active={}), retrying; {} retries left after this one",
                      wantActive,
@@ -184,6 +186,8 @@ public final class DelegatedStorageAdapter {
     }
 
     private void reportActivated() {
+        degrade.recovered(OperatorWarningCode.STORAGE_MAINTENANCE_NOT_STOPPED,
+                          "Leader-pinned storage maintenance runs on the leader again");
         degrade.recovered(OperatorWarningCode.STORAGE_MAINTENANCE_NOT_STARTED,
                           "Leader-pinned storage maintenance started");
     }
@@ -195,17 +199,42 @@ public final class DelegatedStorageAdapter {
                          cause.message());
     }
 
-    private void stopPartiallyActivated(Result<Unit> demotion, Result<Unit> collector) {
-        demotion.onSuccessRun(() -> demotionManager.deactivate()
-                                                   .onFailure(cause -> logDeactivationFailure("demotion manager", cause)));
-        collector.onSuccessRun(() -> garbageCollector.deactivate()
-                                                     .onFailure(cause -> logDeactivationFailure("garbage collector",
-                                                                                                cause)));
+    /// Stops what this activation started, and after an earlier failed stop both managers, since either may still be running.
+    private Result<Unit> stopPartiallyActivated(Result<Unit> demotion, Result<Unit> collector) {
+        var earlierStopFailed = stopFailed;
+
+        return Result.all(stopIfMayRun(earlierStopFailed || demotion.isSuccess(),
+                                       demotionManager::deactivate,
+                                       "demotion manager"),
+                          stopIfMayRun(earlierStopFailed || collector.isSuccess(),
+                                       garbageCollector::deactivate,
+                                       "garbage collector"))
+                     .map((_, _) -> unit())
+                     .onSuccessRun(() -> stopFailed = false)
+                     .onSuccessRun(this::reportDeactivated)
+                     .onFailureRun(() -> stopFailed = true)
+                     .onFailure(this::reportNotRolledBack);
+    }
+
+    private static Result<Unit> stopIfMayRun(boolean mayRun, Supplier<Result<Unit>> stop, String component) {
+        return mayRun
+               ? stop.get()
+                     .onFailure(cause -> logDeactivationFailure(component, cause))
+               : Result.success(unit());
+    }
+
+    private void reportNotRolledBack(Cause cause) {
+        degrade.degraded(OperatorWarningCode.STORAGE_MAINTENANCE_NOT_STOPPED,
+                         "Leader-pinned storage maintenance (demotion, garbage collection) could not be stopped after a failed start: "
+                        + "{}; part of it may still be running and is retried on the next maintenance ticks and on the next leader "
+                        + "election",
+                         cause.message());
     }
 
     /// #804 — mirror of `activate()`: the adapter reports inactive only once BOTH managers deactivated.
     /// A failed deactivation keeps it active (a maintenance pass may still be scheduled or running) and
-    /// is logged at WARN with the cause; a later `deactivate()` retries.
+    /// is logged at WARN with the cause; a later `deactivate()` retries. An inactive adapter whose rollback
+    /// could not stop a manager (#1736) stops both here.
     public synchronized Promise<Unit> deactivate() {
         wantActive = false;
         retriesLeft = MAX_RETRIES;
@@ -216,7 +245,7 @@ public final class DelegatedStorageAdapter {
     }
 
     private Result<Unit> attemptDeactivation() {
-        if (!active.get()) {
+        if (!active.get() && !stopFailed) {
             return Result.success(unit());
         }
 
@@ -226,7 +255,8 @@ public final class DelegatedStorageAdapter {
                                          .onFailure(cause -> logDeactivationFailure("demotion manager", cause)))
                      .map((_, _) -> unit())
                      .onSuccessRun(() -> active.set(false))
-                     .onFailureRun(() -> partlyStopped = true)
+                     .onSuccessRun(() -> stopFailed = false)
+                     .onFailureRun(() -> stopFailed = true)
                      .onSuccessRun(() -> log.info("STORAGE delegation group deactivated"))
                      .onSuccessRun(this::reportDeactivated)
                      .onFailure(this::reportNotDeactivated);
