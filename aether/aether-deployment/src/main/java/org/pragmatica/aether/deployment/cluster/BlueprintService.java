@@ -509,38 +509,9 @@ class BlueprintServiceInstance implements BlueprintService {
         return result;
     }
 
-    /// #963 × #956 — the apply-start record, carrying the SUCCESSOR fence version.
-    ///
-    /// `DeploymentOutcomeValue` became [VersionFenced] in #805 item 2 while #963 was in flight, and
-    /// the applier rejects any write whose version is not the immediate successor of the committed
-    /// one. The two publish paths write this record over a **possibly-committed** value — replacing a
-    /// stale terminal is precisely why the write exists — so the first-write form
-    /// (`inProgress(startedAtMs)`, carrying `FIRST_VERSION`) is wrong here: against an existing
-    /// record the applier would drop it silently and the stale terminal would survive, defeating
-    /// both #818 and #963's presence-gate, which would then read the PREVIOUS attempt's status.
-    ///
-    /// Mirrors `ClusterDeploymentState.Active.nextOutcomeVersion`, which is the same derivation for
-    /// the FSM's own write sites.
-    ///
-    /// **This is a read-then-write, the lost-update shape #956 fences, so it is paired with the same
-    /// bounded confirm-and-retry — see [#confirmOutcomeStart].**
-    ///
-    /// An earlier version of this argued no retry was needed, because every racing writer produces
-    /// an identical value (IN_PROGRESS, empty `failingSlices`, empty cause) differing only in
-    /// `startedAtMs`, so losing one loses nothing. **That premise covers publish racing publish and
-    /// does not reach publish racing a TERMINAL write.** Nothing orders the two: terminals are
-    /// written from four sites in `ClusterDeploymentState.Active`, driven asynchronously by KV
-    /// notifications, while a publish is admitted by the Management API with no in-flight gate. A
-    /// redeploy of id X issued while the previous apply of X is still settling therefore races its
-    /// completion — and those two writers do NOT produce the same value. If the terminal wins, the
-    /// publish's IN_PROGRESS is dropped, the previous attempt's terminal survives, and
-    /// `applyNotYetTerminal` reads it as the state of the NEW apply. That is #818 broken and #963's
-    /// gate reading the wrong attempt.
-    /// Retry budget for the fenced apply-start write, mirroring
-    /// `ClusterDeploymentState.Active.MAX_OUTCOME_MERGE_ATTEMPTS`. Each attempt re-reads committed
-    /// state, so this bounds CONTENTION, not transport failure.
-    int MAX_OUTCOME_START_ATTEMPTS = 5;
-
+    /// #963, #956: the apply-start record, one version above the outcome the publish read. It replaces the terminal of an earlier attempt, so the
+    /// first-write version would be refused. A terminal that commits after that read refuses the whole publish transaction, which is then built
+    /// again from the new outcome: an accepted publish has its own IN_PROGRESS committed, and never replaced a terminal it did not read.
     private AetherValue.DeploymentOutcomeValue startedOutcome(Option<AetherValue.DeploymentOutcomeValue> committed,
                                                               String attemptId) {
         var successor = committed.map(AetherValue.DeploymentOutcomeValue::outcomeVersion)
@@ -555,71 +526,6 @@ class BlueprintServiceInstance implements BlueprintService {
     /// an attempt, and nothing committed is available to derive one from before the publish batch lands.
     private static String newAttemptId() {
         return UUID.randomUUID().toString();
-    }
-
-    /// The confirmation step [VersionFenced] prescribes, and the reason the publish path is safe
-    /// against a racing terminal write.
-    ///
-    /// A fenced rejection mutates nothing, emits no notification and does NOT fail the batch it rode
-    /// in — `KVStore.handlePut` returns the committed value untouched — so `cluster.apply`
-    /// succeeding says nothing about whether the apply-start record landed. The only way to know is
-    /// to re-read committed state after the apply resolves.
-    ///
-    /// "Landed" is `status == IN_PROGRESS`, not "the value I wrote". A competing PUBLISH writes an
-    /// identical record, so its win is as good as ours and needs no retry; a competing TERMINAL
-    /// leaves SUCCEEDED/FAILED/ROLLED_BACK, which is the case that must retry — and it retries with
-    /// a freshly derived successor, so it makes progress against a moving committed version.
-    ///
-    /// Bounded, for the same reason #956 bounds its merge: each attempt is a fresh read, so progress
-    /// needs only that some attempt find no competing writer, and a budget stops a pathological
-    /// contender turning a publish into an unbounded resubmission loop.
-    ///
-    /// #972: exhaustion no longer fails the publish. The record left behind is a terminal for an EARLIER
-    /// attempt, and since every terminal carries the attempt it closes, that terminal no longer
-    /// attributes to this apply: the FSM's gate reads this apply as not yet terminal, so its own
-    /// completion or failure still writes its own terminal, and the status route does not report the
-    /// earlier attempt's outcome against the live blueprint. Failing the caller here would tell it the
-    /// opposite of what the cluster does.
-    private Promise<ExpandedBlueprint> confirmOutcomeStart(ExpandedBlueprint expanded, String attemptId, int attempt) {
-        if (outcomeStartSettled(expanded.id(), attemptId)) {
-            return Promise.success(expanded);
-        }
-
-        if (attempt >= MAX_OUTCOME_START_ATTEMPTS) {
-            log.warn("Blueprint {} is published; its apply-start record was fenced out after {} attempts by"
-                    + " terminal writes for a previous apply. That terminal belongs to an earlier attempt, so"
-                    + " this apply is still treated as in progress and records its own outcome when it settles.",
-                     expanded.id().asString(),
-                     attempt);
-
-            return Promise.success(expanded);
-        }
-
-        log.debug("Apply-start record for blueprint {} was fenced out (attempt {}), retrying against the"
-                 + " current committed value",
-                  expanded.id().asString(),
-                  attempt);
-
-        return cluster.apply(List.<KVCommand<AetherKey>> of(new Put<>(DeploymentOutcomeKey.deploymentOutcomeKey(expanded.id()),
-                                                                      startedOutcome(outcome(expanded.id()),
-                                                                                     attemptId))))
-                      .flatMap(_ -> confirmOutcomeStart(expanded, attemptId, attempt + 1));
-    }
-
-    /// #1974 — no apply-start write may regress a terminal, so the retry stops on any of:
-    ///   - an IN_PROGRESS record (ours, or a competing publish's identical one);
-    ///   - a record that describes THIS attempt: the apply this publish started has already settled, and
-    ///     replacing its SUCCEEDED/FAILED/ROLLED_BACK with IN_PROGRESS would erase the real outcome
-    ///     (the retry used to do exactly that when the apply finished before the confirmation read);
-    ///   - a committed blueprint of ANOTHER attempt: a newer publish owns the id and its record is not ours
-    ///     to replace.
-    /// Only a terminal of an EARLIER attempt, beside this attempt's own blueprint, is retried over.
-    private boolean outcomeStartSettled(BlueprintId id, String attemptId) {
-        var inProgressOrOwn = outcome(id).filter(outcome -> outcome.status() == AetherValue.DeploymentOutcomeStatus.IN_PROGRESS || outcome.describesAttempt(attemptId))
-                                     .isPresent();
-        var superseded = committedAttempt(id).filter(committed -> !committed.equals(attemptId)).isPresent();
-
-        return inProgressOrOwn || superseded;
     }
 
     @Override
@@ -708,7 +614,6 @@ class BlueprintServiceInstance implements BlueprintService {
                                                          boolean registerOnly,
                                                          boolean force) {
         var attemptId = newAttemptId();
-        var record = applyRecord(expanded, registerOnly, attemptId, store::get);
 
         return BlueprintPublish.publish(cluster,
                                         store,
@@ -727,11 +632,9 @@ class BlueprintServiceInstance implements BlueprintService {
                                                                                              artifactCoords,
                                                                                              registerOnly,
                                                                                              attemptId)))
-                               .flatMap(_ -> confirmOutcomeStart(expanded, attemptId, 0))
-                               .flatMap(stored -> confirmApplyRecord(stored, attemptId, record, 0))
-                               .map(stored -> PublishedBlueprint.publishedBlueprint(stored,
-                                                                                    bindings.rejected(),
-                                                                                    bindings.warnings()));
+                               .map(_ -> PublishedBlueprint.publishedBlueprint(expanded,
+                                                                               bindings.rejected(),
+                                                                               bindings.warnings()));
     }
 
     private Result<Unit> ensureMigrationsAllowed(CommittedReads reads,
@@ -744,10 +647,6 @@ class BlueprintServiceInstance implements BlueprintService {
     }
 
     // -- the apply record (phase-3 design 8.3 B17, spec Q8, R-4.1.1..R-4.1.3, NT-86, NT-118) -----------------------------
-    /// The failure of a publish whose apply record never landed: with no open apply the cluster FSM never writes SUCCEEDED, so the deployment
-    /// would sit IN_PROGRESS for good. Reported to the publisher instead of confirming a publish that cannot complete.
-    private static final Fn1<Cause, String> APPLY_RECORD_NOT_CONFIRMED = Causes.forOneValue("Blueprint %s is published but its apply record did not land; it would never complete");
-
     /// #4395: a register-only publish deploys nothing, so nothing would ever close an apply it opened, and over an open apply it would take away
     /// the record that the running deployment succeeds or is rolled back by.
     private static Result<Unit> ensureNoOpenApply(CommittedReads reads, BlueprintId id, boolean registerOnly) {
@@ -803,41 +702,6 @@ class BlueprintServiceInstance implements BlueprintService {
                                                                                           .base()
                                                                                           .withVersion(prior)),
                                                           read));
-    }
-
-    /// The existing re-read, extended to the apply record: it landed (this attempt's record is committed), or it already did its job (the apply
-    /// closed: this attempt's terminal outcome is committed), or a newer publish owns the id. Anything else is retried, bounded, then reported.
-    /// A retry re-applies the record the publish batch carried: `previous` is what the publish overwrote, and re-deriving it now would read the
-    /// blueprint this publish just committed.
-    private Promise<ExpandedBlueprint> confirmApplyRecord(ExpandedBlueprint expanded,
-                                                          String attemptId,
-                                                          Option<Put<AetherKey, AetherValue>> record,
-                                                          int attempt) {
-        if (record.isEmpty() || applyRecordSettled(expanded.id(), attemptId)) {
-            return Promise.success(expanded);
-        }
-
-        if (attempt >= MAX_OUTCOME_START_ATTEMPTS) {
-            return APPLY_RECORD_NOT_CONFIRMED.apply(expanded.id().asString()).promise();
-        }
-
-        return record.map(put -> cluster.apply(List.<KVCommand<AetherKey>> of(put))
-                                        .flatMap(_ -> confirmApplyRecord(expanded, attemptId, record, attempt + 1)))
-                     .or(Promise.success(expanded));
-    }
-
-    private boolean applyRecordSettled(BlueprintId id, String attemptId) {
-        var landed = store.get(AetherKey.DeploymentApplyKey.deploymentApplyKey(id))
-                          .filter(AetherValue.DeploymentApplyValue.class::isInstance)
-                          .map(AetherValue.DeploymentApplyValue.class::cast)
-                          .filter(record -> record.attemptId()
-                                                  .equals(attemptId))
-                          .isPresent();
-        var closed = outcome(id).filter(outcome -> outcome.status() != AetherValue.DeploymentOutcomeStatus.IN_PROGRESS && outcome.describesAttempt(attemptId))
-                            .isPresent();
-        var superseded = committedAttempt(id).filter(committed -> !committed.equals(attemptId)).isPresent();
-
-        return landed || closed || superseded;
     }
 
     /// Deploy-time single-migrator gate. Every datasource this artifact declares migrations for must
