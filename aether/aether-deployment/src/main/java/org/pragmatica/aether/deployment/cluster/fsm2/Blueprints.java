@@ -37,7 +37,10 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.utils.Causes;
 
 
 /// Blueprint, target and routing intake (spec C2 to C9), the committed-target predicate (R-3.3.5, `CommittedSliceTarget`),
@@ -157,28 +160,44 @@ public sealed interface Blueprints {
                        .toList();
     }
 
+    /// Why C2 refuses a blueprint: a slice it declares, the blueprint that holds the slice, and the way out.
+    record SliceHeld(ArtifactBase slice, BlueprintId owner, String message) implements Cause {
+        private static final Fn2<SliceHeld, ArtifactBase, BlueprintId> FACTORY = Causes.forTwoValues("slice '%s' is owned by blueprint '%s' until its target is removed: delete that blueprint version, then publish this one again",
+                                                                                                     SliceHeld::new);
+
+        static SliceHeld sliceHeld(ArtifactBase slice, BlueprintId owner) {
+            return FACTORY.apply(slice, owner);
+        }
+    }
+
     /// C2: another blueprint (of a different base) already owns a slice of this one.
-    static Option<BlueprintId> conflictingOwner(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
+    static Option<SliceHeld> conflictingOwner(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
         return expanded.loadOrder()
                        .stream()
                        .map(slice -> slice.artifact()
                                           .base())
-                       .flatMap(base -> claimant(m, base).orElse(() -> successor(m, base))
-                                                .stream())
-                       .filter(owner -> !owner.base()
-                                              .equals(id.base()))
+                       .flatMap(base -> heldByAnother(m, id, base).stream())
                        .findFirst()
                        .map(Option::some)
                        .orElse(Option.none());
+    }
+
+    /// The committed target names the owner of its slice for as long as it exists, whether or not that blueprint still declares the slice
+    /// or is still published. Without a target only a declaration in progress holds the slice.
+    private static Option<SliceHeld> heldByAnother(ClusterModel m, BlueprintId id, ArtifactBase base) {
+        return m.targets.get(base)
+                        .flatMap(SliceTargetValue::owningBlueprint)
+                        .orElse(() -> claimant(m, base))
+                        .filter(owner -> !owner.base()
+                                               .equals(id.base()))
+                        .map(owner -> SliceHeld.sliceHeld(base, owner));
     }
 
     private static ClusterModel rejected(ClusterModel m, Ctx ctx, BlueprintId id, ExpandedBlueprint expanded) {
         ctx.warn("blueprint-rejected",
                  id.asString(),
                  "Blueprint '" + id.asString()
-                + "' rejected: a slice is already owned by blueprint '" + conflictingOwner(m, id, expanded).map(BlueprintId::asString)
-                                                                                          .or("")
-                + "'");
+                + "' rejected: " + conflictingOwner(m, id, expanded).map(SliceHeld::message).or(""));
 
         return m;
     }

@@ -88,9 +88,12 @@ class BlueprintOwnershipTest {
     }
 
     private static boolean applyIsOpen(FsmHarness h, String id) {
-        return h.model().applies.get(blueprintId(id))
-                                .filter(apply -> Blueprints.isOpen(h.model(), blueprintId(id), apply))
-                                .isPresent();
+        return h.model().applies
+                .get(blueprintId(id))
+                .filter(apply -> Blueprints.isOpen(h.model(),
+                                                   blueprintId(id),
+                                                   apply))
+                .isPresent();
     }
 
     /// The node follows both goals of a deployment, LOADED and then ACTIVE, so the apply of `id` ends.
@@ -268,16 +271,71 @@ class BlueprintOwnershipTest {
         assertOwner(h, V1);
     }
 
-    // Red when: the recorded owner keeps a slice it no longer declares from the blueprint that declares it now.
-    @Test
-    void aSliceItsOwnerDropped_canBeDeployedByAnotherBlueprint() {
+    /// 2.0.0 of the owner drops ORDERS, and 1.0.0, which the target names, is deleted: the engine submits the removal of the target.
+    private static FsmHarness dropped(Set<SubmitKind> held) {
         var h = running();
 
-        deploy(h, V1, "attempt-2", BILLING);
+        deploy(h, V2, "attempt-2", BILLING);
         assertOwner(h, V1);
+        h.holdKinds = held;
+        delete(h, V1);
+        assertThat(h.submits(SubmitKind.BLUEPRINT_REMOVAL)).as("control: the removal of the target is submitted")
+                  .hasSize(1);
+
+        return h;
+    }
+
+    private static void assertRefusedForTheOwner(FsmHarness h) {
+        var foreign = blueprint(FOREIGN, false, "attempt-9", slice(ORDERS, 1, 1, Set.of()));
+        var held = Blueprints.SliceHeld.sliceHeld(ORDERS.base(), blueprintId(V1));
+
+        h.clearLog();
+        deploy(h, FOREIGN, "attempt-9", ORDERS);
+        assertThat(h.warns("blueprint-rejected")).singleElement()
+                  .satisfies(warn -> assertThat(warn.message()).contains(ORDERS.base().asString(),
+                                                                         V1,
+                                                                         "delete that blueprint version"));
+        assertThat(Blueprints.conflictingOwner(h.model(), blueprintId(FOREIGN), foreign.blueprint())).isEqualTo(Option.some(held));
+        assertThat(h.submits(SubmitKind.TARGETS)).as("the refused blueprint writes no target").isEmpty();
+        assertOwner(h, V1);
+    }
+
+    // Red when: a slice whose target is gone still belongs to the blueprint that dropped it.
+    @Test
+    void aSliceItsOwnerDropped_isFreeOnceItsTargetIsRemoved() {
+        var h = dropped(Set.of());
+
+        assertThat(target(h)).as("control: the removal has settled").isEqualTo(Option.none());
+        assertThat(h.model().blueprints.containsKey(blueprintId(V2))).as("control: the owner's application is still published")
+                  .isTrue();
         deploy(h, FOREIGN, "attempt-9", ORDERS);
         assertThat(h.warns("blueprint-rejected")).isEmpty();
         assertOwner(h, FOREIGN);
+    }
+
+    // Red when: a slice is free as soon as its owner is deleted, while the target that names the owner is still committed.
+    @Test
+    void aSliceItsOwnerDropped_isRefusedUntilTheRemovalOfItsTargetSettles() {
+        assertRefusedForTheOwner(dropped(Set.of(SubmitKind.BLUEPRINT_REMOVAL)));
+    }
+
+    // Red when: a slice is free as soon as its owner stops declaring it. A republish without the slice removes no target, however long it
+    // runs: if this control fails because the target is gone, the republish now removes it and the slice is rightly free.
+    @Test
+    void aSliceItsOwnerRepublishedWithout_keepsItsTargetAndIsRefused() {
+        var h = running();
+
+        deploy(h, V1, "attempt-2", BILLING);
+        runs(h, V1, BILLING);
+        var before = h.model().tickCount;
+
+        for (int tick = 0; tick < 10; tick++) {
+            h.advance(h.settings.timing().tick() + 1);
+        }
+
+        assertThat(h.model().tickCount - before).as("control: more ticks than an orphan target survives")
+                  .isGreaterThan(2L * Orphans.ORPHAN_TARGET_TICKS);
+        assertRefusedForTheOwner(h);
     }
 
     // Red when: the release of a failed put asks the blueprint indexed last, not the one the put names, for an open apply.
@@ -289,7 +347,9 @@ class BlueprintOwnershipTest {
         deploy(h, V1, ATTEMPT, ORDERS);
         register(h, V2, ORDERS);
         assertThat(h.model().pendingTargetPuts.containsKey(ORDERS.base())).as("control: the put is in flight").isTrue();
-        h.settleHeld(h.submits(SubmitKind.TARGETS).getFirst(), new Settlement.Failed("injected"));
-        assertThat(h.model().pendingTargetPuts.containsKey(ORDERS.base())).as("released, so the open apply sends it again").isFalse();
+        h.settleHeld(h.submits(SubmitKind.TARGETS).getFirst(),
+                     new Settlement.Failed("injected"));
+        assertThat(h.model().pendingTargetPuts.containsKey(ORDERS.base())).as("released, so the open apply sends it again")
+                  .isFalse();
     }
 }
