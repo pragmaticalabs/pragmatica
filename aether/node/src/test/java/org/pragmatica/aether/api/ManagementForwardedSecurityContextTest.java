@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 
 import io.netty.buffer.ByteBuf;
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.config.HttpProtocol;
@@ -35,6 +36,7 @@ import org.pragmatica.aether.stream.forward.StreamReadForwardMetrics;
 import org.pragmatica.aether.http.handler.security.AuthorizationRole;
 import org.pragmatica.aether.http.handler.security.SecurityContext;
 import org.pragmatica.aether.http.security.Authenticated;
+import org.pragmatica.aether.http.security.SecurityError;
 import org.pragmatica.aether.http.security.SecurityValidator;
 import org.pragmatica.aether.http.handler.HttpResponseData;
 import org.pragmatica.aether.resource.artifact.MavenProtocolHandler;
@@ -49,14 +51,17 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.net.tcp.Server;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -73,6 +78,9 @@ import static org.pragmatica.lang.Unit.unit;
 class ManagementForwardedSecurityContextTest {
     private static final NodeId SELF = NodeId.nodeId("node-self").unwrap();
     private static final NodeId SENDER = NodeId.nodeId("node-sender").unwrap();
+    private static final NodeId OTHER_SENDER = NodeId.nodeId("node-other").unwrap();
+    private static final String KEY_REFUSALS_LOGGER = "org.pragmatica.aether.api.ForwardedKeyRefusals";
+    private static final String AUDIT_LOGGER = "org.pragmatica.aether.audit";
     private static final String PUSH_PATH = "/repository/org/example/art/1.0.0/art-1.0.0.jar";
     private static final long HEALTHY_BUDGET_MILLIS = 30_000;
 
@@ -117,6 +125,47 @@ class ManagementForwardedSecurityContextTest {
         assertThat(second).contains("ops-bob").doesNotContain("ops-alice");
     }
 
+    /// The sending node accepted the key, this one does not: the refusal alone reaches the client as a plain 401, so this node's
+    /// log says who sent it, which request it was, and what to check. At most one line per sending node per minute.
+    @Test
+    void forwardedRequest_withAKeyThisNodeDoesNotHold_isRefused_andNamesTheSenderAndTheRequestOncePerSender() {
+        var owner = refusingServer(SecurityError.INVALID_API_KEY);
+
+        try (var capture = LogCapture.capture(KEY_REFUSALS_LOGGER, Level.WARN, false)) {
+            owner.onHttpForwardRequest(forwardRequest(SENDER, "req-first"));
+            owner.onHttpForwardRequest(forwardRequest(SENDER, "req-second"));
+            owner.onHttpForwardRequest(forwardRequest(OTHER_SENDER, "req-other"));
+
+            assertThat(serializer.status()).isEqualTo(401);
+            assertThat(capture.messages()).as("one line per sending node").hasSize(2);
+            assertThat(capture.messages().getFirst()).contains("node-sender", "req-first", "configuration file");
+            assertThat(capture.messages().getLast()).contains("node-other", "req-other");
+        }
+    }
+
+    /// Control: a refusal that has nothing to do with a missing key entry says nothing about the configuration file.
+    @Test
+    void forwardedRequest_refusedForAnotherReason_doesNotPointToTheConfigurationFile() {
+        try (var capture = LogCapture.capture(KEY_REFUSALS_LOGGER, Level.WARN, false)) {
+            refusingServer(SecurityError.MISSING_API_KEY).onHttpForwardRequest(forwardRequest());
+
+            assertThat(serializer.status()).isEqualTo(401);
+            assertThat(capture.messages()).isEmpty();
+        }
+    }
+
+    /// An audit line carries the id of its request, so lines of two nodes about one request can be matched.
+    @Test
+    void managementAuditLines_carryTheRequestId() {
+        try (var capture = LogCapture.capture(AUDIT_LOGGER, Level.DEBUG, false)) {
+            server(authenticated(AuthorizationRole.OPERATOR)).onHttpForwardRequest(forwardRequest());
+            refusingServer(SecurityError.INVALID_API_KEY).onHttpForwardRequest(forwardRequest());
+
+            assertThat(capture.messages()).anyMatch(line -> line.startsWith("MGMT_ACCESS requestId=req-1983 principal="))
+                                          .anyMatch(line -> line.startsWith("AUTH_FAILURE requestId=req-1983 "));
+        }
+    }
+
     private String forcedShutdownMessage(String principalName) {
         var worker = NodeId.nodeId("worker-1").unwrap();
         var warnings = new java.util.concurrent.CopyOnWriteArrayList<OperatorWarning>();
@@ -153,16 +202,34 @@ class ManagementForwardedSecurityContextTest {
     }
 
     private static HttpForwardRequest forwardRequest() {
-        return new HttpForwardRequest(SENDER, "corr-1983", "req-1983", new byte[] {1}, Pipeline.MANAGEMENT, HEALTHY_BUDGET_MILLIS);
+        return forwardRequest(SENDER, "req-1983");
+    }
+
+    private static HttpForwardRequest forwardRequest(NodeId sender, String requestId) {
+        return new HttpForwardRequest(sender, "corr-1983", requestId, new byte[] {1}, Pipeline.MANAGEMENT, HEALTHY_BUDGET_MILLIS);
     }
 
     private ManagementServerImpl server(SecurityContext validated) {
-        return server(validated,
+        return pushServer(Result.success(Authenticated.authenticated(validated)));
+    }
+
+    private ManagementServerImpl refusingServer(Cause refusal) {
+        return pushServer(refusal.result());
+    }
+
+    private ManagementServerImpl pushServer(Result<Authenticated> validation) {
+        return server(validation,
                       NodeLifecycleRoutes.SliceFloor.sliceFloor((_, _) -> java.util.List.of(), OperatorWarningSink.logOnly()),
                       HttpRequestContext.httpRequestContext(PUSH_PATH, "PUT", Map.of(), Map.of(), new byte[] {1, 2, 3}, "req-1983"));
     }
 
     private ManagementServerImpl server(SecurityContext validated,
+                                        NodeLifecycleRoutes.SliceFloor floor,
+                                        HttpRequestContext forwarded) {
+        return server(Result.success(Authenticated.authenticated(validated)), floor, forwarded);
+    }
+
+    private ManagementServerImpl server(Result<Authenticated> validation,
                                         NodeLifecycleRoutes.SliceFloor floor,
                                         HttpRequestContext forwarded) {
         var node = mock(ManageableNode.class);
@@ -190,7 +257,7 @@ class ManagementForwardedSecurityContextTest {
         when(maven.handlePut(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any()))
                 .thenReturn(Promise.success(new MavenResponse(201, "text/plain", "created".getBytes())));
         when(validator.validate(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
-                .thenReturn(org.pragmatica.lang.Result.success(Authenticated.authenticated(validated)));
+                .thenReturn(validation);
         when(validator.context(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any())).thenCallRealMethod();
 
         return new ManagementServerImpl(0,

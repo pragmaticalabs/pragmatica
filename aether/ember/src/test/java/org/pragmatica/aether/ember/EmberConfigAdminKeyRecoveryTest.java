@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 import org.apache.logging.log4j.Level;
@@ -30,9 +31,11 @@ import org.pragmatica.aether.config.ApiKeyEntry;
 import org.pragmatica.aether.config.BackupConfig.RestoreMode;
 import org.pragmatica.aether.config.SecurityMode;
 import org.pragmatica.aether.node.BootstrapAdminKeyLeg;
+import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.node.backup.RestoreGate;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ApiKeyKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyValue;
+import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
@@ -42,14 +45,15 @@ import org.pragmatica.testlogging.LogCapture;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 
-/// The way back into a cluster that holds no valid stored ADMIN key: a key with role ADMIN in the node's configuration
-/// file, and a restart. A stored key that was revoked stays revoked throughout, whoever becomes leader.
+/// The way back into a cluster that holds no valid stored ADMIN key: a key with role ADMIN in the configuration file of
+/// every node, put there by replacing node after node or by restarting the whole cluster. A stored key that was revoked
+/// stays revoked throughout, whoever becomes leader.
 ///
 /// Real three-node clusters with management security on, driven through the live management API.
 @PortBudget
 class EmberConfigAdminKeyRecoveryTest {
     private static final int CLUSTER_SIZE = 3;
-    private static final int SLOTS = 2 * CLUSTER_SIZE;
+    private static final int SLOTS = 2 * CLUSTER_SIZE + 4;
     private static final int MGMT_OFFSET = 40;
     private static final int APP_HTTP_OFFSET = 80;
     private static final EmberTestPorts.Block PORTS = new EmberTestPorts.Block(EmberTestPorts.POOL_FIRST,
@@ -62,11 +66,13 @@ class EmberConfigAdminKeyRecoveryTest {
     private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
     private static final long AWAIT_BUDGET_MS = 120_000L;
+    private static final long REPLACEMENT_BUDGET_MS = 300_000L;
     private static final long POLL_INTERVAL_MS = 250L;
 
     private static final String CLUSTER_SECRET = "ember-config-admin-key-recovery-secret";
     private static final String STORED_KEY = ClusterSecretDerivation.bootstrapAdminKey(CLUSTER_SECRET).unwrap();
     private static final String CONFIG_ADMIN_KEY = "ember-config-admin-key";
+    private static final String NEW_ADMIN_KEY = "ember-new-admin-key";
     private static final String CONFIG_VIEWER_KEY = "ember-config-viewer-key";
     private static final Map<String, ApiKeyEntry> CONFIG_KEYS =
         Map.of(CONFIG_ADMIN_KEY, ApiKeyEntry.apiKeyEntry("way-back-admin", Set.of("service"), "ADMIN"),
@@ -96,23 +102,30 @@ class EmberConfigAdminKeyRecoveryTest {
         }
     }
 
-    /// One node is replaced by a process whose configuration file declares the key: it authorizes on that node.
+    /// Node after node is replaced by one whose configuration file declares the key, the leader last. Until the last one is in
+    /// place the key is refused wherever a node without the entry owns the request, and that node's log says so; afterwards the
+    /// key authorizes through every node and creates a new ADMIN key.
     @Test
-    @Timeout(420)
-    void configFileAdminKey_onARestartedNode_authorizesAnAdminRoute() {
+    @Timeout(1200)
+    void configFileAdminKey_afterARollingReplacementOfEveryNode_authorizesThroughEveryNode() {
         startCluster("cwba", Map.of());
         revokeStoredKey();
-
-        var stopped = nonLeader();
-
         cluster.withAppHttpSecurity(SecurityMode.API_KEY, CONFIG_KEYS);
-        assertThat(cluster.killNode(stopped).await(STOP_BOUND).isSuccess()).as("stop of %s", stopped).isTrue();
 
-        var restarted = cluster.addCoreNode("cwba-9").await(START_BOUND).unwrap().id();
+        var originals = nodeIds();
 
-        assertAdminRouteAuthorized(restarted, "on-restarted-node");
-        assertThat(send(restarted, "GET", KEYS_PATH, STORED_KEY, "").status())
-            .as("the revoked stored key is refused on the restarted node").isEqualTo(401);
+        replace(nonLeaderOf(originals));
+        assertRefusalNamesTheRequest(nodeIds().stream().filter(nodeId -> !originals.contains(nodeId)).findFirst().orElseThrow());
+        replace(nonLeaderOf(remaining(originals)));
+        replace(remaining(originals).getFirst());
+
+        assertThat(remaining(originals)).as("every original node is gone").isEmpty();
+        assertThat(nodeIds()).as("the cluster is back at its size").hasSize(CLUSTER_SIZE);
+        awaitTrue("the bootstrap leg of a new leader names the way back", () -> wayBackWarnings() > 0);
+        assertThat(storedKey().filter(ApiKeyValue::isRevoked).isPresent()).as("the revoked record stays revoked").isTrue();
+        nodeIds().forEach(nodeId -> assertAdminRouteAuthorized(nodeId, "on-" + nodeId));
+        assertANewAdminKeyAuthenticatesEverywhere();
+        nodeIds().forEach(this::assertStoredKeyRefused);
     }
 
     /// The whole cluster restarts and restores its backup, which holds the revoked record.
@@ -136,14 +149,78 @@ class EmberConfigAdminKeyRecoveryTest {
         awaitTrue("the bootstrap leg has decided", () -> storedKey().filter(ApiKeyValue::isActive).isPresent() || wayBackWarnings() > 0);
         assertThat(storedKey().filter(ApiKeyValue::isRevoked).isPresent()).as("the revoked record stays revoked").isTrue();
         assertThat(wayBackWarnings()).as("the way back is named once").isEqualTo(1L);
-        nodeIds().forEach(nodeId -> assertThat(send(nodeId, "GET", KEYS_PATH, STORED_KEY, "").status())
-            .as("the revoked stored key is refused on %s", nodeId).isEqualTo(401));
+        nodeIds().forEach(this::assertStoredKeyRefused);
+    }
+
+    /// Replaces one node under a new id, as an operator does; at no moment are fewer nodes in place than the cluster's size.
+    private void replace(String original) {
+        var victim = NodeId.nodeId(original).unwrap();
+        var fewest = new AtomicInteger(Integer.MAX_VALUE);
+
+        awaitTrue("the replacement of " + original + " begins", () -> beginOnLeader(victim));
+        awaitTrue("the replacement of " + original + " is done",
+                  REPLACEMENT_BUDGET_MS,
+                  () -> {
+                      fewest.accumulateAndGet(nodeIds().size(), Math::min);
+
+                      return ReplacementSignal.settledOnLeader(cluster.allNodes(), victim) && !nodeIds().contains(original);
+                  });
+        assertThat(fewest.get()).as("nodes in place while %s was replaced", original).isGreaterThanOrEqualTo(CLUSTER_SIZE);
+    }
+
+    private boolean beginOnLeader(NodeId victim) {
+        return cluster.allNodes()
+                      .stream()
+                      .filter(ManageableNode::isLeader)
+                      .findFirst()
+                      .filter(leader -> leader.nodeReplacementService().begin(victim, "").await(START_BOUND).isSuccess())
+                      .isPresent();
+    }
+
+    /// The refusing node's line and the entry node's audit line name the same request, and the latter names the key id.
+    private void assertRefusalNamesTheRequest(String entry) {
+        try (var refusals = LogCapture.capture("org.pragmatica.aether.api.ForwardedKeyRefusals", Level.WARN, false);
+             var audit = LogCapture.capture("org.pragmatica.aether.audit", Level.DEBUG, false)) {
+            awaitTrue("the owner without the entry refuses the key",
+                      () -> send(entry, "POST", KEYS_PATH, CONFIG_ADMIN_KEY, newKey("too-early", "0".repeat(64), "VIEWER")).status() == 401);
+            assertThat(refusals.messages()).as("the refusing node names the sending node").hasSize(1).first().asString().contains(entry);
+
+            var requestIds = audit.messages()
+                                  .stream()
+                                  .filter(line -> line.startsWith("MGMT_ACCESS ") && line.contains("way-back-admin"))
+                                  .map(line -> line.replaceAll(".*requestId=(\\S+) .*", "$1"))
+                                  .toList();
+
+            assertThat(requestIds).as("the entry node's audit line names the refused request: %s", refusals.messages())
+                                  .anyMatch(requestId -> refusals.messages().getFirst().contains(requestId));
+        }
+    }
+
+    private void assertANewAdminKeyAuthenticatesEverywhere() {
+        var created = send(nodeIds().getFirst(),
+                           "POST",
+                           KEYS_PATH,
+                           CONFIG_ADMIN_KEY,
+                           newKey("new-admin", BootstrapAdminKeyLeg.hashKey(NEW_ADMIN_KEY), "ADMIN"));
+
+        assertThat(created.status()).as("create: %s", created.body()).isEqualTo(200);
+        nodeIds().forEach(nodeId -> awaitTrue("the new ADMIN key authenticates on " + nodeId,
+                                              () -> send(nodeId, "GET", KEYS_PATH, NEW_ADMIN_KEY, "").status() == 200));
+    }
+
+    private void assertStoredKeyRefused(String nodeId) {
+        assertThat(send(nodeId, "GET", KEYS_PATH, STORED_KEY, "").status())
+            .as("the revoked stored key is refused on %s", nodeId).isEqualTo(401);
+    }
+
+    private static String newKey(String keyId, String keyHash, String authorizationRole) {
+        return """
+            {"keyId":"%s","keyHash":"%s","gracePeriodMs":0,"auditAction":"CREATED","operatorHint":"test","authorizationRole":"%s"}
+            """.formatted(keyId, keyHash, authorizationRole);
     }
 
     private void assertAdminRouteAuthorized(String nodeId, String newKeyId) {
-        var body = """
-            {"keyId":"%s","keyHash":"%s","gracePeriodMs":0,"auditAction":"CREATED","operatorHint":"test","authorizationRole":"VIEWER"}
-            """.formatted(newKeyId, "0".repeat(64));
+        var body = newKey(newKeyId, "0".repeat(64), "VIEWER");
 
         awaitTrue("the configuration file's ADMIN key authorizes an admin route on " + nodeId,
                   () -> send(nodeId, "POST", KEYS_PATH, CONFIG_ADMIN_KEY, body).status() == 200);
@@ -201,10 +278,14 @@ class EmberConfigAdminKeyRecoveryTest {
         return cluster.status().nodes().stream().map(EmberCluster.NodeStatus::id).toList();
     }
 
-    private String nonLeader() {
+    private List<String> remaining(List<String> originals) {
+        return nodeIds().stream().filter(originals::contains).toList();
+    }
+
+    private String nonLeaderOf(List<String> candidates) {
         var leader = cluster.currentLeader().unwrap();
 
-        return nodeIds().stream().filter(nodeId -> !nodeId.equals(leader)).findFirst().orElseThrow();
+        return candidates.stream().filter(nodeId -> !nodeId.equals(leader)).findFirst().orElseThrow();
     }
 
     private int mgmtPort(String nodeId) {
@@ -250,10 +331,14 @@ class EmberConfigAdminKeyRecoveryTest {
     }
 
     private static void awaitTrue(String what, BooleanSupplier condition) {
-        var deadline = System.currentTimeMillis() + AWAIT_BUDGET_MS;
+        awaitTrue(what, AWAIT_BUDGET_MS, condition);
+    }
+
+    private static void awaitTrue(String what, long budgetMs, BooleanSupplier condition) {
+        var deadline = System.currentTimeMillis() + budgetMs;
 
         while (!condition.getAsBoolean()) {
-            assertThat(System.currentTimeMillis()).as("%s, within %d ms", what, AWAIT_BUDGET_MS).isLessThan(deadline);
+            assertThat(System.currentTimeMillis()).as("%s, within %d ms", what, budgetMs).isLessThan(deadline);
             pause();
         }
     }
