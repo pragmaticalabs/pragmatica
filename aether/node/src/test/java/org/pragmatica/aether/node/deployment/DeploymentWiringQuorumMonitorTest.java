@@ -4,9 +4,12 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.deployment;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingMonitor;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.RequestClass;
@@ -26,9 +29,11 @@ import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.ReplicaEntry;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.messaging.MessageRouter;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.pragmatica.aether.node.deployment.Fsm2Harness.PEER;
 import static org.pragmatica.aether.node.deployment.Fsm2Harness.SELF;
 
@@ -39,6 +44,8 @@ import static org.pragmatica.aether.node.deployment.Fsm2Harness.SELF;
 class DeploymentWiringQuorumMonitorTest {
     private static final NodeId THIRD = NodeId.nodeId("core-3").unwrap();
     private static final Set<NodeId> VOTERS = Set.of(SELF, PEER, THIRD);
+    private static final Duration ANSWER_BOUND = Duration.ofSeconds(10);
+    private static final KVCommand<AetherKey> OWN_RECORD_GET = new KVCommand.Get<>(AetherKey.NodeRecordKey.nodeRecordKey(SELF));
 
     /// Must-fail (c), v4248a N1: the monitor steps the wiring's holder, not a copy. A copy built from the holder's side would
     /// start equal and then miss every later step on either side.
@@ -102,12 +109,96 @@ class DeploymentWiringQuorumMonitorTest {
         }
     }
 
+    /// #4271, through the production factory: the healed core's gate waits for one consensus read of its own record, answered here
+    /// by the committed store, and then opens.
+    @Test
+    void fsm2Core_healedAndStillInTheRecords_reopensOnTheReadOfItsOwnRecord() {
+        try (var harness = Fsm2Harness.production(DeploymentEngine.FSM2)) {
+            var reads = recordingOwnReads(harness, harness.cluster.script);
+            var monitor = closedGate(harness);
+
+            assertThat(reads).as("nothing is read before the first closing ends").isEmpty();
+            plant(harness, QuorumHeartbeatKey.INSTANCE, majorityHeartbeat(2L));
+
+            await("the ordered read opens the gate").atMost(ANSWER_BOUND)
+                                                    .until(monitor::gateOpen);
+            assertThat(reads).containsExactly(OWN_RECORD_GET);
+        }
+    }
+
+    /// #4271, through the production factory: the majority removed this core while it was cut off. It applies an older majority
+    /// heartbeat first, while its own applied record is still ACTIVE; the consensus read already answers DEPARTED. The gate never
+    /// opens, before or after the removal applies.
+    @Test
+    void fsm2Core_removedWhileCutOff_olderHeartbeatFirst_neverReopens() {
+        try (var harness = Fsm2Harness.production(DeploymentEngine.FSM2)) {
+            var reads = recordingOwnReads(harness,
+                                          _ -> Promise.success(List.of(Option.some(ownRecord(3L, NodePhase.DEPARTED)))));
+            var monitor = closedGate(harness);
+            var edges = new CopyOnWriteArrayList<Boolean>();
+
+            monitor.onGateEdge(edges::add);
+            plant(harness, QuorumHeartbeatKey.INSTANCE, majorityHeartbeat(2L));
+            assertThat(monitor.serves(RequestClass.ORDINARY)).as("precondition: the older heartbeat satisfies the rule").isTrue();
+            assertThat(monitor.gateOpen()).as("the heartbeat alone does not open the gate").isFalse();
+
+            // Only an answered read is repeated, so a second read proves the first answer was processed.
+            await("the first answer is processed").atMost(ANSWER_BOUND)
+                                                  .until(() -> tickedWithoutSilence(harness, monitor, reads));
+            assertThat(monitor.gateOpen()).as("the read says this core departed").isFalse();
+
+            plant(harness, AetherKey.NodeRecordKey.nodeRecordKey(SELF), ownRecord(3L, NodePhase.DEPARTED));
+            silentTicks(monitor, 1);
+            assertThat(monitor.gateOpen()).isFalse();
+            assertThat(edges).as("no reopening edge").isEmpty();
+        }
+    }
+
     @Test
     void fsm2Worker_buildsNoQuorumMonitor() {
         try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, true)) {
             assertThat(harness.wiring.quorumServingMonitor()
                                      .isPresent()).isFalse();
         }
+    }
+
+    /// Records the commands of every own-record read and answers it by `answer`; every other command keeps the harness's script.
+    private static List<KVCommand<AetherKey>> recordingOwnReads(Fsm2Harness harness,
+                                                               Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> answer) {
+        var reads = new CopyOnWriteArrayList<KVCommand<AetherKey>>();
+        var others = harness.cluster.script;
+
+        harness.cluster.script = commands -> commands.contains(OWN_RECORD_GET)
+                                             ? recorded(reads, commands, answer)
+                                             : others.apply(commands);
+        return reads;
+    }
+
+    private static Promise<List<Object>> recorded(List<KVCommand<AetherKey>> reads,
+                                                  List<KVCommand<AetherKey>> commands,
+                                                  Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> answer) {
+        reads.addAll(commands);
+        return answer.apply(commands);
+    }
+
+    /// The monitor of a core that served on the heartbeat of slot 1 and then heard nothing for a quorum timeout.
+    private static QuorumServingMonitor closedGate(Fsm2Harness harness) {
+        registerRoutes(harness);
+        var monitor = monitorOf(harness);
+
+        plant(harness, AetherKey.NodeRecordKey.nodeRecordKey(SELF), activeRecord(2L));
+        plant(harness, QuorumHeartbeatKey.INSTANCE, majorityHeartbeat(1L));
+        assertThat(monitor.gateOpen()).as("precondition: armed and open").isTrue();
+        silentTicks(monitor, DeploymentWiring.QUORUM_TIMEOUT.ticks());
+        assertThat(monitor.gateOpen()).as("precondition: the gate closed").isFalse();
+        return monitor;
+    }
+
+    /// One tick after a fresh majority heartbeat, so the rule keeps serving while the test waits; true once a second read was submitted.
+    private static boolean tickedWithoutSilence(Fsm2Harness harness, QuorumServingMonitor monitor, List<?> reads) {
+        plant(harness, QuorumHeartbeatKey.INSTANCE, majorityHeartbeat(monitor.nodeSide().quorum().lastBallotSlot() + 1));
+        silentTicks(monitor, 1);
+        return reads.size() > 1;
     }
 
     private static QuorumServingMonitor monitorOf(Fsm2Harness harness) {
@@ -150,8 +241,12 @@ class DeploymentWiringQuorumMonitorTest {
     }
 
     private static NodeRecordValue activeRecord(long epoch) {
+        return ownRecord(epoch, NodePhase.ACTIVE);
+    }
+
+    private static NodeRecordValue ownRecord(long epoch, NodePhase phase) {
         return NodeRecordValue.nodeRecordValue(epoch,
-                                               NodePhase.ACTIVE,
+                                               phase,
                                                NodeRecordRole.CORE,
                                                Option.none(),
                                                Option.none(),

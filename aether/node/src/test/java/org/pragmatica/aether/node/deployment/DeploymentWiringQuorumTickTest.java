@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.util.List;
 
 import org.pragmatica.aether.deployment.cluster.fsm2.Timing;
+import org.pragmatica.aether.deployment.membership.MembershipConfig;
 import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
@@ -47,6 +48,14 @@ class DeploymentWiringQuorumTickTest {
             await("the FSM2 core's quorum monitor receives onTick from the armed tick").atMost(TICK_BOUND)
                  .until(() -> noProgressTicks(harness) >= 1);
         }
+    }
+
+    /// #4271: a core cut off from the majority closes its gate no later than the split timeout that precedes its removal. The
+    /// gate's ordered read guards only a REopening, so a core removed before its gate closed would serve until it applies its record.
+    @Test
+    void quorumTimeout_isNotLongerThanTheDefaultSplitTimeout() {
+        assertThat(MembershipConfig.DEFAULT_SPLIT_TIMEOUT.millis()).as("splitTimeout >= quorum timeout ticks * tick")
+                  .isGreaterThanOrEqualTo(DeploymentWiring.QUORUM_TIMEOUT.ticks() * DeploymentWiring.QUORUM_TICK_MS);
     }
 
     @Test
