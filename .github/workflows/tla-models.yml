@@ -57,6 +57,7 @@ on:
       - 'integrations/consensus/src/main/java/org/pragmatica/consensus/leader/fsm/LeaderInbound.java'
       - 'integrations/consensus/src/main/java/org/pragmatica/consensus/leader/fsm/package-info.java'
       - 'integrations/dht/src/main/java/org/pragmatica/dht/DHTAntiEntropy.java'
+      - 'integrations/dht/src/main/java/org/pragmatica/dht/DHTRebalancer.java'
       - 'integrations/dht/src/main/java/org/pragmatica/dht/DHTTopologyListener.java'
       - 'integrations/dht/src/main/java/org/pragmatica/dht/DeparturePushRun.java'
       - 'integrations/dht/src/main/java/org/pragmatica/dht/holder/GlobalHolder.java'
