@@ -16,7 +16,6 @@ import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.dependency.VersionPattern;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
-import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand.ReadWitness;
@@ -47,22 +46,25 @@ public sealed interface SliceOwnership {
     }
 
     private static Option<BlueprintId> foreignOwner(BlueprintId declarer, Option<BlueprintId> owner) {
-        return owner.filter(current -> !current.base()
-                                               .equals(declarer.base()));
+        return owner.filter(current -> !sameBlueprint(current, declarer));
     }
 
-    /// As above, with the owner the committed target of each slice names.
-    static Map<ArtifactBase, BlueprintId> foreignOwners(KVStore<AetherKey, AetherValue> store,
-                                                        ExpandedBlueprint blueprint) {
-        return foreignOwners(blueprint, base -> committedOwner(store, base));
+    private static boolean sameBlueprint(BlueprintId owner, BlueprintId acting) {
+        return owner.base()
+                    .equals(acting.base());
+    }
+
+    /// Whether `acting` may write the target of a slice, given the `committed` one: there is none yet, or [#mayChange] allows it.
+    static boolean mayWriteTarget(Option<SliceTargetValue> committed, BlueprintId acting) {
+        return committed.map(target -> mayChange(target, acting))
+                        .or(true);
     }
 
     /// Whether `acting` may write another version or count into `target`: the target names a version of the same blueprint. A target that names
     /// no blueprint answers false: its owner is unknown, so no blueprint may claim it here.
     static boolean mayChange(SliceTargetValue target, BlueprintId acting) {
         return target.owningBlueprint()
-                     .map(BlueprintId::base)
-                     .filter(acting.base()::equals)
+                     .filter(owner -> sameBlueprint(owner, acting))
                      .isPresent();
     }
 
@@ -157,12 +159,6 @@ public sealed interface SliceOwnership {
                          .thenComparing(Declarer::version, VersionPattern::compareVersions)
                          .thenComparing(declarer -> declarer.id()
                                                             .asString());
-    }
-
-    private static Option<BlueprintId> committedOwner(KVStore<AetherKey, AetherValue> store, ArtifactBase base) {
-        return SliceTargetFence.committedTarget(store,
-                                                SliceTargetKey.sliceTargetKey(base))
-                               .flatMap(SliceTargetValue::owningBlueprint);
     }
 
     record unused() implements SliceOwnership {}

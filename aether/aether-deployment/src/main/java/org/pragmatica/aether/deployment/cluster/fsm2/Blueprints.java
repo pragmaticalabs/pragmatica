@@ -396,9 +396,7 @@ public sealed interface Blueprints {
     }
 
     private static boolean mayWriteTarget(ClusterModel m, BlueprintId id, ArtifactBase base) {
-        return m.targets.get(base)
-                        .map(target -> SliceOwnership.mayChange(target, id))
-                        .or(true);
+        return SliceOwnership.mayWriteTarget(m.targets.get(base), id);
     }
 
     /// CF-5 (#2759): a target batch commits only while its owner blueprint is still the value the mirror held when the batch was sent. The
