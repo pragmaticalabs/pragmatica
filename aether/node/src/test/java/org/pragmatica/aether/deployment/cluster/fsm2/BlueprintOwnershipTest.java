@@ -78,12 +78,19 @@ class BlueprintOwnershipTest {
                   .isEqualTo(Option.some(blueprintId(id)));
     }
 
+    private static boolean applyIsOpen(FsmHarness h, String id) {
+        return h.model().applies.get(blueprintId(id))
+                                .filter(apply -> Blueprints.isOpen(h.model(), blueprintId(id), apply))
+                                .isPresent();
+    }
+
     /// 1.0.0 is deployed and its apply has ended.
     private static FsmHarness running() {
         var h = deployed(1);
 
         node(h, CORE_1, 11).follows(ORDERS);
         h.drain();
+        assertThat(applyIsOpen(h, V1)).as("control: the apply of 1.0.0 has ended").isFalse();
 
         return h;
     }
@@ -99,6 +106,21 @@ class BlueprintOwnershipTest {
         assertOwner(h, V1);
         delete(h, V2);
         assertThat(h.submits(SubmitKind.BLUEPRINT_REMOVAL)).as("nothing of the running 1.0.0 is removed").isEmpty();
+        assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
+    }
+
+    // Red when: the same, while 1.0.0's apply is open. Its re-drive declares the target again, so only the submit shows the fault.
+    @ParameterizedTest(name = "new leader: {0}")
+    @ValueSource(booleans = {false, true})
+    void deletingARegisterOnlyVersion_whileTheOtherIsStillDeploying_submitsNoRemoval(boolean newLeader) {
+        var h = deployed(1);
+
+        register(h, V2, ORDERS);
+        changeLeaderIf(h, newLeader);
+        assertThat(applyIsOpen(h, V1)).as("control: the apply of 1.0.0 is open").isTrue();
+        assertOwner(h, V1);
+        delete(h, V2);
+        assertThat(h.submits(SubmitKind.BLUEPRINT_REMOVAL)).as("nothing of the deploying 1.0.0 is removed").isEmpty();
         assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
     }
 
