@@ -21,7 +21,9 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Promise;
@@ -34,6 +36,7 @@ import org.pragmatica.swim.SwimProtocolPhaseAwareSuppressionTest.RecordingListen
 import org.pragmatica.swim.SwimProtocolPhaseAwareSuppressionTest.RecordingObservationSink;
 import org.pragmatica.swim.SwimProtocolPhaseAwareSuppressionTest.RecordingTransport;
 import org.pragmatica.swim.SwimTransport.SwimMessageHandler;
+import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -223,6 +226,36 @@ class SwimProtocolIdentityRefutationTest {
         } finally {
             protocol.stop();
         }
+    }
+
+    /// #1749: the transport reports every refuted dial, and a dead id is re-dialed on every backoff step. Only a new
+    /// refutation is a WARN; one that follows a link under the identity is new again.
+    @Test
+    void repeatedRefutation_isWarnedOnce_untilTheIdentityAnswers() {
+        try (var log = LogCapture.capture(SwimProtocol.class, Level.DEBUG, false)) {
+            var protocol = bootingProtocol(new RecordingObservationSink(), new AtomicBoolean(false));
+
+            protocol.addSeedMember(PHANTOM, PHANTOM_ADDR);
+            refute(protocol, 6);
+            assertThat(refutationLines(log, Level.WARN)).as("6 refuted dials, one WARN").hasSize(1);
+            assertThat(refutationLines(log, Level.DEBUG)).as("control: the 5 repeats are there, at DEBUG").hasSize(5);
+
+            protocol.recordTransportHint(PHANTOM, new TransportObservation.PeerReachable(PHANTOM));
+            refute(protocol, 3);
+            assertThat(refutationLines(log, Level.WARN)).as("the identity answered in between: reported once more").hasSize(2);
+        }
+    }
+
+    private static void refute(SwimProtocol protocol, int times) {
+        IntStream.range(0, times)
+                 .forEach(_ -> protocol.recordTransportHint(PHANTOM, new TransportObservation.IdentityRefuted(PHANTOM, CLAIMANT)));
+    }
+
+    private static List<String> refutationLines(LogCapture log, Level level) {
+        return log.messages(level)
+                  .stream()
+                  .filter(line -> line.startsWith("SWIM identity refutation"))
+                  .toList();
     }
 
     /// Answers every probe sent to the claimant's address with the claimant's Ack, so the claimant stays

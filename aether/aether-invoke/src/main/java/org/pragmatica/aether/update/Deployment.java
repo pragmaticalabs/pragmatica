@@ -9,11 +9,10 @@ import java.util.Map;
 
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
-import org.pragmatica.lang.Cause;
-import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
-import org.pragmatica.lang.utils.Causes;
+
+import static org.pragmatica.aether.update.DeploymentError.InvalidTransition.invalidTransition;
 
 
 /// A rollout of one blueprint version. `oldVersion` and `newVersion` describe the rollout as a whole (`newVersion` is the blueprint's)
@@ -43,8 +42,6 @@ public record Deployment(String deploymentId,
             return ! oldVersion.equals(newVersion);
         }
     }
-
-    private static final Fn1<Cause, String> INVALID_TRANSITION = Causes.forOneValue("Invalid deployment state transition: %s");
 
     public static Deployment deployment(String deploymentId,
                                         String blueprintId,
@@ -133,7 +130,7 @@ public record Deployment(String deploymentId,
 
     private Result<Deployment> transitionTo(DeploymentState newState) {
         if (!state.validTransitions().contains(newState)) {
-            return INVALID_TRANSITION.apply(state + " -> " + newState).result();
+            return invalidTransition(deploymentId, state, newState).result();
         }
 
         return Result.success(new Deployment(deploymentId,

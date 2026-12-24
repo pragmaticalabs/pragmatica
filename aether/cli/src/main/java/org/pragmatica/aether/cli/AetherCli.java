@@ -3684,7 +3684,7 @@ public class AetherCli implements Runnable {
         @CommandLine.ParentCommand
         private AetherCli parent;
 
-        @CommandLine.Option(names = {"--since"}, description = "Show events since ISO-8601 timestamp (e.g. 2024-01-15T10:30:00Z)")
+        @CommandLine.Option(names = {"--since"}, description = "Show only events strictly after this ISO-8601 instant (e.g. 2024-01-15T10:30:00Z or 2024-01-15T12:30:00+02:00)")
         private String since;
 
         @CommandLine.Option(names = {"--code"}, description = "Show only events whose details.code equals this operator-warning code (exact match, e.g. swim-kill-gate-held); an unknown code lists nothing")
@@ -3701,7 +3701,7 @@ public class AetherCli implements Runnable {
         }
 
         private String buildEventsQuery() {
-            return Stream.of(option(since).map(v -> "since=" + v),
+            return Stream.of(option(since).map(v -> "since=" + encode(v)),
                              option(code).map(v -> "code=" + encode(v)),
                              option(severity).map(v -> "severity=" + encode(v)))
                          .flatMap(Option::stream)
