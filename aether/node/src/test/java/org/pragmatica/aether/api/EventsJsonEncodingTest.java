@@ -26,7 +26,6 @@ class EventsJsonEncodingTest {
     void eventsJson_controlCharactersInEveryStringField_parseBackUnchanged() {
         var at = new HlcTimestamp(HlcTimestamp.pack(1_756_800_000_000L, 0), new NodeId("node-1"));
         var event = new ClusterEvent.NodeJoined(at, Severity.INFO, HOSTILE, Map.of(HOSTILE, HOSTILE));
-
         var parsed = MAPPER.readTree(ManagementServerImpl.buildEventsJson(List.of(event)));
 
         assertThat(parsed.isSuccess()).as("the payload is valid JSON").isTrue();
