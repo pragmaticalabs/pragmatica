@@ -1022,18 +1022,32 @@ class CrossBlueprintDependencyTest {
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
     }
 
-    /// Red when: the refusal changes a target of the blueprint that runs, or a rollout of its next version stays refused.
+    private List<AetherKey> keysTheEngineWrote() {
+        return h.submits()
+                .stream()
+                .flatMap(submit -> submit.transaction().mutations().stream())
+                .map(mutation -> (AetherKey) mutation.key())
+                .toList();
+    }
+
+    /// Red when: the refusal changes a target of the blueprint that runs, or a rollout of its next version stays refused. The publish itself
+    /// writes the targets its blueprint owns again with a new time (`BlueprintPublish`), before the engine refuses it, so the time is not
+    /// compared; the engine writes none of them.
     @Test
     void runningBlueprint_publishRefusedByTheEngine_keepsRunningAndItsRolloutStarts() {
         nodesFollowTheirGoals();
         register(SHOP_V2);
-        var before = target(ORDERS);
+        var before = target(ORDERS).unwrap();
 
         publishTheShopRefusedByTheEngine(STOCK);
         h.advanceBySeconds(5);
 
         assertTheShopIsClosedAsRejected(STOCK);
-        assertThat(target(ORDERS)).as("target of the running slice").isEqualTo(before);
+        assertThat(target(ORDERS).unwrap()).as("target of the running slice")
+                                           .usingRecursiveComparison()
+                                           .ignoringFields("updatedAt")
+                                           .isEqualTo(before);
+        assertThat(keysTheEngineWrote()).as("engine writes").doesNotContain(new SliceTargetKey(ORDERS.base()));
         assertThat(running(ORDERS)).containsExactlyInAnyOrderElementsOf(CORES);
         assertThat(rolloutActive(startAccepted(SHOP_V2))).as("rollout").isTrue();
     }
