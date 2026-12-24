@@ -12,8 +12,10 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.utils.Causes;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.deployment.node.machine.NodeHarness.ARTIFACT;
@@ -270,6 +272,40 @@ class NodeFsmLifecycleTest {
             assertThat(h.effects).noneMatch(effect -> effect instanceof NodeFsmEffect.Metric metric
                                                     && metric.name().contains("stale_rows"));
             assertThat(h.observed(ARTIFACT).map(row -> row.version()).or(0L)).isEqualTo(5L);
+        }
+
+        /// Red when: a slice that left the store during the outage is not reported, or is written fatal (no retry, B-110).
+        @Test
+        @DisplayName("NT-47 B-110: a suspended slice gone from the store is a retryable FAILED after the quorum returns")
+        void nt47_sliceGoneFromTheStoreDuringTheOutage_isARetryableFailed() {
+            var h = activeWithServingSlice();
+
+            h.feed(new NodeFsmInput.QuorumDisappeared());
+            h.slicesInStore.remove(ARTIFACT);
+            h.establish();
+
+            var row = h.observed(ARTIFACT).or((SliceObservedValue) null);
+
+            assertThat(row.state()).isEqualTo(SliceObservedState.FAILED);
+            assertThat(row.fatal()).as("the artifact is not condemned").isFalse();
+            assertThat(row.failureReason().or("")).contains("reactivation after quorum restore");
+        }
+
+        /// Red when: a failed reactivation chain condemns the artifact, or writes no FAILED row.
+        @Test
+        @DisplayName("NT-47: a failed reactivation chain writes FAILED, not fatal")
+        void nt47_failedReactivationChain_isARetryableFailed() {
+            var h = activeWithServingSlice();
+
+            h.feed(new NodeFsmInput.QuorumDisappeared());
+            h.script(LocalStep.PUBLISH_ROUTES, LocalOutcome.failed(Causes.cause("route publication refused")));
+            h.establish();
+
+            var row = h.observed(ARTIFACT).or((SliceObservedValue) null);
+
+            assertThat(row.state()).isEqualTo(SliceObservedState.FAILED);
+            assertThat(row.fatal()).as("the artifact is not condemned").isFalse();
+            assertThat(row.failureReason().or("")).contains("route publication refused");
         }
     }
 

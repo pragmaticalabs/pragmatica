@@ -959,15 +959,16 @@ public sealed interface Outbox {
                                                               Option.none()));
     }
 
-    /// Whether a published blueprint declares what `key` holds: the owner of the target's base, the blueprint of the apply record, or the
-    /// owner of the judged artifact's base if it declares that very version.
+    /// Whether a published blueprint declares what `key` holds: the claimant of the target's base, the blueprint of the apply record, or the
+    /// claimant of the judged artifact's base if it declares that very version.
     private static boolean declared(ClusterModel m, AetherKey key) {
         return switch (key) {
-            case AetherKey.SliceTargetKey k -> m.ownerByBase.get(k.artifactBase()).filter(owner -> deploys(m, owner)).isPresent();
+            case AetherKey.SliceTargetKey k -> Blueprints.claimant(m, k.artifactBase()).filter(owner -> deploys(m, owner)).isPresent();
             case AetherKey.DeploymentApplyKey k -> deploys(m, k.blueprintId());
-            case ArtifactJudgmentKey k -> m.ownerByBase.get(k.artifact().base()).filter(owner -> deploys(m, owner)).filter(owner -> Idx.members(m.blueprintsByArtifact,
-                                                                                                                                                k.artifact())
-                                                                                                                                       .contains(owner)).isPresent();
+            case ArtifactJudgmentKey k -> Blueprints.claimant(m,
+                                                              k.artifact().base()).filter(owner -> deploys(m, owner)).filter(owner -> Idx.members(m.blueprintsByArtifact,
+                                                                                                                                                  k.artifact())
+                                                                                                                                         .contains(owner)).isPresent();
             default -> false;
         };
     }

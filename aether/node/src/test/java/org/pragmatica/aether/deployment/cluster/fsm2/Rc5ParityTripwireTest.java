@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.config.cluster.CommunityPolicy;
 import org.pragmatica.aether.deployment.cluster.CommunityGrowthPolicy;
+import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterConfigKey;
@@ -290,11 +291,13 @@ class Rc5ParityTripwireTest {
     // `viability_floor` (`ctx.communityPolicy().current().viabilityFloor()`). FSM2's reconcile step 5 (`Communities.evaluate`) uses the
     // node-level `Settings.communityViabilityFloor()`.
     private static FsmHarness formingCommunityOfThreeUnderFloorFour() {
-        var h = harness(CORE_1);
+        return formingCommunity(harness(CORE_1), CLUSTER + "[community_policy]\nviability_floor = 4\n", W1, W2, W3);
+    }
 
-        h.seams = h.seams.withLocalAlive(Option.some(Set.of(W1, W2, W3)));
+    private static FsmHarness formingCommunity(FsmHarness h, String committedToml, NodeId... members) {
+        h.seams = h.seams.withLocalAlive(Option.some(Set.of(members)));
         h.seedQuietly(ClusterConfigKey.CURRENT,
-                      new ClusterConfigValue(Option.some(CLUSTER + "[community_policy]\nviability_floor = 4\n"),
+                      new ClusterConfigValue(Option.some(committedToml),
                                              "test",
                                              "1.0.0",
                                              List.of(),
@@ -304,10 +307,10 @@ class Rc5ParityTripwireTest {
                                              1L,
                                              0L));
         h.seedQuietly(new CommunityKey("c"), community("default", 3, CommunityState.FORMING));
-        for (var w : List.of(W1, W2, W3)) {
-            h.seedQuietly(new ActivationDirectiveKey(w), worker("c"));
+        for (var member : members) {
+            h.seedQuietly(new ActivationDirectiveKey(member), worker("c"));
         }
-        h.seedQuietly(new GovernorAnnouncementKey("c"), roster(W1, false, W1, W2, W3));
+        h.seedQuietly(new GovernorAnnouncementKey("c"), roster(members[0], false, members));
         h.activate();
         h.advanceBySeconds(1);
         h.advance(31_000L);
@@ -328,5 +331,22 @@ class Rc5ParityTripwireTest {
 
         assertThat(stateOfC(h)).as("#241 parity: " + PARITY + ": three live members are below the committed floor of four")
                                .isEqualTo(Option.some(CommunityState.FORMING));
+    }
+
+    /// Red when: a committed cluster config that does not parse leaves the community unjudged, or has it judged against another floor than
+    /// the node-level one (2 here, under the default of 3, with two live members).
+    @Test
+    void communityState_withAnUnparsableCommittedConfig_isJudgedAgainstTheNodeFloor() {
+        var nodeFloorTwo = new FsmHarness(Settings.settings(FsmHarness.SELF,
+                                                            DeploymentAtomicity.ALL_OR_NOTHING,
+                                                            Set.of(),
+                                                            bounds())
+                                                  .withCommunitySizing(100, 2));
+
+        nodeFloorTwo.commitLeader(FsmHarness.SELF, 1L);
+        nodeFloorTwo.seams = Seams.UNWIRED.withCountedCores(Set.of(CORE_1)).withReady(Set.of(CORE_1));
+        var h = formingCommunity(nodeFloorTwo, CLUSTER + "[community_policy\nviability_floor = 5\n", W1, W2);
+
+        assertThat(stateOfC(h)).isEqualTo(Option.some(CommunityState.ACTIVE));
     }
 }
