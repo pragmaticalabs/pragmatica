@@ -29,7 +29,7 @@ echo
 echo "=== Apply Blueprint ==="
 curl -s -X POST "${AUTH_HEADER[@]}" "$BASE_URL/api/v1/blueprints" \
   -H "Content-Type: application/json" \
-  -d 'id = "my-blueprint"
+  -d 'id = "org.example:my-blueprint:1.0.0"
 
 [[slices]]
 artifact = "org.example:my-slice:1.0.0"
