@@ -32,10 +32,10 @@ import org.slf4j.LoggerFactory;
 /// [`Supplier`] of [`Promise`] (the async consensus write) so the registrar can be tested without a
 /// live cluster.
 ///
-///   - **Idempotent.** The leg first checks the KV store for an existing active ADMIN key; if one
-///     exists it returns [`Option#empty`] (nothing committed, nothing to print) and the registrar
-///     latches DONE — so a re-elected leader, or a cluster started with an operator-provided key, never
-///     creates a second bootstrap key.
+///   - **Idempotent.** The leg first checks the KV store for a bootstrap key record or any ADMIN key
+///     record, whatever its status; if one exists it returns [`Option#empty`] (nothing committed, nothing
+///     to print) and the registrar latches DONE — so a re-elected leader, or a cluster whose ADMIN key was
+///     revoked or has expired, never creates a second bootstrap key.
 ///   - **Retry ONLY on transient failures.** A consensus commit timeout / not-yet-quorate failure
 ///     leaves the leg pending so the next bounded-backoff pass retries; once committed the KV check
 ///     makes subsequent passes no-ops.
@@ -48,7 +48,7 @@ public final class BootstrapAdminKeyRegistrar {
     static final TimeSpan MAX_BACKOFF = TimeSpan.timeSpan(30L).seconds();
 
     /// Leg result: `Some(plaintext)` when a NEW bootstrap key was committed (print it once);
-    /// `None` when an admin key already existed (idempotent no-op). A failed `Promise` is retried
+    /// `None` when a stored key record settles it (idempotent no-op). A failed `Promise` is retried
     /// (transient) — there are no terminal causes for this leg.
     private final Supplier<Promise<Option<String>>> bootstrapLeg;
     private final RetryScheduler scheduler;
@@ -133,7 +133,7 @@ public final class BootstrapAdminKeyRegistrar {
         cancelPendingRetry();
         if (done.compareAndSet(false, true)) {
             plaintext.onPresent(this::printBootstrapKey)
-                     .onEmpty(() -> LOG.info("Bootstrap admin key: an admin API key already exists; not generating one"));
+                     .onEmpty(() -> LOG.info("Bootstrap admin key: stored API key records exist; not generating one"));
         }
     }
 

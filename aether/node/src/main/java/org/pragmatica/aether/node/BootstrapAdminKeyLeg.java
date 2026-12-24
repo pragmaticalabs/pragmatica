@@ -11,7 +11,9 @@ import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -24,6 +26,8 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyAuditValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -34,9 +38,17 @@ import org.slf4j.LoggerFactory;
 
 
 /// #290 — the cluster-write leg used by [`BootstrapAdminKeyRegistrar`]. Pure of any scheduling /
-/// retry concern: it (1) checks the KV store for an existing active ADMIN key and short-circuits to
-/// `Some(None)` when one is present (idempotent), or (2) produces a key, commits its hash + audit
+/// retry concern: it (1) checks the KV store for a key record that settles the question and resolves to
+/// `None` when there is one (idempotent), or (2) produces a key, commits its hash + audit
 /// entry through consensus, and resolves to `Some(plaintext)` for one-time display.
+///
+/// **A stored record is final.** The leg writes only when the store holds neither a [#KEY_ID] record, whatever its
+/// status or role, nor any record with role ADMIN, whatever its status. When there is such a record but no valid ADMIN
+/// key, the leg writes nothing and logs one WARN naming the way back: a key with role ADMIN in the configuration file of
+/// every node, then a restart. The read decides what the leg attempts; the applier decides what lands: record and audit
+/// entry are ONE [KVCommand.LeaderTransaction] that expects both keys absent under the committed leader, so a [#KEY_ID]
+/// record committed after the read, or a change of leader, refuses the write as a whole. A refused pass fails, and the
+/// registrar's next pass reads the store again.
 ///
 /// The hash is SHA-256 hex, byte-for-byte the format
 /// [`org.pragmatica.aether.http.security.KvStoreApiKeyValidator`] compares against, so the printed
@@ -81,56 +93,97 @@ public sealed interface BootstrapAdminKeyLeg {
             return LegError.notLeader().promise();
         }
 
-        return hasActiveAdminKey(kvStore)
-               ? Promise.success(Option.none())
-               : generateAndCommit(applier, clusterSecret);
+        if (holdsRecord(kvStore, BootstrapAdminKeyLeg::isValidAdmin)) {
+            return Promise.success(Option.none());
+        }
+
+        return holdsRecord(kvStore, BootstrapAdminKeyLeg::settlesBootstrap)
+               ? leaveAsStored()
+               : generateAndCommit(kvStore, applier, clusterSecret);
     }
 
-    private static boolean hasActiveAdminKey(KVStore<AetherKey, AetherValue> kvStore) {
+    private static boolean holdsRecord(KVStore<AetherKey, AetherValue> kvStore, BiPredicate<ApiKeyKey, ApiKeyValue> matching) {
         var found = new AtomicBoolean(false);
 
-        kvStore.forEach(ApiKeyKey.class, ApiKeyValue.class, (_, value) -> markIfActiveAdmin(found, value));
+        kvStore.forEach(ApiKeyKey.class, ApiKeyValue.class, (key, value) -> found.compareAndSet(false, matching.test(key, value)));
 
         return found.get();
     }
 
-    private static void markIfActiveAdmin(AtomicBoolean found, ApiKeyValue value) {
-        if (value.isValidForAuth() && AuthorizationRole.ADMIN.name().equalsIgnoreCase(value.authorizationRole())) {
-            found.set(true);
-        }
+    private static boolean isValidAdmin(ApiKeyKey key, ApiKeyValue value) {
+        return value.isValidForAuth() && isAdmin(value);
     }
 
-    private static Promise<Option<String>> generateAndCommit(Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
+    /// A record of the bootstrap key itself, or of any ADMIN key: either means this cluster is past its first start.
+    private static boolean settlesBootstrap(ApiKeyKey key, ApiKeyValue value) {
+        return key.equals(ApiKeyKey.apiKeyKey(KEY_ID)) || isAdmin(value);
+    }
+
+    private static boolean isAdmin(ApiKeyValue value) {
+        return AuthorizationRole.ADMIN.name().equalsIgnoreCase(value.authorizationRole());
+    }
+
+    private static Promise<Option<String>> leaveAsStored() {
+        LOG.warn("Bootstrap admin key: the stored API key records include no valid ADMIN key, and a stored record is final, "
+                + "so no key is created. To get back in, declare an API key with role ADMIN (authorization_role = \"ADMIN\") "
+                + "under [app-http.api-keys] in the configuration file of EVERY node, restart the nodes, then create a new "
+                + "ADMIN key via /api/v1/cluster/keys.");
+
+        return Promise.success(Option.none());
+    }
+
+    private static Promise<Option<String>> generateAndCommit(KVStore<AetherKey, AetherValue> kvStore,
+                                                             Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
+                                                             Option<String> clusterSecret) {
+        return kvStore.getTyped(LeaderKey.INSTANCE, LeaderValue.class)
+                      .async(LegError.NO_COMMITTED_LEADER)
+                      .flatMap(leader -> generateAndCommit(leader, applier, clusterSecret));
+    }
+
+    private static Promise<Option<String>> generateAndCommit(LeaderValue leader,
+                                                             Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                                              Option<String> clusterSecret) {
         return generateKey(clusterSecret).async()
-                          .flatMap(plaintext -> commit(applier, plaintext));
+                          .flatMap(plaintext -> commit(applier, leader, plaintext));
     }
 
     private static Promise<Option<String>> commit(Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
+                                                  LeaderValue leader,
                                                   String plaintext) {
+        var transactionId = UUID.randomUUID().toString();
+
+        return applier.apply(List.of(creation(leader, transactionId, plaintext)))
+                      .flatMap(results -> accepted(results, transactionId)
+                                          ? Promise.success(Option.some(plaintext))
+                                          : LegError.WRITE_REFUSED.promise());
+    }
+
+    private static KVCommand<AetherKey> creation(LeaderValue leader, String transactionId, String plaintext) {
+        var recordKey = ApiKeyKey.apiKeyKey(KEY_ID);
         var keyValue = ApiKeyValue.apiKeyValue(KEY_ID, hashKey(plaintext), 0L, AuthorizationRole.ADMIN.name());
+        var auditKey = ApiKeyAuditKey.apiKeyAuditKey(KEY_ID + "-" + System.currentTimeMillis());
         var auditValue = ApiKeyAuditValue.apiKeyAuditValue(KEY_ID,
                                                            ApiKeyAuditValue.ACTION_CREATED,
                                                            "cluster-formation-bootstrap");
 
-        return applier.apply(List.of(putKey(keyValue),
-                                     putAudit(auditValue)))
-                      .map(_ -> Option.some(plaintext));
+        return new KVCommand.LeaderTransaction<AetherKey, AetherValue>(recordKey,
+                                                                       transactionId,
+                                                                       leader,
+                                                                       List.of(),
+                                                                       List.of(whenAbsent(recordKey, keyValue),
+                                                                               whenAbsent(auditKey, auditValue)));
     }
 
-    private static KVCommand<AetherKey> putKey(ApiKeyValue keyValue) {
-        return castCommand(new KVCommand.Put<>(ApiKeyKey.apiKeyKey(KEY_ID), keyValue));
+    private static KVCommand.Mutation<AetherKey, AetherValue> whenAbsent(AetherKey key, AetherValue value) {
+        return new KVCommand.Mutation<>(key, Option.none(), Option.some(value));
     }
 
-    private static KVCommand<AetherKey> putAudit(ApiKeyAuditValue auditValue) {
-        var auditId = KEY_ID + "-" + System.currentTimeMillis();
-
-        return castCommand(new KVCommand.Put<>(ApiKeyAuditKey.apiKeyAuditKey(auditId), auditValue));
-    }
-
-    @SuppressWarnings("unchecked")
-    private static KVCommand<AetherKey> castCommand(KVCommand<?> command) {
-        return (KVCommand<AetherKey>) command;
+    private static boolean accepted(List<Object> results, String transactionId) {
+        return results.stream()
+                      .filter(KVCommand.TransactionResult.class::isInstance)
+                      .map(KVCommand.TransactionResult.class::cast)
+                      .anyMatch(result -> result.transactionId()
+                                                .equals(transactionId) && result.accepted());
     }
 
     /// #980 — derived from the cluster secret when the node has one, random otherwise. A blank
@@ -205,7 +258,9 @@ public sealed interface BootstrapAdminKeyLeg {
     SecureRandom RANDOM = new SecureRandom();
 
     enum LegError implements org.pragmatica.lang.Cause {
-        NOT_LEADER("Bootstrap admin key: node is not leader");
+        NOT_LEADER("Bootstrap admin key: node is not leader"),
+        NO_COMMITTED_LEADER("Bootstrap admin key: no leader is committed yet"),
+        WRITE_REFUSED("Bootstrap admin key: the write was not accepted; the store is read again on the next pass");
         private final String message;
         LegError(String message) {
             this.message = message;
