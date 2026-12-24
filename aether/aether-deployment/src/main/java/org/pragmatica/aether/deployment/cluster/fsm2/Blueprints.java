@@ -48,6 +48,7 @@ public sealed interface Blueprints {
     String DEFERRAL_ENDED = "slice-start-deferral-ended";
     /// The warning code of a refused blueprint and the cause its deployment is closed with.
     String REJECTED = "blueprint-rejected";
+    String TARGET_OWNERLESS = "slice-target-ownerless";
 
     // -- the committed-target predicate ----------------------------------------------------------------------------
     /// `CommittedSliceTarget.permits`: the committed target names this exact version, or, during a rolling update, a
@@ -230,6 +231,28 @@ public sealed interface Blueprints {
                                                    entry.getValue()));
 
         return m;
+    }
+
+    /// The rebuild tells the operator of each committed target that names no owner: no blueprint may change or remove it.
+    static ClusterModel warnOwnerlessTargets(ClusterModel m, Ctx ctx) {
+        m.targets.entries()
+                 .stream()
+                 .filter(entry -> entry.getValue()
+                                       .owningBlueprint()
+                                       .isEmpty())
+                 .map(entry -> entry.getKey()
+                                    .asString())
+                 .sorted()
+                 .forEach(slice -> warnOwnerless(ctx, slice));
+
+        return m;
+    }
+
+    private static Ctx warnOwnerless(Ctx ctx, String slice) {
+        return ctx.warn(TARGET_OWNERLESS,
+                        slice,
+                        "The target of slice " + slice
+                       + " names no owning blueprint, so it is left as it is and a blueprint that declares the slice is refused. The only way out is to recreate the cluster.");
     }
 
     /// The open apply belongs to the refused record: the apply of a republish is notified before its blueprint and is not refused by the old one.

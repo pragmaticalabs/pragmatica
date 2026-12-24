@@ -1357,6 +1357,10 @@ public enum OperatorWarningCode {
     /// the core has now handshaken and agrees on every label the cluster requires to agree, so the node goes on to sync. Raised only
     /// after the warning was, once per wait episode.
     CONSENSUS_QUORUM_COMPLETE("consensus-quorum-complete", "consensus", WarningLevel.INFO, CONSENSUS_QUORUM_INCOMPLETE),
+    /// A committed slice target names no owning blueprint. Raised once per target when a leader takes over. The target is never changed or
+    /// removed, and a publish or a rollout start of a blueprint that declares the slice is refused. INFO without a recovery, because nothing in
+    /// a running cluster ends the condition: only a recreated cluster is free of it. The subject is the slice.
+    SLICE_TARGET_OWNERLESS("slice-target-ownerless", "deployment", WarningLevel.INFO),
     /// The recovery of [#ROUTE_UNPUBLISH_AWAIT_EXPIRED], same subject: the removal that outlived the bound has settled (success or failure).
     /// Published by the node that raised the warning, only after its published warning.
     ROUTE_UNPUBLISH_AWAIT_SETTLED("route-unpublish-await-settled",

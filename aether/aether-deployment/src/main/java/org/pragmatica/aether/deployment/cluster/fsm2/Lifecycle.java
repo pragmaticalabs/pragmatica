@@ -81,6 +81,7 @@ public sealed interface Lifecycle {
         m.membership = m.membership.withLeader(snapshot.leader());
         Warnings.inherit(m, ctx);
         Blueprints.warnRefusedApplies(m, ctx);
+        Blueprints.warnOwnerlessTargets(m, ctx);
         m.inherited = inheritedAtRebuild(m);
         m.announcementSeenAt = PMap.empty(m.scans);
         m.absentSince = PMap.empty(m.scans);
