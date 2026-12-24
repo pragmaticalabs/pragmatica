@@ -80,6 +80,18 @@ public interface ResourceFactory<T, C> {
         };
     }
 
+    /// Asks the resource whether it still works. Called like [#close(Object)]: through the factory that built the resource,
+    /// with the resource itself and never a view of it. The default is [ResourceHealth.NotChecked]: this type has no check.
+    ///
+    /// An implementation:
+    /// - resolves with [ResourceHealth.Unhealthy] and the cause when the resource does not answer; it does not fail the promise;
+    /// - ends by itself within a fixed time limit and leaves nothing behind, because the next check of the same resource
+    ///   waits for this one;
+    /// - does not take the resource's own capacity (a pool's connection), or load would look like a dead resource.
+    default Promise<ResourceHealth> health(T resource) {
+        return Promise.success(ResourceHealth.NotChecked.notChecked());
+    }
+
     private static Unit logAsyncCloseFailure(Object resource, Cause cause) {
         logger().log(System.Logger.Level.WARNING,
                      "Resource close failed for " + resource.getClass().getName()
