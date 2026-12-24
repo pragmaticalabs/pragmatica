@@ -189,7 +189,8 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         public String message() {
             return "Blueprint '" + rejected.asString()
                  + "' rejected: it declares slices other blueprints own: " + owned()
-                 + ". Deploy these slices from one blueprint, or delete the blueprint that owns them.";
+                 + ". Deploy these slices from one blueprint, or take them from their owner: publish another version without the slice,"
+                 + " then delete the version named by its target.";
         }
 
         @Override
@@ -297,6 +298,50 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         public String message() {
             return "Blueprint '" + blueprint.asString()
                  + "' was not deleted: no core leader is committed yet. Nothing was deleted; retry shortly.";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.SERVICE_UNAVAILABLE;
+        }
+    }
+
+    /// 409 — a version of the blueprint is being rolled out. A publish of any version, a register-only one included, would change what the
+    /// rollout, or its rollback, runs. Nothing was stored; ending the rollout lifts the refusal.
+    record BlueprintPublishInRollout(BlueprintId blueprint, String deploymentId, String rolledOut, String state) implements DeploymentError {
+        public static BlueprintPublishInRollout blueprintPublishInRollout(BlueprintId blueprint,
+                                                                          String deploymentId,
+                                                                          String rolledOut,
+                                                                          String state) {
+            return new BlueprintPublishInRollout(blueprint, deploymentId, rolledOut, state);
+        }
+
+        @Override
+        public String message() {
+            return "Blueprint '" + blueprint.asString()
+                 + "' was not published: deployment " + deploymentId
+                 + " is rolling out blueprint " + rolledOut
+                 + " (state " + state
+                 + "). Complete this deployment or roll it back, then publish the blueprint.";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
+    /// 503 — no core leader is committed (an election is in progress), and only a leader transaction can publish a blueprint. The client did
+    /// nothing wrong and nothing was stored: the same request succeeds once a leader is committed.
+    record BlueprintPublishUnavailable(BlueprintId blueprint, Cause origin) implements DeploymentError, Cause.Wrapped {
+        public static BlueprintPublishUnavailable blueprintPublishUnavailable(BlueprintId blueprint, Cause origin) {
+            return new BlueprintPublishUnavailable(blueprint, origin);
+        }
+
+        @Override
+        public String message() {
+            return "Blueprint '" + blueprint.asString()
+                 + "' was not published: no core leader is committed yet. Nothing was stored; retry shortly.";
         }
 
         @Override

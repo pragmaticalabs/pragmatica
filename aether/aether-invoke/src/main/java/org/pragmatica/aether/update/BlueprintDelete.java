@@ -6,6 +6,7 @@ package org.pragmatica.aether.update;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.artifact.Artifact;
@@ -79,7 +80,8 @@ public sealed interface BlueprintDelete {
         var outcomeKey = DeploymentOutcomeKey.deploymentOutcomeKey(id);
         var outcome = removal(outcomeKey, store.get(outcomeKey));
 
-        return committed.flatMap(_ -> activeRollout(store, id))
+        return committed.flatMap(_ -> activeRollout(store,
+                                                    rollout -> needs(store, rollout, id)))
                         .fold(Result::unitResult,
                               rollout -> inRollout(id, rollout))
                         .flatMap(_ -> SliceTargetFence.transaction(store,
@@ -136,14 +138,16 @@ public sealed interface BlueprintDelete {
         return owned.stream();
     }
 
-    private static Option<DeploymentValue> activeRollout(KVStore<AetherKey, AetherValue> store, BlueprintId id) {
+    /// An active rollout that `concerned` accepts.
+    static Option<DeploymentValue> activeRollout(KVStore<AetherKey, AetherValue> store,
+                                                 Predicate<DeploymentValue> concerned) {
         var rollouts = new ArrayList<DeploymentValue>();
 
         store.forEach(DeploymentKey.class,
                       DeploymentValue.class,
                       (_, value) -> Option.some(value)
                                           .filter(BlueprintDelete::isActive)
-                                          .filter(rollout -> needs(store, rollout, id))
+                                          .filter(concerned)
                                           .onPresent(rollouts::add));
 
         return Option.from(rollouts.stream().findFirst());

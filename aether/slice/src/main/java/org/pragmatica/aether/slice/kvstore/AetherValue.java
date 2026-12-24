@@ -480,6 +480,19 @@ public sealed interface AetherValue {
                                         scaleDownThreshold);
         }
 
+        /// The same target at a later `updatedAt`, so that it differs from this value even within one millisecond.
+        public SliceTargetValue rewritten() {
+            return new SliceTargetValue(currentVersion,
+                                        targetInstances,
+                                        minInstances,
+                                        owningBlueprint,
+                                        placement,
+                                        Math.max(System.currentTimeMillis(), updatedAt + 1),
+                                        maxInstances,
+                                        scaleUpThreshold,
+                                        scaleDownThreshold);
+        }
+
         public SliceTargetValue withOwner(BlueprintId owner) {
             return new SliceTargetValue(currentVersion,
                                         targetInstances,
