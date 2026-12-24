@@ -17,15 +17,12 @@ public class OutputOptions {
     @Option(names = {"--quiet", "-q"}, description = "Suppress non-essential output", scope = ScopeType.INHERIT)
     private boolean quiet;
 
+    /// Declared so picocli accepts it; [AetherCli] reads it off the argument vector, before the parse.
     @Option(names = "--no-color", description = "Disable colored output", scope = ScopeType.INHERIT)
     private boolean noColor;
 
     public boolean isQuiet() {
         return quiet;
-    }
-
-    public boolean useColor() {
-        return ! noColor && System.getenv("NO_COLOR") == null;
     }
 
     public OutputFormat format() {

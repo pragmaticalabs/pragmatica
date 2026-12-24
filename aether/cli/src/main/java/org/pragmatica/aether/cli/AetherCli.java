@@ -14,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -63,7 +64,12 @@ public class AetherCli implements Runnable {
     private static final String ENDPOINT_VARIABLE = "AETHER_ENDPOINT";
 
     /// The options a REPL session is started with, by their shortest names.
-    private static final Set<String> SESSION_OPTIONS = Set.of("-c", "--config", "--api-key", "-k", "--request-timeout");
+    private static final Set<String> SESSION_OPTIONS = Set.of("-c",
+                                                              "--config",
+                                                              "--api-key",
+                                                              "-k",
+                                                              "--request-timeout",
+                                                              "--no-color");
 
     /// #2261 — declared here with `scope = INHERIT` instead of `mixinStandardHelpOptions = true`, which
     /// puts `-h`/`--help` on the root command only. A subcommand with a required parameter (e.g.
@@ -117,6 +123,7 @@ public class AetherCli implements Runnable {
     private HttpOperations httpOps;
     /// What a session was started with beyond its endpoint and key: each line runs under these unless it says otherwise.
     private Option<Integer> sessionRequestTimeout = Option.empty();
+    private boolean sessionWithoutColor;
 
     public OutputOptions outputOptions() {
         return outputOptions;
@@ -128,6 +135,8 @@ public class AetherCli implements Runnable {
         var cmd = new CommandLine(cli);
 
         cmd.setExecutionStrategy(cli::runWithVerbosity);
+        // Before anything is parsed: a usage error is printed by `execute` too.
+        cmd.setColorScheme(colorScheme(refusesColor(args)));
         // Arguments picocli refuses name no connection: `execute` prints why and nothing is sent.
         parseArguments(args).onSuccess(arguments -> cli.start(cmd, args, arguments))
                       .onFailure(_ -> System.exit(cmd.execute(args)));
@@ -143,6 +152,19 @@ public class AetherCli implements Runnable {
     /// The value an option was given in these arguments, if it was.
     private static <T> Option<T> given(CommandLine.ParseResult arguments, String name) {
         return option(arguments.<T> matchedOptionValue(name, null));
+    }
+
+    /// #4069 — the CLI's colour is picocli's, on help and usage errors. It is read off the argument vector itself, so
+    /// that it holds for a vector picocli refuses, and in every position, since the option is inherited.
+    private static boolean refusesColor(String[] args) {
+        return Arrays.asList(args).contains("--no-color");
+    }
+
+    /// `AUTO` is picocli's own default: colour on a terminal, none when `NO_COLOR` is set.
+    private static CommandLine.Help.ColorScheme colorScheme(boolean withoutColor) {
+        return CommandLine.Help.defaultColorScheme(withoutColor
+                                                   ? CommandLine.Help.Ansi.OFF
+                                                   : CommandLine.Help.Ansi.AUTO);
     }
 
     /// Endpoint, its source and the session's key all come from `arguments`, the one parse of the process arguments.
@@ -165,6 +187,7 @@ public class AetherCli implements Runnable {
         ClusterHttpClient.setRequestTimeout(requestTimeout(arguments.matchedOptionValue("--request-timeout",
                                                                                         DEFAULT_REQUEST_TIMEOUT_SECONDS)));
         sessionRequestTimeout = given(arguments, "--request-timeout");
+        sessionWithoutColor = refusesColor(args);
         if (isReplMode(arguments)) {
             runRepl(cmd);
         } else {
@@ -445,6 +468,7 @@ public class AetherCli implements Runnable {
             installSessionEndpoint();
         }
 
+        cmd.setColorScheme(colorScheme(sessionWithoutColor || refusesColor(replArgs)));
         runReplLine(cmd, replArgs);
     }
 
