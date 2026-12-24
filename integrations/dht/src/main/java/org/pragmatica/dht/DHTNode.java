@@ -149,6 +149,8 @@ public final class DHTNode {
     private final AtomicLong purgedStrayPartitions = new AtomicLong();
     /// The repair plane's budget, peer versions, divergence and counters (A6).
     private final RepairPlane repair = RepairPlane.repairPlane();
+    /// Set once by [#closeToReads] and never cleared.
+    private final AtomicBoolean readsClosed = new AtomicBoolean(false);
 
     /// The default tombstone retention (owner ruling 2026-10-03, #1777): one hour.
     public static final TimeSpan DEFAULT_TOMBSTONE_RETENTION = TimeSpan.timeSpan(1).hours();
@@ -787,9 +789,29 @@ public final class DHTNode {
         }
     }
 
-    /// Get a value from local storage.
+    /// Close this node's store to reads (#4457): the node is leaving, its departure push has ended or its grace has, and from now on
+    /// the replica set may be served without it. An acknowledged overwrite then need not reach it, so what it holds is no evidence
+    /// of the newest value, nor of an absent one. Every read that starts after this call is refused, a peer's and this node's own; a
+    /// read already admitted keeps its answer. There is no reopening, as for the writes ([StorageEngine#closeToWrites]).
+    ///
+    /// The state is here and not in the store: a store that fails a read has no way to say why, and this node still reads its own
+    /// store for its own work.
+    public Unit closeToReads() {
+        readsClosed.set(true);
+
+        return Unit.unit();
+    }
+
+    /// Whether [#closeToReads] was called.
+    public boolean closedToReads() {
+        return readsClosed.get();
+    }
+
+    /// Get a value from local storage. Refused once this node is closed to reads ([#closeToReads]).
     public Promise<Option<byte[]>> getLocal(byte[] key) {
-        return storage.get(key);
+        return closedToReads()
+               ? DHTError.storageClosedToReads().promise()
+               : storage.get(key);
     }
 
     /// Put a value to local storage.
@@ -818,9 +840,11 @@ public final class DHTNode {
         return storage.remove(key);
     }
 
-    /// Check if key exists in local storage.
+    /// Check if key exists in local storage. Refused once this node is closed to reads ([#closeToReads]).
     public Promise<Boolean> existsLocal(byte[] key) {
-        return storage.exists(key);
+        return closedToReads()
+               ? DHTError.storageClosedToReads().promise()
+               : storage.exists(key);
     }
 
     /// Get the partition for a key.
@@ -864,8 +888,17 @@ public final class DHTNode {
     /// The reply carries the stamp of the entry held — a value or a tombstone (#1777 track 3) — so the reader keeps
     /// the newest answer. A store that cannot be read answers "no entry", which votes only from a SERVING replica,
     /// exactly as before.
+    ///
+    /// A node closed to reads ([#closeToReads]) answers as a replica catching up, with no value: the reader fails the slot and never
+    /// counts it as "absent". A value would vote whatever the readiness, so the refusal carries none.
     @Contract
     public void handleGetRequest(DHTMessage.GetRequest request, Consumer<DHTMessage.GetResponse> responseHandler) {
+        if (closedToReads()) {
+            responseHandler.accept(refusedGet(request.requestId()));
+
+            return;
+        }
+
         var readiness = readinessFor(request.key());
 
         storage.getEntry(request.key())
@@ -878,14 +911,22 @@ public final class DHTNode {
                                                                                  readiness)));
     }
 
+    private DHTMessage.GetResponse refusedGet(String requestId) {
+        return new DHTMessage.GetResponse(requestId, nodeId, Option.none(), Readiness.CATCHING_UP);
+    }
+
+    private DHTMessage.ExistsResponse refusedExists(String requestId) {
+        return new DHTMessage.ExistsResponse(requestId, nodeId, false, Readiness.CATCHING_UP);
+    }
+
     /// Whether this node may answer a verified single-replica read for `partition` (A6, D4): it is authoritative for the
     /// partition, and FRESH for it — its own rounds synced it with at least max(1, RF − W) co-replicas within the
-    /// freshness window ([RepairPlane]). A partition still catching up is never fresh: its copies are no evidence.
+    /// freshness window ([RepairPlane]). A partition still catching up is never fresh: its copies are no evidence. A node
+    /// closed to reads ([#closeToReads]) serves none.
     public boolean verifiedReadServable(Partition partition) {
-        return readiness(partition).authoritative() && repair.fresh(partition.value(),
-                                                                    coReplicasOf(partition),
-                                                                    syncsRequired(),
-                                                                    monotonicMillis());
+        return ! closedToReads()
+               && readiness(partition).authoritative()
+               && repair.fresh(partition.value(), coReplicasOf(partition), syncsRequired(), monotonicMillis());
     }
 
     private List<NodeId> coReplicasOf(Partition partition) {
@@ -926,8 +967,8 @@ public final class DHTNode {
 
     private DHTMessage refusedVerifiedRead(DHTMessage.VerifiedReadRequest request) {
         return request.existsOnly()
-               ? new DHTMessage.ExistsResponse(request.requestId(), nodeId, false, Readiness.CATCHING_UP)
-               : new DHTMessage.GetResponse(request.requestId(), nodeId, Option.none(), Readiness.CATCHING_UP);
+               ? refusedExists(request.requestId())
+               : refusedGet(request.requestId());
     }
 
     private DHTMessage verifiedReadAnswer(DHTMessage.VerifiedReadRequest request, Option<DHTMessage.KeyValue> entry) {
@@ -1105,10 +1146,16 @@ public final class DHTNode {
     }
 
     /// Handle an exists request (for message routing integration), carrying this node's [Readiness] for
-    /// the key's partition like [#handleGetRequest].
+    /// the key's partition like [#handleGetRequest], and refused like it by a node closed to reads.
     @Contract
     public void handleExistsRequest(DHTMessage.ExistsRequest request,
                                     Consumer<DHTMessage.ExistsResponse> responseHandler) {
+        if (closedToReads()) {
+            responseHandler.accept(refusedExists(request.requestId()));
+
+            return;
+        }
+
         var readiness = readinessFor(request.key());
 
         storage.getEntry(request.key())
@@ -1143,12 +1190,20 @@ public final class DHTNode {
     ///
     /// This is the LEGACY digest, over values (A6): only an older node asks for it, so its sender is recorded as
     /// speaking the legacy protocol ([RepairPlane]).
+    ///
+    /// A node closed to reads ([#closeToReads]) answers [Readiness#UNKNOWN] as well: its store is no longer a source.
     @Contract
     public void handleDigestRequest(DHTMessage.DigestRequest request,
                                     Consumer<DHTMessage.DigestResponse> responseHandler) {
         noteHeardFrom(request.sender());
         repair.noteLegacyQuestion(request.sender(), monotonicMillis());
         repair.noteLegacyExchange();
+        if (closedToReads()) {
+            responseHandler.accept(unknownDigest(request.requestId()));
+
+            return;
+        }
+
         var partition = Partition.at(request.partitionStart());
         var readiness = readiness(partition);
 
@@ -1157,20 +1212,24 @@ public final class DHTNode {
                                                                                           nodeId,
                                                                                           digestOf(entries),
                                                                                           readiness)))
-               .onFailure(_ -> responseHandler.accept(new DHTMessage.DigestResponse(request.requestId(),
-                                                                                    nodeId,
-                                                                                    new byte[0],
-                                                                                    Readiness.UNKNOWN)));
+               .onFailure(_ -> responseHandler.accept(unknownDigest(request.requestId())));
     }
 
     /// Handle a stamp digest request (A6): the digest over the partition's [KeyStamp]s, computed without reading a
     /// value, with this node's [Readiness] for the partition exactly as [#handleDigestRequest] reports it. A digest
-    /// that could not be computed is reported [Readiness#UNKNOWN], never as an authoritative empty partition.
+    /// that could not be computed is reported [Readiness#UNKNOWN], never as an authoritative empty partition; so is any
+    /// digest asked of a node closed to reads ([#closeToReads]).
     @Contract
     public void handleStampDigestRequest(DHTMessage.StampDigestRequest request,
                                          Consumer<DHTMessage.DigestResponse> responseHandler) {
         noteHeardFrom(request.sender());
         repair.noteCurrentEvidence(request.sender(), monotonicMillis());
+        if (closedToReads()) {
+            responseHandler.accept(unknownDigest(request.requestId()));
+
+            return;
+        }
+
         var partition = Partition.at(request.partition());
         var readiness = readiness(partition);
 
@@ -1179,10 +1238,11 @@ public final class DHTNode {
                                                                                          nodeId,
                                                                                          stampDigestOf(stamps),
                                                                                          readiness)))
-               .onFailure(_ -> responseHandler.accept(new DHTMessage.DigestResponse(request.requestId(),
-                                                                                    nodeId,
-                                                                                    new byte[0],
-                                                                                    Readiness.UNKNOWN)));
+               .onFailure(_ -> responseHandler.accept(unknownDigest(request.requestId())));
+    }
+
+    private DHTMessage.DigestResponse unknownDigest(String requestId) {
+        return new DHTMessage.DigestResponse(requestId, nodeId, new byte[0], Readiness.UNKNOWN);
     }
 
     /// Handle a migration data request: return the partition's entries, but ONLY to a node that this
@@ -1207,11 +1267,19 @@ public final class DHTNode {
     /// speaking the legacy protocol ([RepairPlane]), and the answer stays one message, as that sender expects. A
     /// partition beyond the cluster frame cannot be answered this way; that limit lasts until the sender upgrades
     /// and pulls in pages ([#handleMigrationPageRequest]).
+    ///
+    /// A node closed to reads ([#closeToReads]) refuses every requester the same explicit way.
     @Contract
     public void handleMigrationDataRequest(DHTMessage.MigrationDataRequest request,
                                            Consumer<DHTMessage.MigrationDataResponse> responseHandler) {
         repair.noteLegacyQuestion(request.sender(), monotonicMillis());
         repair.noteLegacyExchange();
+        if (closedToReads()) {
+            responseHandler.accept(refusedMigration(request.requestId()));
+
+            return;
+        }
+
         var partition = Partition.at(request.partitionStart());
 
         if (!isReplicaOf(request.sender(), partition)) {
@@ -1220,11 +1288,7 @@ public final class DHTNode {
             log.debug("Refusing migration of partition {} to {}: not a replica in this node's ring",
                       request.partitionStart(),
                       request.sender().id());
-            responseHandler.accept(new DHTMessage.MigrationDataResponse(request.requestId(),
-                                                                        nodeId,
-                                                                        java.util.List.of(),
-                                                                        false,
-                                                                        true));
+            responseHandler.accept(refusedMigration(request.requestId()));
 
             return;
         }
@@ -1235,11 +1299,11 @@ public final class DHTNode {
                                                                                                  entries,
                                                                                                  false,
                                                                                                  false)))
-               .onFailure(_ -> responseHandler.accept(new DHTMessage.MigrationDataResponse(request.requestId(),
-                                                                                           nodeId,
-                                                                                           java.util.List.of(),
-                                                                                           false,
-                                                                                           true)));
+               .onFailure(_ -> responseHandler.accept(refusedMigration(request.requestId())));
+    }
+
+    private DHTMessage.MigrationDataResponse refusedMigration(String requestId) {
+        return new DHTMessage.MigrationDataResponse(requestId, nodeId, List.of(), false, true);
     }
 
     /// Handle a migration page request (A6): one page of the partition's entries after the request's cursor,
@@ -1249,11 +1313,18 @@ public final class DHTNode {
     /// holder that could not read its store refuses explicitly, so the requester never takes a failed read for the
     /// end of the partition (FER: the pull is delayed to the next round, never completed on a read that failed). The
     /// page carries this node's [Readiness] for the partition, as a digest answer does, so the requester counts the pull
-    /// as a sync only when this node was authoritative for it (D4).
+    /// as a sync only when this node was authoritative for it (D4). A node closed to reads ([#closeToReads]) refuses every
+    /// requester.
     @Contract
     public void handleMigrationPageRequest(DHTMessage.MigrationPageRequest request,
                                            Consumer<DHTMessage.MigrationPageResponse> responseHandler) {
         repair.noteCurrentEvidence(request.sender(), monotonicMillis());
+        if (closedToReads()) {
+            responseHandler.accept(refusedPage(request.requestId()));
+
+            return;
+        }
+
         var partition = Partition.at(request.partition());
 
         if (!isReplicaOf(request.sender(), partition)) {

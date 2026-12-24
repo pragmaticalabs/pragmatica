@@ -393,7 +393,8 @@ class DrainProcedureTest {
                                                  exits::incrementAndGet,
                                                  timeSpan(10).seconds(),
                                                  () -> HoldAnswer.NOT_HELD,
-                                                 settled::set);
+                                                 settled::set,
+                                                 () -> {});
         }
 
         private static Promise<DepartureOutcome> countedCompletedPush(AtomicInteger pushStarts) {

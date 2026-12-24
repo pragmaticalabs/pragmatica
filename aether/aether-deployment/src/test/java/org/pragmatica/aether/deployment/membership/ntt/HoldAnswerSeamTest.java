@@ -192,7 +192,8 @@ class HoldAnswerSeamTest {
                                                           exits::incrementAndGet,
                                                           timeSpan(200).millis(),
                                                           () -> counted(asked, HoldAnswer.HELD),
-                                                          _ -> {});
+                                                          _ -> {},
+                                                          () -> {});
 
             procedure.initiate(TEST_REASON);
             await().atMost(3, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
@@ -213,7 +214,8 @@ class HoldAnswerSeamTest {
                                                           exits::incrementAndGet,
                                                           timeSpan(30).seconds(),
                                                           () -> counted(asked, HoldAnswer.NOT_HELD),
-                                                          _ -> {});
+                                                          _ -> {},
+                                                          () -> {});
 
             procedure.initiate(TEST_REASON);
             await().during(SETTLE)
@@ -236,7 +238,8 @@ class HoldAnswerSeamTest {
                                                           window -> push,
                                                           () -> {},
                                                           () -> HoldAnswer.HELD,
-                                                          _ -> settled.incrementAndGet());
+                                                          _ -> settled.incrementAndGet(),
+                                                          () -> {});
 
             procedure.initiate(TEST_REASON);
             await().during(SETTLE)
@@ -274,7 +277,8 @@ class HoldAnswerSeamTest {
                                                           push,
                                                           exits::incrementAndGet,
                                                           () -> HoldAnswer.NOT_HELD,
-                                                          emitted::set);
+                                                          emitted::set,
+                                                          () -> {});
 
             procedure.initiate(TEST_REASON);
             await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
@@ -307,7 +311,8 @@ class HoldAnswerSeamTest {
                                                  exits::incrementAndGet,
                                                  grace,
                                                  answer,
-                                                 _ -> {});
+                                                 _ -> {},
+                                                 () -> {});
         }
     }
 
@@ -325,7 +330,8 @@ class HoldAnswerSeamTest {
                                                           window -> Promise.success(DepartureOutcome.COMPLETED),
                                                           exits::incrementAndGet,
                                                           () -> Gate.counted(asked, HoldAnswer.HELD),
-                                                          _ -> {});
+                                                          _ -> {},
+                                                          () -> {});
 
             procedure.initiate(TEST_REASON);
             await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(asked.get()).isEqualTo(1));
@@ -343,7 +349,8 @@ class HoldAnswerSeamTest {
                                                           window -> settledAt(remainingNanos, window),
                                                           () -> {},
                                                           () -> HoldAnswer.NOT_HELD,
-                                                          _ -> {});
+                                                          _ -> {},
+                                                          () -> {});
 
             procedure.initiate(TEST_REASON);
             await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(remainingNanos.get()).isNotNull());

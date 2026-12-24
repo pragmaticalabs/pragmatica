@@ -1342,8 +1342,15 @@ public final class DistributedDHTClient implements DHTClient {
 
     /// Route the local get Promise into the quorum collector. The Promise's outcome is fully
     /// observed by the success/failure callbacks below; the Promise handle itself is intentionally
-    /// not retained (the collector owns resolution of the outer per-op promise).
+    /// not retained (the collector owns resolution of the outer per-op promise). A node closed to reads refuses its own
+    /// client's slot as it refuses a peer's (#4457).
     private void handleLocalGet(byte[] key, QuorumCollector<Option<DHTMessage.KeyValue>> collector) {
+        if (node.closedToReads()) {
+            failCollector(collector, DHTError.storageClosedToReads());
+
+            return;
+        }
+
         var readiness = node.readinessFor(key);
         var _ = node.storage()
                     .getEntry(key)

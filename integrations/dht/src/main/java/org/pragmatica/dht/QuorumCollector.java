@@ -181,7 +181,7 @@ public final class QuorumCollector<T> {
     /// failure-accrual fast-fail: with `total` live targets and `quorum` required, the
     /// `(quorum)`-th failure (when `total == quorum`) or earlier (when `total > quorum`) aborts
     /// immediately rather than letting the promise stall to the per-op timeout. A slot refused by a
-    /// replica still catching up ([DHTError.ReplicaCatchingUp]) makes that failure [DHTError.NotCaughtUp].
+    /// replica leaving or still catching up ([DHTError.ReplicaCatchingUp]) makes that failure [DHTError.NotCaughtUp].
     @Contract
     public void onFailure(Cause cause) {
         recordFailure(cause);
@@ -194,7 +194,8 @@ public final class QuorumCollector<T> {
     }
 
     private void recordFailure(Cause cause) {
-        if (cause instanceof DHTError.ReplicaCatchingUp) {
+        // this node's own slot, closed because it is leaving, answers no read either (#4457)
+        if (cause instanceof DHTError.ReplicaCatchingUp || cause instanceof DHTError.StorageClosedToReads) {
             refusals.incrementAndGet();
         }
 
