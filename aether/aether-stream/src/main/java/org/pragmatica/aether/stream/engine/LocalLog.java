@@ -104,10 +104,14 @@ public record LocalLog(long lowOffset,
                         .filter(offset -> offset <= last);
     }
 
+    /// The last record of the run, held or only promised: a log that lost records may end below the promise, and a later epoch may have replaced
+    /// just those.
     private long lastOf(int run) {
+        var last = Math.max(highOffset, promisedOffset);
+
         return run + 1 < history.size()
-               ? Math.min(highOffset,
+               ? Math.min(last,
                           history.get(run + 1).startOffset() - 1)
-               : highOffset;
+               : last;
     }
 }

@@ -79,6 +79,17 @@ class LocalLogTest {
         assertThat(localLog(0, 9, 7, 8, List.of(FIRST)).alignedTo(List.of(FIRST))).isEqualTo(localLog(0, 7, 7, 8, List.of(FIRST)));
     }
 
+    /// The log lost the records from 3 on. Those a later epoch replaced are not missing; those it kept still are.
+    @Test
+    void alignedTo_lowersThePromise_whenALaterEpochReplacedOnlyLostRecords() {
+        assertThat(localLog(0, 3, 3, 5, List.of(FIRST)).alignedTo(List.of(FIRST, SECOND))).isEqualTo(durableLog(0, 3, FIRST, SECOND));
+        assertThat(localLog(0, 2, 2, 5, List.of(FIRST)).alignedTo(List.of(FIRST, SECOND)).isBelowPromise()).isTrue();
+        assertThat(localLog(0, 2, 2, 3, List.of(FIRST, SECOND)).alignedTo(List.of(FIRST, start(3, 3)))).isEqualTo(durableLog(0,
+                                                                                                                               2,
+                                                                                                                               FIRST,
+                                                                                                                               start(3, 3)));
+    }
+
     @Test
     void synced_staysWithinTheLog_andNeverMovesBack() {
         var log = localLog(0, 9, 5, 5, List.of(FIRST));
