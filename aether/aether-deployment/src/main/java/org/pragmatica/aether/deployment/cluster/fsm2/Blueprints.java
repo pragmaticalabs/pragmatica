@@ -799,8 +799,7 @@ public sealed interface Blueprints {
                                                                        .map(target -> target.currentVersion()
                                                                                             .equals(slice.artifact()
                                                                                                          .version()))
-                                                                       .or(false) && !inFlight(m,
-                                                                                               slice.artifact()));
+                                                                       .or(false) && !inFlight(m, slice.artifact()));
     }
 
     /// A put for the artifact's base is in flight, of any version. The key is the base, not the version: a second put on the same
