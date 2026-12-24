@@ -80,7 +80,8 @@ public final class StreamCatalogWriter {
     private final AtomicReference<Option<ScheduledFuture<?>>> pendingRetry = new AtomicReference<>(Option.none());
 
     private final AtomicReference<TimeSpan> nextBackoff = new AtomicReference<>(INITIAL_BACKOFF);
-    /// The alarms the last pass of the current leadership found; a pass raises only those that are not among them.
+    /// The alarms the last pass of the current leadership found; a pass raises only those that are not among them,
+    /// and a recovery for those that are gone.
     private final AtomicReference<Set<OperatorWarning>> raised = new AtomicReference<>(Set.of());
 
     private enum Outcome {
@@ -252,7 +253,7 @@ public final class StreamCatalogWriter {
     }
 
     private Promise<Outcome> submit(Map<AetherKey, AetherValue> rows, StreamCatalogPlan plan) {
-        raiseNew(plan.alarms());
+        raiseChanges(plan);
         var submissions = Stream.concat(plan.steps().stream(),
                                         plan.retirements().stream())
                                 .limit(MAX_STEPS)
@@ -289,10 +290,11 @@ public final class StreamCatalogWriter {
     }
 
     @Contract
-    private void raiseNew(Set<OperatorWarning> alarms) {
-        var known = raised.getAndSet(alarms);
+    private void raiseChanges(StreamCatalogPlan plan) {
+        var known = raised.getAndSet(plan.alarms());
 
-        alarms.stream().filter(alarm -> !known.contains(alarm)).forEach(this::raise);
+        plan.recoveriesOf(known).forEach(this::raise);
+        plan.alarms().stream().filter(alarm -> !known.contains(alarm)).forEach(this::raise);
     }
 
     @Contract

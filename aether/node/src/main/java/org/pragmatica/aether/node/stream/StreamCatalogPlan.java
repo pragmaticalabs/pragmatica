@@ -375,6 +375,32 @@ record StreamCatalogPlan(List<Step> steps, List<Step> retirements, Set<OperatorW
         return new ReadWitness<>(StreamConfigKey.streamConfigKey(name), none());
     }
 
+    /// What closes the alarms of an earlier plan that this one does not have. An alarm that only gives another reason now is not closed.
+    Set<OperatorWarning> recoveriesOf(Set<OperatorWarning> earlier) {
+        return earlier.stream()
+                      .filter(this::isOver)
+                      .map(StreamCatalogPlan::recovery)
+                      .collect(Collectors.toSet());
+    }
+
+    private boolean isOver(OperatorWarning earlier) {
+        return alarms.stream()
+                     .noneMatch(alarm -> alarm.code() == earlier.code() && alarm.subject()
+                                                                                .equals(earlier.subject()));
+    }
+
+    private static OperatorWarning recovery(OperatorWarning alarm) {
+        return alarm.code() == OperatorWarningCode.STREAM_SETTINGS_CHANGE_REFUSED
+               ? OperatorWarning.operatorWarning(OperatorWarningCode.STREAM_SETTINGS_CHANGE_SETTLED,
+                                                 alarm.subject(),
+                                                 "The committed configuration of stream '" + alarm.subject()
+                                                + "' asks for no refused change any more, or is gone")
+               : OperatorWarning.operatorWarning(OperatorWarningCode.STREAM_CATALOG_ENTRY_ACCEPTED,
+                                                 alarm.subject(),
+                                                 "Nothing refuses a stream catalog entry to '" + alarm.subject()
+                                                + "' any more: its configuration was changed or is gone");
+    }
+
     private static OperatorWarning retired(StreamAddress address) {
         return OperatorWarning.operatorWarning(OperatorWarningCode.STREAM_DEFINITION_RETIRED,
                                                address.asString(),

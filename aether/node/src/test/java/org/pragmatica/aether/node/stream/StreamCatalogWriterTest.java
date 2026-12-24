@@ -273,6 +273,44 @@ class StreamCatalogWriterTest {
         assertThat(warnings).as("a new leadership says it again").hasSize(2);
     }
 
+    @Test
+    void refusedSettings_areClosedByARecovery_onceTheConfigurationAsksForNoRefusedChange() {
+        var writer = writer();
+
+        lead(writer);
+        create(writer, ORDERS, FIRST);
+        removeConfig(ORDERS);
+        put(ORDERS,
+            config(ORDERS, FIRST).withPartitions(definition(uidOf(ORDERS)).partitions() + 1),
+            77L);
+        writer.onStreamConfigChange();
+        assertWarned(OperatorWarningCode.STREAM_SETTINGS_CHANGE_REFUSED, ORDERS, "keeps the earlier settings");
+        warnings.clear();
+        removeConfig(ORDERS);
+        create(writer, ORDERS, FIRST);
+        writer.onStreamConfigChange();
+        assertWarned(OperatorWarningCode.STREAM_SETTINGS_CHANGE_SETTLED, ORDERS, "no refused change");
+    }
+
+    /// The reason changes first: the entry is still refused, so nothing is closed yet.
+    @Test
+    void refusedEntry_isClosedByARecovery_onceNothingRefusesIt() {
+        var writer = writer();
+
+        putConfig(ALIAS, StreamConfig.NO_INCARNATION);
+        lead(writer);
+        assertWarned(OperatorWarningCode.STREAM_CATALOG_ENTRY_REFUSED, ALIAS, "no incarnation");
+        warnings.clear();
+        create(writer, ALIAS_ADDRESS, SECOND);
+        assertThat(warnings).isEmpty();
+        removeConfig(ALIAS);
+        create(writer, ALIAS, FIRST);
+        assertWarned(OperatorWarningCode.STREAM_CATALOG_ENTRY_REFUSED, ALIAS, ALIAS_ADDRESS);
+        warnings.clear();
+        delete(writer, ALIAS);
+        assertWarned(OperatorWarningCode.STREAM_CATALOG_ENTRY_ACCEPTED, ALIAS, "Nothing refuses");
+    }
+
     /// Between the read and the write the stream is deleted and created again: the write for the earlier one must not land.
     @Test
     void lostRace_writesNothing_andTheNextPassReadsAgain() {
