@@ -969,6 +969,82 @@ class NodeFsmInterpreterTest {
             held.succeed(rig.applier.commit(heldCommands));
         }
 
+        /// What the slice runtime holds for one slice. The second `PUBLISH_ROUTES` (the first reactivation's) and the first `UNPUBLISH` (its
+        /// compensation) end when the test says so; an op takes effect when it ends.
+        private static final class HeldRuntime {
+            final Promise<LocalOutcome> publishGate = Promise.promise();
+            final Promise<LocalOutcome> unpublishGate = Promise.promise();
+            final List<LocalStep> started = new CopyOnWriteArrayList<>();
+            volatile boolean bridge;
+            volatile boolean routes;
+
+            Promise<LocalOutcome> run(LocalStep step) {
+                started.add(step);
+
+                return gateOf(step).map(outcome -> applied(step, outcome));
+            }
+
+            private Promise<LocalOutcome> gateOf(LocalStep step) {
+                return step == LocalStep.PUBLISH_ROUTES && startedOf(step) == 2
+                       ? publishGate
+                       : step == LocalStep.UNPUBLISH && startedOf(step) == 1
+                         ? unpublishGate
+                         : Promise.success(LocalOutcome.done());
+            }
+
+            private LocalOutcome applied(LocalStep step, LocalOutcome outcome) {
+                switch (step) {
+                    case REGISTER_BRIDGE -> bridge = true;
+                    case PUBLISH_ROUTES -> routes = true;
+                    case SUSPEND, UNPUBLISH -> {
+                        bridge = false;
+                        routes = false;
+                    }
+                    default -> {}
+                }
+
+                return outcome;
+            }
+
+            long startedOf(LocalStep step) {
+                return started.stream().filter(s -> s == step).count();
+            }
+        }
+
+        /// #4049: quorum goes again while the reactivation publishes its routes, and that publish and its compensating unpublish both end only
+        /// after quorum is back. The new reactivation runs behind them in the artifact's lane, so what they leave behind is replaced.
+        @Test
+        void theLateEndOfAnAbandonedReactivation_doesNotUndoTheNewOne() {
+            var runtime = new HeldRuntime();
+            var executor = LocalOpExecutor.localOpExecutor(op -> runtime.run(op.step()),
+                                                           new ManualTimerService(),
+                                                           NodeFsmTimings.nodeFsmTimings(),
+                                                           LocalOpExecutor.Counter.NONE);
+
+            try (var rig = new NodeRig(NodeFsmTimings.nodeFsmTimings(), true, executor)) {
+                rig.permit(ORDERS).goal(ORDERS, SliceGoal.ACTIVE).enter();
+                rig.awaitState(ORDERS, SliceObservedState.ACTIVE);
+                rig.settle();
+
+                rig.interpreter.deliver(new NodeFsmInput.QuorumDisappeared());
+                rig.enter();
+                rig.awaitThat(() -> runtime.startedOf(LocalStep.PUBLISH_ROUTES) == 2);
+                rig.interpreter.deliver(new NodeFsmInput.QuorumDisappeared());
+                rig.enter();
+                rig.settle();
+
+                runtime.publishGate.succeed(LocalOutcome.done());
+                rig.awaitThat(() -> runtime.startedOf(LocalStep.UNPUBLISH) == 1);
+                runtime.unpublishGate.succeed(LocalOutcome.done());
+
+                rig.awaitThat(() -> runtime.startedOf(LocalStep.PUBLISH_ROUTES) == 3);
+                rig.settle();
+                assertThat(runtime.bridge).as("the bridge is registered: %s", runtime.started).isTrue();
+                assertThat(runtime.routes).as("the routes are published: %s", runtime.started).isTrue();
+                assertThat(rig.stateOf(ORDERS).or(SliceObservedState.UNKNOWN)).isEqualTo(SliceObservedState.ACTIVE);
+            }
+        }
+
         /// The write is held by the engine across a quorum loss and a re-entry, then commits. Its settlement carries the incarnation that submitted
         /// it, so the new incarnation drops it; the committed row reaches the new incarnation as an ordinary own `ObservedPut` (design 4.6).
         @Test
