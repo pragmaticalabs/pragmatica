@@ -3039,7 +3039,7 @@ curl -X DELETE http://localhost:8080/api/v1/config/nodes/node-2/server.port
 
 ## Deployments
 
-Unified deployment API supporting immediate, canary, blue-green, and rolling strategies. All deployment mutation endpoints (start, promote, complete, rollback) require the requesting node to be the cluster leader.
+Unified deployment API supporting immediate, canary, blue-green, and rolling strategies. The cluster leader executes the deployment commands (start, promote, complete, rollback); a request sent to another node is forwarded to it. See [Refused deployment commands](#refused-deployment-commands).
 
 ### GET /api/v1/deploy
 
@@ -3073,7 +3073,7 @@ Get a single deployment by ID. Use `current` as the ID to resolve to the first a
 
 ### POST /api/v1/deploy
 
-Start a new deployment. Requires leader node.
+Start a new deployment.
 
 **Request:**
 ```json
@@ -3112,21 +3112,45 @@ Advance a deployment to its next stage. It changes the rollout's recorded routin
 - **CANARY**: records the next stage's percentage; the first call records the second stage's, and after the last stage, 100 % new
 - **BLUE_GREEN**: records 100 % new
 
-Requires leader node.
-
 **Response:** Same as `GET /api/v1/deploy/{id}`.
 
 ### POST /api/v1/deploy/rollback/{id}
 
-Rollback to old version. Requires leader node.
+Rollback to old version.
 
 **Response:** Same as `GET /api/v1/deploy/{id}`.
 
 ### POST /api/v1/deploy/complete/{id}
 
-Complete the deployment (finalize new version, decommission old). Requires leader node.
+Complete the deployment (finalize new version, decommission old).
 
 **Response:** Same as `GET /api/v1/deploy/{id}`.
+
+### Refused deployment commands
+
+Each command is decided on the deployment record as read and is written by the leader as one all-or-nothing transaction conditioned on that record `[mechanism: the transaction applies only if the submitting leader is still the committed one and every value it was built from is unchanged]`. Consequently:
+
+- Of two commands decided on the same record, at most one is written. The other is refused. A command for which only a slice target or blueprint moved is rebuilt and submitted again.
+- At most one of two concurrent starts of the same blueprint (`group:artifact`), or of any two blueprints that share a slice, becomes active, except two starts of different versions of one blueprint that share no slice, submitted at the same moment: both can become active. They do not change each other's slices, targets, routing or records; `GET /api/v1/deploy` lists both, and each is completed or rolled back by its own id.
+- A write submitted by a leader that has since been replaced is not applied.
+- A command on a `COMPLETED`, `ROLLED_BACK` or `FAILED` deployment answers `409` naming that state, also after a leader change.
+
+| Status | Error | Commands | Meaning |
+|--------|-------|----------|---------|
+| 404 | `DeploymentNotFound` | promote, rollback, complete | No deployment has this id, or it is unfinished and the leader has not restored it |
+| 404 | `BlueprintNotFound` | start | The blueprint is not committed (the start waits up to 5 s for it) |
+| 409 | `NoCurrentVersion` | start | No version is running yet; publish with `POST /api/v1/blueprints/deploy` |
+| 409 | `SameVersionDeployment` | start | The requested version is already active |
+| 409 | `DeploymentAlreadyExists` | start | A deployment of the same blueprint (`group:artifact`, any version), or of another blueprint that shares a slice, is active; the message names it, its blueprint and its state |
+| 409 | `StartBasisChanged` | start | The blueprint's slices, or the old or new version of any of them, changed while the deployment was starting; the message lists every slice with its versions as found |
+| 409 | `InvalidTransition` | promote, rollback, complete | The deployment's state does not allow the command |
+| 409 | `DeploymentChanged` | promote, rollback, complete | Another command changed the deployment first; the message names its state and routing |
+| 409 | `TargetContended` | start, promote, rollback, complete | Concurrent changes to a slice target or its blueprint outlasted the retries |
+| 409 | `TargetAbsent`, `OrphanTarget`, `BlueprintAbsent`, `TargetMoved` | commands that write slice targets | The slice target or its blueprint does not allow the write |
+| 503 | `NOT_ASSIGNED`, `NoCommittedLeader` | start, promote, rollback, complete | Leadership is moving, or there is no committed leader |
+| 500 | `ConsensusFailure` | start, promote, rollback, complete | The apply failed or timed out. The write may still be committed afterwards |
+
+A `404` or `409` in this table means the command wrote nothing. Check `GET /api/v1/deploy` before sending another command: none of these answers asks for the same request to be sent again. After `ConsensusFailure`, check first as well; a start that commits late is listed and accepts promote, rollback and complete.
 
 ---
 
