@@ -191,7 +191,6 @@ public interface BlueprintService {
     /// deployment reported as the previous attempt's failure" #972 names.
     Option<AetherValue.DeploymentOutcomeValue> attributedOutcome(BlueprintId id);
     List<ExpandedBlueprint> list();
-
     /// Deletes the blueprint and its outcome record in one write (#759: an outcome left behind would be read by a later publish of the same id).
     /// Refused while a rollout needs the blueprint, and not possible without a committed leader: see [BlueprintDelete].
     Promise<Unit> delete(BlueprintId id);
@@ -621,10 +620,9 @@ class BlueprintServiceInstance implements BlueprintService {
 
     @Override
     public Promise<Unit> delete(BlueprintId id) {
-        return BlueprintDelete.delete(cluster, store, id)
-                              .onFailure(cause -> log.warn("Failed to delete blueprint {}: {}",
-                                                           id.asString(),
-                                                           cause.message()));
+        return BlueprintDelete.delete(cluster, store, id).onFailure(cause -> log.warn("Failed to delete blueprint {}: {}",
+                                                                                      id.asString(),
+                                                                                      cause.message()));
     }
 
     @Override

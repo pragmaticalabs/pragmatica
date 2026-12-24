@@ -108,7 +108,8 @@ public sealed interface BlueprintDelete {
     private static ReadWitness<AetherKey> routingWitness(KVStore<AetherKey, AetherValue> store, ArtifactBase base) {
         var key = VersionRoutingKey.versionRoutingKey(base);
 
-        return new ReadWitness<>(key, store.get(key).map(Object.class::cast));
+        return new ReadWitness<>(key,
+                                 store.get(key).map(Object.class::cast));
     }
 
     private static Stream<ArtifactBase> declaredSlices(Option<AetherValue> committed) {
