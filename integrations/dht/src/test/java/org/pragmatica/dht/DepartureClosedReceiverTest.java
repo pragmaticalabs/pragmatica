@@ -81,9 +81,12 @@ class DepartureClosedReceiverTest {
         assertThat(report.dataAtRisk()).as("%s", report).isFalse();
     }
 
+    /// A push that has to wait closes at its attempts deadline: the budget less the time kept for its events.
     private static void assertEndedEarly(long started) {
-        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).as("ended before the deadline, in ms")
-                                                                             .isLessThan(DrainCluster.BUDGET.millis());
+        var attempts = DrainCluster.BUDGET.millis() - DeparturePushTuning.DEFAULT.eventDeliveryWait().millis();
+
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).as("ended before the attempts deadline, in ms")
+                                                                             .isLessThan(attempts);
     }
 
     private static Set<NodeId> ringOf(DrainCluster cluster, NodeId member) {
