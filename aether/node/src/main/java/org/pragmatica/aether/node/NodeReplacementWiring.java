@@ -266,12 +266,9 @@ public final class NodeReplacementWiring {
             return Option.none();
         }
 
-        return Option.some(new AetherValue.CapacityReservationValue(value.sourceName(),
-                                                                    value.sourceBinding(),
-                                                                    value.intendedRole(),
-                                                                    phase == NodeReplacementPhase.DONE
-                                                                    ? AetherValue.CapacityReservationPhase.OBSERVED
-                                                                    : AetherValue.CapacityReservationPhase.RELEASED));
+        return Option.some(value.withPhase(phase == NodeReplacementPhase.DONE
+                                           ? AetherValue.CapacityReservationPhase.OBSERVED
+                                           : AetherValue.CapacityReservationPhase.RELEASED));
     }
 
     /// Hands the pairings to the two reconcilers that must treat them as capacity on purpose. One call, so that what each receives is

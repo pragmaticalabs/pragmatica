@@ -651,10 +651,7 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
         return leader().fold(() -> HierarchyStateWriter.Refusal.CONFLICT.promise(),
                              current -> {
                                  var id = UUID.randomUUID().toString();
-                                 var after = new CapacityReservationValue(before.sourceName(),
-                                                                          before.sourceBinding(),
-                                                                          before.intendedRole(),
-                                                                          CapacityReservationPhase.RELEASED);
+                                 var after = before.withPhase(CapacityReservationPhase.RELEASED);
                                  var mutation = records().replace(node, before, after);
                                  var command = new KVCommand.LeaderTransaction<AetherKey, AetherValue>(records().recordKey(node),
                                                                                                        id,
@@ -995,10 +992,13 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                                                                                   CapacityReservationPhase.DISPATCHED)))));
     }
 
+    /// Confirms the reservation of every listed instance and records the instance's id in it (#2146). An OBSERVED reservation without an id gets it here and
+    /// is not counted again; one that has an id keeps it, whatever else is listed for the node.
     private Promise<Unit> observeBound(List<InstanceInfo> instances, SourceName source, String binding) {
         var current = ledger();
         var before = current.or(new CapacityLedgerValue(0, 0, false));
         var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>();
+        var backfilled = new HashSet<NodeId>();
         int additions = 0;
 
         for (var instance : instances) {
@@ -1012,7 +1012,15 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                 return Causes.cause("Provider node identity is duplicated across capacity sources").promise();
             }
 
-            if (existing.filter(value -> value.phase() == CapacityReservationPhase.OBSERVED).isPresent()) {
+            var confirmed = existing.filter(value -> value.phase() == CapacityReservationPhase.OBSERVED);
+
+            if (confirmed.isPresent()) {
+                // One mutation per key: a second instance listed for the node would make the transaction conflict with itself.
+                confirmed.filter(value -> value.instanceId()
+                                               .isEmpty() && backfilled.add(node))
+                         .onPresent(value -> mutations.add(records().put(node,
+                                                                         existing,
+                                                                         value.withInstanceId(instance.id().value()))));
                 continue;
             }
 
@@ -1026,7 +1034,8 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                                                      binding,
                                                                      existing.map(CapacityReservationValue::intendedRole)
                                                                              .or(""),
-                                                                     CapacityReservationPhase.OBSERVED)));
+                                                                     CapacityReservationPhase.OBSERVED,
+                                                                     Option.some(instance.id().value()))));
         }
 
         if (mutations.isEmpty()) {
@@ -1125,21 +1134,34 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
         }
     }
 
-    private Promise<Unit> releaseConfirmed(NodeId node, SourceName source, String binding) {
-        return release(node, source, binding, CapacityReservationPhase.OBSERVED);
+    /// The one release of an OBSERVED reservation (#2146). The proof is about one instance, so it releases only the reservation that records that instance.
+    private Promise<Unit> releaseConfirmed(AbsenceProof proof, SourceName source, String binding) {
+        return release(proof.node(),
+                       heldReservation(proof.node(), source, binding, CapacityReservationPhase.OBSERVED).filter(value -> value.instanceId()
+                                                                                                                              .filter(proof.instanceId()::equals)
+                                                                                                                              .isPresent()));
     }
 
     private Promise<Unit> release(NodeId node,
                                   SourceName source,
                                   String binding,
                                   CapacityReservationPhase expectedPhase) {
-        var reservation = records().reservation(node)
-                                 .filter(value -> value.sourceName()
-                                                       .equals(source.value())
-                                                  && value.sourceBinding()
-                                                          .equals(binding)
-                                                  && value.phase() == expectedPhase);
+        return release(node, heldReservation(node, source, binding, expectedPhase));
+    }
 
+    private Option<CapacityReservationValue> heldReservation(NodeId node,
+                                                             SourceName source,
+                                                             String binding,
+                                                             CapacityReservationPhase phase) {
+        return records().reservation(node)
+                      .filter(value -> value.sourceName()
+                                            .equals(source.value())
+                                       && value.sourceBinding()
+                                               .equals(binding)
+                                       && value.phase() == phase);
+    }
+
+    private Promise<Unit> release(NodeId node, Option<CapacityReservationValue> reservation) {
         return reservation.fold(Promise::unitPromise,
                                 existing -> ledger().fold(Promise::unitPromise,
                                                           current -> current.allocated() <= 0
@@ -1206,15 +1228,62 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                 value -> org.pragmatica.lang.Result.success(value.sourceBinding()))
                           .async()
                           .flatMap(binding -> delegate.instancesForNode(node, source, binding)
-                                                      .flatMap(instances -> {
-                                                                   if (leader().isEmpty()) {
-                                                                       return Promise.success(instances);
-                                                                   }
+                                                      .flatMap(instances -> settleListing(instances,
+                                                                                          node,
+                                                                                          source,
+                                                                                          binding)));
+    }
 
-                                                                   return instances.isEmpty()
-                                                                          ? releaseConfirmed(node, source, binding).map(_ -> instances)
-                                                                          : observeBound(instances, source, binding).map(_ -> instances);
-                                                               }));
+    /// What a node's label listing does to its reservation under this instance's leadership; the listing itself is the answer either way.
+    private Promise<List<InstanceInfo>> settleListing(List<InstanceInfo> instances,
+                                                      NodeId node,
+                                                      SourceName source,
+                                                      String binding) {
+        if (leader().isEmpty()) {
+            return Promise.success(instances);
+        }
+
+        var settled = instances.isEmpty()
+                      ? releaseUnlisted(node, source, binding, instances)
+                      : observeBound(instances, source, binding);
+
+        return settled.map(_ -> instances);
+    }
+
+    /// The labels list nothing for the node: its recorded instance is read by id, and the slot is returned only on an [AbsenceProof] (#2146).
+    /// A reservation with no recorded instance cannot be proven gone and is kept.
+    private Promise<Unit> releaseUnlisted(NodeId node, SourceName source, String binding, List<InstanceInfo> listing) {
+        return heldReservation(node, source, binding, CapacityReservationPhase.OBSERVED).flatMap(CapacityReservationValue::instanceId)
+                              .fold(Promise::unitPromise,
+                                    recorded -> releaseIfGone(node, source, binding, listing, recorded));
+    }
+
+    /// FER: a read that failed, or found the machine in any status short of terminated, releases nothing and does not fail the caller, who asked for the
+    /// listing. The reservation stays OBSERVED, so the slot is over-counted at worst, and [#confirmMissing] reads it again on the next inventory pass.
+    private Promise<Unit> releaseIfGone(NodeId node,
+                                        SourceName source,
+                                        String binding,
+                                        List<InstanceInfo> listing,
+                                        String recorded) {
+        return InstanceId.instanceId(recorded)
+                         .async()
+                         .flatMap(instance -> delegate.instanceStatus(instance, source, binding))
+                         .fold(read -> AbsenceProof.absenceProof(node, recorded, listing, read)
+                                                   .onEmpty(() -> logKept(node, recorded, read))
+                                                   .fold(Promise::unitPromise,
+                                                         proof -> releaseConfirmed(proof, source, binding)));
+    }
+
+    @Contract
+    private static void logKept(NodeId node, String recorded, Result<InstanceInfo> read) {
+        read.onFailure(cause -> log.warn("Capacity of {} kept: the read of its instance {} failed: {}",
+                                         node,
+                                         recorded,
+                                         cause.message()))
+            .onSuccess(instance -> log.warn("Capacity of {} kept: no instance carries its label, but its instance {} is {}",
+                                            node,
+                                            recorded,
+                                            instance.status()));
     }
 
     @Override
@@ -1228,7 +1297,13 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
         return leader().isEmpty()
                ? Promise.unitPromise()
                : reservationBinding(node, source).async()
-                                   .flatMap(binding -> releaseConfirmed(node, source, binding));
+                                   .flatMap(binding -> releaseCleared(node, source, binding));
+    }
+
+    /// A listing taken now, not the clear's own: a machine listed again since then keeps its slot.
+    private Promise<Unit> releaseCleared(NodeId node, SourceName source, String binding) {
+        return delegate.instancesForNode(node, source, binding)
+                       .flatMap(listing -> releaseUnlisted(node, source, binding, listing));
     }
 
     private org.pragmatica.lang.Result<String> reservationBinding(NodeId node, SourceName source) {
@@ -1241,6 +1316,11 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
     public Promise<org.pragmatica.aether.environment.InstanceInfo> instanceStatus(org.pragmatica.aether.environment.InstanceId instanceId,
                                                                                   SourceName source) {
         return delegate.instanceStatus(instanceId, source);
+    }
+
+    @Override
+    public Promise<InstanceInfo> instanceStatus(InstanceId instanceId, SourceName source, String expectedBinding) {
+        return delegate.instanceStatus(instanceId, source, expectedBinding);
     }
 
     @Override
@@ -1683,15 +1763,7 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
     @Override
     public Promise<List<InstanceInfo>> instancesForNode(NodeId node, SourceName source, String expectedBinding) {
         return delegate.instancesForNode(node, source, expectedBinding)
-                       .flatMap(instances -> {
-                                    if (leader().isEmpty()) {
-                                        return Promise.success(instances);
-                                    }
-
-                                    return instances.isEmpty()
-                                           ? releaseConfirmed(node, source, expectedBinding).map(_ -> instances)
-                                           : observeBound(instances, source, expectedBinding).map(_ -> instances);
-                                });
+                       .flatMap(instances -> settleListing(instances, node, source, expectedBinding));
     }
 
     @Override

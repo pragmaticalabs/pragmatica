@@ -4277,14 +4277,36 @@ public sealed interface AetherValue {
         }
     }
 
+    /// The capacity one node holds. `instanceId` is the provider's id of the machine observed for the node (#2146), present from the first
+    /// observation on: an OBSERVED reservation is released only when the provider's read of that id says the machine is gone. Absent while
+    /// the create is unconfirmed, and for a node the operator started.
     record CapacityReservationValue(String sourceName,
                                     String sourceBinding,
                                     String intendedRole,
-                                    CapacityReservationPhase phase) implements AetherValue, org.pragmatica.cluster.state.kvstore.LeaderAuthorized {}
+                                    CapacityReservationPhase phase,
+                                    Option<String> instanceId) implements AetherValue, org.pragmatica.cluster.state.kvstore.LeaderAuthorized {
+        /// A reservation with no observed instance.
+        public CapacityReservationValue(String sourceName,
+                                        String sourceBinding,
+                                        String intendedRole,
+                                        CapacityReservationPhase phase) {
+            this(sourceName, sourceBinding, intendedRole, phase, Option.none());
+        }
+
+        /// The same reservation in another phase; the recorded instance is kept.
+        public CapacityReservationValue withPhase(CapacityReservationPhase next) {
+            return new CapacityReservationValue(sourceName, sourceBinding, intendedRole, next, instanceId);
+        }
+
+        /// The same reservation with the provider's instance recorded.
+        public CapacityReservationValue withInstanceId(String id) {
+            return new CapacityReservationValue(sourceName, sourceBinding, intendedRole, phase, Option.some(id));
+        }
+    }
 
     /// #2062: the admission marker of an EXTERNAL node's capacity reservation. A node that joins while its reservation is present bumps the marker; a release of
     /// the reservation is committed only against the marker value it read (a read witness), so a release that began before the join cannot commit after it.
-    /// It is a separate value, so [CapacityReservationValue] keeps its wire shape and an older writer's bytes still decode (a rolling upgrade is mixed-version).
+    /// It is a separate value because it outlives the reservation: a release deletes the reservation, and a join after it still reads the marker.
     /// `released` is the EXTERNAL reservation the last release of the node deleted, written by the release itself in the same transaction: a node that joins
     /// when its reservation is already gone (whichever leader released it, however long before) is admitted again from it.
     /// `supersededBy` is the retirement tombstone: the node was retired by a replacement (the id of the node that replaced it), so its identity is SUPERSEDED. A
