@@ -22,6 +22,7 @@ import org.pragmatica.cluster.state.kvstore.PresenceGuarded;
 import org.pragmatica.cluster.state.kvstore.RestoreAuthorityKey;
 import org.pragmatica.cluster.state.kvstore.RetiredWithUnit;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
+import org.pragmatica.cluster.state.kvstore.ValueTypedKey;
 import org.pragmatica.cluster.state.kvstore.WriteOnceKey;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.CommunityId;
@@ -1215,10 +1216,15 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
     /// #2981: the key of the ONE committed fact "a remote backup is configured" of the cluster, whose value is [AetherValue.BackupRemoteValue].
     /// Runtime state: a cold start writes it again from the configuration, so it is not backed up and a write of it does not make a backup due.
     /// Replicated to workers. A
-    /// [LeaderAuthorizedKey]: only a leader transaction writes it.
-    record BackupRemoteKey() implements RuntimeKey, LeaderAuthorizedKey {
+    /// [LeaderAuthorizedKey]: only a leader transaction writes it. A [ValueTypedKey]: it holds nothing but its own value type.
+    record BackupRemoteKey() implements RuntimeKey, LeaderAuthorizedKey, ValueTypedKey {
         public static final BackupRemoteKey INSTANCE = new BackupRemoteKey();
         private static final String KEY = "backup-remote/current";
+
+        @Override
+        public Class<?> valueType() {
+            return AetherValue.BackupRemoteValue.class;
+        }
 
         @Override
         public String asString() {
@@ -3546,13 +3552,19 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         /// #2981: how far the committed metadata of one partition has landed in the remote backup, whose value is
         /// [AetherValue.Streams.LandingMarkValue]. Runtime state: it describes the backup, so it is not part of one and a write of it does not make
         /// a backup due. Replicated to workers as [PartitionMetaKey] is. A [LeaderAuthorizedKey], and [PresenceGuarded] on the
-        /// [PartitionMetaKey] of the same partition: a mark is written only for a partition whose metadata is committed.
-        record LandingMarkKey(StreamUid uid, int partition) implements RuntimeKey, LeaderAuthorizedKey, PresenceGuarded {
+        /// [PartitionMetaKey] of the same partition: a mark is written only for a partition whose metadata is committed and stays
+        /// so. A [ValueTypedKey]: it holds nothing but its own value type.
+        record LandingMarkKey(StreamUid uid, int partition) implements RuntimeKey, LeaderAuthorizedKey, PresenceGuarded, ValueTypedKey {
             private static final String PREFIX = ROOT + "landing-mark/";
 
             @Override
             public StructuredKey requiredKey() {
                 return new Streams.PartitionMetaKey(uid, partition);
+            }
+
+            @Override
+            public Class<?> valueType() {
+                return AetherValue.Streams.LandingMarkValue.class;
             }
 
             @Override

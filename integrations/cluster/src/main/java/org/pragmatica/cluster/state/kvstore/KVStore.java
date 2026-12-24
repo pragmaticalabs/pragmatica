@@ -890,7 +890,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     /// to any [EpochBearing] value (ownership fence, and the H4 leader fence through [LeaderValue]), a non-successor write to a [VersionFenced] value (lost-update fence,
     /// RFC-0018 #570), a regressive write to a [MonotonicFenced] value (running-max fence,
     /// #700), a same-scope regressive or older-scope write to a [ScopedMonotonic] value (scoped advance-only fence, #1961), a write to an [AssignmentGuarded] key by anything but its committed assignee (#1271), or a write that would erase a committed
-    /// [LeaderAuthorized] or [OwnerFenced] marker (fence-drop arms), or a write that would change the committed non-empty community of a [CommunityFenced] value (#1840), or a write that would replace the committed life of an [IncarnationFenced] value (#1278), or a release of a [HolderFenced] hold by anyone but its committed holder, or a holder-bound write to a [HolderGuarded] key made after that holder was superseded (#1155), or a write to a [RestoreAuthorityKey] key that is not a [RestoreAuthority] admitting the committed value, or a `RestoreAuthority` value written anywhere else (#3303), or a different value over a committed [WriteOnceKey] value (#4228), or a write to a [PresenceGuarded] key whose required key is absent (#2981). All arms are pure functions of the committed storage content and the
+    /// [LeaderAuthorized] or [OwnerFenced] marker (fence-drop arms), or a write that would change the committed non-empty community of a [CommunityFenced] value (#1840), or a write that would replace the committed life of an [IncarnationFenced] value (#1278), or a release of a [HolderFenced] hold by anyone but its committed holder, or a holder-bound write to a [HolderGuarded] key made after that holder was superseded (#1155), or a write to a [RestoreAuthorityKey] key that is not a [RestoreAuthority] admitting the committed value, or a `RestoreAuthority` value written anywhere else (#3303), or a different value over a committed [WriteOnceKey] value (#4228), or a write to a [PresenceGuarded] key whose required key is absent (#2981), or a value of another type under a [ValueTypedKey] (#2981). All arms are pure functions of the committed storage content and the
     /// incoming value alone, so every replica decides identically inside the consensus applier.
     /// Snapshot restore ([#restoreSnapshot]) intentionally bypasses all fences: a restored snapshot
     /// is the authoritative committed state, not a competing write.
@@ -941,7 +941,8 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                                                                                                                                                                                                                                                                       incoming) || homelessRestoreAuthority(key,
                                                                                                                                                                                                                                                                                                             incoming) || unadmittedRestoreAuthority(key,
                                                                                                                                                                                                                                                                                                                                                     incoming) || rewritesWriteOnce(key,
-                                                                                                                                                                                                                                                                                                                                                                                   incoming) || lacksRequiredKey(key);
+                                                                                                                                                                                                                                                                                                                                                                                   incoming) || lacksRequiredKey(key) || mistypesValue(key,
+                                                                                                                                                                                                                                                                                                                                                                                                                                       incoming);
     }
 
     /// Row 1 of [#putRefusal]: a [LeaderAuthorized] incoming or committed value, a [RestoreAuthorityKey], [LeaderAuthorizedKey] or [RetiredWithUnit] key. A plain
@@ -1032,6 +1033,12 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     /// storage before the transaction.
     private boolean removesRequiredKey(KVCommand.LeaderTransaction<K, V> transaction, K key) {
         return key instanceof PresenceGuarded guarded && removes(transaction, guarded.requiredKey());
+    }
+
+    /// #2981: a write of a value that is not of the type its [ValueTypedKey] holds; see that type.
+    private static boolean mistypesValue(Object key, Object incoming) {
+        return key instanceof ValueTypedKey typed && !typed.valueType()
+                                                           .isInstance(incoming);
     }
 
     /// #1278: a write that would replace the committed non-zero life of an [IncarnationFenced] value; see that type.

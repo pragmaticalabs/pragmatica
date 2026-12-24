@@ -19,12 +19,14 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionEpochSta
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.slice.stream.StreamUid;
+import org.pragmatica.cluster.state.kvstore.IncarnationTag;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Refusal;
 import org.pragmatica.cluster.state.kvstore.KVCommand.RefusalKind;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.cluster.state.kvstore.ReplicaEntry;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
@@ -45,6 +47,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// It also needs "no landing mark is removed while the metadata of its partition is committed". Enforcer: `PresenceGuarded` on `LandingMarkKey`.
 ///
 /// Invariant 3, "a landing mark is written only beside the committed metadata of its own partition". Enforcer: `PresenceGuarded` on `LandingMarkKey`.
+///
+/// Invariant 4, "each of the two keys holds only a value of its own type", which 1 and 2 need: their fences compare values of one type.
+/// Enforcer: `ValueTypedKey` on both keys.
 class RemoteBackupFenceTest {
     private record PlainValue(String text) {}
 
@@ -107,6 +112,14 @@ class RemoteBackupFenceTest {
         assertThat(store.get(key)).isEqualTo(Option.some(value));
     }
 
+    /// Applies one replicated effect, which no applier rule judges.
+    private void replicated(StructuredKey key, Object value) {
+        var entry = new ReplicaEntry(IncarnationTag.NONE, 100L, 100L, "effects-1", List.of(new KVCommand.Put<StructuredKey, Object>(key, value)));
+
+        assertThat(store.applyEffects(entry).isSuccess()).as("precondition: the effect applies").isTrue();
+        assertThat(store.get(key)).isEqualTo(Option.some(value));
+    }
+
     private void committedPartition(StreamUid uid, int partition) {
         var epoch = OwnerEpoch.ownerEpoch(1, 2).unwrap();
         var node = StorageId.storageId("00000000-0000-0000-0000-000000000001").unwrap();
@@ -166,13 +179,13 @@ class RemoteBackupFenceTest {
         assertThat(store.get(REMOTE_KEY)).isEqualTo(Option.some(REMOTE));
     }
 
-    /// A value this build cannot read may stand for a remote, so only REMOTE replaces it. A foreign value stands in for one here, because no
-    /// write commits UNKNOWN.
+    /// A value this build cannot read may stand for a remote, so only REMOTE replaces it. No leader transaction commits such a value, so it is
+    /// seeded as a replica gets it: as an effect that is applied without a rule.
     @Test
     void noRemote_overACommittedValueThatIsNotReadable_isRefused_andRemoteIsAdmitted() {
         var unreadable = new PlainValue("written by another build");
 
-        committed(REMOTE_KEY, unreadable);
+        replicated(REMOTE_KEY, unreadable);
 
         assertRefusedByTheArm(write(REMOTE_KEY, NO_REMOTE), REMOTE_KEY);
         assertThat(store.get(REMOTE_KEY)).isEqualTo(Option.some(unreadable));
@@ -279,6 +292,34 @@ class RemoteBackupFenceTest {
         assertRefusedByTheArm(submit(List.of(removal, mark)), MARK_KEY);
         assertRefusedByTheArm(submit(List.of(mark, removal)), MARK_KEY);
         assertThat(store.get(metaKey)).as("the metadata stays").isEqualTo(metadata);
+        assertThat(store.get(MARK_KEY)).isEqualTo(Option.none());
+    }
+
+    /// [LandingMarkValue] is leader-authorized as the setting is, so only the type of the value tells them apart.
+    @Test
+    void aValueOfAnotherType_overACommittedRemote_isRefused() {
+        committed(REMOTE_KEY, REMOTE);
+
+        assertRefusedByTheArm(write(REMOTE_KEY, MARK), REMOTE_KEY);
+        assertThat(store.get(REMOTE_KEY)).as("the remote stays configured").isEqualTo(Option.some(REMOTE));
+    }
+
+    @Test
+    void aValueOfAnotherType_overACommittedMark_isRefused() {
+        committedPartition(UID, 2);
+        committed(MARK_KEY, MARK);
+
+        assertRefusedByTheArm(write(MARK_KEY, REMOTE), MARK_KEY);
+        assertThat(store.get(MARK_KEY)).as("the mark stays").isEqualTo(Option.some(MARK));
+    }
+
+    @Test
+    void aValueOfAnotherType_overAnAbsentKey_isRefused() {
+        committedPartition(UID, 2);
+
+        assertRefusedByTheArm(write(REMOTE_KEY, MARK), REMOTE_KEY);
+        assertRefusedByTheArm(write(MARK_KEY, REMOTE), MARK_KEY);
+        assertThat(store.get(REMOTE_KEY)).isEqualTo(Option.none());
         assertThat(store.get(MARK_KEY)).isEqualTo(Option.none());
     }
 }
