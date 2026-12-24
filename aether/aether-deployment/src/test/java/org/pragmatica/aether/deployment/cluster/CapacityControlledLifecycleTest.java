@@ -1496,6 +1496,79 @@ class CapacityControlledLifecycleTest {
         assertThat(ledger().allocated()).isEqualTo(1);
     }
 
+    /// #2146 changes nothing for a node the operator started: its reservation has no provider binding and records no instance, so an empty listing returns its
+    /// slot with no by-id read, as it did before.
+    @Test
+    void emptyListing_ofAnExternalNode_releasesItsReservationWithoutAProof() {
+        initialize(EXTERNAL_BINDINGS.size());
+
+        for (var binding : EXTERNAL_BINDINGS) {
+            externalReservation("ext" + binding, binding);
+
+            lifecycle.instancesForNode(new NodeId("ext" + binding), EAST).await().unwrap();
+
+            assertThat(store.get(new AetherKey.CapacityReservationKey(new NodeId("ext" + binding))).isEmpty()).as("released, binding '%s'", binding).isTrue();
+        }
+
+        assertThat(ledger().allocated()).isZero();
+        assertThat(byIdReads).isEmpty();
+    }
+
+    @Test
+    void aListingOfAnExternalNode_recordsNoInstance() {
+        initialize(EXTERNAL_BINDINGS.size());
+
+        for (var binding : EXTERNAL_BINDINGS) {
+            externalReservation("ext" + binding, binding);
+            inventory.set(List.of(observedCore("ext" + binding)));
+            var before = ledger();
+
+            lifecycle.instancesForNode(new NodeId("ext" + binding), EAST).await().unwrap();
+
+            assertThat(recordedInstance("ext" + binding)).as("binding '%s'", binding).isEqualTo(Option.none());
+            assertThat(ledger()).as("nothing is written, binding '%s'", binding).isEqualTo(before);
+        }
+    }
+
+    /// The first listing of an external node still confirms its reservation, and still records no instance.
+    @Test
+    void aListingOfAnUnconfirmedExternalNode_confirmsItWithoutAnInstance() {
+        initialize(1);
+        seedReservation("ext", new AetherValue.CapacityReservationValue("east", "", "core", AetherValue.CapacityReservationPhase.DISPATCHED));
+        inventory.set(List.of(observedCore("ext")));
+
+        lifecycle.instancesForNode(new NodeId("ext"), EAST).await().unwrap();
+
+        assertThat(phaseOf("ext")).isEqualTo(AetherValue.CapacityReservationPhase.OBSERVED);
+        assertThat(recordedInstance("ext")).isEqualTo(Option.none());
+    }
+
+    /// The registry refuses an external binding, so the clear of an external node asks the provider nothing: a provider that is down does not hold its slot.
+    @Test
+    void operatorClear_ofAnExternalNode_releasesItsReservationWithoutAProviderCall() {
+        initialize(EXTERNAL_BINDINGS.size());
+
+        for (var binding : EXTERNAL_BINDINGS) {
+            externalReservation("ext" + binding, binding);
+            queryFailures.add("ext" + binding);
+
+            lifecycle.releaseAfterOperatorClear(new NodeId("ext" + binding), EAST).await().unwrap();
+
+            assertThat(store.get(new AetherKey.CapacityReservationKey(new NodeId("ext" + binding))).isEmpty()).as("released, binding '%s'", binding).isTrue();
+        }
+
+        assertThat(ledger().allocated()).isZero();
+        assertThat(lookups).hasValue(0);
+        assertThat(byIdReads).isEmpty();
+    }
+
+    private static final List<String> EXTERNAL_BINDINGS = List.of("", CapacityControlledLifecycle.UNCOUNTED_BINDING);
+
+    /// An OBSERVED reservation of a node the operator started.
+    private void externalReservation(String node, String binding) {
+        seedReservation(node, new AetherValue.CapacityReservationValue("east", binding, "core", AetherValue.CapacityReservationPhase.OBSERVED));
+    }
+
     private static final AetherValue.CapacityReservationValue UNRECORDED =
         new AetherValue.CapacityReservationValue("east", "binding", "worker", AetherValue.CapacityReservationPhase.OBSERVED);
 

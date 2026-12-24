@@ -993,7 +993,8 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
     }
 
     /// Confirms the reservation of every listed instance and records the instance's id in it (#2146). An OBSERVED reservation without an id gets it here and
-    /// is not counted again; one that has an id keeps it, whatever else is listed for the node.
+    /// is not counted again; one that has an id keeps it, whatever else is listed for the node. The reservation of a node the operator started
+    /// ([#isExternalBinding]) records no instance: its machine is not ours.
     private Promise<Unit> observeBound(List<InstanceInfo> instances, SourceName source, String binding) {
         var current = ledger();
         var before = current.or(new CapacityLedgerValue(0, 0, false));
@@ -1017,10 +1018,10 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
             if (confirmed.isPresent()) {
                 // One mutation per key: a second instance listed for the node would make the transaction conflict with itself.
                 confirmed.filter(value -> value.instanceId()
-                                               .isEmpty() && backfilled.add(node))
-                         .onPresent(value -> mutations.add(records().put(node,
-                                                                         existing,
-                                                                         value.withInstanceId(instance.id().value()))));
+                                               .isEmpty())
+                         .flatMap(value -> recordableInstance(instance, binding).map(value::withInstanceId))
+                         .filter(_ -> backfilled.add(node))
+                         .onPresent(value -> mutations.add(records().put(node, existing, value)));
                 continue;
             }
 
@@ -1035,7 +1036,7 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                                                      existing.map(CapacityReservationValue::intendedRole)
                                                                              .or(""),
                                                                      CapacityReservationPhase.OBSERVED,
-                                                                     Option.some(instance.id().value()))));
+                                                                     recordableInstance(instance, binding))));
         }
 
         if (mutations.isEmpty()) {
@@ -1049,6 +1050,12 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                       mutations).flatMap(accepted -> accepted
                                                      ? Promise.unitPromise()
                                                      : Causes.cause("Fleet observation conflicted; retry inventory").promise());
+    }
+
+    private static Option<String> recordableInstance(InstanceInfo instance, String binding) {
+        return isExternalBinding(binding)
+               ? Option.none()
+               : Option.some(instance.id().value());
     }
 
     private static NodeId observedNode(InstanceInfo instance, SourceName source) {
@@ -1134,12 +1141,19 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
         }
     }
 
-    /// The one release of an OBSERVED reservation (#2146). The proof is about one instance, so it releases only the reservation that records that instance.
+    /// The one release of an OBSERVED reservation of a machine of ours (#2146); [#releaseExternalHold] is the operator's. The proof is about one instance, so it releases only the reservation that records that instance.
     private Promise<Unit> releaseConfirmed(AbsenceProof proof, SourceName source, String binding) {
         return release(proof.node(),
                        heldReservation(proof.node(), source, binding, CapacityReservationPhase.OBSERVED).filter(value -> value.instanceId()
                                                                                                                               .filter(proof.instanceId()::equals)
                                                                                                                               .isPresent()));
+    }
+
+    /// The release of an OBSERVED reservation of a node the operator started. It records no instance, so there is nothing to read by id and #2146 does not
+    /// apply to it. A reservation with a provider binding is never released here.
+    private Promise<Unit> releaseExternalHold(NodeId node, SourceName source, String binding) {
+        return release(node,
+                       heldReservation(node, source, binding, CapacityReservationPhase.OBSERVED).filter(value -> isExternalBinding(value.sourceBinding())));
     }
 
     private Promise<Unit> release(NodeId node,
@@ -1244,10 +1258,16 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
         }
 
         var settled = instances.isEmpty()
-                      ? releaseUnlisted(node, source, binding, instances)
+                      ? releaseEmpty(node, source, binding, instances)
                       : observeBound(instances, source, binding);
 
         return settled.map(_ -> instances);
+    }
+
+    private Promise<Unit> releaseEmpty(NodeId node, SourceName source, String binding, List<InstanceInfo> listing) {
+        return isExternalBinding(binding)
+               ? releaseExternalHold(node, source, binding)
+               : releaseUnlisted(node, source, binding, listing);
     }
 
     /// The labels list nothing for the node: its recorded instance is read by id, and the slot is returned only on an [AbsenceProof] (#2146).
@@ -1301,10 +1321,13 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                    .flatMap(binding -> releaseCleared(node, source, binding));
     }
 
-    /// A listing taken now, not the clear's own: a machine listed again since then keeps its slot.
+    /// A listing taken now, not the clear's own: a machine listed again since then keeps its slot. A node the operator started is not listed: the
+    /// registry refuses its binding, and the clear is the operator's own word that it is gone.
     private Promise<Unit> releaseCleared(NodeId node, SourceName source, String binding) {
-        return delegate.instancesForNode(node, source, binding)
-                       .flatMap(listing -> releaseUnlisted(node, source, binding, listing));
+        return isExternalBinding(binding)
+               ? releaseExternalHold(node, source, binding)
+               : delegate.instancesForNode(node, source, binding)
+                         .flatMap(listing -> releaseUnlisted(node, source, binding, listing));
     }
 
     private org.pragmatica.lang.Result<String> reservationBinding(NodeId node, SourceName source) {
