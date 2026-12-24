@@ -270,7 +270,8 @@ class BackupRemoteRegistrarTest {
         assertThat(warnings).hasSize(1);
 
         loseLeader(registrar);
-        assertThat(warnings).as("no leadership started").hasSize(1);
+        registrar.onValuePut(put(REMOTE));
+        assertThat(warnings).as("no leadership started, and a snapshot install repeats the setting").hasSize(1);
 
         follow(registrar);
         registrar.onValuePut(put(REMOTE));
