@@ -1205,6 +1205,35 @@ class CrossBlueprintDependencyTest {
     void rolloutOfARegisteredVersion_thenAPermanentFailure_restoresNothing() {
         nodesFollowTheirGoals();
         register(SHOP_V2);
+        assertAPermanentFailureAfterTheRolloutRestoresNothing();
+    }
+
+    /// A cluster can hold the apply record of a registered version, written by an earlier publish. Red when: a permanent failure after the
+    /// rollout of that version rolls the record back.
+    @Test
+    void rolloutOfARegisteredVersionWithAnApplyRecord_thenAPermanentFailure_restoresNothing() {
+        nodesFollowTheirGoals();
+        registerWithAnApplyRecord();
+        assertAPermanentFailureAfterTheRolloutRestoresNothing();
+    }
+
+    /// Red when: the apply record of a registered version, which nothing closes, blocks every later rollout.
+    @Test
+    void rolloutOfARegisteredVersionWithAnApplyRecord_thenTheNextRollout_isAllowed() {
+        nodesFollowTheirGoals();
+        registerWithAnApplyRecord();
+        finish(startAccepted(SHOP_V2));
+        assertThat(applyOf(SHOP_V2).isPresent()).as("control: the record is still there").isTrue();
+        register(SHOP_V3);
+
+        assertThat(rolloutActive(startAccepted(SHOP_V3))).isTrue();
+    }
+
+    private void registerWithAnApplyRecord() {
+        LcSupport.publish(h, blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of())), Option.some(shop("attempt-1", Set.of())));
+    }
+
+    private void assertAPermanentFailureAfterTheRolloutRestoresNothing() {
         finish(startAccepted(SHOP_V2));
         LcSupport.node(h, goalHolderOf(ORDERS_V2), 11).fails(ORDERS_V2, true);
         h.drain();
