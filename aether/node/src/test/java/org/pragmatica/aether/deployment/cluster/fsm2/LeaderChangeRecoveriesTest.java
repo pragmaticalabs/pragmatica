@@ -133,24 +133,25 @@ class LeaderChangeRecoveriesTest {
         return List.of(deposed.aggregator(), raisedSince(h, deposed.raised(), aggregator()));
     }
 
-    /// A successor rebuilds in the middle of a rollout: the committed count (autoscaled to 6) is above the 3 the new version's blueprint
-    /// declares. Red when: the restore re-declares the slice at the declared count, scaling the new version down.
+    /// A successor rebuilds in the middle of a rollout: the committed count (autoscaled to 3) is above the 1 the new version's blueprint
+    /// declares. Red when: the restore loses the committed count and places or writes a smaller one, scaling the new version down.
     @Test
     void restore_midRollout_keepsTheCarriedCountForTheNewVersion() {
         var owner = blueprintId("org.example:app:1.0.0");
         var key = new SliceTargetKey(ORDERS.base());
         var h = leader();
 
-        h.seedQuietly(key, ownedTarget(ORDERS_V2, 6, 2, owner));
+        h.seedQuietly(key, ownedTarget(ORDERS_V2, 3, 1, owner));
         h.seedQuietly(new AppBlueprintKey(owner),
-                      blueprint("org.example:app:1.0.0", false, ATTEMPT, slice(ORDERS_V2, 3, 2, Set.of())));
+                      blueprint("org.example:app:1.0.0", false, ATTEMPT, slice(ORDERS_V2, 1, 1, Set.of())));
         h.activate();
         h.drain();
 
         var committed = h.store.get(key).map(SliceTargetValue.class::cast);
 
-        assertThat(committed.map(SliceTargetValue::targetInstances)).isEqualTo(Option.some(6));
+        assertThat(committed.map(SliceTargetValue::targetInstances)).isEqualTo(Option.some(3));
         assertThat(committed.map(SliceTargetValue::currentVersion)).isEqualTo(Option.some(ORDERS_V2.version()));
+        assertThat(h.model().desiredByArtifact.get(ORDERS_V2).map(PSet::size)).as("placed at the carried count").isEqualTo(Option.some(3));
     }
 
     // -- the leader change and the event layer -------------------------------------------------------------------

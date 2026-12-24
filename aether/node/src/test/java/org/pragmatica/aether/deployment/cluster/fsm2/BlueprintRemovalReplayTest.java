@@ -209,9 +209,13 @@ class BlueprintRemovalReplayTest {
         publish(h, app("org.example:other:1.0.0", REPUBLISHED, BILLING));
         h.drain();
         assertThat(h.store.get(BILLING_TARGET).isPresent()).as("control: both targets are committed").isTrue();
+        h.clearLog();
         h.seedRemove(new AppBlueprintKey(blueprintId(APP)));
         h.drain();
         assertThat(h.store.get(ORDERS_TARGET)).as("control: the delete committed").isEqualTo(Option.none());
+        assertThat(h.mutations(SliceTargetKey.class)).as("the delete writes no other blueprint's target")
+                                                     .extracting(mutation -> (Object) mutation.key())
+                                                     .containsOnly(ORDERS_TARGET);
         assertThat(h.store.get(BILLING_TARGET).isPresent()).isTrue();
         assertThat(h.model().desiredByArtifact.get(BILLING).isPresent()).as("the other blueprint's slice stays placed").isTrue();
     }
