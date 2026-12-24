@@ -237,6 +237,17 @@ class ClusterTopologyManagerAutoHealSourceTest {
         assertThat(outcome.unwrap()).isEqualTo(ProvisionDisposition.dispatched(timeSpan(15).minutes()));
     }
 
+    /// The recorded failure is shown to every role by the provisioning diagnostics, so it carries the client text of the cause.
+    @Test
+    void committedConfigurationDoesNotParse_theRecordedFailureNeverQuotesIt() {
+        committedSource.set(_ -> new ReplacementConfigUnparseable("line 7: planted-config-value").<SourceName> result());
+
+        heal(Option.some(UNPLACED));
+
+        assertThat(manager.lastProvisionFailure().map(ClusterTopologyManager.LastProvisionFailure::cause).or(""))
+            .isEqualTo("The committed cluster configuration does not parse");
+    }
+
     /// Several sources declare the role and the departed node has no committed source: any pick would be a guess at which provider to bill, so
     /// nothing is provisioned and the refusal is a named deferral, counted, and told to the operator once.
     @Test
