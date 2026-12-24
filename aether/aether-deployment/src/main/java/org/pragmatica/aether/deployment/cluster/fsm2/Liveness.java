@@ -64,8 +64,13 @@ public sealed interface Liveness {
     /// W3' (CTO ruling 2026-10-14): a positive resolution for a core whose DEPARTED record names a different known process than `admissions[n]`
     /// is evaluated as the join table on `NodeJoined(n)` with that admission, which takes J8's core arm. Any other resolution joins the node, so
     /// its record is superseded on read; an unknown process is not a different one (C8). A complete window is seen again on every refresh; the
-    /// repeat is idempotent (J8 writes once while its write is in flight, and warns with that write only).
+    /// repeat is idempotent (J8 writes once while its write is in flight, and warns with that write only). A node whose committed membership
+    /// record says it departed is not joined, whatever lists it: that departure is final.
     private static ClusterModel windowCompleted(ClusterModel m, Ctx ctx, NodeId node) {
+        if (m.membership.isDeparted(node)) {
+            return m;
+        }
+
         return isAnotherProcess(m, node)
                ? Joins.onLivenessResolved(m, ctx, node)
                : Joins.markJoined(m, ctx, node);
@@ -113,9 +118,11 @@ public sealed interface Liveness {
     /// the listing. Only the removal of its rows waits; after a negative resolution C17b proceeds.
     ///
     /// The `joined` term is also enforced by C17b's own guard (`DepartureFlow#cleanup` builds nothing for a joined node), so it changes no C17b
-    /// decision; it keeps this predicate meaning what G-4 names: a window not yet resolved.
+    /// decision; it keeps this predicate meaning what G-4 names: a window not yet resolved. A node whose committed membership record says it
+    /// departed has no window to wait for: no listing joins it, so its rows are removed while it is listed.
     static boolean isPending(ClusterModel m, NodeId node) {
         return ! m.livenessVetoed.contains(node)
+               && !m.membership.isDeparted(node)
                && !m.joined.contains(node)
                && isListed(m, node);
     }

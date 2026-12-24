@@ -103,6 +103,8 @@ final class Fsm2Harness implements AutoCloseable {
     private long stopWaitMs = NodeFsmInterpreter.STOP_WAIT_MS;
     private boolean defaultStopWait;
     final List<String> exits = Collections.synchronizedList(new ArrayList<>());
+    /// Whether the node's drain runs, as the production wiring reads it.
+    final AtomicBoolean draining = new AtomicBoolean();
     final EngineMarkerGuard guard;
     final DeploymentWiring wiring;
     final List<MessageRouter.Entry<?>> entries = new ArrayList<>();
@@ -155,6 +157,7 @@ final class Fsm2Harness implements AutoCloseable {
                                                             AdmissionSeam.admissionSeam(bootTokens::tokenOf, _ -> 0L),
                                                             registry,
                                                             OperatorWarningSink.handingOffTo(warnings::add),
+                                                            draining::get,
                                                             () -> exits.add("exit"));
             this.guard = wiring.guard();
         } else {
@@ -163,7 +166,8 @@ final class Fsm2Harness implements AutoCloseable {
                                                             worker,
                                                             registry,
                                                             guard,
-                                                            new DeploymentWiring.Node(SELF, () -> store.notificationRevision().or(0L), store::isReplaying, AdmissionSeam.admissionSeam(bootTokens::tokenOf, _ -> 0L)));
+                                                            new DeploymentWiring.Node(SELF, () -> store.notificationRevision().or(0L), store::isReplaying, AdmissionSeam.admissionSeam(bootTokens::tokenOf, _ -> 0L)),
+                                                            () -> exits.add("own-departed"));
             DeploymentWiring.listeningForInstalls(wiring, store);
         }
     }

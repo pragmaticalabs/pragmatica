@@ -64,6 +64,9 @@ FLAGS
     --location LOC              Override Hetzner location (default: fsn1).
     --jar-url URL               Override JAR download URL (jvm runtime only).
                                 Default: GitHub release for the resolved version.
+                                A JAR of our releases is checked against the SHA256SUMS next to it.
+    --jar-sha256 HEX            Expected SHA-256 of the JAR (jvm runtime only). Without it a JAR from
+                                any other URL is installed unverified.
     --aether-image IMG          Override container image (container runtime only).
                                 Default: ghcr.io/pragmaticalabs/aether-node:<version>.
     --keep N                    For prune-old: how many recent snapshots to keep.
@@ -124,6 +127,7 @@ RUNTIME="container"
 KEEP_N=3
 SNAPSHOT_ID=""
 JAR_URL_OVERRIDE=""
+JAR_SHA256_OVERRIDE=""
 AETHER_IMAGE_OVERRIDE=""
 VERSION_OVERRIDE=""
 
@@ -164,6 +168,8 @@ while [ $# -gt 0 ]; do
         --location=*)    VM_LOCATION="${1#*=}"; shift ;;
         --jar-url)       JAR_URL_OVERRIDE="$2"; shift 2 ;;
         --jar-url=*)     JAR_URL_OVERRIDE="${1#*=}"; shift ;;
+        --jar-sha256)    JAR_SHA256_OVERRIDE="$2"; shift 2 ;;
+        --jar-sha256=*)  JAR_SHA256_OVERRIDE="${1#*=}"; shift ;;
         --aether-image)  AETHER_IMAGE_OVERRIDE="$2"; shift 2 ;;
         --aether-image=*) AETHER_IMAGE_OVERRIDE="${1#*=}"; shift ;;
         --keep)          KEEP_N="$2"; shift 2 ;;
@@ -178,6 +184,11 @@ while [ $# -gt 0 ]; do
             ;;
     esac
 done
+
+if [ -n "$JAR_SHA256_OVERRIDE" ] && ! [[ "$JAR_SHA256_OVERRIDE" =~ ^[0-9a-fA-F]{64}$ ]]; then
+    log_err "--jar-sha256 is not a 64-digit hex SHA-256"
+    exit 1
+fi
 
 case "$RUNTIME" in
     container|jvm) ;;
@@ -496,6 +507,59 @@ runcmd:
 EOF
 }
 
+# The cloud-init step that installs the JAR. The JAR is downloaded aside and moved into place only after it passed
+# every check that applies: a JAR of our releases against the SHA256SUMS next to it, any JAR against --jar-sha256.
+# A refusal records its reason in .snapshot-refused and stops cloud-init before .snapshot-prepared is written.
+# The sums come from the same release as the JAR, so they do not prove who published it.
+# The emitted step is POSIX sh: cloud-init runs it with /bin/sh.
+jar_install_fragment() {
+    local jar_url="$1" sha256 asset sums_url release=""
+    sha256=$(printf '%s' "$JAR_SHA256_OVERRIDE" | tr 'A-F' 'a-f')
+    asset="${jar_url##*/}"
+    sums_url="${jar_url%/*}/SHA256SUMS"
+    case "$(printf '%s' "$jar_url" | tr 'A-Z' 'a-z')" in
+        https://github.com/pragmaticalabs/pragmatica/releases/*) release=yes ;;
+    esac
+
+    cat <<EOF
+  - |
+    refuse_jar() {
+      rm -f /opt/aether/aether-node.jar.unverified
+      echo "ERROR: aether-node.jar refused: \$1" >&2
+      echo "\$1" > /opt/aether/.snapshot-refused
+      exit 1
+    }
+EOF
+    if [ -n "$release" ]; then
+        cat <<EOF
+    curl -fsSL -o /opt/aether/SHA256SUMS "${sums_url}" || refuse_jar "could not download SHA256SUMS"
+    expected=\$(awk -v name="${asset}" '{ n = \$2; sub(/^\*/, "", n); sub(/.*\//, "", n); if (n == name) print \$1 }' /opt/aether/SHA256SUMS)
+    [ -n "\$expected" ] || refuse_jar "SHA256SUMS has no entry for ${asset}"
+EOF
+    fi
+    cat <<EOF
+    curl -fsSL -o /opt/aether/aether-node.jar.unverified "${jar_url}" || refuse_jar "download failed"
+    actual=\$(sha256sum /opt/aether/aether-node.jar.unverified | cut -d' ' -f1)
+EOF
+    if [ -n "$release" ]; then
+        cat <<EOF
+    [ "\$actual" = "\$expected" ] || refuse_jar "checksum mismatch for aether-node.jar"
+EOF
+    fi
+    if [ -n "$sha256" ]; then
+        cat <<EOF
+    [ "\$actual" = "${sha256}" ] || refuse_jar "checksum mismatch for aether-node.jar (--jar-sha256)"
+EOF
+    elif [ -z "$release" ]; then
+        cat <<EOF
+    echo "WARNING: aether-node.jar was NOT verified: no SHA256SUMS for this URL and no --jar-sha256 given" >&2
+EOF
+    fi
+    cat <<EOF
+    mv /opt/aether/aether-node.jar.unverified /opt/aether/aether-node.jar
+EOF
+}
+
 build_cloud_init_jvm() {
     local jar_url="$1"
     cat <<EOF
@@ -511,7 +575,7 @@ runcmd:
   - apt-get update -qq
   - apt-get install -y -qq temurin-25-jre
   - mkdir -p /opt/aether
-  - curl -fsSL -o /opt/aether/aether-node.jar "${jar_url}"
+$(jar_install_fragment "$jar_url")
   - 'echo "jar_url=${jar_url}" > /opt/aether/.snapshot-prepared'
   - 'echo "version=${AETHER_VERSION_RESOLVED}" >> /opt/aether/.snapshot-prepared'
   - 'echo "runtime=jvm" >> /opt/aether/.snapshot-prepared'
@@ -572,19 +636,22 @@ wait_action_finished() {
 }
 
 wait_cloud_init_done() {
-    local ip="$1" deadline
+    local ip="$1" deadline rc
     deadline=$(( $(date +%s) + 600 ))  # cloud-init + apt + Docker install + image pull
     log_step "waiting for cloud-init to mark snapshot prepared (~3-8 min)"
     while [ "$(date +%s)" -lt "$deadline" ]; do
-        if ssh -o StrictHostKeyChecking=no \
-               -o UserKnownHostsFile=/dev/null \
-               -o ConnectTimeout=5 \
-               -o LogLevel=ERROR \
-               -i "$AETHER_SSH_KEY" \
-               "root@${ip}" \
-               "test -f /opt/aether/.snapshot-prepared && cat /opt/aether/.snapshot-prepared" 2>/dev/null; then
-            return 0
-        fi
+        rc=0
+        ssh -o StrictHostKeyChecking=no \
+            -o UserKnownHostsFile=/dev/null \
+            -o ConnectTimeout=5 \
+            -o LogLevel=ERROR \
+            -i "$AETHER_SSH_KEY" \
+            "root@${ip}" \
+            "if test -f /opt/aether/.snapshot-refused; then cat /opt/aether/.snapshot-refused; exit 3; fi; test -f /opt/aether/.snapshot-prepared && cat /opt/aether/.snapshot-prepared" 2>/dev/null || rc=$?
+        case "$rc" in
+            0) return 0 ;;
+            3) log_err "the build VM refused aether-node.jar (reason above)"; return 2 ;;
+        esac
         sleep 10
     done
     log_err "cloud-init did not produce /opt/aether/.snapshot-prepared within 600s"
@@ -618,6 +685,9 @@ cmd_build() {
         jvm)
             jar_url=$(resolve_jar_url)
             user_data=$(build_cloud_init_jvm "$jar_url")
+            case "$user_data" in
+                *"was NOT verified"*) log_warn "aether-node.jar will NOT be verified: no SHA256SUMS for this URL and no --jar-sha256 given" ;;
+            esac
             ;;
     esac
 
@@ -657,14 +727,15 @@ cmd_build() {
     ip=$(printf '%s\n' "$body" | jq -r '.server.public_net.ipv4.ip')
     log_info "created build VM id=${server_id} ip=${ip}"
 
-    # Cleanup trap: best-effort delete VM on any error past this point.
+    # Cleanup trap: best-effort delete VM on any failure past this point. EXIT, not ERR: the failed waits below
+    # leave through `exit`, which fires no ERR trap.
     cleanup_vm() {
         if [ -n "${server_id:-}" ]; then
             log_warn "cleaning up build VM ${server_id} after error"
             hcloud_delete "/servers/${server_id}" >/dev/null 2>&1 || true
         fi
     }
-    trap cleanup_vm ERR
+    trap cleanup_vm EXIT
 
     if ! wait_server_running "$server_id"; then
         exit 2
@@ -725,7 +796,7 @@ cmd_build() {
     else
         log_ok "build VM ${server_id} deleted"
     fi
-    trap - ERR
+    trap - EXIT
 
     # Final stdout: the snapshot id, for easy capture in scripts.
     printf '%s\n' "$snapshot_id"

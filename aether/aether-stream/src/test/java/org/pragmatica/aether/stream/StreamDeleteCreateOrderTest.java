@@ -149,16 +149,16 @@ class StreamDeleteCreateOrderTest {
 
     /// The applier's answer, read as the fence reads it.
     @Test
-    void refusedByFence_readsTheReplacedValue_likeTheApplier() {
+    void answeredOutcome_readsTheReplacedValue_likeTheApplier() {
         var proposed = config().withIncarnation(7L);
 
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of(replaced(5L)))).as("another non-zero life refuses").isTrue();
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of(replaced(7L)))).as("the same life is a rewrite").isFalse();
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of(replaced(0L)))).as("a zero life fences nothing").isFalse();
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of(Option.none()))).as("nothing replaced").isFalse();
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of())).as("no answer says nothing").isFalse();
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of("not an option"))).as("a foreign answer says nothing").isFalse();
-        assertThat(StreamPartitionManager.refusedByFence(proposed, List.of(Option.some("not a config")))).as("a foreign value says nothing").isFalse();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of(replaced(5L))).isFailure()).as("another non-zero life refuses").isTrue();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of(replaced(7L))).isSuccess()).as("the same life is a rewrite").isTrue();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of(replaced(0L))).isSuccess()).as("a zero life fences nothing").isTrue();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of(Option.none())).isSuccess()).as("nothing replaced").isTrue();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of()).isSuccess()).as("no answer says nothing").isTrue();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of("not an option")).isSuccess()).as("a foreign answer says nothing").isTrue();
+        assertThat(StreamPartitionManager.answeredOutcome(proposed, List.of(Option.some("not a config"))).isSuccess()).as("a foreign value says nothing").isTrue();
     }
 
     /// A failed submission settles its lane: the next create of the name is submitted, and no lane is left behind.

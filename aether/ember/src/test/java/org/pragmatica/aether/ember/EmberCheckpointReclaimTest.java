@@ -20,6 +20,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterIncarnationKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DhtPartitionOwnershipKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EntityCheckpointKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterIncarnationValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DhtPartitionOwnershipValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EntityFoldCheckpointValue;
 import org.pragmatica.aether.stream.EvictionListener;
@@ -114,6 +115,7 @@ class EmberCheckpointReclaimTest {
 
     private EmberCluster cluster;
     private int generation;
+    private boolean noFailureDeparture;
     private Path clusterDir;
 
     /// One cluster for both tests, started inside the first test that runs: the port budget is per test ([PortBudget]).
@@ -311,10 +313,14 @@ class EmberCheckpointReclaimTest {
     /// Arm b declares a replica Dead (the survivors then provision a replacement), which the arms before it would leave behind: it starts
     /// on a cluster of its own, as its v-2516 probe did. Run 1 on the shared cluster saw the replica declared Dead in 6 s and never a member
     /// again.
+    ///
+    /// The cluster runs the LEGACY deployment engine: on FSM2 the majority removes a core it sees as failed, so a replica declared Dead never
+    /// returns. LEGACY binds no failure departure, and the DHT tombstone this arm pins does not depend on the engine.
     private void startAFreshCluster() {
         stopCluster();
         cluster = null;
         generation++;
+        noFailureDeparture = true;
     }
 
     /// With auto-heal on, the leader provisions a replacement core once the Dead replica's absence outlasts its deficit debounce, and then
@@ -354,6 +360,10 @@ class EmberCheckpointReclaimTest {
         clusterDir = dataDir.resolve("cluster-" + generation);
         built.withDataBaseDir(clusterDir);
         built.withDhtReplication(DHTConfig.DEFAULT);
+
+        if (noFailureDeparture) {
+            built.withDeploymentEngine(DeploymentEngine.LEGACY);
+        }
 
         return built;
     }

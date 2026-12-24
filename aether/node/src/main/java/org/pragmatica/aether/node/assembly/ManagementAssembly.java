@@ -44,6 +44,7 @@ import org.pragmatica.net.tcp.security.CertificateBundle;
 import org.pragmatica.net.tcp.security.CertificateRenewalScheduler;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import io.micrometer.core.instrument.MeterRegistry;
@@ -208,7 +209,9 @@ public sealed interface ManagementAssembly {
         // as the automatic drain does (same KV-backed guard, same counting rules).
                                                                  NodeLifecycleRoutes.SliceFloor.sliceFloor(SliceOwnershipQuery.minAvailableDrainViolations(kvStore,
                                                                                                                                                            in.sliceRows()),
-                                                                                                           operatorWarningSink));
+                                                                                                           operatorWarningSink,
+                                                                                                           refusalHistory(node,
+                                                                                                                          kvStore)));
 
         managementServer.setOperatorWarningSink(operatorWarningSink);
         managementServerRef.set(Option.some(managementServer));
@@ -222,6 +225,23 @@ public sealed interface ManagementAssembly {
                                                                      managementServer.meterRegistry()));
 
         return managementServer;
+    }
+
+    /// #2015: a leader that does not remember a slice-floor refusal reads it from the cluster event log.
+    private static NodeLifecycleRoutes.RefusalHistory refusalHistory(AetherNode node,
+                                                                     KVStore<AetherKey, AetherValue> kvStore) {
+        return NodeLifecycleRoutes.RefusalHistory.refusalHistory(() -> leadershipTerm(kvStore),
+                                                                 node::isLeader,
+                                                                 target -> node.eventAggregator()
+                                                                               .openInLog(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED,
+                                                                                          OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED,
+                                                                                          target));
+    }
+
+    private static long leadershipTerm(KVStore<AetherKey, AetherValue> kvStore) {
+        return kvStore.getTyped(LeaderKey.INSTANCE, LeaderValue.class)
+                      .map(LeaderValue::viewSequence)
+                      .or(0L);
     }
 
     @SuppressWarnings("JBCT-PAT-01")

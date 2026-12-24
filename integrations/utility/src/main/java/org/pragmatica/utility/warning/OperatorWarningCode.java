@@ -108,6 +108,9 @@ public enum OperatorWarningCode {
     /// reachable (#1835): no QUIC handshake, SWIM ALIVE or health evidence. It never joined, so it did not
     /// fail; NODE_FAILED and the CRITICAL node-health alert are reserved for members that had.
     NODE_NEVER_JOINED("node-never-joined", "membership", WarningLevel.WARNING),
+    /// This node applied its own committed record saying it has departed: the majority removed it, and it exits (code 78). Its NodeId cannot
+    /// serve again; start the node under a fresh one. A past event with no recovery code. Subject is the node.
+    NODE_REMOVED_BY_MAJORITY("node-removed-by-majority", "membership", WarningLevel.WARNING),
     /// An operator drain or shutdown was FORCED past the slice `minAvailable` floor (#1720): the target hosts
     /// ACTIVE slice instances whose remaining count falls below the floor, so those slices run degraded, or go
     /// dark, until re-placed. The subject is the target node; the message names each slice and its counts.
@@ -118,8 +121,13 @@ public enum OperatorWarningCode {
     SLICE_FLOOR_DRAIN_REFUSED("slice-floor-drain-refused", "deployment", WarningLevel.WARNING),
     /// The recovery of a [#SLICE_FLOOR_DRAIN_REFUSED], same subject (#1720): a drain or shutdown for a target that was
     /// earlier refused by the slice floor has now been admitted (the floor cleared, or the operator forced it). INFO,
-    /// published only after a published refusal for that target, and it clears the refusal's throttle window (#752).
-    SLICE_FLOOR_DRAIN_ADMITTED("slice-floor-drain-admitted", "deployment", WarningLevel.INFO, SLICE_FLOOR_DRAIN_REFUSED),
+    /// raised only after a refusal for that target, and it clears the refusal's throttle window (#752). It closes across nodes: a new
+    /// leader reads the open refusal from the retained cluster event log and closes what an earlier leader published (#2015).
+    SLICE_FLOOR_DRAIN_ADMITTED("slice-floor-drain-admitted",
+                               "deployment",
+                               WarningLevel.INFO,
+                               SLICE_FLOOR_DRAIN_REFUSED,
+                               true),
     /// The cluster retired a node (scale-down, departure, drain, replacement) and could NOT confirm that its instance is terminated at the
     /// compute provider after every bounded retry (#2062): the instance may still be running, and billing. The subject is the node; the
     /// message names the node, the last cause and what to do. Its recovery is [#INSTANCE_TERMINATION_CONFIRMED].
@@ -202,6 +210,8 @@ public enum OperatorWarningCode {
     /// D.6 row 10: an artifact's placement does not parse, so its target is unplaced; once per episode. Subject is the artifact. Closed by
     /// [#PLACEMENT_VALID].
     INVALID_PLACEMENT("invalid-placement", "deployment", WarningLevel.WARNING),
+    /// A pending join of a node whose committed membership record departed was refused: that NodeId is not re-admitted. Subject is the node.
+    JOIN_REFUSED_DEPARTED("join-refused-departed", "deployment", WarningLevel.INFO),
     /// D.6 row 11: the refused process does not return under that id.
     JOIN_REFUSED_PROCESS("join-refused-process", "deployment", WarningLevel.INFO),
     /// D.6 row 12: supersession is permanent for that incarnation.
