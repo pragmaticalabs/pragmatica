@@ -1048,40 +1048,9 @@ Desired: 7 cores, 5 workers, 4 spot (3 sources)
 
 ## 11. Provider SPI
 
-### 11.1 CloudProvider Interface
+### 11.1 CloudProvider Interface (deleted)
 
-Each cloud provider implements:
-
-```java
-public interface CloudProvider {
-    Promise<QuotaStatus> checkQuota(NodeGroupConfig group);
-    Promise<List<ProvisionedNode>> provision(NodeGroupConfig group);
-    Promise<List<ProvisionedNode>> provisionSpot(NodeGroupConfig group);
-    Promise<Unit> destroy(List<NodeId> nodes);
-    Promise<List<NodeStatus>> status(List<NodeId> nodes);
-    Promise<List<NodeAddress>> addresses(List<NodeId> nodes);
-
-    boolean supportsPreemptible();
-
-    Promise<Unit> openIngress(int port, String sourceCidr, String description, SourceId source);
-    Promise<Unit> closeIngress(int port, String sourceCidr, SourceId source);
-}
-
-public record QuotaStatus(boolean sufficient,
-                          int requested,
-                          int availableInRegion,
-                          String limitingResource) {}
-```
-
-**REQ-11.1.1**: `checkQuota` is called by pre-flight validation PF-04. It MUST not mutate cloud state — it is a read-only call to the provider API that reports whether the requested `count × instance_type` (summed across role sub-tables of the source) can be provisioned in the source's `region`/`zone`.
-
-**REQ-11.1.2**: If the provider API does not expose quota data (e.g., some Hetzner endpoints), `checkQuota` MAY return `sufficient = true` with `limitingResource = "unknown"` and a warning logged. PF-04 MUST NOT hard-fail on a best-effort provider (KL-12).
-
-**REQ-11.1.3**: `supportsPreemptible()` is consulted at pre-flight (PF-16) to reject spot sub-tables on providers that do not support them (Hetzner).
-
-**REQ-11.1.4**: `provisionSpot` is a separate entry point from `provision` so that v1 stubs can error early without touching the stable provisioning path. For Hetzner, it is never called (rejected at pre-flight). For AWS / GCP / Azure, it currently errors with *"spot provisioning not implemented in v1 for provider <name>"* (KL-10).
-
-**REQ-11.1.5**: `openIngress` / `closeIngress` create and destroy firewall rules for a source. They are called in Phase 2 after node provisioning (for `openIngress`) and during `aether cluster destroy` (for `closeIngress`). Rules are scoped to the source's infrastructure so that tearing down one source does not affect another.
+The separate `CloudProvider` SPI this section specified, with its `NodeGroupConfig` and `QuotaStatus` types, no longer exists. The bootstrap uses `ComputeProvider` (§11.4): it provisions one node per `ProvisionSpec` through `CloudProviderSupport.provisionOne` (Phase 2) and manages firewall rules through `ComputeProvider.openIngress` / `closeIngress`. `REQ-11.1.1` to `REQ-11.1.5` described the deleted interface and are no longer listed; spot sub-tables are rejected at pre-flight by the validator map (REQ-5.1.7.2).
 
 ### 11.1a FloatingIpProvider Interface
 
@@ -1116,7 +1085,7 @@ public record IpOwnership(boolean ownedByAccount, String currentAttachment) {}
 
 ### 11.3 Non-Cloud Provisioning
 
-SSH, Forge, and Docker sources do NOT use the `CloudProvider` SPI:
+SSH, Forge, and Docker sources provision no cloud instances:
 
 - **SSH**: Uses `RemoteCommandRunner` (existing in `aether/cloud-tests`) to execute commands on target hosts. No `FloatingIpProvider` is wired — elected LB is rejected at pre-flight.
 - **Forge**: Runs all nodes in-process via Ember (single JVM). A NOOP `FloatingIpProvider` is registered so that elected LB election logic runs unchanged in dev mode.
@@ -1134,8 +1103,6 @@ public interface EnvironmentIntegration {
     Option<FloatingIpProvider> floatingIp();
 }
 ```
-
-The `CloudProvider` SPI in §11.1 is a **new, higher-level** interface specifically for the bootstrap/apply flow, wrapping the existing `ComputeProvider` with source/role-aware batch operations.
 
 ---
 
