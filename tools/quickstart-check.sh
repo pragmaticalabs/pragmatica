@@ -8,13 +8,14 @@
 #
 # Usage:
 #   tools/quickstart-check.sh [--version V] [--maven-repo PATH|URL] [--ref REF] [--source tree|github]
-#                             [--expect JQ_FILTER] [--timeout SECONDS] [--keep]
+#                             [--expect JQ_FILTER] [--timeout SECONDS] [--keep] [--release]
 #   tools/quickstart-check.sh stage-repo REPO_LOCAL OUT_DIR
 #
 #   --version V       Run the Quick Start as if it named release V: the README's single
 #                     `AETHER_VERSION=<R>` line is rewritten to V, so the installer installs V and the clone
 #                     takes tag vV. For a candidate, e.g. 1.0.0-rc4-candidate. Default: R, unchanged.
-#                     The override never weakens the version check below: that compares R, not V.
+#                     The override never weakens the --release check below: that compares R, not V.
+#   --release         Gate a release commit: also require R = the version of the tree under test (below).
 #   --maven-repo P|U  Extra Maven repository standing in for Maven Central until the platform version is
 #                     published there. A directory is copied into the container. Omit it to resolve from Central only.
 #   --ref REF         Commit whose README.md is extracted and whose tree the README's `git clone` receives
@@ -30,9 +31,12 @@
 #                     this repository, exactly the modules the publish set publishes
 #                     (tools/check-publish-closure.py --table, docs/release/maven-central-publish-set.md).
 #
-# Version check (before anything runs): terminal 1 must assign AETHER_VERSION exactly once, and that
-# value R must equal the version of the tree under test (the root pom's, minus -SNAPSHOT). A README left
-# at the previous release fails here, naming both versions.
+# Version check (before anything runs): terminal 1 must assign AETHER_VERSION exactly once. R is the latest
+# published release, so while the next one is in development the tree is ahead of it (#1209). Only with
+# --release must R equal the version of the tree under test (the root pom's, minus -SNAPSHOT): a release
+# commit whose README was left at the previous release fails there, naming both versions.
+# Without --release, `--source tree` still serves the tree under test as tag vR: use --source github to run
+# what a reader of the published release gets.
 #
 # What the gate substitutes, and nothing else:
 #   - the AETHER_VERSION line, only when --version differs from R.
@@ -86,6 +90,7 @@ REF=HEAD
 SOURCE=tree
 TIMEOUT=1200
 KEEP=false
+RELEASE=false
 while [ $# -gt 0 ]; do
     case "$1" in
         --version)    VERSION_ARG="$2"; shift 2 ;;
@@ -95,6 +100,7 @@ while [ $# -gt 0 ]; do
         --expect)     EXPECT="$2"; shift 2 ;;
         --timeout)    TIMEOUT="$2"; shift 2 ;;
         --keep)       KEEP=true; shift ;;
+        --release)    RELEASE=true; shift ;;
         *)            die "unknown argument: $1" ;;
     esac
 done
@@ -128,15 +134,17 @@ extract_block terminal-2 > "$WORK/terminal-2.sh"
 for block in terminal-1 terminal-2; do
     grep -q '[^[:space:]]' "$WORK/$block.sh" || die "README.md at $SHA has no fenced block after <!-- quickstart:$block -->"
 done
-# --- The version: named once in the README, and the tree's own ---
+
+# --- The version: named once in the README; the tree's own on a release ---
 assignments=$(grep -cE '^AETHER_VERSION=' "$WORK/terminal-1.sh" || true)
 [ "$assignments" = 1 ] || die "README.md at $SHA: terminal 1 must assign AETHER_VERSION exactly once (found $assignments)"
 README_VERSION=$(sed -n 's/^AETHER_VERSION=//p' "$WORK/terminal-1.sh" | tr -d "\"' ")
 TREE_VERSION=$(git -C "$ROOT" show "$SHA:pom.xml" | grep -o '<version>[^<]*</version>' | head -1 | sed 's#<version>\(.*\)</version>#\1#')
 TREE_VERSION="${TREE_VERSION%-SNAPSHOT}"
-[ "$README_VERSION" = "$TREE_VERSION" ] \
-    || die "README Quick Start names AETHER_VERSION=$README_VERSION but the tree at $SHA is version $TREE_VERSION (root pom.xml); bump the Quick Start version"
-echo "== version: README $README_VERSION = tree $TREE_VERSION"
+if [ "$RELEASE" = true ] && [ "$README_VERSION" != "$TREE_VERSION" ]; then
+    die "README Quick Start names AETHER_VERSION=$README_VERSION but the tree at $SHA is version $TREE_VERSION (root pom.xml); bump the Quick Start version"
+fi
+echo "== version: README $README_VERSION, tree $TREE_VERSION"
 RUN_VERSION="${VERSION_ARG:-$README_VERSION}"
 if [ "$RUN_VERSION" != "$README_VERSION" ]; then
     sed -i.orig "s/^AETHER_VERSION=.*/AETHER_VERSION=$RUN_VERSION/" "$WORK/terminal-1.sh" && rm -f "$WORK/terminal-1.sh.orig"

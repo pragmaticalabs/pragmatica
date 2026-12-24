@@ -227,6 +227,17 @@ public final class SuccessStatusSliceFactory {
                             var claims = (Map) codec.read(buf);
                             var authorizationRole = (AuthorizationRole) codec.read(buf);
                             return new org.pragmatica.aether.http.handler.security.SecurityContext(principal, roles, claims, authorizationRole);
+                        }),
+                    new SliceCodec.TypeCodec<com.example.successstatus.DraftId>(com.example.successstatus.DraftId.class,
+                        SliceCodec.deterministicTag("com.example.successstatus.DraftId"),
+                        (codec, buf, val) -> {
+                            buf.writeByte(SliceCodec.TAG_STRING);
+                            SliceCodec.writeString(buf, val.value());
+                        },
+                        (codec, buf) -> {
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_STRING, "com.example.successstatus.DraftId.value");
+                            var value = SliceCodec.readString(buf);
+                            return new com.example.successstatus.DraftId(value);
                         })
                 ));
             }
