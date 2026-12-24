@@ -172,9 +172,9 @@ class BlueprintApplyRecordTest {
         return node.batches.stream().flatMap(List::stream).flatMap(BlueprintApplyRecordTest::writtenKeys).anyMatch(APPLY::equals);
     }
 
-    private static Stream<?> writtenKeys(KVCommand<AetherKey> command) {
+    private static Stream<Object> writtenKeys(KVCommand<AetherKey> command) {
         return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
-               ? transaction.mutations().stream().map(KVCommand.Mutation::key)
+               ? transaction.mutations().stream().map(mutation -> mutation.key())
                : Stream.of(command.key());
     }
 
