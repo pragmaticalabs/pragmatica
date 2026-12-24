@@ -67,6 +67,8 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.cluster.state.kvstore.VersionFenced;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.config.LayeredConfigProvider;
 import org.pragmatica.config.NamedConfigProvider;
@@ -469,6 +471,7 @@ class BlueprintPublishOwnershipTest {
         /// it again.
         @Test
         void delete_clearsStaleOutcome_fromPriorFailedAttempt() {
+            store.commitLeader();
             seedFailedOutcome(OWNER);
 
             BlueprintService.blueprintService(cluster, store, repository())
@@ -558,6 +561,7 @@ class BlueprintPublishOwnershipTest {
 
         @Test
         void delete_removesBlueprintAndClearsOutcome_inOneBatch() {
+            store.commitLeader();
             seedFailedOutcome(OWNER);
 
             BlueprintService.blueprintService(cluster, store, repository())
@@ -621,8 +625,15 @@ class BlueprintPublishOwnershipTest {
     private boolean landedInSameBatch(AetherKey keyA, AetherKey keyB) {
         return cluster.batches
                       .stream()
-                      .anyMatch(batch -> batch.stream().anyMatch(c -> c.key().equals(keyA))
-                                       && batch.stream().anyMatch(c -> c.key().equals(keyB)));
+                      .map(batch -> batch.stream().flatMap(BlueprintPublishOwnershipTest::writtenKeys).toList())
+                      .anyMatch(keys -> keys.contains(keyA) && keys.contains(keyB));
+    }
+
+    /// A transaction writes every key it mutates, not only the one it is addressed by.
+    private static Stream<Object> writtenKeys(KVCommand<AetherKey> command) {
+        return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
+               ? transaction.mutations().stream().map(KVCommand.Mutation::key)
+               : Stream.of(command.key());
     }
 
     private void seedFailedOutcome(BlueprintId id) {
@@ -884,7 +895,7 @@ class BlueprintPublishOwnershipTest {
             injectTerminalIfArmed(commands);
 
             return Promise.success(commands.stream()
-                                           .map(command -> (R) store.processCommand(command))
+                                           .map(command -> (R) store.applied(command))
                                            .toList());
         }
 
@@ -911,9 +922,15 @@ class BlueprintPublishOwnershipTest {
 
     static final class TestKVStore extends KVStore<AetherKey, AetherValue> {
         private final Map<AetherKey, AetherValue> storage = new HashMap<>();
+        private Option<LeaderValue> leader = Option.none();
 
         TestKVStore() {
             super(null, null, null);
+        }
+
+        /// A [KVCommand.LeaderTransaction] needs a committed leader; without this call the store has none.
+        void commitLeader() {
+            leader = Option.some(new LeaderValue(NodeId.nodeId("test-node").unwrap(), 1));
         }
 
         @Override
@@ -930,8 +947,11 @@ class BlueprintPublishOwnershipTest {
         /// committed stream row must see this double's storage.
         @Override
         public <VV> Option<VV> getTyped(StructuredKey key, Class<VV> valueClass) {
-            return Option.option(storage.get(key))
-                         .filter(valueClass::isInstance)
+            var committed = key == LeaderKey.INSTANCE
+                            ? leader.map(Object.class::cast)
+                            : Option.<Object>option(storage.get(key));
+
+            return committed.filter(valueClass::isInstance)
                          .map(valueClass::cast);
         }
 
@@ -957,8 +977,33 @@ class BlueprintPublishOwnershipTest {
         public <R> List<R> process(Batch<KVCommand<AetherKey>> batch) {
             return batch.commands()
                         .stream()
-                        .map(command -> (R) processCommand(command))
+                        .map(command -> (R) applied(command))
                         .toList();
+        }
+
+        Object applied(KVCommand<AetherKey> command) {
+            return command instanceof KVCommand.LeaderTransaction<AetherKey, ?> transaction
+                   ? transact(transaction)
+                   : processCommand(command);
+        }
+
+        /// Mirrors `KVStore.handleLeaderTransaction` for the leader, the witnesses and the expected values: all of the mutations or none.
+        private KVCommand.TransactionResult transact(KVCommand.LeaderTransaction<AetherKey, ?> transaction) {
+            var accepted = leader.equals(Option.some(transaction.leader()))
+                           && transaction.guards().stream().allMatch(guard -> get(guard.key()).equals(guard.expected()))
+                           && transaction.mutations().stream().allMatch(change -> get(change.key()).equals(change.expected()));
+
+            if (accepted) {
+                transaction.mutations().forEach(this::mutate);
+            }
+
+            return new KVCommand.TransactionResult(transaction.transactionId(), accepted);
+        }
+
+        private void mutate(KVCommand.Mutation<AetherKey, ?> change) {
+            change.replacement()
+                  .onPresent(value -> storage.put(change.key(), (AetherValue) value))
+                  .onEmpty(() -> storage.remove(change.key()));
         }
 
         /// #963 F1 — this double now enforces the applier's successor fence for [VersionFenced]
