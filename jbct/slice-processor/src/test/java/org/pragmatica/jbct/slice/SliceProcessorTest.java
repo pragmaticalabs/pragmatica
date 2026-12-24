@@ -1323,26 +1323,82 @@ class SliceProcessorTest {
     }
 
     @Test
-    void codecClosure_failsNamingThePath_whenComponentIsAnApplicationClass() {
-        assertClosureRefusal("record Holder(java.util.List<Payload> payloads) {}",
-                             "no codec can be generated for test.ClosureService.Payload, reached via method 'echo' parameter 'request'"
-                             + " -> test.ClosureService.Holder.payloads -> List element");
+    void codecClosure_warnsNamingTypeAndPath_whenComponentIsAnApplicationClass() {
+        assertClosureWarning("record Holder(java.util.List<Payload> payloads) {}",
+                             "test.ClosureService.Payload",
+                             "Holder.payloads");
     }
 
     @Test
-    void codecClosure_fails_whenComponentIsAnOpenInterface() {
-        assertClosureRefusal("record Holder(Open payload) {}", "test.ClosureService.Holder.payload: it is an open interface");
+    void codecClosure_warns_whenComponentIsAnOpenInterface() {
+        assertClosureWarning("record Holder(Open payload) {}", "test.ClosureService.Open", "Holder.payload");
     }
 
     @Test
-    void codecClosure_fails_whenGenericComponentIsTheBareTypeVariable() {
-        assertClosureRefusal("record Box<T>(T value) {}\n    record Holder(Box<String> box) {}",
-                             "typed by the bare type variable is not supported");
+    void codecClosure_warns_whenComponentIsAnArrayOfAnApplicationType() {
+        assertClosureWarning("record Item() {}\n    record Holder(Item[] items) {}",
+                             "test.ClosureService.Item[]",
+                             "Holder.items");
     }
 
     @Test
-    void codecClosure_fails_whenComponentIsAnArrayOfAnApplicationType() {
-        assertClosureRefusal("record Item() {}\n    record Holder(Item[] items) {}", "use a List");
+    void codecClosure_warnsAndGeneratesNoCodec_whenGenericComponentIsTheBareTypeVariable() throws Exception {
+        var compilation = assertClosureWarning("record Box<T>(T value) {}\n    record Holder(Box<String> box) {}",
+                                               "test.ClosureService.Box",
+                                               "Holder.box");
+
+        assertThat(factorySource(compilation)).doesNotContain("Box.class");
+    }
+
+    @Test
+    void codecClosure_warns_whenSealedInterfaceHasAGenericVariant() {
+        assertClosureWarning("sealed interface Shape<T> {}\n    record Full<T>(T value) implements Shape<T> {}\n"
+                            + "    record Holder(Shape<String> shape) {}",
+                             "test.ClosureService.Full",
+                             "Holder.shape");
+    }
+
+    @Test
+    void codecClosure_warns_whenVariantIsNonSealed() {
+        assertClosureWarning("sealed interface Shape {}\n    non-sealed interface Loose extends Shape {}\n"
+                            + "    record Holder(Shape shape) {}",
+                             "test.ClosureService.Loose",
+                             "Holder.shape");
+    }
+
+    @Test
+    void codecClosure_warns_whenPackagePrivateRecordIsInAnotherPackage() {
+        var outer = JavaFileObjects.forSourceString("other.Outer",
+                                                    "package other;\npublic record Outer(Inner inner) {}\n"
+                                                   + "record Inner(String a) {}");
+        var compilation = compileClosureSlice("record Holder(other.Outer outer) {}", outer);
+
+        assertWarning(compilation, "other.Inner", "Holder.outer.inner");
+    }
+
+    @Test
+    void codecClosure_warnsOncePerType_andKeepsJdkComponentOffTheRequiredList() throws Exception {
+        var compilation = assertClosureWarning("record Item(java.util.UUID price, java.util.UUID cost) {}\n"
+                                              + "    record Holder(java.util.List<Item> items) {}",
+                                               "java.util.UUID",
+                                               "Holder.items.price");
+
+        assertThat(compilation.warnings()).filteredOn(warning -> warning.getMessage(null)
+                                                                        .contains("java.util.UUID"))
+                  .hasSize(1);
+        assertThat(factorySource(compilation)).doesNotContain("UUID.class");
+    }
+
+    @Test
+    void codecClosure_fails_withAShortPath_whenTheTypeExpandsWithoutEnd() {
+        var compilation = compileClosureSlice("record Node<T>(Node<java.util.List<T>> next) {}\n"
+                                             + "    record Holder(Node<String> node) {}");
+
+        assertCompilation(compilation).hadErrorContaining("the type expands without end");
+        assertThat(compilation.errors()).filteredOn(error -> error.getMessage(null)
+                                                                  .contains("expands without end"))
+                  .singleElement()
+                  .satisfies(error -> assertThat(error.getMessage(null).split(" -> ")).hasSizeLessThanOrEqualTo(5));
     }
 
     @Test
@@ -1356,12 +1412,31 @@ class SliceProcessorTest {
                               .toString()).doesNotContain("[].class");
     }
 
-    /// Compile a slice whose one method takes `Holder`, declared together with whatever it reaches, and expect the refusal.
-    private void assertClosureRefusal(String declarations, String message) {
-        assertCompilation(compileClosureSlice(declarations)).hadErrorContaining(message);
+    /// Compile a slice whose one method takes `Holder`, declared together with whatever it reaches, and expect it to
+    /// build with a warning naming the type that gets no codec and the path to it.
+    private Compilation assertClosureWarning(String declarations, String type, String path) {
+        var compilation = compileClosureSlice(declarations);
+
+        assertWarning(compilation, type, path);
+
+        return compilation;
     }
 
-    private Compilation compileClosureSlice(String declarations) {
+    private void assertWarning(Compilation compilation, String type, String path) {
+        assertCompilation(compilation).succeeded();
+        assertCompilation(compilation).hadWarningContaining(type
+                                                           + ", reached via " + path
+                                                           + ", has no codec on a node; a call that crosses nodes fails");
+    }
+
+    private String factorySource(Compilation compilation) throws IOException {
+        return compilation.generatedSourceFile("test.ClosureServiceFactory")
+                          .orElseThrow()
+                          .getCharContent(false)
+                          .toString();
+    }
+
+    private Compilation compileClosureSlice(String declarations, JavaFileObject... others) {
         var slice = JavaFileObjects.forSourceString("test.ClosureService",
                                                     """
             package test;
@@ -1385,9 +1460,10 @@ class SliceProcessorTest {
         var sources = commonSources();
 
         sources.add(slice);
+        sources.addAll(List.of(others));
 
         return javac().withProcessors(new SliceProcessor())
-                      .compile(sources);
+                    .compile(sources);
     }
 
     /// Compile a slice with one method `m<i>` per parameter list and read the factory's codec sweep: the types it
