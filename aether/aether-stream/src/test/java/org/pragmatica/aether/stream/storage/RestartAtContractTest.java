@@ -38,6 +38,16 @@ class RestartAtContractTest {
             PartitionStorage filled(Path root) {
                 return written(MemoryStorageFixtures.storage(ROOMY, ONE_RECORD_CHUNK));
             }
+        },
+        AHSE {
+            @Override
+            PartitionStorage filled(Path root) {
+                var storage = written(StreamsFixture.over(root).open());
+
+                storage.sync(RECORDS).await().unwrap();
+                storage.seal(2L, 2L).await().unwrap();
+                return storage;
+            }
         };
 
         abstract PartitionStorage filled(Path root);

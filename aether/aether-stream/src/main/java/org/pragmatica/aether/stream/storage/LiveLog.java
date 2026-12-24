@@ -14,6 +14,8 @@ import org.pragmatica.storage.AppendLog;
 /// `generationBase` are what the logs before it reached, so the write sequences and the cut generation of the partition never go
 /// back. `restarting` is set from before a restart's first durable write until the restart is complete.
 record LiveLog(AppendLog log, SealedExtent extent, long seqBase, long generationBase, boolean restarting) {
+    private static final long CUT = 2;
+
     static LiveLog liveLog(AppendLog log, SealedExtent extent) {
         return new LiveLog(log, extent, 0L, 0L, false);
     }
@@ -26,9 +28,10 @@ record LiveLog(AppendLog log, SealedExtent extent, long seqBase, long generation
         return new LiveLog(log, extent, seqBase, generationBase, true);
     }
 
-    /// The partition after a restart: `next` is its log, `lastWriteSeq` the last write sequence given out before.
+    /// The partition after a restart: `next` is its log, `lastWriteSeq` the last write sequence given out before. The generation
+    /// goes up by a whole cut, 2, also where the discard cut nothing.
     LiveLog restarted(AppendLog next, SealedExtent emptied, long lastWriteSeq) {
-        return new LiveLog(next, emptied, lastWriteSeq, generation(), false);
+        return new LiveLog(next, emptied, lastWriteSeq, generation() + CUT, false);
     }
 
     long generation() {
