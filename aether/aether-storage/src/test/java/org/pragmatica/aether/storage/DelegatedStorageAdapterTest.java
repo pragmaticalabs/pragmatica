@@ -342,6 +342,26 @@ class DelegatedStorageAdapterTest {
                                             .isEqualTo(1 + DelegatedStorageAdapter.MAX_RETRIES);
     }
 
+    /// #1736: the demotion manager stopped and the collector did not, so the group still reads as active; leading again must start both.
+    @Test
+    void activate_afterADeactivationThatStoppedOneManager_startsBothAgain() {
+        var recording = new Recording();
+        var gc = new SwitchableCollector();
+        var adapter = delegatedStorageAdapter(recording.demotionManager(Result.success(unit())), gc);
+
+        adapter.activate().await();
+        gc.failDeactivate.set(true);
+        adapter.deactivate().await();
+
+        assertThat(recording.deactivations).as("the demotion manager was stopped").isEqualTo(1);
+
+        adapter.activate().await();
+
+        assertThat(recording.activations).as("the demotion manager is started again").isEqualTo(2);
+        assertThat(gc.activateCalls.get()).as("the collector is started again").isEqualTo(2);
+        assertThat(adapter.isActive()).isTrue();
+    }
+
     private static DelegatedStorageAdapter adapterOver(StorageGarbageCollector gc,
                                                        java.util.List<org.pragmatica.utility.warning.OperatorWarning> raised) {
         var degrade = org.pragmatica.storage.DegradeReporter.degradeReporter(DelegatedStorageAdapter.REPORT_SUBJECT);

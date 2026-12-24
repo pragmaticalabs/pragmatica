@@ -150,7 +150,6 @@ public final class DelegatedStorageAdapter {
 
         partlyStopped = false;
         active.set(false);
-
         var demotion = demotionManager.activate().onFailure(cause -> logActivationFailure("demotion manager", cause));
         var collector = garbageCollector.activate()
                                         .onFailure(cause -> logActivationFailure("garbage collector", cause));
