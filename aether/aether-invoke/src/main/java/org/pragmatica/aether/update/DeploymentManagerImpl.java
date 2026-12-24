@@ -1158,27 +1158,34 @@ final class DeploymentManagerImpl implements DeploymentManager {
     }
 
     private static Result<List<ArtifactBase>> parseArtifacts(String artifactsStr) {
-        if (artifactsStr.isEmpty()) {
-            return Result.success(List.of());
-        }
-
         return Result.allOf(Stream.of(artifactsStr.split(",", -1)).map(String::trim).map(ArtifactBase::artifactBase));
     }
 
     private static Result<HealthThresholds> parseThresholds(String thresholdsStr) {
-        if (thresholdsStr.isEmpty()) {
-            return Result.success(HealthThresholds.DEFAULT);
-        }
-
         var parts = thresholdsStr.split(":");
 
         if (parts.length != 3) {
             return THRESHOLDS_FORMAT.result();
         }
 
-        return Result.lift(() -> HealthThresholds.healthThresholds(Double.parseDouble(parts[0]),
-                                                                   Long.parseLong(parts[1]),
-                                                                   Boolean.parseBoolean(parts[2]))).flatMap(r -> r);
+        return parseApprovalFlag(parts[2]).flatMap(manualApproval -> parseLimits(parts[0], parts[1], manualApproval));
+    }
+
+    /// Only the two texts [#serializeThresholds] writes: anything else read as `false` would turn manual approval off.
+    private static Result<Boolean> parseApprovalFlag(String text) {
+        return switch (text) {
+            case "true" -> Result.success(true);
+            case "false" -> Result.success(false);
+            default -> THRESHOLDS_FORMAT.result();
+        };
+    }
+
+    private static Result<HealthThresholds> parseLimits(String errorRate,
+                                                        String latencyMillis,
+                                                        boolean manualApproval) {
+        return Result.lift(() -> HealthThresholds.healthThresholds(Double.parseDouble(errorRate),
+                                                                   Long.parseLong(latencyMillis),
+                                                                   manualApproval)).flatMap(r -> r);
     }
 
     private static Result<StrategyConfig> parseStrategyConfig(DeploymentStrategy strategy, DeploymentValue dv) {
