@@ -92,7 +92,16 @@ final class WorkerConsumerSlice {
     /// is the system's. The apply first places the slice on a core (CORE_ONLY is a target's default), so a caller that needs the worker-only state waits
     /// for it with [#awaitHostedByWorkersOnly].
     void deployOnWorkers(EmberCluster cluster) {
-        var applied = StreamTripwireSupport.post(leaderPort(cluster), "/api/v1/blueprints", "application/toml", blueprint());
+        deploy(cluster, blueprint());
+    }
+
+    /// [#deployOnWorkers] with a declared `minAvailable`, the slice floor a drain must leave ACTIVE.
+    void deployOnWorkers(EmberCluster cluster, int minAvailable) {
+        deploy(cluster, blueprint() + "minAvailable = %d%n".formatted(minAvailable));
+    }
+
+    private void deploy(EmberCluster cluster, String blueprint) {
+        var applied = StreamTripwireSupport.post(leaderPort(cluster), "/api/v1/blueprints", "application/toml", blueprint);
 
         assertThat(applied.acked()).as("the blueprint declaring %s is applied: %s", artifact, applied).isTrue();
         StreamTripwireSupport.awaitUntil(() -> targetCommitted(cluster), TARGET_BOUND_MS, "the blueprint apply committed the SliceTarget of " + artifact);
