@@ -12,12 +12,17 @@ import java.util.function.Consumer;
 import org.pragmatica.aether.config.BackupConfig;
 import org.pragmatica.aether.config.BackupConfig.RestoreMode;
 import org.pragmatica.aether.node.AetherNodeConfig;
+import org.pragmatica.aether.node.backup.BackupWarning;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.BackupRemoteKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRemoteState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRemoteValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.RemoteBackup;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
@@ -28,9 +33,11 @@ import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 import org.pragmatica.serialization.SliceCodec;
+import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import io.netty.buffer.ByteBuf;
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -42,16 +49,19 @@ import static org.mockito.Mockito.when;
 
 
 /// The wiring of the leader's write of "is a remote backup configured" (#2981): the setting that `ClusterBootstrapAssembly.bootstrapRegistrars`
-/// derives from the node's own `[backup]` is the one a gained leadership commits, on a node without `[backup]` too.
+/// derives from the node's own `[backup]` is the one a gained leadership commits, on a node without `[backup]` too, and a committed setting reaches
+/// the warning of a node that has another one.
 class BackupRemoteWiringTest {
     private static final NodeId SELF = NodeId.nodeId("node-1").unwrap();
+    private static final NodeId OTHER = NodeId.nodeId("node-2").unwrap();
 
     private static final String REMOTE_URL = "ssh://git@backup.example/kv.git";
 
     @TempDir
     Path backupPath;
 
-    private final KVStore<AetherKey, AetherValue> kvStore = store();
+    private final MessageRouter.MutableRouter router = MessageRouter.mutable();
+    private final KVStore<AetherKey, AetherValue> kvStore = store(router);
 
     @Test
     void leaderWithoutABackup_commitsNoRemote() {
@@ -73,12 +83,60 @@ class BackupRemoteWiringTest {
         assertThat(settingCommittedUnder(Option.some(backup(true, REMOTE_URL)))).isEqualTo(RemoteBackup.REMOTE);
     }
 
+    /// The setting is committed after this follower saw its leader, so only the commit itself can bring the warning.
+    @Test
+    void followerWithoutABackup_warns_whenARemoteIsCommittedAfterItSawItsLeader() {
+        commitLeader(OTHER);
+        var routes = new ArrayList<MessageRouter.Entry<?>>();
+
+        ClusterBootstrapAssembly.bootstrapRegistrars(inputs(config(Option.none()), routes));
+        routeValuePuts(routes);
+
+        try (var capture = LogCapture.capture(BackupWarning.class.getName(), Level.WARN, false)) {
+            backupRemoteConsumer(routes).accept(new LeaderChange(Option.some(OTHER), false));
+            assertThat(settingWarnings(capture)).as("nothing is committed yet").isEmpty();
+
+            commitRemote(OTHER);
+
+            assertThat(settingWarnings(capture)).hasSize(1);
+        }
+    }
+
+    private static List<String> settingWarnings(LogCapture capture) {
+        return capture.messages()
+                      .stream()
+                      .filter(message -> message.contains(BackupWarning.Code.BACKUP_REMOTE_SETTING_DIFFERS.name()))
+                      .toList();
+    }
+
+    /// Connects the assembled `ValuePut` routes to the store, as the node's router does.
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void routeValuePuts(List<MessageRouter.Entry<?>> routes) {
+        routes.stream()
+              .flatMap(entry -> entry.entries())
+              .filter(tuple -> tuple.first() == ValuePut.class)
+              .forEach(tuple -> router.addRoute(ValuePut.class, (Consumer) tuple.last()));
+    }
+
+    private void commitRemote(NodeId leader) {
+        var mutation = new KVCommand.Mutation<AetherKey, AetherValue>(BackupRemoteKey.INSTANCE,
+                                                                      Option.none(),
+                                                                      Option.some(BackupRemoteValue.backupRemoteValue(BackupRemoteState.REMOTE)));
+
+        applyToStore(List.of(new KVCommand.LeaderTransaction<AetherKey, AetherValue>(BackupRemoteKey.INSTANCE,
+                                                                                     "tx-of-another-leader",
+                                                                                     LeaderValue.leaderValue(leader, 1L),
+                                                                                     List.of(),
+                                                                                     List.of(mutation))));
+        assertThat(RemoteBackup.remoteBackup(kvStore)).as("precondition: the setting commits").isEqualTo(RemoteBackup.REMOTE);
+    }
+
     private BackupConfig backup(boolean enabled, String remote) {
         return BackupConfig.backupConfig(enabled, backupPath.toString(), remote, RestoreMode.AUTO);
     }
 
     private RemoteBackup settingCommittedUnder(Option<BackupConfig> backup) {
-        commitLeader();
+        commitLeader(SELF);
         var routes = new ArrayList<MessageRouter.Entry<?>>();
 
         ClusterBootstrapAssembly.bootstrapRegistrars(inputs(config(backup), routes));
@@ -132,15 +190,15 @@ class BackupRemoteWiringTest {
 
     /// A `LeaderKey` is not an `AetherKey`, so the batch is raw.
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private void commitLeader() {
+    private void commitLeader(NodeId leader) {
         var raw = (KVStore) kvStore;
 
-        raw.process(raw.createBatch(List.of(new KVCommand.Put(LeaderKey.INSTANCE, LeaderValue.leaderValue(SELF, 1L)))));
+        raw.process(raw.createBatch(List.of(new KVCommand.Put(LeaderKey.INSTANCE, LeaderValue.leaderValue(leader, 1L)))));
     }
 
     /// A batch is named by its encoded commands, so the serializer has to answer; nothing is read back.
-    private static KVStore<AetherKey, AetherValue> store() {
-        return new KVStore<>(MessageRouter.mutable(),
+    private static KVStore<AetherKey, AetherValue> store(MessageRouter router) {
+        return new KVStore<>(router,
                              new Serializer() {
                                  @Override
                                  public <T> void write(ByteBuf buffer, T value) {}
