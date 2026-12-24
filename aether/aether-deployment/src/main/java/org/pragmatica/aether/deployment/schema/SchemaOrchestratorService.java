@@ -544,7 +544,7 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
         return Artifact.artifact(artifactCoords)
                        .async()
                        .flatMap(this::resolveArtifactBytes)
-                       .flatMap(jarBytes -> BlueprintArtifactParser.parse(jarBytes).async())
+                       .flatMap(jarBytes -> BlueprintArtifactParser.parseStored(jarBytes).async())
                        .flatMap(artifact -> scriptsFor(datasourceName, value, artifact));
     }
 
@@ -1223,7 +1223,7 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
         return Artifact.artifact(artifactCoords)
                        .async()
                        .flatMap(this::resolveArtifactBytes)
-                       .flatMap(jarBytes -> BlueprintArtifactParser.parse(jarBytes).async())
+                       .flatMap(jarBytes -> BlueprintArtifactParser.parseStored(jarBytes).async())
                        .flatMap(artifact -> executeMigrationsFromArtifact(datasourceName, value, artifact));
     }
 
