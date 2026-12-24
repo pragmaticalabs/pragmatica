@@ -93,7 +93,7 @@ final class CauseClientTextScanner {
     private static final Set<String> JAVA_ERRORS = Set.of("StackOverflowError", "OutOfMemoryError", "AssertionError", "LinkageError",
                                                           "VirtualMachineError", "NoClassDefFoundError", "ExceptionInInitializerError",
                                                           "UnsatisfiedLinkError", "IOError");
-    private static final Pattern SINK_CALL = Pattern.compile("\\b(?:OperatorWarnings\\s*\\.\\s*raise|OperatorWarning\\s*\\.\\s*operatorWarning|BackupWarning\\s*\\.\\s*backupWarning|(?:ClusterEffect|NodeFsmEffect)\\s*\\.\\s*Warn(?:Resolved)?)\\s*\\(|\\.\\s*(?:degraded|degradedFor|recovered|recoveredFor)\\s*\\(");
+    private static final Pattern SINK_CALL = Pattern.compile("\\b(?:OperatorWarnings\\s*\\.\\s*raise|OperatorWarning\\s*\\.\\s*operatorWarning|BackupWarning\\s*\\.\\s*backupWarning|(?:ClusterEffect|NodeFsmEffect)\\s*\\.\\s*Warn(?:Resolved)?)\\s*\\(|\\.\\s*emit\\s*\\((?=\\s*OperatorWarningCode\\b)|\\.\\s*(?:degraded|degradedFor|recovered|recoveredFor)\\s*\\(");
     private static final Pattern SPLIT_TEXT_CALL = Pattern.compile("\\bSplitText\\s*\\.\\s*splitText\\s*\\(");
     private static final String FAILURE_NAME = "(?:cause|failure|error|thrown|throwable|t|e|ex)";
     private static final Pattern FAILURE_AS_STRING = Pattern.compile("(?<![\\w$.])" + FAILURE_NAME + "\\s*\\.\\s*toString\\s*\\(|\\bString\\s*\\.\\s*valueOf\\s*\\(\\s*" + FAILURE_NAME + "\\s*\\)|\\+\\s*" + FAILURE_NAME + "\\b(?!\\s*[.(])|(?<![\\w$.])" + FAILURE_NAME + "\\s*\\+(?!\\+)");

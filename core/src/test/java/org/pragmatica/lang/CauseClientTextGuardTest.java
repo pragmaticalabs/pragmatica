@@ -925,6 +925,7 @@ class CauseClientTextGuardTest {
                 "var why = \"x: \" + cause.message(); OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", why);",
                 "OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", SplitText.splitText(\"a\", cause.message()));",
                 "new ClusterEffect.Warn(CODE, \"p\", \"x: \" + cause.message());",
+                "events.emit(OperatorWarningCode.FAILED, \"p\", \"x: \" + cause);",
                 "forward(cause.message()); } void forward(String why) { OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", why);")
             .forEach(statement -> assertThat(flagged(site("void warn(Cause cause) { " + statement + " }"))).as(statement)
                                                                                                           .isNotEmpty());
@@ -932,7 +933,8 @@ class CauseClientTextGuardTest {
 
     @Test
     void scanner_passesTheFailureItselfAtTheSink_control() {
-        List.of("OperatorWarnings.raise(log, sink, CODE, \"p\", \"failed: {}\", cause);",
+        List.of("events.emit(OperatorWarningCode.FAILED, \"p\", \"x: \" + Causes.fromThrowable(cause).clientMessage());",
+                "OperatorWarnings.raise(log, sink, CODE, \"p\", \"failed: {}\", cause);",
                 "degrade.degraded(CODE, \"{}\", cause);",
                 "warnings.emit(BackupWarning.backupWarning(CODE, \"x: \", cause, \"\"));",
                 "OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", OperatorWarnings.recordedText(cause));",
