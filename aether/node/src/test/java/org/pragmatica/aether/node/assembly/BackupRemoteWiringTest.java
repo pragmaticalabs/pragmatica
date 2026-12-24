@@ -18,7 +18,6 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.BackupRemoteKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRemoteState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRemoteValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.RemoteBackup;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -152,7 +151,6 @@ class BackupRemoteWiringTest {
         var config = mock(AetherNodeConfig.class);
 
         when(config.self()).thenReturn(SELF);
-        when(config.deploymentEngine()).thenReturn(DeploymentEngine.FSM2);
         when(config.clusterSecret()).thenReturn(Option.none());
         when(config.backupConfig()).thenReturn(backup);
 
