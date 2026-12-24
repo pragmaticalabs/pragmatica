@@ -1047,6 +1047,21 @@ public interface SystemTags {
         pin(table, 3340, "org.pragmatica.aether.slice.kvstore.AetherKey.AdmissionEpochKey");
         pin(table, 3341, "org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionEpochValue");
         pin(table, 3342, "org.pragmatica.aether.slice.kvstore.AetherValue.IncarnationPair");
+        // #4459: the JDK value types of JdkValueCodecs, inside the 3350..3369 reservation of wire-tag-ranges.txt.
+        pin(table, 3350, "java.util.UUID");
+        pin(table, 3351, "java.net.URI");
+        pin(table, 3352, "java.math.BigInteger");
+        pin(table, 3353, "java.time.LocalDate");
+        pin(table, 3354, "java.time.LocalTime");
+        pin(table, 3355, "java.time.LocalDateTime");
+        pin(table, 3356, "java.time.OffsetDateTime");
+        pin(table, 3357, "java.time.ZonedDateTime");
+        pin(table, 3358, "java.time.ZoneOffset");
+        pin(table, 3359, "java.time.ZoneId");
+        pin(table, 3360, "java.time.Duration");
+        pin(table, 3361, "java.time.Period");
+        pin(table, 3362, "java.util.Locale");
+        pin(table, 3363, "java.util.Currency");
         // ---- unpinned numbers up to 16383 RESERVED: reserve a range in wire-tag-ranges.txt first ----
         rejectDuplicateTags(table);
 

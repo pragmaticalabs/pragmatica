@@ -1,0 +1,3 @@
+### Fixed (2026-12-24 — #4459: common Java types such as UUID, LocalDate and Duration had no codec on a node)
+- **A slice using `UUID`, `URI`, `BigInteger`, the `java.time` value types, `Locale` or `Currency` failed on the first call that crossed nodes.** The runtime registers a codec for each, `ZoneId` included, under new wire tags 3350..3363; no existing tag changes. [verified: aether/node/src/test/java/org/pragmatica/aether/node/JdkValueCodecTest.java; jbct/slice-processor-tests/src/test/java/com/example/closure/ClosureLoadTest.java]
+- The build's "has no codec on a node" warning names the replacement for `Date`, `Timestamp`, `Optional`, `URL` and `InetAddress`.

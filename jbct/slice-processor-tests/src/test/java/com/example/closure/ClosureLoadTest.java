@@ -29,6 +29,7 @@ import org.pragmatica.serialization.SliceCodec;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -70,6 +71,44 @@ class ClosureLoadTest {
                         + "record Leaf(String name) {}");
 
         assertRoundTrip(codec);
+    }
+
+    /// #4459: the JDK value types a record may hold cross a node with every component equal to what was sent.
+    @Test
+    void roundTrip_jdkValueTypesInOneRecord_succeeds() {
+        assertRoundTrip(load("""
+                public record Holder(java.util.UUID id, java.net.URI uri, java.math.BigInteger big,
+                                     java.math.BigDecimal decimal, java.time.Instant instant, java.time.LocalDate date,
+                                     java.time.LocalTime time, java.time.LocalDateTime local,
+                                     java.time.OffsetDateTime offset, java.time.ZonedDateTime zoned,
+                                     java.time.ZoneOffset zoneOffset, java.time.ZoneId zone, java.time.Duration duration,
+                                     java.time.Period period, java.util.Locale locale, java.util.Currency currency,
+                                     java.util.List<java.util.UUID> ids) {
+                    public static Object sample() {
+                        var id = new java.util.UUID(1, 2);
+                        var local = java.time.LocalDateTime.of(2026, 10, 25, 2, 30, 0, 1);
+                        var zone = java.time.ZoneId.of("Europe/Warsaw");
+
+                        return new Holder(id, java.net.URI.create("https://host/p?q=1#f"), java.math.BigInteger.TEN,
+                                          java.math.BigDecimal.ONE, java.time.Instant.ofEpochSecond(-1, 1),
+                                          local.toLocalDate(), local.toLocalTime(), local,
+                                          java.time.OffsetDateTime.of(local, java.time.ZoneOffset.ofHours(5)),
+                                          java.time.ZonedDateTime.of(local, zone).withLaterOffsetAtOverlap(),
+                                          java.time.ZoneOffset.ofHoursMinutes(-3, -30), zone,
+                                          java.time.Duration.ofMillis(-1), java.time.Period.of(1, -2, 3),
+                                          java.util.Locale.forLanguageTag("sr-Latn-RS"),
+                                          java.util.Currency.getInstance("EUR"), java.util.List.of(id));
+                    }
+                }
+                """));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"java.util.Date, java.time.Instant", "java.sql.Timestamp, java.time.Instant", "java.util.Optional<String>, org.pragmatica.lang.Option", "java.util.OptionalInt, org.pragmatica.lang.Option<Integer>", "java.net.URL, java.net.URI", "java.net.InetAddress, String"})
+    void compile_typeLeftWithoutCodec_warningNamesTheReplacement(String type, String replacement) throws IOException {
+        var diagnostics = compile(slice("public record Holder(" + type + " v) {}"));
+
+        assertThat(diagnostics).contains("has no codec on a node").contains("Declare " + replacement + " instead.");
     }
 
     static Stream<String> componentTypes() {
@@ -126,12 +165,7 @@ class ClosureLoadTest {
     /// Compiles `Holder` and a slice taking it, creates the slice through its generated factory and builds its codec.
     private Loaded load(String declarations) {
         try {
-            compile(List.of(source("Holder", declarations),
-                            source("Svc",
-                                   "import org.pragmatica.aether.slice.annotation.Slice;\n"
-                                  + "import org.pragmatica.lang.Promise;\n"
-                                  + "@Slice public interface Svc { Promise<String> echo(Holder request);"
-                                  + " static Svc svc() { return null; } }")));
+            compile(slice(declarations));
             try (var loader = new URLClassLoader(new java.net.URL[]{output.toUri().toURL()},
                                                  ClosureLoadTest.class.getClassLoader())) {
                 var factory = loader.loadClass("closureload.SvcFactory")
@@ -159,7 +193,16 @@ class ClosureLoadTest {
                : null;
     }
 
-    private void compile(List<JavaFileObject> sources) throws IOException {
+    private static List<JavaFileObject> slice(String declarations) {
+        return List.of(source("Holder", declarations),
+                       source("Svc",
+                              "import org.pragmatica.aether.slice.annotation.Slice;\n"
+                             + "import org.pragmatica.lang.Promise;\n"
+                             + "@Slice public interface Svc { Promise<String> echo(Holder request);"
+                             + " static Svc svc() { return null; } }"));
+    }
+
+    private String compile(List<JavaFileObject> sources) throws IOException {
         var classpath = System.getProperty("java.class.path");
         var diagnostics = new DiagnosticCollector<JavaFileObject>();
         var compiler = ToolProvider.getSystemJavaCompiler();
@@ -178,6 +221,9 @@ class ClosureLoadTest {
         assertThat(compiler.getTask(null, null, diagnostics, options, null, sources).call()).as(diagnostics.getDiagnostics()
                                                                                                            .toString())
                   .isTrue();
+
+        return diagnostics.getDiagnostics()
+                          .toString();
     }
 
     private static JavaFileObject source(String name, String body) {

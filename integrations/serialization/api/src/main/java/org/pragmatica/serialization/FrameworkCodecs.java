@@ -24,6 +24,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Option.None;
@@ -47,28 +48,36 @@ public sealed interface FrameworkCodecs {
                                                  ? TAG_TRUE
                                                  : TAG_FALSE;
 
+    /// Every codec registered here is provided by the runtime: the slice processor reads this registry and generates
+    /// nothing for these types.
     static SliceCodec frameworkCodecs() {
-        return SliceCodec.sliceCodec(List.of(unitCodec(),
-                                             noneCodec(),
-                                             someCodec(),
-                                             successCodec(),
-                                             failureCodec(),
-                                             booleanTrueCodec(),
-                                             booleanFalseCodec(),
-                                             byteCodec(),
-                                             shortCodec(),
-                                             charCodec(),
-                                             intCodec(),
-                                             longCodec(),
-                                             floatCodec(),
-                                             doubleCodec(),
-                                             stringCodec(),
-                                             instantCodec(),
-                                             bigDecimalCodec(),
-                                             listCodec(),
-                                             setCodec(),
-                                             mapCodec(),
-                                             byteArrayCodec()));
+        return SliceCodec.sliceCodec(Stream.concat(wireCodecs().stream(),
+                                                   JdkValueCodecs.jdkValueCodecs().stream())
+                                           .toList());
+    }
+
+    private static List<TypeCodec<?>> wireCodecs() {
+        return List.of(unitCodec(),
+                       noneCodec(),
+                       someCodec(),
+                       successCodec(),
+                       failureCodec(),
+                       booleanTrueCodec(),
+                       booleanFalseCodec(),
+                       byteCodec(),
+                       shortCodec(),
+                       charCodec(),
+                       intCodec(),
+                       longCodec(),
+                       floatCodec(),
+                       doubleCodec(),
+                       stringCodec(),
+                       instantCodec(),
+                       bigDecimalCodec(),
+                       listCodec(),
+                       setCodec(),
+                       mapCodec(),
+                       byteArrayCodec());
     }
 
     // --- Framework types ---

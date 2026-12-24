@@ -19,6 +19,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import javax.lang.model.type.TypeKind;
 import javax.tools.JavaFileObject;
 import javax.tools.StandardLocation;
+import java.io.File;
 import java.io.IOException;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Proxy;
@@ -38,7 +39,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -1238,7 +1238,7 @@ class SliceProcessorTest {
     @Test
     void codecSweep_skipsExactlyTheTypesFrameworkCodecsRegisters() throws Exception {
         var registered = registeredTypeNames();
-        var unregistered = List.<Class<?>>of(DayOfWeek.class, ChronoUnit.class, RoundingMode.class, UUID.class,
+        var unregistered = List.<Class<?>>of(DayOfWeek.class, ChronoUnit.class, RoundingMode.class, File.class,
                                              ArrayList.class, Instant.class, BigDecimal.class);
         var candidates = new LinkedHashSet<Class<?>>(FrameworkCodecs.frameworkCodecs().registeredTypes().keySet());
 
@@ -1282,17 +1282,17 @@ class SliceProcessorTest {
 
     /// C-4029-5b: platform enums keep their generated ENUM codecs. C-4029-6: a concrete class that is neither a record
     /// nor an enum goes on the startup checklist, never an OPAQUE entry, whose body dispatches back to itself. The load
-    /// check then resolves `ArrayList` through the `List` codec and refuses `UUID` by name.
+    /// check then resolves `ArrayList` through the `List` codec and refuses `File` by name.
     @Test
     void codecSweep_generatesPlatformEnumsAndListsConcreteClassesForTheLoadCheck() throws Exception {
         var sweep = sweepOf(Stream.of("java.time.DayOfWeek", "java.time.temporal.ChronoUnit", "java.math.RoundingMode",
-                                      "java.util.UUID", "java.util.ArrayList<String>")
+                                      "java.io.File", "java.util.ArrayList<String>")
                                   .map(SliceProcessorTest::single)
                                   .toList());
 
         assertThat(sweep.entries()).containsExactly("java.time.DayOfWeek", "java.time.temporal.ChronoUnit",
                                                     "java.math.RoundingMode");
-        assertThat(sweep.required()).containsExactly("java.util.UUID", "java.util.ArrayList");
+        assertThat(sweep.required()).containsExactly("java.io.File", "java.util.ArrayList");
     }
 
     private record Sweep(List<String> entries, List<String> required) {
@@ -1379,16 +1379,16 @@ class SliceProcessorTest {
 
     @Test
     void codecClosure_warnsOncePerType_andKeepsJdkComponentOffTheRequiredList() throws Exception {
-        var compilation = assertClosureWarning("record Item(java.util.UUID price, java.util.UUID cost) {}\n"
+        var compilation = assertClosureWarning("record Item(java.io.File price, java.io.File cost) {}\n"
                                               + "    record Holder(java.util.List<Item> items) {}",
-                                               "java.util.UUID",
+                                               "java.io.File",
                                                "Holder.items.price");
 
         assertThat(compilation.warnings()
                               .stream()
-                              .filter(warning -> warning.getMessage(null).contains("java.util.UUID"))
+                              .filter(warning -> warning.getMessage(null).contains("java.io.File"))
                               .count()).isEqualTo(1L);
-        assertThat(factorySource(compilation)).doesNotContain("UUID.class");
+        assertThat(factorySource(compilation)).doesNotContain("File.class");
     }
 
     @Test

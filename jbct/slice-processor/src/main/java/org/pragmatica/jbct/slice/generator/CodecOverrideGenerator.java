@@ -64,6 +64,24 @@ final class CodecOverrideGenerator {
     private static final String STEP_SEPARATOR = " -> ";
     private static final String PATCH = "org.pragmatica.lang.Patch";
 
+    // These JDK types are left without a codec on purpose (#4459), so the warning names what to declare instead.
+    private static final Map<String, String> REPLACEMENTS = Map.of("java.util.Date",
+                                                                   "java.time.Instant",
+                                                                   "java.sql.Timestamp",
+                                                                   "java.time.Instant",
+                                                                   "java.util.Optional",
+                                                                   "org.pragmatica.lang.Option",
+                                                                   "java.util.OptionalInt",
+                                                                   "org.pragmatica.lang.Option<Integer>",
+                                                                   "java.util.OptionalLong",
+                                                                   "org.pragmatica.lang.Option<Long>",
+                                                                   "java.util.OptionalDouble",
+                                                                   "org.pragmatica.lang.Option<Double>",
+                                                                   "java.net.URL",
+                                                                   "java.net.URI",
+                                                                   "java.net.InetAddress",
+                                                                   "String");
+
     CodecOverrideGenerator(GeneratorContext context) {
         this.processingEnv = context.processingEnv();
         this.elements = context.elements();
@@ -719,11 +737,18 @@ final class CodecOverrideGenerator {
         if (!walk.seen().contains(name) && walk.warned().add(type)) {
             processingEnv.getMessager()
                          .printMessage(Diagnostic.Kind.WARNING,
-                                       "Slice %s: %s, reached via %s, has no codec on a node; a call that crosses nodes fails.".formatted(walk.model()
-                                                                                                                                              .simpleName(),
-                                                                                                                                          type,
-                                                                                                                                          reach.location()));
+                                       "Slice %s: %s, reached via %s, has no codec on a node; a call that crosses nodes fails.%s".formatted(walk.model()
+                                                                                                                                                .simpleName(),
+                                                                                                                                            type,
+                                                                                                                                            reach.location(),
+                                                                                                                                            replacementHint(type)));
         }
+    }
+
+    private static String replacementHint(String type) {
+        return Option.option(REPLACEMENTS.get(type))
+                     .map(replacement -> " Declare " + replacement + " instead.")
+                     .or("");
     }
 
     private void refuseEndless(Reach reach, Walk walk) {

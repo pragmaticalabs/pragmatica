@@ -96,6 +96,31 @@ public interface BadService {
 }
 ```
 
+### Types in Signatures and Records
+
+A slice signature and the records it reaches travel between nodes, so each type needs a codec on the receiving node.
+
+| Use | Types |
+|-----|-------|
+| Java language | primitives and their boxes, `String`, `byte[]`, your own `enum`, records and sealed interfaces |
+| Numbers | `java.math.BigInteger`, `java.math.BigDecimal` |
+| Time | `Instant`, `LocalDate`, `LocalTime`, `LocalDateTime`, `OffsetDateTime`, `ZonedDateTime`, `ZoneId`, `ZoneOffset`, `Duration`, `Period` (all in `java.time`) |
+| Identifiers and locale | `java.util.UUID`, `java.net.URI`, `java.util.Locale`, `java.util.Currency` |
+| Containers | `java.util.List`, `Set`, `Map`, `org.pragmatica.lang.Option`, `Result`, `Unit` |
+
+A `Locale` that its language tag cannot carry is refused by the sending node.
+
+These have no codec on purpose. Declare the replacement:
+
+| Not supported | Declare |
+|---------------|---------|
+| `java.util.Date`, `java.sql.Timestamp` | `java.time.Instant` |
+| `java.util.Optional`, `OptionalInt`, `OptionalLong`, `OptionalDouble` | `org.pragmatica.lang.Option` |
+| `java.net.URL` (its `equals` resolves host names) | `java.net.URI` |
+| `java.net.InetAddress` | `String` |
+
+The build warns for a reachable type without a codec and names the type and the path to it.
+
 ## @ResourceQualifier Meta-Annotation
 
 ```java
