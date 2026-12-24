@@ -289,6 +289,7 @@ public sealed interface Indexer {
         m.desiredByArtifact = Idx.remove(m.desiredByArtifact, pair.artifact(), pair.node());
         clearRemovedPending(m, pair);
         m.reissues = m.reissues.remove(pair);
+        dropUnkeyedSighting(m, pair);
         trackVersion(m, pair);
 
         return refreshPair(m, pair);
@@ -311,6 +312,7 @@ public sealed interface Indexer {
         m.observedByNode = Idx.remove(m.observedByNode, pair.node(), pair.artifact());
         m.observedByArtifact = Idx.remove(m.observedByArtifact, pair.artifact(), pair.node());
         m.transitionedAt = m.transitionedAt.remove(pair);
+        dropUnkeyedSighting(m, pair);
         trackVersion(m, pair);
 
         return refreshPair(m, pair);
@@ -324,6 +326,16 @@ public sealed interface Indexer {
         m.versionsByBase = present
                            ? Idx.add(m.versionsByBase, artifact.base(), artifact)
                            : Idx.remove(m.versionsByBase, artifact.base(), artifact);
+
+        return m;
+    }
+
+    /// #4049: a pair with no key left has no sighting. Its one reader (`Divergence.ageMs`) needs a desired key, and [#indexDesired] sets the
+    /// clock again when one is committed.
+    private static ClusterModel dropUnkeyedSighting(ClusterModel m, SlicePair pair) {
+        if (!m.desired.containsKey(pair) && !m.observed.containsKey(pair)) {
+            m.seenAt = m.seenAt.remove(pair);
+        }
 
         return m;
     }
