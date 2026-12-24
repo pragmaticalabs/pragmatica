@@ -6,16 +6,29 @@ package org.pragmatica.aether.config.cluster;
 import org.pragmatica.lang.Option;
 
 
-public record RuntimeProfile(RuntimeType type, Option<String> image, Option<String> jvmArgs, Option<String> jarUrl) {
+/// `jarSha256` is the hash the operator expects for the JAR at `jarUrl`; the node refuses a JAR that differs.
+public record RuntimeProfile(RuntimeType type,
+                             Option<String> image,
+                             Option<String> jvmArgs,
+                             Option<String> jarUrl,
+                             Option<String> jarSha256) {
     public static RuntimeProfile runtimeProfile(RuntimeType type, Option<String> image, Option<String> jvmArgs) {
-        return new RuntimeProfile(type, image, jvmArgs, Option.empty());
+        return new RuntimeProfile(type, image, jvmArgs, Option.empty(), Option.empty());
     }
 
     public static RuntimeProfile runtimeProfile(RuntimeType type,
                                                 Option<String> image,
                                                 Option<String> jvmArgs,
                                                 Option<String> jarUrl) {
-        return new RuntimeProfile(type, image, jvmArgs, jarUrl);
+        return new RuntimeProfile(type, image, jvmArgs, jarUrl, Option.empty());
+    }
+
+    public static RuntimeProfile runtimeProfile(RuntimeType type,
+                                                Option<String> image,
+                                                Option<String> jvmArgs,
+                                                Option<String> jarUrl,
+                                                Option<String> jarSha256) {
+        return new RuntimeProfile(type, image, jvmArgs, jarUrl, jarSha256);
     }
 
     /// Mirrors the renderer's launch choice: container runtimes (and an absent profile, handled by the caller)
