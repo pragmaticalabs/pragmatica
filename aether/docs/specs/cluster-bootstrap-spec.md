@@ -849,7 +849,7 @@ The bootstrap command `aether cluster bootstrap --config <file>` executes six se
 
 | Source Type | Action                                                                                  |
 |-------------|-----------------------------------------------------------------------------------------|
-| Cloud       | For each role sub-table, call `CloudProviderSupport.provisionVia(ComputeProvider, NodeGroupConfig)` (spot is expressed as `InstanceType.SPOT` on the resolved `ProvisionRequest`, not a separate method). Wait for `running` status. Then create firewall rules (see below). |
+| Cloud       | For each role sub-table, provision the nodes one at a time: build one `ProvisionSpec` per node (planned node id, role, instance type, user data) and call `CloudProviderSupport.provisionOne(ComputeProvider, String, ProvisionSpec)`, moving to the source's next zone on capacity-unavailability. The bootstrap asks for `InstanceType.ON_DEMAND` for every role, `spot` included. Wait for `running` status. Then create firewall rules (see below). |
 | SSH         | No-op for node provisioning. Hosts already exist.                                        |
 | Forge       | No-op for node provisioning. Ember nodes are created in-process during Phase 4.          |
 | Docker      | For each role sub-table, create containers via `DockerComputeProvider`. Wait for `running` status. |
