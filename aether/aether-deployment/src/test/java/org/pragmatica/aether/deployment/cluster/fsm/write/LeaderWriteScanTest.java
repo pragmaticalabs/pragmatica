@@ -30,20 +30,18 @@ class LeaderWriteScanTest {
     private static final Pattern CLUSTER_ACCESSOR = Pattern.compile("\\.\\s*cluster\\s*\\(\\s*\\)|::\\s*cluster\\b");
     private static final Pattern HIERARCHY_WRITER = Pattern.compile("\\bHierarchyStateWriter\\b");
     private static final Pattern STORE_PROCESS = Pattern.compile("(?i:kvStore|store)\\s*(?:\\(\\s*\\))?\\s*\\.\\s*process\\s*\\(");
-    private static final Pattern CLUSTER_APPLY = Pattern.compile("cluster\\s*\\.\\s*apply\\s*\\(");
+    private static final Pattern CLUSTER_APPLY = Pattern.compile("cluster\\s*(?:\\.\\s*apply\\s*\\(|::\\s*apply\\b)");
     /// A member declaration on one line: modifiers, a type and a name followed by its parameter list and body.
     private static final Pattern METHOD_DECLARATION = Pattern.compile("(?m)^[ \\t]*(?:(?:public|private|protected|static|final|default|synchronized)[ \\t]+)*"
                                                                       + "(?:<[^>\\n]+>[ \\t]+)?(?!(?:return|new|else|throw)\\b)[\\w.<>\\[\\],?]+(?:[ \\t]+[\\w.<>\\[\\],?]+)*[ \\t]+"
                                                                       + "(?!(?:if|for|while|switch|catch|synchronized)\\b)(\\w+)[ \\t]*\\([^;{]*\\)[ \\t]*(?:throws[^{;]*)?\\{");
     private static final Pattern CLUSTER_PARAMETER = Pattern.compile("ClusterNode<KVCommand<AetherKey>>\\s+cluster\\b");
     private static final Pattern CLUSTER_TOKEN = Pattern.compile("(?<![.\\w])cluster\\b");
-    /// S3: every `cluster.apply` in SchemaOrchestratorService, by method, until P4 routes them through a writer.
-    private static final Map<String, Integer> SCHEMA_APPLIES = Map.of("recordOutcome", 1,
+    /// S3: every `cluster.apply` or `cluster::apply` in SchemaOrchestratorService, by method, until P4 routes them through a writer.
+    private static final Map<String, Integer> SCHEMA_APPLIES = Map.of("writeRecord", 1,
                                                                       "acquireLock", 1,
                                                                       "renewalPut", 1,
-                                                                      "putLock", 1,
-                                                                      "updateStatus", 1,
-                                                                      "updateStatusWithAttempt", 1);
+                                                                      "putLock", 1);
 
     @Test
     void scope_isClusterFsmOutsideTheWriters() {
@@ -101,6 +99,8 @@ class LeaderWriteScanTest {
         assertThat(STORE_PROCESS.matcher(strip("ctx.kvStore().process(batch);")).find()).as("S5").isTrue();
         assertThat(appliesByMethod(strip("    private Promise<Unit> sneak(String name) {\n        return cluster.apply(List.of());\n    }\n")))
                 .as("S3 attributes an apply to its method").isEqualTo(Map.of("sneak", 1));
+        assertThat(appliesByMethod(strip("    private Promise<Unit> sneak(String name) {\n        return write(cluster::apply);\n    }\n")))
+                .as("S3 sees the method reference").isEqualTo(Map.of("sneak", 1));
     }
 
     @Test
