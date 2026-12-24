@@ -27,6 +27,7 @@ import org.pragmatica.aether.slice.blueprint.BlueprintArtifactParser;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.MigrationEntry;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.SliceTargetFence;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaMigrationLockKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -39,6 +40,8 @@ import org.pragmatica.aether.slice.repository.Location;
 import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVCommand.LeaderTransaction;
+import org.pragmatica.cluster.state.kvstore.KVCommand.Mutation;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Put;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.WitnessedRemoval;
@@ -46,7 +49,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.db.migration.MigrationError;
 import org.pragmatica.db.migration.MigrationFence;
 import org.pragmatica.lang.Cause;
-import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Functions.Fn3;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -264,7 +267,7 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
         return executeUndoOrBaseline(datasourceName,
                                      targetVersion,
                                      "undo",
-                                     _ -> Promise.success(unit()),
+                                     this::undoFenceCheck,
                                      (connector, scripts, owner) -> schemaManager.undo(datasourceName,
                                                                                        targetVersion,
                                                                                        scripts,
@@ -288,7 +291,7 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
         return executeUndoOrBaseline(datasourceName,
                                      version,
                                      "baseline",
-                                     stage -> baselineFenceCheck(datasourceName, version, force, stage),
+                                     (_, stage) -> baselineFenceCheck(datasourceName, version, force, stage),
                                      (connector, scripts, owner) -> schemaManager.baseline(datasourceName,
                                                                                            version,
                                                                                            scripts,
@@ -316,7 +319,7 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
     private Promise<Unit> executeUndoOrBaseline(String datasourceName,
                                                 int requestedVersion,
                                                 String operation,
-                                                Fn1<Promise<Unit>, String> fenceCheck,
+                                                Fn2<Result<SchemaVersionValue>, SchemaVersionValue, String> fenceCheck,
                                                 Fn3<Promise<AetherSchemaManager.SchemaResult>, SqlConnector, List<MigrationEntry>, BlueprintId> terminalOp) {
         var versionKey = SchemaVersionKey.schemaVersionKey(datasourceName);
 
@@ -329,7 +332,7 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
                                                       value,
                                                       fenceCheck,
                                                       terminalOp))
-                      .or(() -> schemaRecordVanished(datasourceName, operation));
+                      .or(() -> schemaRecordVanished(datasourceName, operation).promise());
     }
 
     /// The route layer (`SchemaRoutes.undoToVersion`/`baselineAtVersion`) already confirms the
@@ -338,21 +341,23 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
     /// record deleted between that check and this call) rather than a path any route drives today;
     /// no route deletes a schema version record. A bare [Cause] (500) is deliberate here, unlike
     /// every genuine failure below: this one has no semantic status of its own to carry.
-    private static Promise<Unit> schemaRecordVanished(String datasourceName, String operation) {
+    private static Cause schemaRecordVanished(String datasourceName, String operation) {
         return Causes.cause("Schema version record for '" + datasourceName
                            + "' disappeared between the route's existence check and " + operation
-                           + " dispatch").promise();
+                           + " dispatch");
     }
 
     private Promise<Unit> runUndoOrBaseline(String datasourceName,
                                             int requestedVersion,
                                             String operation,
                                             SchemaVersionValue value,
-                                            Fn1<Promise<Unit>, String> fenceCheck,
+                                            Fn2<Result<SchemaVersionValue>, SchemaVersionValue, String> fenceCheck,
                                             Fn3<Promise<AetherSchemaManager.SchemaResult>, SqlConnector, List<MigrationEntry>, BlueprintId> terminalOp) {
         var attemptToken = new Object();
 
-        return acquireLock(datasourceName, attemptToken).flatMap(_ -> fenceCheck.apply("under the fence, before the database is touched"))
+        return acquireLock(datasourceName, attemptToken).flatMap(_ -> fenceCheck.apply(value,
+                                                                                                                    "under the fence, before the database is touched")
+                                                                                                             .async())
                           .flatMap(_ -> resolveMigrationScripts(datasourceName, value).flatMap(scripts -> provisionAndRun(datasourceName,
                                                                                                                           scripts,
                                                                                                                           value.owningBlueprint(),
@@ -361,11 +366,10 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
                                                                                                                                                                                     operation,
                                                                                                                                                                                     value,
                                                                                                                                                                                     cause)))
-                                                               .flatMap(result -> fenceCheck.apply("under the fence, before COMPLETED is written; the database baseline already ran")
-                                                                                            .map(_ -> result))
                                                                .flatMap(result -> recordOutcome(datasourceName,
                                                                                                 operation,
                                                                                                 value,
+                                                                                                fenceCheck,
                                                                                                 result))
                                                                .flatMap(_ -> releaseLock(attemptToken))
                                                                .replaceResult(result -> finalizeAttempt(datasourceName,
@@ -373,39 +377,76 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
                                                                                                         result)));
     }
 
-    /// #217 (v1617): the route checks the record's status BEFORE this fence, so a deploy that arms a migration
-    /// (writes PENDING) after that check was overwritten by `recordOutcome`'s COMPLETED, and the migration never
-    /// ran. The status is therefore re-read under the fence twice: before the database is touched, and
-    /// immediately before the COMPLETED write. The Put itself is not a compare-and-set, so a write landing
-    /// between the second read and the Put is still possible; the window is the Put's own latency.
+    /// #217 (v1617), #1736: the route checks the record's status BEFORE this fence, so the record is read again under it: before the
+    /// database is touched, and when the COMPLETED write is built. That write expects exactly the record this check returned
+    /// ([#recordOutcome]), so a migration armed after the check refuses it and the check runs again on what is stored.
     ///
     /// `force` proceeds anyway and writes the audit line the route writes for its own override.
-    private Promise<Unit> baselineFenceCheck(String datasourceName, int version, boolean force, String stage) {
-        var status = kvStore.get(SchemaVersionKey.schemaVersionKey(datasourceName))
-                            .filter(SchemaOrchestratorServiceInstance::isSchemaVersionValue)
-                            .map(SchemaVersionValue.class::cast)
-                            .map(SchemaVersionValue::status);
-
-        return status.filter(s -> s == SchemaStatus.PENDING || s == SchemaStatus.MIGRATING || s == SchemaStatus.UNKNOWN)
-                     .fold(() -> Promise.success(unit()),
-                           inFlight -> force
-                                       ? forcedBaseline(datasourceName, version, inFlight, stage)
-                                       : SchemaError.BaselineOverInFlightMigration.baselineOverInFlightMigration(datasourceName,
-                                                                                                                 inFlight,
-                                                                                                                 stage).promise());
+    private Result<SchemaVersionValue> baselineFenceCheck(String datasourceName, int version, boolean force, String stage) {
+        return committedRecord(datasourceName).toResult(schemaRecordVanished(datasourceName, "baseline"))
+                              .flatMap(current -> admitBaseline(current, version, force, stage));
     }
 
-    private static Promise<Unit> forcedBaseline(String datasourceName,
-                                                int version,
-                                                SchemaStatus overridden,
-                                                String stage) {
+    private static Result<SchemaVersionValue> admitBaseline(SchemaVersionValue current, int version, boolean force, String stage) {
+        return switch (current.status()) {
+            case COMPLETED, FAILED -> Result.success(current);
+            case PENDING, MIGRATING, UNKNOWN -> force
+                                                ? forcedBaseline(current, version, stage)
+                                                : SchemaError.BaselineOverInFlightMigration.baselineOverInFlightMigration(current.datasourceName(),
+                                                                                                                          current.status(),
+                                                                                                                          stage)
+                                                                                           .result();
+        };
+    }
+
+    private static Result<SchemaVersionValue> forcedBaseline(SchemaVersionValue overridden, int version, String stage) {
         AUDIT.warn("SCHEMA_BASELINE_FORCED datasource={} version={} overriddenStatus={} stage={}",
-                   datasourceName,
+                   overridden.datasourceName(),
                    version,
-                   overridden,
+                   overridden.status(),
                    stage);
 
-        return Promise.success(unit());
+        return Result.success(overridden);
+    }
+
+    /// #1736: an undo has no override, so it writes only over the record it started from.
+    private Result<SchemaVersionValue> undoFenceCheck(SchemaVersionValue read, String stage) {
+        return stillCommitted(read, "undo " + stage);
+    }
+
+    private Option<SchemaVersionValue> committedRecord(String datasourceName) {
+        return kvStore.get(SchemaVersionKey.schemaVersionKey(datasourceName))
+                      .filter(SchemaOrchestratorServiceInstance::isSchemaVersionValue)
+                      .map(SchemaVersionValue.class::cast);
+    }
+
+    private Result<SchemaVersionValue> stillCommitted(SchemaVersionValue read, String stage) {
+        return committedRecord(read.datasourceName()).filter(read::equals)
+                              .toResult(SchemaError.SchemaRecordMoved.schemaRecordMoved(read.datasourceName(),
+                                                                                        stage));
+    }
+
+    /// #1736: replaces the schema record `read` with `updated` in one leader transaction that expects exactly `read`. A refused write
+    /// reads the store again: under a new leader it is submitted again, and over a record that moved it fails with
+    /// [SchemaError.SchemaRecordMoved] and writes nothing.
+    private Promise<Unit> replaceRecord(SchemaVersionValue read, SchemaVersionValue updated) {
+        return SliceTargetFence.submit(recordWriteName(updated),
+                                       cluster::apply,
+                                       () -> stillCommitted(read,
+                                                            "before " + updated.status() + " is written").flatMap(current -> recordWrite(current,
+                                                                                                                                         updated)));
+    }
+
+    private Result<LeaderTransaction<AetherKey, AetherValue>> recordWrite(SchemaVersionValue expected, SchemaVersionValue updated) {
+        var mutation = new Mutation<AetherKey, AetherValue>(SchemaVersionKey.schemaVersionKey(updated.datasourceName()),
+                                                            Option.some(expected),
+                                                            Option.some(updated));
+
+        return SliceTargetFence.transaction(kvStore, List.of(), List.of(mutation));
+    }
+
+    private static String recordWriteName(SchemaVersionValue updated) {
+        return "schema record of '" + updated.datasourceName() + "' to " + updated.status();
     }
 
     /// #543/#832 review round 1 BLOCKING 3: `provisionAndRun`'s manager call had no bound, unlike
@@ -472,16 +513,19 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
     /// post-operation version therefore cannot silently desync this KV record from the schema
     /// history table it is supposed to describe. `attemptCount` resets to 0: a completed undo or
     /// baseline is a fresh terminal state, not a retry of anything.
+    ///
+    /// #1736: the write expects the record the final check returned, so check and write are one step for the applier. A refused write
+    /// runs the check again on the stored record.
     private Promise<Unit> recordOutcome(String datasourceName,
                                         String operation,
                                         SchemaVersionValue value,
+                                        Fn2<Result<SchemaVersionValue>, SchemaVersionValue, String> fenceCheck,
                                         AetherSchemaManager.SchemaResult result) {
         log.info("Schema {} for '{}' complete: {} script(s) applied, now at version {}",
                  operation,
                  datasourceName,
                  result.appliedCount(),
                  result.currentVersion());
-        var key = SchemaVersionKey.schemaVersionKey(datasourceName);
         var updated = SchemaVersionValue.schemaVersionValue(datasourceName,
                                                             result.currentVersion(),
                                                             lastMigrationFor(operation, result),
@@ -490,10 +534,13 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
                                                             value.owningBlueprint(),
                                                             0,
                                                             reachedBy(operation));
-        KVCommand<AetherKey> command = new Put<>(key, updated);
 
-        return cluster.apply(List.of(command))
-                      .mapToUnit();
+        return SliceTargetFence.submit(recordWriteName(updated),
+                                       cluster::apply,
+                                       () -> fenceCheck.apply(value,
+                                                              "under the fence, before COMPLETED is written; the database " + operation
+                                                             + " already ran").flatMap(current -> recordWrite(current,
+                                                                                                              updated)));
     }
 
     /// #834: the outcome of an undo or baseline is the version an operator left behind, and a republish declaring a higher one is
@@ -611,13 +658,14 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
     // caller (manual retry, rebuild recovery) can ever get back in.
     private Promise<Unit> runMigration(String datasourceName, SchemaVersionValue value) {
         var startTime = System.currentTimeMillis();
+        var running = withStatus(value, SchemaStatus.MIGRATING, value.attemptCount());
 
         emitMigrationStarted(datasourceName, value);
 
-        return updateStatus(datasourceName, value, SchemaStatus.MIGRATING).flatMap(_ -> resolveAndParseMigrations(datasourceName,
+        return replaceRecord(value, running).flatMap(_ -> resolveAndParseMigrations(datasourceName,
                                                                                                                   value).timeout(schemaManager.policy()
                                                                                                                                               .migrationTimeout()))
-                           .flatMap(_ -> markCompleted(datasourceName, value, startTime))
+                           .flatMap(_ -> markCompleted(datasourceName, running, startTime))
                            .map(_ -> releaseHeld(datasourceName))
                            .mapError(cause -> handleMigrationFailure(datasourceName, value, cause));
     }
@@ -629,7 +677,7 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
         router.onPresent(r -> r.route(MigrationStarted.migrationStarted(datasourceName, artifactCoords, self)));
     }
 
-    private void emitMigrationCompleted(String datasourceName,
+    private Unit emitMigrationCompleted(String datasourceName,
                                         SchemaVersionValue value,
                                         int appliedCount,
                                         int currentVersion,
@@ -643,12 +691,25 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
                                                                             currentVersion,
                                                                             durationMs,
                                                                             self)));
+
+        return unit();
     }
 
     private Cause handleMigrationFailure(String datasourceName, SchemaVersionValue value, Cause cause) {
-        return cause instanceof MigrationError.MigrationFencedInDatabase
-               ? rescheduleWhileHeld(datasourceName, value, cause)
-               : handleCountedFailure(datasourceName, value, cause);
+        return switch (cause) {
+            case MigrationError.MigrationFencedInDatabase _ -> rescheduleWhileHeld(datasourceName, value, cause);
+            case SchemaError.SchemaRecordMoved _ -> continueFromStored(datasourceName, cause);
+            default -> handleCountedFailure(datasourceName, value, cause);
+        };
+    }
+
+    /// #1736: another write replaced the record this attempt ran for, so the attempt writes nothing over it. FER: the re-dispatch reads
+    /// the stored record and runs it if it is PENDING; the history table makes the scripts already applied a no-op.
+    private Cause continueFromStored(String datasourceName, Cause cause) {
+        log.info("Schema migration attempt for '{}' not recorded: {}", datasourceName, cause.message());
+        scheduleDispatch(datasourceName, calculateBackoff(1));
+
+        return cause;
     }
 
     /// FDB-2a ruling (A6): another database session holds the fence, so this attempt ran and read nothing. It does NOT
@@ -821,6 +882,10 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
         }
 
         if (cause instanceof SchemaError.LockAcquisitionFailed) {
+            return FailureClassification.TRANSIENT;
+        }
+        // #1736: no committed leader, or leaders changing under every submission: the record was not written, a later attempt can.
+        if (cause instanceof SliceTargetFence.SliceTargetFenceError) {
             return FailureClassification.TRANSIENT;
         }
         // #1927: resolution no longer falls through to the next source when a configured repository merely could not answer; it
@@ -1163,19 +1228,7 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
     }
 
     private Promise<Unit> updateStatus(String datasourceName, SchemaVersionValue current, SchemaStatus newStatus) {
-        var key = SchemaVersionKey.schemaVersionKey(datasourceName);
-        var updated = SchemaVersionValue.schemaVersionValue(datasourceName,
-                                                            current.currentVersion(),
-                                                            current.lastMigration(),
-                                                            newStatus,
-                                                            current.artifactCoords(),
-                                                            current.owningBlueprint(),
-                                                            current.attemptCount(),
-                                                            current.reachedBy());
-        KVCommand<AetherKey> command = new Put<>(key, updated);
-
-        return cluster.apply(List.of(command))
-                      .mapToUnit();
+        return updateStatusWithAttempt(datasourceName, current, newStatus, current.attemptCount());
     }
 
     private Promise<Unit> updateStatusWithAttempt(String datasourceName,
@@ -1183,18 +1236,21 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
                                                   SchemaStatus newStatus,
                                                   int attemptCount) {
         var key = SchemaVersionKey.schemaVersionKey(datasourceName);
-        var updated = SchemaVersionValue.schemaVersionValue(datasourceName,
-                                                            current.currentVersion(),
-                                                            current.lastMigration(),
-                                                            newStatus,
-                                                            current.artifactCoords(),
-                                                            current.owningBlueprint(),
-                                                            attemptCount,
-                                                            current.reachedBy());
-        KVCommand<AetherKey> command = new Put<>(key, updated);
+        KVCommand<AetherKey> command = new Put<>(key, withStatus(current, newStatus, attemptCount));
 
         return cluster.apply(List.of(command))
                       .mapToUnit();
+    }
+
+    private static SchemaVersionValue withStatus(SchemaVersionValue current, SchemaStatus newStatus, int attemptCount) {
+        return SchemaVersionValue.schemaVersionValue(current.datasourceName(),
+                                                     current.currentVersion(),
+                                                     current.lastMigration(),
+                                                     newStatus,
+                                                     current.artifactCoords(),
+                                                     current.owningBlueprint(),
+                                                     attemptCount,
+                                                     current.reachedBy());
     }
 
     private Promise<Unit> resolveAndParseMigrations(String datasourceName, SchemaVersionValue value) {
@@ -1378,9 +1434,12 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
     private Promise<Unit> markCompleted(String datasourceName, SchemaVersionValue value, long startTime) {
         var durationMs = System.currentTimeMillis() - startTime;
 
-        emitMigrationCompleted(datasourceName, value, 0, value.currentVersion(), durationMs);
-
-        return updateStatus(datasourceName, value, SchemaStatus.COMPLETED);
+        return replaceRecord(value,
+                             withStatus(value, SchemaStatus.COMPLETED, value.attemptCount())).map(_ -> emitMigrationCompleted(datasourceName,
+                                                                                                                              value,
+                                                                                                                              0,
+                                                                                                                              value.currentVersion(),
+                                                                                                                              durationMs));
     }
 }
 

@@ -328,8 +328,8 @@ public final class SchemaRoutes implements RouteSource {
     /// [#undoToVersion]: existence check, leader-bind, real orchestrator call, re-read for the
     /// response.
     private Promise<SchemaMigrateResponse> baselineAtVersion(String datasource, int version, boolean force) {
-        return lookupSchemaVersion(datasource).flatMap(current -> guardBaseline(current, datasource, version, force))
-                                  .flatMap(_ -> requireLeader(datasource, "baseline"))
+        return lookupSchemaVersion(datasource).flatMap(current -> requireLeader(datasource, "baseline").map(_ -> current))
+                                  .flatMap(current -> guardBaseline(current, datasource, version, force))
                                   .flatMap(_ -> nodeSupplier.get()
                                                             .schemaOrchestrator()
                                                             .baseline(datasource, version, force))
@@ -343,9 +343,10 @@ public final class SchemaRoutes implements RouteSource {
     /// status is refused too, since this node cannot tell whether a migration is in flight. `?force=true`
     /// overrides, and the override is written to the audit log with the status it overrode.
     ///
-    /// Like [#activeSliceCount] this is a snapshot read with no lock spanning it and the orchestrator
-    /// call: a migration armed in between is not caught. It catches the common case, an operator
-    /// baselining over a migration that is visibly in flight; it is not a linearizable barrier.
+    /// Runs after [#requireLeader], so an override sent to a non-leader is refused without an audit line (#1736).
+    ///
+    /// Like [#activeSliceCount] this is a snapshot read; a migration armed after it is caught by the orchestrator, whose COMPLETED
+    /// write expects the record its own check read.
     private Promise<SchemaVersionValue> guardBaseline(SchemaVersionValue current,
                                                       String datasource,
                                                       int version,

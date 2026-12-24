@@ -34,6 +34,9 @@ public final class DelegatedStorageAdapter {
     /// #800: what the latest `activate()` / `deactivate()` asked for, and how many retries of it remain. Guarded by `this`.
     private boolean wantActive = false;
     private int retriesLeft = 0;
+    /// #1736: a failed deactivation may have stopped one of the two managers while [#active] stays true, so the next activation must start
+    /// both again instead of taking the group for running. Guarded by `this`.
+    private boolean partlyStopped = false;
 
     private DelegatedStorageAdapter(DemotionManager demotionManager,
                                     StorageGarbageCollector garbageCollector,
@@ -141,9 +144,12 @@ public final class DelegatedStorageAdapter {
     }
 
     private Unit attemptActivation() {
-        if (active.get()) {
+        if (active.get() && !partlyStopped) {
             return unit();
         }
+
+        partlyStopped = false;
+        active.set(false);
 
         var demotion = demotionManager.activate().onFailure(cause -> logActivationFailure("demotion manager", cause));
         var collector = garbageCollector.activate()
@@ -221,6 +227,7 @@ public final class DelegatedStorageAdapter {
                                          .onFailure(cause -> logDeactivationFailure("demotion manager", cause)))
                      .map((_, _) -> unit())
                      .onSuccessRun(() -> active.set(false))
+                     .onFailureRun(() -> partlyStopped = true)
                      .onSuccessRun(() -> log.info("STORAGE delegation group deactivated"))
                      .onSuccessRun(this::reportDeactivated)
                      .onFailure(this::reportNotDeactivated);

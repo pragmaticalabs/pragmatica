@@ -40,6 +40,8 @@ import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.NodeState;
@@ -63,6 +65,7 @@ import org.junit.jupiter.api.Test;
 import io.netty.buffer.ByteBuf;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// Issue #518: a datasource whose declared migration set cannot be resolved must NOT report a
@@ -137,6 +140,46 @@ class SchemaMigrationResolutionTest {
             assertThat(statusesWrittenToKv()).contains(SchemaStatus.COMPLETED)
                                              .doesNotContain(SchemaStatus.FAILED);
             assertThat(schemaManager.invocations).isEmpty();
+        }
+    }
+
+    /// #1736: a deploy arms a migration (PENDING) while this attempt's own write is on its way to the applier.
+    @Nested
+    class ArmedDuringTheAttempt {
+        @Test
+        void migrateIfNeeded_doesNotOverwrite_aMigrationArmedAfterTheFinalCheck_andRunsIt() {
+            assertArmedMigrationRuns(SchemaStatus.COMPLETED);
+        }
+
+        @Test
+        void migrateIfNeeded_doesNotOverwrite_aMigrationArmedBeforeTheAttemptIsRecorded_andRunsIt() {
+            assertArmedMigrationRuns(SchemaStatus.MIGRATING);
+        }
+
+        private void assertArmedMigrationRuns(SchemaStatus refused) {
+            var orchestrator = orchestrator(unreachableArtifactStore());
+
+            seedSchemaVersion(0, "", "");
+            cluster.before(refused, () -> seedSchemaVersion(9, "", ""));
+
+            orchestrator.migrateIfNeeded(DATASOURCE)
+                        .await()
+                        .onSuccess(_ -> Assertions.fail("Reported success for a record it did not write"))
+                        .onFailure(cause -> assertThat(cause).isInstanceOf(SchemaError.SchemaRecordMoved.class));
+
+            assertThat(stored()).extracting(SchemaVersionValue::status, SchemaVersionValue::currentVersion)
+                                .containsExactly(SchemaStatus.PENDING, 9);
+            await().atMost(Duration.ofSeconds(30))
+                   .untilAsserted(() -> assertThat(stored()).extracting(SchemaVersionValue::status, SchemaVersionValue::currentVersion)
+                                                            .containsExactly(SchemaStatus.COMPLETED, 9));
+            orchestrator.stop();
+        }
+
+        private SchemaVersionValue stored() {
+            return kvStore.get(SchemaVersionKey.schemaVersionKey(DATASOURCE))
+                          .filter(SchemaVersionValue.class::isInstance)
+                          .map(SchemaVersionValue.class::cast)
+                          .or(() -> Assertions.fail("No schema version record"));
         }
     }
 
@@ -464,11 +507,23 @@ class SchemaMigrationResolutionTest {
         @Override public Promise<Unit> stop() {return Promise.unitPromise();}
 
         @Override public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
-            commands.addAll(batch);
-            kvStore.apply(batch);
+            if (batch.stream().map(RecordingClusterNode::schemaVersionOf).flatMap(Option::stream).anyMatch(value -> value.status() == hookedStatus)) {
+                hookedStatus = null;
+                hook.run();
+            }
 
-            return Promise.success(Collections.emptyList());
+            commands.addAll(batch);
+            return Promise.success(kvStore.apply(batch));
         }
+
+        /// Runs `action` once, before the first write of a record with `status` is applied.
+        void before(SchemaStatus status, Runnable action) {
+            hook = action;
+            hookedStatus = status;
+        }
+
+        private volatile SchemaStatus hookedStatus;
+        private volatile Runnable hook = () -> {};
 
         List<SchemaVersionValue> schemaVersionPuts() {
             synchronized (commands) {
@@ -480,23 +535,36 @@ class SchemaMigrationResolutionTest {
         }
 
         private static Option<SchemaVersionValue> schemaVersionOf(KVCommand<AetherKey> command) {
-            return command instanceof KVCommand.Put<AetherKey, ?> put && put.value() instanceof SchemaVersionValue value
-                   ? Option.some(value)
-                   : Option.none();
+            return switch (command) {
+                case KVCommand.Put<AetherKey, ?> put when put.value() instanceof SchemaVersionValue value -> Option.some(value);
+                case KVCommand.LeaderTransaction<AetherKey, ?> transaction -> transaction.mutations()
+                                                                                         .getFirst()
+                                                                                         .replacement()
+                                                                                         .filter(SchemaVersionValue.class::isInstance)
+                                                                                         .map(SchemaVersionValue.class::cast);
+                default -> Option.none();
+            };
         }
     }
 
     private static final class InMemoryKvStore extends KVStore<AetherKey, AetherValue> {
         InMemoryKvStore(MessageRouter router) {
             super(router, stubSerializer(), stubDeserializer());
+            seedLeader();
+        }
+
+        /// The orchestrator's record writes are leader transactions, admitted only under a committed leader.
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private void seedLeader() {
+            process(createBatch((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, new LeaderValue(NodeId.randomNodeId(), 1)))));
         }
 
         void put(AetherKey key, AetherValue value) {
             process(createBatch(List.of(new KVCommand.Put<>(key, value))));
         }
 
-        void apply(List<KVCommand<AetherKey>> batch) {
-            process(createBatch(batch));
+        <R> List<R> apply(List<KVCommand<AetherKey>> batch) {
+            return process(createBatch(batch));
         }
     }
 

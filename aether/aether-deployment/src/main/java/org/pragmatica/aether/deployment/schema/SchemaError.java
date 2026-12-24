@@ -150,6 +150,26 @@ public sealed interface SchemaError extends Cause {
         }
     }
 
+    /// #1736: the schema record changed after the operation read it, so the operation's own record was not written; the stored record
+    /// stands. HTTP 409: the caller reads the schema status and decides again.
+    record SchemaRecordMoved(String datasource, String stage) implements SchemaError, HttpStatusAware {
+        public static SchemaRecordMoved schemaRecordMoved(String datasource, String stage) {
+            return new SchemaRecordMoved(datasource, stage);
+        }
+
+        @Override
+        public String message() {
+            return "Schema record for datasource '" + datasource
+                 + "' was changed by another write (" + stage
+                 + "); the stored record was left as it is, check the schema status before trying again";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
     /// #543 condition 4: surfaces as HTTP 409 on `/baseline` — the request is well-formed and the
     /// datasource exists; the conflict is with existing database state (versioned migrations already
     /// applied), exactly the [DatasourceOwnershipConflict] precedent below. Recovery: baseline is not
