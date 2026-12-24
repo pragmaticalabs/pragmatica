@@ -62,6 +62,10 @@ NodeIds with empty state is not a supported restart mode (#1543).
    leader failover (the split resumes once both versions are ACTIVE on the new nodes); promote, rollback
    and complete work on it `[verified: DeploymentRestoreReloadTest, unit level]`.
 
+**Check the API keys after a restore.** A restore brings keys back as they were backed up, so check the key
+list afterwards (`aether cluster list-keys`) and revoke again any key that was revoked after that backup. If
+no stored ADMIN key is valid, see [below](#when-no-stored-admin-key-is-valid).
+
 **What the restore changes on the way in** (the only normalisation, in `BackupRestoreCoordinator.normalised`):
 
 | Entry | Restored as | Why |
@@ -197,6 +201,37 @@ configuration that enables it), it keeps the committed setting, commits nothing,
 once per leadership term). It raises `BACKUP_CONFIG_RESTORED` (INFO, only after the warning) when it stops leading. It does not
 refuse the decision: that would hold the restore gate closed and refuse every cluster-state write for as long as the node leads.
 Fix it by restarting the node with the cluster's `[backup]`, or by moving leadership to a node that has it.
+
+## When no stored ADMIN key is valid
+
+The bootstrap admin key is created once, on a first start that finds no record of it and no ADMIN key record. A stored
+record is final: a key that was revoked or has expired stays so across leader changes, restarts and restores, and
+no new bootstrap admin key is created beside it. Each new leader then logs one `WARN` that names the way back:
+
+1. Declare a key with role ADMIN in the configuration file of **every node**, workers included:
+
+   ```toml
+   [app-http.api-keys.my-admin-key-value]
+   name = "recovery-admin"
+   roles = ["service"]
+   authorization_role = "ADMIN"
+   ```
+
+2. Bring every node up with that file. A node id never returns, so this is not a restart in place:
+   - with a valid stored key of role OPERATOR: replace the nodes one at a time under new ids, the leader last
+     (`POST /api/v1/nodes/replace/<node-id>`, see [deployment](deployment.md)). The cluster keeps its quorum;
+   - without one: restart the whole cluster [as above](#restarting-a-whole-cluster--a-regular-start-then-the-restore).
+     The replacement call itself takes role OPERATOR, so there is no key to start it with.
+3. Create a stored ADMIN key with it (`POST /api/v1/cluster/keys`) and check that it works. The declared key stays
+   valid on every node that has it in its file, so take it out of the files at the next replacement of the nodes.
+
+**While only some nodes have the entry, the key is refused at times (`401 Invalid API key`), depending on which node
+owns the request.** This is not a wrong key: each node checks the key against its own file. The refusing node logs a
+`WARN` with the sending node and the request id, at most one per sending node per minute, with a count of the rest.
+To find the key id, set the log level of `org.pragmatica.aether.audit` to DEBUG on the sending node (it is WARN by
+default) and look for that request id in its `MGMT_ACCESS` lines.
+
+`[verified: EmberConfigAdminKeyRecoveryTest, both ways on three core nodes; workers from the code only]`
 
 ## Storage metadata snapshots — a separate mechanism, per node, per storage instance
 

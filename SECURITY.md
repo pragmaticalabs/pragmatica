@@ -289,8 +289,8 @@ is to replace the secret on every node at once. **The sequence as a whole is not
    [backup-recovery.md](aether/docs/operators/runbooks/backup-recovery.md#restarting-a-whole-cluster--a-regular-start-then-the-restore).
    A rotated gossip key is not in the backup, so gossip keys derive from the new secret.
 5. The restore brings API keys back with the rest of the state, including the bootstrap admin key and
-   any key an intruder created. Treat every restored key as known to the intruder. While an active
-   `ADMIN` key is restored, no new bootstrap admin key is registered. Create a new one with
+   any key an intruder created. Treat every restored key as known to the intruder. While any
+   `ADMIN` key record is restored, whatever its status, no new bootstrap admin key is registered. Create a new one with
    `aether cluster rotate-key --role ADMIN --key-id <old admin key>`, then revoke every other key you
    did not create yourself, the old bootstrap key first:
    `aether cluster revoke-key <keyId> --immediate` (`aether cluster list-keys --audit` shows them).
