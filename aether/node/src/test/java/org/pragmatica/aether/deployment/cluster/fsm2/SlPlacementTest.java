@@ -11,6 +11,7 @@ import java.util.Map;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterEffect.Warn;
+import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
@@ -350,6 +351,46 @@ class SlPlacementTest {
                           new VersionRoutingValue(ORDERS.version(), ORDERS_V2.version(), 10, 90, FsmHarness.START_WALL));
             h.activate();
             h.seed(new SliceTargetKey(ORDERS_V2.base()), target(ORDERS_V2, 2, 1, "CORE_ONLY"));
+            h.drain();
+            assertThat(goalOf(h, CORE_1, ORDERS)).isEqualTo(Option.some(SliceGoal.ACTIVE));
+        }
+
+        /// The restore burst of a rolling update in aether's replay order (routing, blueprint, target, instance rows), through the active
+        /// engine. Red when: the old version is unloaded mid-update, or activated while its dependency is not ACTIVE.
+        @Test
+        void restoreBurst_duringARollingUpdate_neitherUnloadsNorActivatesTheOldVersion() {
+            var h = threeCores();
+            var app = "org.example:app:1.0.0";
+
+            h.activate();
+            h.seed(new VersionRoutingKey(ORDERS.base()),
+                   new VersionRoutingValue(ORDERS.version(), ORDERS_V2.version(), 100, 0, FsmHarness.START_WALL));
+            h.seed(new AppBlueprintKey(blueprintId(app)),
+                   blueprint(app, false, ATTEMPT, slice(BILLING, 1, 1, Set.of()), slice(ORDERS, 1, 1, Set.of(BILLING))));
+            h.seed(new SliceTargetKey(ORDERS.base()), target(ORDERS_V2, 1, 1, "CORE_ONLY"));
+            h.seed(new SliceDesiredKey(CORE_1, ORDERS), desired(SliceGoal.LOADED, G1));
+            h.seed(new SliceObservedKey(CORE_1, ORDERS), row(SliceObservedState.LOADED, 1L, G1, process(0L)));
+            h.drain();
+            assertThat(goalOf(h, CORE_1, ORDERS)).isEqualTo(Option.some(SliceGoal.LOADED));
+        }
+
+        /// The restore burst that drops the blueprint mid-update: the routing arrives ahead of the removal.
+        /// Red when: the old version is unloaded although its rolling update is still routed.
+        @Test
+        void restoreBurst_droppingTheBlueprintMidUpdate_keepsTheOldVersion() {
+            var h = threeCores();
+            var app = "org.example:app:1.0.0";
+
+            h.seedQuietly(new AppBlueprintKey(blueprintId(app)),
+                          blueprint(app, false, ATTEMPT, slice(ORDERS, 1, 1, Set.of())));
+            h.seedQuietly(new SliceTargetKey(ORDERS.base()), ownedTarget(ORDERS, 1, 1, blueprintId(app)));
+            seedGoal(h, CORE_1, ORDERS, SliceGoal.ACTIVE, G1);
+            seedRow(h, CORE_1, ORDERS, SliceObservedState.ACTIVE, G1, 0L);
+            h.activate();
+            h.seed(new VersionRoutingKey(ORDERS.base()),
+                   new VersionRoutingValue(ORDERS.version(), ORDERS_V2.version(), 100, 0, FsmHarness.START_WALL));
+            h.seed(new SliceTargetKey(ORDERS.base()), ownedTarget(ORDERS_V2, 1, 1, blueprintId(app)));
+            h.seedRemove(new AppBlueprintKey(blueprintId(app)));
             h.drain();
             assertThat(goalOf(h, CORE_1, ORDERS)).isEqualTo(Option.some(SliceGoal.ACTIVE));
         }

@@ -9,6 +9,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,6 +18,7 @@ import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.deployment.node.machine.LegCommand;
 import org.pragmatica.aether.deployment.node.machine.LegCommand.LegKind;
 import org.pragmatica.aether.deployment.wiring.RuntimeFixtures.FakeSliceStore;
+import org.pragmatica.aether.slice.ExecutionMode;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.Slice;
 import org.pragmatica.aether.slice.SliceMethod;
@@ -25,6 +27,7 @@ import org.pragmatica.aether.slice.blueprint.OwningBlueprintResolver;
 import org.pragmatica.aether.slice.blueprint.TopicAddressResolver;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.BlueprintStreamBindingsKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamRegistryHolderKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamRegistryKey;
@@ -32,6 +35,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.TopicPublisherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.TopicSubscriptionKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BlueprintStreamBindingsValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.TopicPublisherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.TopicSubscriptionValue;
@@ -45,6 +49,7 @@ import org.pragmatica.config.ProviderBasedConfigService;
 import org.pragmatica.config.source.TomlConfigSource;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
+import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
@@ -250,10 +255,17 @@ class SliceLegBuildersTest {
         ConfigService.setInstance(realBinderOver(TOML + "\n[streams.ghost]\npartitions = 2\n"));
         legs(slice, LegKind.STREAM_REGISTRATION);
 
+        legs(slice, LegKind.STREAM_REGISTRATION);
+
         awaitWarnings(2);
-        assertThat(adapterWarnings).hasSize(2);
+        org.awaitility.Awaitility.await().during(java.time.Duration.ofMillis(300)).atMost(java.time.Duration.ofSeconds(5)).until(() -> adapterWarnings.size() == 2);
         assertThat(adapterWarnings.getFirst().message()).contains("could NOT be registered");
         assertThat(adapterWarnings.get(1).message()).contains("is registered again");
+        assertThat(adapterWarnings).extracting(OperatorWarning::code)
+                                   .containsExactly(OperatorWarningCode.STREAM_CONSUMER_NOT_REGISTERED,
+                                                    OperatorWarningCode.STREAM_CONSUMER_REGISTERED_AGAIN);
+        assertThat(adapterWarnings).extracting(OperatorWarning::subject)
+                                   .containsOnly(ARTIFACT + ".onGhost[streams.ghost]");
     }
 
     @Test
@@ -275,7 +287,51 @@ class SliceLegBuildersTest {
                                                  cron = "nonsense"
                                                  """));
 
-        assertThat(failureOf(new RuntimeFixtures.ScheduledSlice())).contains("every now and then").contains("nonsense");
+        assertThat(failureOf(new RuntimeFixtures.ScheduledSlice())).contains("every now and then",
+                                                                             "nonsense",
+                                                                             "scheduling.sweep.sweep",
+                                                                             "scheduling.nightly.nightly",
+                                                                             "Invalid interval format",
+                                                                             "exactly 5 fields");
+    }
+
+    /// Red when: a publish is written under another key, or loses the schedule text, the execution mode or the registering node.
+    @Test
+    void scheduledTasks_publishTheScheduleModeAndNodeUnderTheTaskKey() {
+        ConfigService.setInstance(realBinderOver("""
+                                                 [scheduling.sweep]
+                                                 interval = "60s"
+                                                 execution_mode = "ALL"
+                                                 [scheduling.nightly]
+                                                 cron = "0 0 * * *"
+                                                 """));
+
+        assertThat(legs(new RuntimeFixtures.ScheduledSlice(),
+                        LegKind.SCHEDULED_TASK)).containsExactly(new KVCommand.Put<>(taskKey("scheduling.sweep", "sweep"),
+                                                                                     ScheduledTaskValue.intervalTask(SELF,
+                                                                                                                     "60s",
+                                                                                                                     ExecutionMode.ALL)),
+                                                                 new KVCommand.Put<>(taskKey("scheduling.nightly", "nightly"),
+                                                                                     ScheduledTaskValue.cronTask(SELF,
+                                                                                                                 "0 0 * * *",
+                                                                                                                 ExecutionMode.SINGLE)));
+    }
+
+    /// Red when: a section that sets neither interval nor cron is skipped or published instead of failing the activation.
+    @Test
+    void aScheduleSectionWithNeitherIntervalNorCron_failsTheLegs() {
+        ConfigService.setInstance(realBinderOver("""
+                                                 [scheduling.sweep]
+                                                 execution_mode = "SINGLE"
+                                                 [scheduling.nightly]
+                                                 cron = "0 0 * * *"
+                                                 """));
+
+        assertThat(failureOf(new RuntimeFixtures.ScheduledSlice())).contains("scheduling.sweep.sweep");
+    }
+
+    private static ScheduledTaskKey taskKey(String section, String method) {
+        return ScheduledTaskKey.scheduledTaskKey(section, ARTIFACT, MethodName.methodName(method).unwrap());
     }
 
     /// The legs ride in one ACTIVE batch; their order is topics, then streams, then scheduled tasks, not the manifest's.
@@ -345,6 +401,21 @@ class SliceLegBuildersTest {
 
         assertThat(builders.legs(ARTIFACT, slice).unwrap()).isEmpty();
         assertThat(builders.streamReferences(ARTIFACT, slice)).isEmpty();
+    }
+
+    /// Red when: an unreadable manifest is silent or fails the legs, or an absent one is warned about.
+    @Test
+    void anUnreadableManifest_isWarnedAndSkipped_whileAnAbsentOneIsSilent() {
+        try (var warnings = LogCapture.capture(SliceLegBuilders.class, Level.WARN, false)) {
+            assertThat(builders.legs(ARTIFACT, new RuntimeFixtures.BareSlice()).unwrap()).isEmpty();
+            assertThat(warnings.messages()).isEmpty();
+
+            assertThat(builders.legs(ARTIFACT, new RuntimeFixtures.BrokenManifestSlice()).unwrap()).isEmpty();
+            assertThat(warnings.messages()).isNotEmpty()
+                                           .allSatisfy(message -> assertThat(message).contains("Could not read manifest",
+                                                                                               ARTIFACT.asString(),
+                                                                                               "Malformed"));
+        }
     }
 
     // -- teardown (PREPARE_TEARDOWN, phase-3 design 4.3 step map; N13, N16) ----------------------------------------------------------

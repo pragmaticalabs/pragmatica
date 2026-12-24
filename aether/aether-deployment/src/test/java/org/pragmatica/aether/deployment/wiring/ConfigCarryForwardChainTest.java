@@ -156,13 +156,17 @@ class ConfigCarryForwardChainTest {
 
     /// A quorum loss suspends the serving instance (SUSPEND), and the next entry runs its REACTIVATE chain over the slice still loaded.
     private void suspendAndReenter(NodeRig rig) {
+        suspend(rig);
+        rig.interpreter.requestEntry(false);
+        rig.settle();
+    }
+
+    private void suspend(NodeRig rig) {
         var before = counted.stream().filter("SUSPEND:done"::equals).count();
 
         rig.loaded = Set.of(ORDERS);
         rig.interpreter.deliver(new NodeFsmInput.QuorumDisappeared());
         rig.awaitThat(() -> counted.stream().filter("SUSPEND:done"::equals).count() > before);
-        rig.interpreter.requestEntry(false);
-        rig.settle();
     }
 
     /// The factory the F2b JSON manifests name; `ConfigNotificationManager` calls its `notifyConfigUpdate` reflectively.
@@ -344,6 +348,18 @@ class ConfigCarryForwardChainTest {
                 rig.awaitThat(() -> counted.stream().filter("REGISTER_BRIDGE:done"::equals).count() > reactivations);
                 changeAndAwait("after-reactivation");
                 assertThat(feed.subscriberCount(ORDERS.asString())).as("suspension is not an unload").isEqualTo(1);
+            }
+        }
+
+        /// Red when: the suspension releases the subscriptions, so a change made while the node is suspended is lost.
+        @Test
+        void changeMadeWhileSuspended_isDelivered() {
+            seedLoadedSliceWithASubscription();
+
+            try (var rig = rigOver(store)) {
+                activate(rig);
+                suspend(rig);
+                changeAndAwait("while-suspended");
             }
         }
 

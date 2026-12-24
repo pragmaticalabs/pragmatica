@@ -94,6 +94,23 @@ class GapCommunityTest {
         assertThat(communityOf(complete, W1)).as("a finished operation reserves nothing: ties by id").isEqualTo("p-a");
     }
 
+    /// Red when: a retired policy (target_size 0) takes a worker, through the reservation of a live placement operation or as a configured
+    /// choice.
+    @Test
+    void retiredPolicy_takesNoWorker_evenAReservedOne() {
+        var reserved = world(Map.of("p-a", policy("p-a", 0, "s1", Option.none()), "p-b", policy("p-b", 4, "s1", Option.none())),
+                             Map.of(W1, "s1"));
+
+        reserved.h.seed(new CommunityPlacementOperationKey("p-a"),
+                        operation("p-a", W1, "s1", PlacementOperationPhase.AWAITING_READY));
+        join(reserved, W1, 21L);
+        assertThat(communityOf(reserved, W1)).isEqualTo("p-b");
+        var onlyRetired = world(Map.of("p-a", policy("p-a", 0, "s1", Option.none())), Map.of(W1, "s1"));
+
+        join(onlyRetired, W1, 21L);
+        assertThat(communityOf(onlyRetired, W1)).isNotEqualTo("p-a");
+    }
+
     private static CommunityPlacementOperationValue operation(String community,
                                                               NodeId target,
                                                               String source,
