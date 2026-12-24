@@ -1034,7 +1034,7 @@ class ClusterDestroyCommandTest {
                         .onSuccess(code -> assertEquals(ExitCode.SUCCESS, (int) code,
                                                         "the operator asked for the undrained teardown, so it succeeds"));
                 assertEquals(1, cleanups.get(), "the forced path DOES reap cloud resources");
-                assertTrue(stdout().contains("--force-undrained: continuing with an EMPTY node list"),
+                assertTrue(stdout().contains("NOTHING was drained or shut down"),
                            () -> "and says so, so the transcript records that no drain happened; got:\n" + stdout());
             } finally {
                 ClusterDestroyCommand.registryRemover = originalRemover;
