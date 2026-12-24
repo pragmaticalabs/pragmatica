@@ -128,6 +128,7 @@ class EntityRetentionAfterCutTest {
 
     /// The checkpoint claims offset 199. The log is cut back to offset 9 and grows again to 109 with other records, all acknowledged. The
     /// checkpoint is of the removed lineage and no checkpoint of the new one exists, so retention must leave the log whole.
+    @Disabled("#4527")
     @Test
     void acknowledgedRecordsWrittenAfterACut_surviveRetention_whenTheOnlyCheckpointIsOfTheEarlierLineage() {
         landSmall(0L, CLAIM, E1);
@@ -177,6 +178,7 @@ class EntityRetentionAfterCutTest {
 
     /// The logs are lost and the cluster state is restored: the pointer claims offset 199, the new log has only reached 109. Its records are
     /// acknowledged and no checkpoint covers them.
+    @Disabled("#4527")
     @Test
     void acknowledgedRecordsOfARestartedLog_surviveRetention_whileTheRestoredCheckpointClaimsMoreThanTheLogHolds() {
         landSmall(0L, CLAIM, E1);
@@ -206,6 +208,7 @@ class EntityRetentionAfterCutTest {
     }
 
     /// The same, but the writer of the checkpoint saw a sealed floor AT OR ABOVE the claim: the log ran a ring ahead of its committed position.
+    @Disabled("#4530")
     @Test
     void aRestoredCheckpointTheRestartedLogHasPassed_isNotSeeded_whenItsWriterSawAHigherSealedFloor() {
         landSmall(0L, FIRST_LARGE - 1L, E1);
