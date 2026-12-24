@@ -644,13 +644,13 @@ aether blueprints upload <file> -g <groupId> -a <artifactId> -v <version> [--for
 
 Example blueprint file (`order-system.toml`):
 ```toml
-id = "order-system:1.0.0"
+id = "org.example:order-system:1.0.0"
 
-[slices.order_processor]
+[[slices]]
 artifact = "org.example:order-processor:1.0.0"
 instances = 3
 
-[slices.inventory]
+[[slices]]
 artifact = "org.example:inventory:1.0.0"
 instances = 3
 ```
@@ -664,16 +664,16 @@ aether blueprints validate order-system.toml
 aether blueprints apply order-system.toml
 
 # Check deployment status
-aether blueprints status order-system:1.0.0
+aether blueprints status org.example:order-system:1.0.0
 
 # List all blueprints
 aether blueprints list
 
 # Get details for a specific blueprint
-aether blueprints get order-system:1.0.0
+aether blueprints get org.example:order-system:1.0.0
 
 # Delete a blueprint (with force to skip confirmation)
-aether blueprints delete order-system:1.0.0 -f
+aether blueprints delete org.example:order-system:1.0.0 -f
 
 # Deploy from artifact coordinates
 aether blueprints deploy org.example:my-app:1.0.0
