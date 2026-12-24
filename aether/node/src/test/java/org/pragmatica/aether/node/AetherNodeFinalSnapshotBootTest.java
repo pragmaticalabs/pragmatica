@@ -126,7 +126,9 @@ class AetherNodeFinalSnapshotBootTest {
     @Test
     @Timeout(value = 90, unit = SECONDS)
     void stop_ofANodeThatKeepsNoStreamDataOnDisk_isClean_andSaysNothingOfItsSnapshot() throws IOException {
-        Files.writeString(tempDir.resolve(StorageIdentityLock.CLAIM_DIR), "not a directory");
+        var streamVolume = Files.createDirectories(tempDir.resolve("stream-segments"));
+
+        Files.writeString(streamVolume.resolve(StorageIdentityLock.CLAIM_DIR), "not a directory");
         node = boot();
 
         assertThat(node.storageSetups().get(StorageFactory.STREAMS_NAME).snapshotManager()).as("fixture: streams keeps nothing on disk")
