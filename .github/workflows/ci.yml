@@ -145,8 +145,9 @@ jobs:
             fi
           fi
           echo "light=$light" >> "$GITHUB_OUTPUT"
-      # A change that touches documentation only skips forge-tests, the ember and consensus shards, stub-suites and quarantine
-      # (tools/ci/docs-only.py). Neither step may fail this job: with no answer every job runs.
+      # A change that touches documentation only runs no step of forge-tests, the ember and consensus shards and stub-suites, and
+      # skips quarantine (tools/ci/docs-only.py). A required job is guarded step by step, never by its job `if:`, which would
+      # post its unexpanded `name:`. Neither step may fail this job: with no answer every job runs.
       - name: Checkout the commit and its parents, for the documentation check
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         continue-on-error: true

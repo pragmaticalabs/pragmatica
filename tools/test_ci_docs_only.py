@@ -1,8 +1,9 @@
-"""Pins for the documentation-only shortcut: the cluster, consensus and simulator jobs are skipped only when EVERY file changed
+"""Pins for the documentation-only shortcut: the cluster, consensus and simulator jobs run no test only when EVERY file changed
 against the commit the change is merged onto is documentation. Anything unknown runs everything. The verdict is computed by
 tools/ci/docs-only.py over real git repositories here; the workflow pins read ci.yml."""
 from pathlib import Path
 import importlib.util
+import itertools
 import os
 import re
 import subprocess
@@ -11,7 +12,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_ci_push_dedupe import DraftTest, WORKFLOW, jobs, pull_request, workflow_jobs  # noqa: E402
+from test_ci_push_dedupe import WORKFLOW, jobs, pull_request, step_block, workflow_jobs  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parent / "ci" / "docs-only.py"
 SPEC = importlib.util.spec_from_file_location("docs_only", SCRIPT)
@@ -114,6 +115,10 @@ class VerdictTest(unittest.TestCase):
 class WorkflowTest(unittest.TestCase):
     SKIPPED_WHOLE = {"quarantine"}  # not a required context
     GUARDED = ("forge-tests", "stub-suites", "ember-shard", "consensus-shard")
+    # the contexts of ci.yml the branch rule of the release branch requires, as data
+    REQUIRED = ("build-and-test", "forge-tests", "stub-suites",
+                "ember-shard-1", "ember-shard-2", "ember-shard-3", "ember-shard-4", "ember-shard-5", "ember-shard-6",
+                "consensus-shard-1", "consensus-shard-2")
     GUARD = "needs.push-dedupe.outputs.no_tests != 'true'"   # true for documentation or a light run
     PULL_REQUEST_CHECKS = {"Checkout code", "Tools the suites use", "Integration test lint", "Flake allow-list does not grow",
                            "No .temper paths in the PR"}  # stub-suites: skipped for documentation, run when light
@@ -124,19 +129,38 @@ class WorkflowTest(unittest.TestCase):
     def setUp(self):
         self.jobs = jobs(WORKFLOW.read_text())
 
-    def test_a_documentation_change_skips_only_the_job_no_context_requires(self):
-        for event, github in self.EVENTS.items():
-            outcomes = {ident: job.outcome(github, self.DOCS) for ident, job in workflow_jobs("ci.yml").items()}
-            with self.subTest(event=event):
-                self.assertEqual({i for i, (runs, _) in outcomes.items() if not runs}, self.SKIPPED_WHOLE)
+    def posted(self, github, verdicts):
+        """The check names a run reports as having run or been skipped. A job skipped by `if:` posts its `name:` unexpanded."""
+        names = []
+        for ident, job in workflow_jobs("ci.yml").items():
+            runs, name = job.outcome(github, {"result": "success", "outputs": verdicts})
+            if not runs:
+                names.append(job.scalar("name") or ident)
+            elif ident.endswith("-shard"):
+                shards = re.search(r"^        shard: \[(.*)\]", self.jobs[ident], re.M).group(1)
+                names += [f"{ident}-{n}" for n in re.split(r",\s*", shards)]
+            else:
+                names.append(name)
+        return names
 
-    def test_a_required_job_is_never_skipped_for_documentation(self):
-        # GitHub does not evaluate the `name:` expression of a job skipped by `if:`, so the required context never reports
-        for ident, block in self.jobs.items():
-            condition = re.search(r"(?m)^    if: .*$", block)
-            if condition and "docs_only" in condition.group():
-                with self.subTest(job=ident):
-                    self.assertIn(ident, self.SKIPPED_WHOLE)
+    def test_every_required_name_reports_whatever_the_verdicts_on_an_event_that_merges(self):
+        values = ("true", "false", "")
+        for event, github in self.EVENTS.items():
+            # push-dedupe answers skip and skip_tests for pushes only (test_no_event_that_merges_gets_a_push_verdict)
+            for docs_only, light in itertools.product(values, repeat=2):
+                verdicts = {"skip": "false", "skip_tests": "false", "docs_only": docs_only, "light": light}
+                with self.subTest(event=event, **verdicts):
+                    self.assertEqual(set(self.REQUIRED) - set(self.posted(github, verdicts)), set())
+
+    def test_no_event_that_merges_gets_a_push_verdict(self):
+        script = step_block(WORKFLOW.read_text(), "lookup")
+        for event in self.EVENTS:
+            with self.subTest(event=event), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "out"
+                subprocess.run(["bash", "-euo", "pipefail", "-c", script], check=True, capture_output=True,
+                               env={"PATH": os.environ["PATH"], "EVENT": event, "BRANCH": "release-1", "REPO": "o/r",
+                                    "OWNER": "o", "SHA": "0" * 40, "GITHUB_OUTPUT": str(out)})
+                self.assertEqual(out.read_text(), "skip=false\nskip_tests=false\n")
 
     def test_guarded_jobs_start_and_every_step_of_theirs_is_guarded(self):
         for job in self.GUARDED:
