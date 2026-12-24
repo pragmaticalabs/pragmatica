@@ -49,8 +49,7 @@ public sealed interface RollbackPolicyParser {
     static Result<RollbackConfig> fromClusterToml(Option<String> tomlContent) {
         return tomlContent.fold(() -> success(RollbackConfig.rollbackConfig()),
                                 toml -> TomlParser.parse(toml)
-                                                  .mapError(cause -> ClusterConfigError.ParseFailed.framing(cause,
-                                                                                                            text -> text))
+                                                  .mapError(ClusterConfigError.ParseFailed::withoutQuote)
                                                   .flatMap(RollbackPolicyParser::parse));
     }
 

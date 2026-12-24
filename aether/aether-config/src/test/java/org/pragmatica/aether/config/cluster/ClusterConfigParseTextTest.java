@@ -13,6 +13,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.DynamicTest.stream;
 import static org.junit.jupiter.api.Named.named;
 
@@ -64,6 +65,6 @@ class ClusterConfigParseTextTest {
     }
 
     private static Cause refusal(Result<?> result) {
-        return result.fold(cause -> cause, _ -> { throw new AssertionError("expected a refusal"); });
+        return result.fold(cause -> cause, _ -> fail("expected a refusal"));
     }
 }

@@ -64,7 +64,7 @@ public final class ClusterBootstrapConfigParser {
     /// deleted; this is the only entry point.)
     public static Result<ClusterBootstrapConfig> parse(String content) {
         return TomlParser.parse(content)
-                         .mapError(ClusterBootstrapConfigParser::wrapError)
+                         .mapError(ClusterConfigError.ParseFailed::withoutQuote)
                          .flatMap(ClusterBootstrapConfigParser::validateConfigVersion)
                          .flatMap(resolved -> TemplateInheritanceResolver.resolve(resolved).mapError(ClusterBootstrapConfigParser::wrapError))
                          .flatMap(ClusterBootstrapConfigParser::fromDocument);

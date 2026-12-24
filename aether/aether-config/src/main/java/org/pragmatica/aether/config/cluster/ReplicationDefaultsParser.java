@@ -65,8 +65,7 @@ public sealed interface ReplicationDefaultsParser {
     static Result<ReplicationDefaultsConfig> fromClusterToml(Option<String> tomlContent) {
         return tomlContent.fold(() -> success(ReplicationDefaultsConfig.BUILT_IN),
                                 toml -> TomlParser.parse(toml)
-                                                  .mapError(cause -> ClusterConfigError.ParseFailed.framing(cause,
-                                                                                                            text -> text))
+                                                  .mapError(ClusterConfigError.ParseFailed::withoutQuote)
                                                   .flatMap(ReplicationDefaultsParser::parse));
     }
 

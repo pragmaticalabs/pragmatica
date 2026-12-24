@@ -144,6 +144,12 @@ public sealed interface ClusterConfigError extends Cause, HttpStatusAware, Typed
                                    frame.apply(cause.clientMessage()));
         }
 
+        /// The refusal of a text that is not valid TOML, for a text the server holds: the log gets the client text too, because the
+        /// parser's own message quotes the line and the line may hold a secret. The line number stays.
+        public static ParseFailed withoutQuote(Cause cause) {
+            return new ParseFailed(cause.clientMessage());
+        }
+
         @Override
         public String message() {
             return "Failed to parse cluster config: " + detail;

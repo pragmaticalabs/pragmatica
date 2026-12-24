@@ -1429,7 +1429,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private void recordInventoryWait(Cause cause) {
         var waits = inventoryWaitCount.incrementAndGet();
 
-        inventoryWaitRef.set(new LastProvisionFailure(cause.message(), nowMs()));
+        inventoryWaitRef.set(new LastProvisionFailure(cause.clientMessage(), nowMs()));
         if (waits % INVENTORY_WAIT_LOG_EVERY == 1) {
             log.warn("CTM: provisioning waits for a complete inventory ({} waits so far): {}", waits, cause.message());
         }
@@ -1721,7 +1721,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// provisioning timeout), but never counted by a breaker.
     @Contract
     private void recordRefusal(String key, Cause cause) {
-        lastProvisionFailureRef.set(new LastProvisionFailure(cause.message(), nowMs()));
+        lastProvisionFailureRef.set(new LastProvisionFailure(cause.clientMessage(), nowMs()));
         breakers.refuseUntil(key,
                              nowMs() + autoHealConfig.provisioningTimeout().millis());
     }
@@ -2502,7 +2502,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                               nowMs(),
                                               autoHealConfig.provisioningTimeout().millis());
 
-        lastProvisionFailureRef.set(new LastProvisionFailure(cause.message(), nowMs()));
+        lastProvisionFailureRef.set(new LastProvisionFailure(cause.clientMessage(), nowMs()));
         if (failures >= MAX_CONSECUTIVE_PROVISIONING_FAILURES) {
             log.warn("CTM v2: provisioning circuit for source {} TRIPPED after {} consecutive failures — suspending provisioning for {}ms (last: {})",
                      source,
