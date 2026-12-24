@@ -92,12 +92,11 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// desired pages {(t, k): t in [#owedTargets](k)}, cancels every live page whose target is owed none of its keys (it stays
 /// registered, so its late ack still counts), and registers the missing ones.
 ///
-/// **Inventory and late keys (#3256).** Owed keys are the keys of the first inventory plus every key a later re-read finds (a LATE
-/// key). Late keys come from anti-entropy and from writers, which keep choosing a draining node until it leaves their ring, so a late
-/// key can be an acknowledged write. Its other holders are asked for their copy first ([#startAsks]); an answered copy counts like
-/// an ack, and only a key nobody confirmed is pushed, like any other. A key that lands after the last re-read is not seen: it is
-/// lost with this node if no other node has it. A key a page read no longer finds is ABSENT: it
-/// does not block the exit attempt, whose re-read drops it (a removed key is never reported delivered) or finds it again.
+/// **Inventory (#3256).** Owed keys are the keys of the first inventory. No key joins later: the storage is closed to writes before
+/// it is read ([DHTRebalancer#pushOnDeparture]), and the close waits for the writes in progress. What stays open is the undo of a
+/// writer's own accept, which can put back an earlier entry of a key or remove it; so an exit attempt re-reads the stamps. A key a
+/// page read no longer finds is ABSENT: it does not block the exit attempt, whose re-read drops it (a removed key is never reported
+/// delivered).
 ///
 /// **Exit.** When nothing sendable is owed: re-read the inventory, reconcile, and if `Owed` is empty send an EMPTY page to every
 /// distinct holder Safe relies on. The exit passes iff each answers (ack or plain nack) within `resendAfter`, in its tenure, with
@@ -126,7 +125,6 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 final class DeparturePushRun {
     private static final Logger log = LoggerFactory.getLogger(DeparturePushRun.class);
     private static final int SAMPLE_LIMIT = 16;
-    private static final byte[] NO_BYTES = new byte[0];
     private static final long MIN_HALT_WATCH_NANOS = 1_000_000L;
     private static final HexFormat HEX = HexFormat.of();
     private static final long FNV_OFFSET = 0xcbf29ce484222325L;
@@ -155,40 +153,17 @@ final class DeparturePushRun {
         }
     }
 
-    /// Whether a key's other holders are asked for their copy before it is pushed: never for a key of the first inventory, once per
-    /// stamp for a late key (one a re-read found).
-    private enum Ask {
-        NOT_NEEDED,
-        PENDING,
-        IN_FLIGHT,
-        ANSWERED
-    }
-
     /// One inventory key. Guarded by `transitions`.
     static final class DepartureKey {
         private KeyStamp stamp;
-        private Ask ask;
         private boolean absent;
         private boolean undeliverable;
 
-        private DepartureKey(KeyStamp stamp, Ask ask) {
+        private DepartureKey(KeyStamp stamp) {
             this.stamp = stamp;
-            this.ask = ask;
-        }
-
-        private boolean late() {
-            return ask != Ask.NOT_NEEDED;
-        }
-
-        /// Under `transitions`: a late key whose other holders have not answered yet is not paged.
-        private boolean awaitsAnswer() {
-            return ask == Ask.PENDING || ask == Ask.IN_FLIGHT;
         }
 
         private void restamp(KeyStamp read) {
-            ask = late() && !StampId.stampId(read).equals(stampId())
-                  ? Ask.PENDING
-                  : ask;
             stamp = read;
             absent = false;
         }
@@ -223,8 +198,8 @@ final class DeparturePushRun {
     /// The targets of one key in the current view, and those whose holding makes it safe.
     private record Targets(List<NodeId> all, List<NodeId> deliverers) {}
 
-    /// The outcome of one reconcile: the chains and the asks to start once `transitions` is released.
-    private record Plan(List<List<Page>> chains, Map<NodeId, List<DepartureKey>> asks) {}
+    /// The outcome of one reconcile: the chains to start once `transitions` is released.
+    private record Plan(List<List<Page>> chains) {}
 
     /// One departure page, registered under its correlation id until the end of the run; a page that is no longer current never counts.
     static final class Page {
@@ -306,8 +281,6 @@ final class DeparturePushRun {
     private final Map<NodeId, Holder> holders = new HashMap<>();
     private final Map<NodeId, Integer> tenures = new HashMap<>();
     private final List<Page> pages = new ArrayList<>();
-    // The unanswered copy asks by request id ([#askCopy]); not under `transitions`: an answer only resolves its promise.
-    private final Map<String, Promise<DHTMessage.ExistsResponse>> copyAsks = new ConcurrentHashMap<>();
     // The targets lost to a "draining" nack to a data page (ac517fb077): terminal within the run, so they leave every owed set ([#owedTargets]).
     private final Set<NodeId> lost = new HashSet<>();
     // The one observation of the last re-plan (I1): the ring, its members V and L, read together; every target, tenure tag and
@@ -455,33 +428,24 @@ final class DeparturePushRun {
     /// Under `transitions`: the first inventory, every key owed.
     private Unit enumerate(List<KeyStamp> stamps) {
         stamps.forEach(stamp -> inventory.put(HEX.formatHex(stamp.key()),
-                                              new DepartureKey(stamp, Ask.NOT_NEEDED)));
+                                              new DepartureKey(stamp)));
         enumeratedKeys = inventory.size();
 
         return Unit.unit();
     }
 
-    /// Under `transitions`: a re-read at an exit attempt. A known key takes the stamp read now (a newer stamp is owed again) and is
-    /// no longer absent; a key the re-read misses was removed meanwhile and leaves the inventory, never delivered; a new key is a
-    /// late key, owed like the others.
+    /// Under `transitions`: a re-read at an exit attempt, after which the inventory follows an undone write. A key takes the stamp read
+    /// now (another stamp is owed again) and is no longer absent; a key the re-read misses was removed meanwhile and leaves the
+    /// inventory, never delivered.
     private Unit reread(List<KeyStamp> stamps) {
         var read = new HashMap<String, KeyStamp>();
 
         stamps.forEach(stamp -> read.put(HEX.formatHex(stamp.key()),
                                          stamp));
         inventory.keySet().retainAll(read.keySet());
-        read.forEach(this::mergeRead);
+        inventory.forEach((hex, key) -> key.restamp(read.get(hex)));
 
         return Unit.unit();
-    }
-
-    private void mergeRead(String hex, KeyStamp stamp) {
-        Option.option(inventory.get(hex)).onPresent(known -> known.restamp(stamp)).onEmpty(() -> addLate(hex, stamp));
-    }
-
-    private void addLate(String hex, KeyStamp stamp) {
-        inventory.put(hex, new DepartureKey(stamp, Ask.PENDING));
-        enumeratedKeys++;
     }
 
     /// Under `transitions`, L as it is NOW: the drain set this node was told, itself, and every target that answered "draining"
@@ -525,7 +489,6 @@ final class DeparturePushRun {
         var plan = transition(this::replan);
 
         plan.chains().forEach(this::startChain);
-        startAsks(plan.asks());
     }
 
     /// Under `transitions`.
@@ -591,19 +554,16 @@ final class DeparturePushRun {
     /// ```
     private Plan replan() {
         if (closed || window.halted().getAsBoolean()) {
-            return new Plan(List.of(), Map.of());
+            return new Plan(List.of());
         }
 
         reconciles.incrementAndGet();
         observeView();
-        var asks = planAsks();
         var desired = new HashMap<NodeId, List<DepartureKey>>();
 
         inventory.values()
                  .stream()
-                 .filter(key -> !key.absent
-                                && !key.undeliverable
-                                && !key.awaitsAnswer())
+                 .filter(key -> !key.absent && !key.undeliverable)
                  .forEach(key -> desire(key, desired));
         pages.stream().filter(this::liveInChain).forEach(page -> keepOrCancel(page, desired));
 
@@ -613,28 +573,7 @@ final class DeparturePushRun {
                                                       .isEmpty())
                                .map(entry -> registerPages(entry.getKey(),
                                                            entry.getValue()))
-                               .toList(),
-                        asks);
-    }
-
-    /// Under `transitions`: every pending late key with the other holders to ask for it; one without any is pushed at once.
-    private Map<NodeId, List<DepartureKey>> planAsks() {
-        var asks = new HashMap<NodeId, List<DepartureKey>>();
-
-        inventory.values().stream().filter(key -> key.ask == Ask.PENDING).forEach(key -> planAsk(key, asks));
-
-        return asks;
-    }
-
-    private void planAsk(DepartureKey key, Map<NodeId, List<DepartureKey>> asks) {
-        var others = otherHolders(key).stream().filter(target -> !lost.contains(target)).toList();
-
-        key.ask = others.isEmpty()
-                  ? Ask.ANSWERED
-                  : Ask.IN_FLIGHT;
-        others.forEach(target -> asks.computeIfAbsent(target,
-                                                      _ -> new ArrayList<>())
-                                     .add(key));
+                               .toList());
     }
 
     /// Under `transitions`, I1: the ring is read ONCE per re-plan, as one snapshot; V, L, the tenures and every target of the
@@ -675,14 +614,7 @@ final class DeparturePushRun {
     /// in V ([#drainTargets], read from the last observation); delivered: its confirmed holders ([#safe] at that target); lost: the
     /// targets that refused with a "draining" nack, terminal within the run, so no re-plan (the exit's re-read re-plan included)
     /// pages them again. The plan, every re-plan and the cancel of a page compute from it alone; no caller filters again.
-    /// A late key another holder confirmed ([#heldElsewhere]) is owed to nobody: only a missing copy is pushed.
     private List<NodeId> owedTargets(DepartureKey key) {
-        return heldElsewhere(key)
-               ? List.of()
-               : missingTargets(key);
-    }
-
-    private List<NodeId> missingTargets(DepartureKey key) {
         return drainTargets(key.stamp.key()).all()
                            .stream()
                            .filter(target -> !safe(key, target, false))
@@ -721,10 +653,13 @@ final class DeparturePushRun {
         }
     }
 
-    /// Under `transitions`: Safe(k) = k is safe at one of the nodes it may rely on outside `leaving`. A close condition only (the exit,
-    /// the deadline): never a reason to cancel a page ([#owedTargets] decides that).
+    /// Under `transitions`: Safe(k) = k is safe at one of its deliverers outside `leaving`. A close condition only (the exit, the
+    /// deadline): never a reason to cancel a page ([#owedTargets] decides that).
     private boolean isSafe(DepartureKey key, Set<NodeId> leaving, boolean atClose) {
-        return safeAtAny(key, reliableNodes(key), leaving, atClose);
+        return safeAtAny(key,
+                         drainTargets(key.stamp.key()).deliverers(),
+                         leaving,
+                         atClose);
     }
 
     /// Under `transitions`: whether this run has evidence that a node outside `leaving` holds `key` at its current stamp: a counted
@@ -737,32 +672,6 @@ final class DeparturePushRun {
         return candidates.stream()
                          .filter(target -> !leaving.contains(target))
                          .anyMatch(target -> safe(key, target, atClose));
-    }
-
-    /// Under `transitions`: the nodes whose holding makes `key` safe: its deliverers and, for a late key, its other holders.
-    private List<NodeId> reliableNodes(DepartureKey key) {
-        var deliverers = drainTargets(key.stamp.key()).deliverers();
-
-        return key.late()
-               ? Stream.concat(deliverers.stream(),
-                               otherHolders(key).stream())
-                       .distinct()
-                       .toList()
-               : deliverers;
-    }
-
-    /// Under `transitions`: the replicas of `key` in the last observation outside L: where its writer put the other copies.
-    private List<NodeId> otherHolders(DepartureKey key) {
-        return observed.nodesFor(key.stamp.key(),
-                                 replicationFactor)
-                       .stream()
-                       .filter(target -> !observedLeaving.contains(target))
-                       .toList();
-    }
-
-    private boolean heldElsewhere(DepartureKey key) {
-        return key.late() && otherHolders(key).stream()
-                                         .anyMatch(target -> safe(key, target, false));
     }
 
     /// Under `transitions`, I2, the ONE safe predicate: `target` is in the observed V, its holder record belongs to its current
@@ -1235,112 +1144,6 @@ final class DeparturePushRun {
         return registry.containsKey(page.correlationId()) && current(page);
     }
 
-    // --- asking the other holders of a late key ---
-    /// One round: each holder is asked for its keys, then the keys nobody confirmed are pushed and the exit is tried again, with a new
-    /// re-read. FER: a holder that is silent, refuses or lacks the copy confirms nothing, and the push covers the key.
-    @Contract
-    private void startAsks(Map<NodeId, List<DepartureKey>> asks) {
-        if (asks.isEmpty()) {
-            return;
-        }
-
-        Promise.allOf(asks.entrySet().stream().map(ask -> askHolder(ask.getKey(), ask.getValue())).toList()).onResultRun(() -> asksAnswered(asks.values()));
-    }
-
-    @Contract
-    private void asksAnswered(Collection<List<DepartureKey>> asked) {
-        transition(() -> markAnswered(asked));
-        reconcile();
-        maybeExit();
-    }
-
-    /// Under `transitions`.
-    private static Unit markAnswered(Collection<List<DepartureKey>> asked) {
-        asked.stream().flatMap(List::stream).forEach(key -> key.ask = Ask.ANSWERED);
-
-        return Unit.unit();
-    }
-
-    /// An EMPTY page first: its answer records the holder's boot token, so the probe at the close also proves that the process which
-    /// answered for the copy is still the one running.
-    private Promise<Unit> askHolder(NodeId target, List<DepartureKey> keys) {
-        var until = Math.min(System.nanoTime() + tuning.resendAfter().nanos(),
-                             attemptsDeadline);
-        var page = transition(() -> registerPage(target, List.of(), false));
-
-        return probeOne(page, until).flatMap(answer -> askCopies(page, keys, answer))
-                       .onResultRun(() -> transition(() -> retireProbes(List.of(page))));
-    }
-
-    private Promise<Unit> askCopies(Page page, List<DepartureKey> keys, AttemptResult answer) {
-        if (answer == AttemptResult.FAILED) {
-            holderLost(page.target, "probe refused");
-        }
-
-        return probePassed(answer)
-               ? transition(() -> recordedHolder(page)).map(holder -> askEach(page, holder, keys))
-                           .or(Promise::unitPromise)
-               : Promise.unitPromise();
-    }
-
-    /// Under `transitions`.
-    private Option<Holder> recordedHolder(Page page) {
-        return Option.option(holders.get(page.target)).filter(holder -> current(page) && holder.tenure == page.tenure);
-    }
-
-    private Promise<Unit> askEach(Page page, Holder holder, List<DepartureKey> keys) {
-        return Promise.allOf(keys.stream().map(key -> askCopy(page, holder, key)).toList()).map(_ -> Unit.unit());
-    }
-
-    /// Asks one holder for the stamp of its copy; unanswered within `resendAfter` it fails, and the key is not confirmed.
-    private Promise<Unit> askCopy(Page page, Holder holder, DepartureKey key) {
-        var requestId = IdGenerator.generate();
-        var answer = Promise.<DHTMessage.ExistsResponse> promise();
-
-        copyAsks.put(requestId, answer);
-
-        return network.send(page.target,
-                            new DHTMessage.ExistsRequest(requestId,
-                                                         node.nodeId(),
-                                                         key.stamp.key()))
-                      .flatMap(_ -> answer)
-                      .timeout(timeSpan(Math.min(tuning.resendAfter().nanos(),
-                                                 remainingNanos(attemptsDeadline))).nanos())
-                      .onResultRun(() -> copyAsks.remove(requestId))
-                      .map(response -> transition(() -> recordCopy(page, holder, key, response)));
-    }
-
-    /// The answer to a copy ask of this run; any other answer is a no-op.
-    @Contract
-    void onExistsResponse(DHTMessage.ExistsResponse response) {
-        Option.option(copyAsks.remove(response.requestId())).onPresent(answer -> answer.succeed(response));
-    }
-
-    /// Under `transitions`: a copy at the key's stamp or newer counts like an applied ack, while the holder's record is the one the
-    /// ask was made under.
-    private Unit recordCopy(Page page, Holder holder, DepartureKey key, DHTMessage.ExistsResponse response) {
-        if (current(page) && holders.get(page.target) == holder && holdsCurrent(response, key.stamp)) {
-            holder.copies.put(key.stampId(), ++sequence);
-        }
-
-        return Unit.unit();
-    }
-
-    /// Whether the answered entry, a tombstone included, is the stamped one or a newer one.
-    private static boolean holdsCurrent(DHTMessage.ExistsResponse held, KeyStamp stamp) {
-        return (held.exists() || held.tombstone()) && entryOf(held.version(),
-                                                              held.epochIncarnation(),
-                                                              held.epochTerm(),
-                                                              held.epochCounter()).compareOrder(entryOf(stamp.version(),
-                                                                                                        stamp.epochIncarnation(),
-                                                                                                        stamp.epochTerm(),
-                                                                                                        stamp.epochCounter())) >= 0;
-    }
-
-    private static DHTMessage.KeyValue entryOf(long version, long incarnation, long term, long counter) {
-        return new DHTMessage.KeyValue(NO_BYTES, NO_BYTES, version, incarnation, term, counter);
-    }
-
     // --- exit ---
     /// Trigger 3: when nothing sendable is owed and no chain runs, one exit attempt at a time.
     @Contract
@@ -1389,8 +1192,9 @@ final class DeparturePushRun {
         return owed(false).isEmpty()
                ? Option.some(inventory.values()
                                       .stream()
-                                      .flatMap(key -> reliableNodes(key).stream()
-                                                                   .filter(target -> safe(key, target, false)))
+                                      .flatMap(key -> drainTargets(key.stamp.key()).deliverers()
+                                                                  .stream()
+                                                                  .filter(target -> safe(key, target, false)))
                                       .collect(Collectors.toSet()))
                : Option.none();
     }

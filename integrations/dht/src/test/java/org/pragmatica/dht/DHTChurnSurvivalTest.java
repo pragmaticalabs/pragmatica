@@ -800,9 +800,6 @@ class DHTChurnSurvivalTest {
                 case DHTMessage.MigrationDataResponse response -> member.antiEntropy().onMigrationDataResponse(response);
                 case DHTMessage.MigrationPageResponse response -> member.antiEntropy().onMigrationPageResponse(response);
                 case DHTMessage.MigrationDataAck ack -> member.rebalancer().onMigrationDataAck(ack);
-                case DHTMessage.ExistsRequest request ->
-                    member.node().handleExistsRequest(request, response -> deliver(request.sender(), response));
-                case DHTMessage.ExistsResponse response -> member.rebalancer().onExistsResponse(response);
                 default -> { }
             }
         }

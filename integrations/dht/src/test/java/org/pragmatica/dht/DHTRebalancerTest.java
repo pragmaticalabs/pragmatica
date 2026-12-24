@@ -27,7 +27,6 @@ import org.pragmatica.consensus.topology.MembershipDecision;
 
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -52,7 +51,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.locks.LockSupport;
 import java.time.Duration;
 import org.pragmatica.lang.Promise;
-import org.pragmatica.testing.Pause;
 import org.pragmatica.testlogging.LogCapture;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.core.LogEvent;
@@ -1526,29 +1524,6 @@ class DHTRebalancerTest {
                 return Reply.DROP;
             }
 
-            /// #3256: a key written to the drainer during the drain is found by the exit re-read and owed like the first inventory's; no
-            /// node answers for a copy of it, so it is pushed, and at the deadline it is at risk.
-            @Test
-            @Timeout(20)
-            void keyWrittenDuringTheDrainIsOwed() {
-                var ring = fiveNodeRing();
-                var node = dhtNode(LOCAL, memoryStorageEngine(), ring, RF1);
-                node.putLocal(soleKey(ring, "h2"), value("payload")).await();
-                var late = key("h2-late");
-                var written = new AtomicBoolean();
-                var network = ScriptedNetwork.scripted((_, sent) -> carries(sent, "h2-late")
-                                                                    ? Reply.DROP
-                                                                    : writeOnceThenAck(node, late, written));
-                var run = direct(node, network, 1_000, 100, Set::of);
-
-                assertThat(written).as("the late key was written during the drain").isTrue();
-                assertThat(node.storage().stamps().await().unwrap()).anyMatch(stamp -> Arrays.equals(stamp.key(), late));
-                assertThat(network.sends()).anyMatch(sent -> carries(sent, "h2-late"));
-                assertThat(run.report().enumeratedKeys()).isEqualTo(2);
-                assertThat(run.report().owed()).isEqualTo(1);
-                assertThat(run.report().soleCopyAtRisk()).isEqualTo(1);
-            }
-
             private static Reply writeOnceThenAck(DHTNode node, byte[] key, AtomicBoolean written) {
                 if (written.compareAndSet(false, true)) {
                     write(node, key, "rewritten");
@@ -1561,30 +1536,6 @@ class DHTRebalancerTest {
             /// A local write stamped with the wall clock now (HLC), as a client write is.
             private static void write(DHTNode node, byte[] key, String text) {
                 node.putLocalVersioned(key, value(text), HlcTimestamp.pack(System.currentTimeMillis(), LOGICAL.incrementAndGet())).await();
-            }
-
-            /// A key the first inventory missed is found by the exit re-read and owed.
-            @Test
-            @Timeout(20)
-            void preExitReReadFindsALateKey() {
-                var ring = fiveNodeRing();
-                var late = key("h3-late");
-                var reads = new AtomicInteger();
-                var storage = stampsVia(memory -> memory.stamps()
-                                                        .map(stamps -> reads.getAndIncrement() == 0
-                                                                       ? stamps.stream().filter(stamp -> !Arrays.equals(stamp.key(), late)).toList()
-                                                                       : stamps));
-                var node = dhtNode(LOCAL, storage, ring, RF1);
-                node.putLocal(soleKey(ring, "h3"), value("payload")).await();
-                write(node, late, "late");
-                Pause.pause(Duration.ofNanos(ms(5).nanos()));
-                var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
-                var run = direct(node, network, 1_500, 100, Set::of);
-
-                assertThat(reads.get()).as("the inventory was re-read").isGreaterThanOrEqualTo(2);
-                assertThat(network.sends()).anyMatch(sent -> carries(sent, "h3-late"));
-                assertThat(run.report().enumeratedKeys()).isEqualTo(2);
-                assertThat(run.report().owed()).isZero();
             }
 
             /// Within one tenure, an ack for a page a re-plan cancelled (a joiner took the key over, then left) still counts.
@@ -2225,10 +2176,6 @@ class DHTRebalancerTest {
         private final CopyOnWriteArrayList<TimedSend> probes = new CopyOnWriteArrayList<>();
         private final CopyOnWriteArrayList<String> ackedKeys = new CopyOnWriteArrayList<>();
         private final AtomicReference<Consumer<DHTMessage.MigrationDataAck>> ackSink = new AtomicReference<>(ack -> {});
-        private final CopyOnWriteArrayList<NodeId> copyAsks = new CopyOnWriteArrayList<>();
-        private final AtomicReference<Consumer<DHTMessage.ExistsResponse>> copySink = new AtomicReference<>(_ -> {});
-        private final AtomicReference<java.util.function.BiFunction<NodeId, DHTMessage.ExistsRequest, Option<DHTMessage.ExistsResponse>>> copyScript =
-            new AtomicReference<>((_, _) -> Option.none());
         private final AtomicReference<Runnable> viewChangeSink = new AtomicReference<>(() -> {});
         private final AtomicReference<Function<TimedSend, Reply>> probeScript = new AtomicReference<>(_ -> Reply.ACK);
         private final AtomicBoolean probeSendsHang = new AtomicBoolean();
@@ -2263,20 +2210,6 @@ class DHTRebalancerTest {
             probeScript.set(answer);
         }
 
-        /// How the asks for a holder's copy of a late key (#3256) are answered; by default never.
-        void copiesAnswer(java.util.function.BiFunction<NodeId, DHTMessage.ExistsRequest, Option<DHTMessage.ExistsResponse>> answer) {
-            copyScript.set(answer);
-        }
-
-        void copyAnswersVia(Consumer<DHTMessage.ExistsResponse> sink) {
-            copySink.set(sink);
-        }
-
-        /// The nodes asked for their copy, in order.
-        List<NodeId> copyAsks() {
-            return List.copyOf(copyAsks);
-        }
-
         /// Every probe send from now on returns a promise that never resolves (a transport that never reports its outcome).
         void probeSendsHang() {
             probeSendsHang.set(true);
@@ -2294,11 +2227,6 @@ class DHTRebalancerTest {
 
         @Override
         public Promise<WriteOutcome> send(NodeId target, ProtocolMessage message) {
-            if (message instanceof DHTMessage.ExistsRequest request) {
-                copyAsks.add(target);
-                copyScript.get().apply(target, request).onPresent(copySink.get());
-                return Promise.success(new WriteOutcome.Sent(target));
-            }
             if (!(message instanceof DHTMessage.MigrationDataResponse response) || !response.ackRequested()) {
                 return Promise.success(new WriteOutcome.Sent(target));
             }

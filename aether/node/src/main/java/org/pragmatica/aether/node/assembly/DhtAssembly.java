@@ -315,8 +315,6 @@ public sealed interface DhtAssembly {
         aetherEntries.add(MessageRouter.Entry.route(DHTMessage.PutResponse.class, dhtClient::onPutResponse));
         aetherEntries.add(MessageRouter.Entry.route(DHTMessage.RemoveResponse.class, dhtClient::onRemoveResponse));
         aetherEntries.add(MessageRouter.Entry.route(DHTMessage.ExistsResponse.class, dhtClient::onExistsResponse));
-        // #3256: a departure push asks the other holders of a late key with the same request; each side ignores the other's answers.
-        aetherEntries.add(MessageRouter.Entry.route(DHTMessage.ExistsResponse.class, dhtRebalancer::onExistsResponse));
         aetherEntries.add(MessageRouter.Entry.route(DHTMessage.DigestRequest.class,
                                                     request -> dhtNode.handleDigestRequest(request,
                                                                                            response -> dhtNetwork.send(request.sender(),

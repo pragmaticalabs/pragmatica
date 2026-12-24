@@ -178,8 +178,6 @@ final class DrainCluster {
         switch (message) {
             case DHTMessage.MigrationDataResponse r -> m.antiEntropy().onMigrationDataResponse(r);
             case DHTMessage.MigrationDataAck a -> m.rebalancer().onMigrationDataAck(a);
-            case DHTMessage.ExistsRequest r -> m.node().handleExistsRequest(r, resp -> deliver(m.id(), r.sender(), resp));
-            case DHTMessage.ExistsResponse r -> m.rebalancer().onExistsResponse(r);
             default -> {}
         }
     }

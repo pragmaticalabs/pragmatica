@@ -171,10 +171,7 @@ class DepartureDrainUnderWritesTest {
             case DHTMessage.RemoveResponse response -> member.client().onRemoveResponse(response);
             case DHTMessage.ExistsRequest request ->
                 member.node().handleExistsRequest(request, response -> transmit(request.sender(), response, oneWay));
-            case DHTMessage.ExistsResponse response -> {
-                member.client().onExistsResponse(response);
-                member.rebalancer().onExistsResponse(response);
-            }
+            case DHTMessage.ExistsResponse response -> member.client().onExistsResponse(response);
             case DHTMessage.MigrationDataResponse response -> member.antiEntropy().onMigrationDataResponse(response);
             case DHTMessage.MigrationDataAck ack -> member.rebalancer().onMigrationDataAck(ack);
             default -> { }

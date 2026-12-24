@@ -162,13 +162,6 @@ public final class DHTRebalancer {
         Option.option(pendingPushes.get(ack.requestId())).onPresent(page -> page.onAck(ack));
     }
 
-    /// Route a replica's answer about its copy of a key to the running departure pushes (#3256); an answer none of them asked for is a
-    /// no-op.
-    @Contract
-    public void onExistsResponse(DHTMessage.ExistsResponse response) {
-        activeRuns.forEach(run -> run.onExistsResponse(response));
-    }
-
     private PageBudget pageBudget() {
         return node.repair()
                    .pageBudget();
