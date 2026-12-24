@@ -934,7 +934,7 @@ The bootstrap command `aether cluster bootstrap --config <file>` executes six se
 
 ## 9. Apply Flow (Desired-State Diffing)
 
-The command `aether cluster apply --config <file>` performs desired-state reconciliation.
+The command `aether cluster apply <file>` performs desired-state reconciliation.
 
 ### 9.1 Prerequisite
 
