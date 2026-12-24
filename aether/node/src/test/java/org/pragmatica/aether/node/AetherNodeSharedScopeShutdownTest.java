@@ -94,7 +94,7 @@ class AetherNodeSharedScopeShutdownTest {
         node = AetherNode.aetherNode(AetherNodeContentStorageWarnBootTest.minimalConfig(Option.none(),
                                                                                         Option.none(),
                                                                                         configProvider,
-                                                                                        tempDir),
+                                                                                        HermeticStorage.writableNodeStorageIn(tempDir)),
                                      () -> {})
                          .onFailure(cause -> fail("boot must succeed: " + cause.message()))
                          .unwrap();

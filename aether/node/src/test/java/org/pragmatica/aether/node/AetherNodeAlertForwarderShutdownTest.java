@@ -104,7 +104,7 @@ class AetherNodeAlertForwarderShutdownTest {
         node = AetherNode.aetherNode(AetherNodeContentStorageWarnBootTest.minimalConfig(Option.none(),
                                                                                        Option.none(),
                                                                                        ConfigurationProvider.builder().build(),
-                                                                                       tempDir),
+                                                                                       HermeticStorage.writableNodeStorageIn(tempDir)),
                                      () -> {})
                          .onFailure(cause -> fail("boot must succeed: " + cause.message()))
                          .unwrap();

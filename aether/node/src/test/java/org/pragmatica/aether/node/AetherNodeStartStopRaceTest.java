@@ -725,7 +725,7 @@ class AetherNodeStartStopRaceTest {
                                .configProvider(Option.none())
                                .environment(environment)
                                .managementHttpProtocol(HttpProtocol.H1)
-                               .storageConfig(HermeticStorage.nodeStorageIn(tempDir, false))
+                               .storageConfig(HermeticStorage.writableNodeStorageIn(tempDir))
                                .build();
     }
 
