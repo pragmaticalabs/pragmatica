@@ -10,8 +10,8 @@ import java.util.Set;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.Version;
-import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactJudgmentKey;
@@ -367,5 +367,29 @@ class BlueprintRemovalReplayTest {
         assertThat(removals(h)).as("refused once, then sent again once").hasSize(2);
         assertThat(h.store.get(ORDERS_TARGET)).as("a registration keeps no target").isEqualTo(Option.none());
         assertThat(h.model().parked).isEmpty();
+    }
+
+    // A known limit, and the operator's way out: `aether blueprint delete` removes the blueprint key.
+    // Red when: a target left by a republish that dropped its slice is removed without the operator (the limit is gone: turn this around), or
+    // the delete of the blueprint no longer removes it.
+    @Test
+    void movedTarget_republishedWithoutItsSlice_staysUntilTheBlueprintIsDeleted() {
+        var h = active();
+
+        publish(h,
+                blueprint(APP, false, ATTEMPT, slice(ORDERS, 1, 1, Set.of()), slice(BILLING, 1, 1, Set.of())));
+        deleteUnder(h, FsmHarness.SettlePolicy.FAIL_AND_HOLD);
+        h.advance(1L);
+        target(h, BILLING_TARGET).onPresent(target -> h.seed(BILLING_TARGET, target.withInstances(3)));
+        h.drain();
+        publish(h, app(APP, REPUBLISHED, ORDERS));
+        pastTheRetry(h);
+        h.advance(h.settings.timing().tick() * 6);
+        assertThat(h.store.get(BILLING_TARGET).isPresent()).as("the limit: nothing removes it while the blueprint is there")
+                  .isTrue();
+        h.seedRemove(new AppBlueprintKey(blueprintId(APP)));
+        h.drain();
+        h.advance(h.settings.timing().tick() * 6);
+        assertThat(h.store.get(BILLING_TARGET)).as("the delete of the blueprint removes it").isEqualTo(Option.none());
     }
 }
