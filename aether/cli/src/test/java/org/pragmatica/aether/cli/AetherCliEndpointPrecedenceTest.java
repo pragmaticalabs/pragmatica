@@ -48,6 +48,7 @@ class AetherCliEndpointPrecedenceTest {
     private static final String SAVED_FRESH_KEY = "saved-fresh-key-456";
     private static final String SAVED_OTHER_KEY = "saved-other-key-789";
     private static final String GIVEN_KEY = "given-key-321";
+    private static final String SLOW_ANSWER = "answered-after-the-limit";
 
     @TempDir
     Path home;
@@ -656,6 +657,72 @@ class AetherCliEndpointPrecedenceTest {
         assertThat(contextRequests).anyMatch(request -> request.contains("/cluster/keys"));
         assertThat(keyFile("fresh")).exists();
         assertThat(aetherState().get("clusters.toml")).doesNotContain("[clusters.fresh]");
+    }
+
+    /// #4404 — a blank `--config`, typically an empty shell variable, is not "no option given": read as one it dialled
+    /// the built-in default and sent the given key there.
+    @Test
+    void blankConfigPath_isRefusedByName_beforeAnythingIsSent() throws Exception {
+        writeRegistry("fresh");
+        var output = runCli("--config", "", "--api-key", GIVEN_KEY, "status");
+
+        assertThat(output).contains("'--config'", "a blank value").doesNotContain("localhost:8080", GIVEN_KEY);
+        assertThat(contextRequests).isEmpty();
+    }
+
+    /// #4404 — a session is started with `--request-timeout` too, and every line typed in it runs under that limit.
+    @Test
+    void repl_sessionRequestTimeout_staysInForceForTheLines() throws Exception {
+        var requests = new CopyOnWriteArrayList<String>();
+        var slow = slowListener(requests);
+
+        try {
+            var limited = runRepl("status --format json\nexit\n",
+                                  "--connect",
+                                  endpointOf(slow),
+                                  "--request-timeout",
+                                  "1");
+
+            assertThat(limited).contains("aether>").doesNotContain(SLOW_ANSWER);
+            assertThat(requests).isNotEmpty();
+            var patient = runRepl("status --format json\nexit\n",
+                                  "--connect",
+                                  endpointOf(slow),
+                                  "--request-timeout",
+                                  "30");
+
+            assertThat(patient).contains(SLOW_ANSWER);
+        } finally {
+            slow.stop(0);
+        }
+    }
+
+    /// A node that answers, but only after three seconds.
+    private static HttpServer slowListener(List<String> requests) throws IOException {
+        var server = HeldPort.httpServer();
+
+        server.createContext("/",
+                             exchange -> {
+                                 requests.add(exchange.getRequestURI().getPath());
+                                 sleepBeforeAnswering();
+                                 var body = ("{\"clusterName\":\"" + SLOW_ANSWER + "\"}").getBytes(StandardCharsets.UTF_8);
+
+                                 exchange.sendResponseHeaders(200, body.length);
+                                 exchange.getResponseBody()
+                                         .write(body);
+                                 exchange.close();
+                             });
+        server.start();
+
+        return server;
+    }
+
+    private static void sleepBeforeAnswering() {
+        try {
+            Thread.sleep(3_000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private void assertLineConfigRefused(String line) throws Exception {

@@ -61,8 +61,9 @@ public class AetherCli implements Runnable {
     private static final String DEFAULT_ADDRESS = "localhost:8080";
     private static final int DEFAULT_REQUEST_TIMEOUT_SECONDS = 130;
     private static final String ENDPOINT_VARIABLE = "AETHER_ENDPOINT";
+
     /// The options a REPL session is started with, by their shortest names.
-    private static final Set<String> SESSION_OPTIONS = Set.of("-c", "--config", "--api-key", "-k");
+    private static final Set<String> SESSION_OPTIONS = Set.of("-c", "--config", "--api-key", "-k", "--request-timeout");
 
     /// #2261 — declared here with `scope = INHERIT` instead of `mixinStandardHelpOptions = true`, which
     /// puts `-h`/`--help` on the root command only. A subcommand with a required parameter (e.g.
@@ -82,8 +83,8 @@ public class AetherCli implements Runnable {
     /// [EndpointSource#CONTEXT] (the credential follows the endpoint's source, never the other way round).
     private EndpointSource endpointSource = EndpointSource.DEFAULT;
 
-    @CommandLine.Option(names = {"--config"}, description = "Path to aether.toml config file")
-    private Path configPath;
+    @CommandLine.Option(names = {"--config"}, converter = NonBlankTarget.class, description = "Path to aether.toml config file")
+    private String configPath;
 
     @CommandLine.Option(names = "--api-key", description = "API key for authenticated access (prefer AETHER_API_KEY env var to avoid process list exposure)")
     private String apiKey;
@@ -114,6 +115,8 @@ public class AetherCli implements Runnable {
     private OutputOptions outputOptions = new OutputOptions();
 
     private HttpOperations httpOps;
+    /// What a session was started with beyond its endpoint and key: each line runs under these unless it says otherwise.
+    private Option<Integer> sessionRequestTimeout = Option.empty();
 
     public OutputOptions outputOptions() {
         return outputOptions;
@@ -161,6 +164,7 @@ public class AetherCli implements Runnable {
                   .onPresent(ClusterHttpClient::setExplicitApiKey);
         ClusterHttpClient.setRequestTimeout(requestTimeout(arguments.matchedOptionValue("--request-timeout",
                                                                                         DEFAULT_REQUEST_TIMEOUT_SECONDS)));
+        sessionRequestTimeout = given(arguments, "--request-timeout");
         if (isReplMode(arguments)) {
             runRepl(cmd);
         } else {
@@ -212,7 +216,7 @@ public class AetherCli implements Runnable {
     @SuppressWarnings("JBCT-UTIL-02")
     private void lookupConnection(CommandLine.ParseResult arguments) {
         Option<String> connectArg = given(arguments, "-c");
-        Option<Path> configArg = given(arguments, "--config");
+        Option<Path> configArg = AetherCli.<String> given(arguments, "--config").map(Path::of);
 
         connectArg.onPresent(this::useFlagAddress).onEmpty(() -> setAddressFromConfigOrBelow(configArg));
     }
@@ -299,7 +303,7 @@ public class AetherCli implements Runnable {
     @Contract
     void readConfigFromPath(Path path) {
         ConfigLoader.load(path).onSuccess(this::setAddressFromConfig).onFailure(this::onConfigLoadFailure);
-        configPath = path;
+        configPath = path.toString();
     }
 
     private void setAddressFromConfig(AetherConfig config) {
@@ -390,13 +394,13 @@ public class AetherCli implements Runnable {
 
     /// `--config` is read when a session is started and by no command after that, so a line's file would be ignored and
     /// the line would act on the session's cluster (C-4420-TARGET). A line picocli refuses carries none and runs nothing.
-    private static Option<Path> lineConfig(String[] replArgs) {
+    private static Option<String> lineConfig(String[] replArgs) {
         return parseArguments(replArgs).option()
                              .flatMap(line -> given(line, "--config"));
     }
 
     @Contract
-    private static void refuseLineConfig(Path path) {
+    private static void refuseLineConfig(String path) {
         System.err.println("Error: --config " + path
                           + " is read only when a session is started, so this line would ignore it. Nothing was changed and "
                           + "nothing was sent. Remove it, or leave the session and give --config on the command line.");
@@ -448,6 +452,11 @@ public class AetherCli implements Runnable {
     private static Option<String> lineApiKey(String[] replArgs) {
         return parseArguments(replArgs).option()
                              .flatMap(line -> given(line, "--api-key"));
+    }
+
+    private static Option<Integer> lineRequestTimeout(String[] replArgs) {
+        return parseArguments(replArgs).option()
+                             .flatMap(line -> given(line, "--request-timeout"));
     }
 
     private static boolean lineSkipsTlsVerification(String[] replArgs) {
@@ -511,6 +520,10 @@ public class AetherCli implements Runnable {
         // As with the key: picocli refuses the option twice.
         if (tlsSkipVerify && !lineSkipsTlsVerification(replArgs)) {
             args.add("--tls-skip-verify");
+        }
+        // Each parse of a line starts from the option's default, so the session's limit is restated.
+        if (lineRequestTimeout(replArgs).isEmpty()) {
+            sessionRequestTimeout.onPresent(seconds -> args.addAll(List.of("--request-timeout", String.valueOf(seconds))));
         }
 
         for (var arg : replArgs) {
