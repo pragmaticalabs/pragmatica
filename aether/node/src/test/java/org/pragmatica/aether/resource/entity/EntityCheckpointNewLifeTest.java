@@ -75,6 +75,9 @@ class EntityCheckpointNewLifeTest {
     private EntityLogSubstrate substrate;
     /// Whether the store's notifications reach the manager.
     private volatile boolean delivering = true;
+    /// Run when the driver asks for a save, before the substrate is entered.
+    private Runnable beforeSave = () -> {};
+    private Promise<?> lastSave;
 
     @BeforeEach
     void setUp() {
@@ -212,6 +215,32 @@ class EntityCheckpointNewLifeTest {
         assertThat(seeded.get(0, "old").isPresent()).as("the new pointer names no state of the ended life").isFalse();
     }
 
+    /// The destroy lands after the driver has taken its candidate and before the substrate is asked to save it.
+    @Test
+    void aCandidateTakenBeforeADestroy_publishesNoPointer() {
+        savesAfter(() -> manager.destroyStream(STREAM).unwrap());
+    }
+
+    @Test
+    void aCandidateTakenBeforeADestroyAndCreate_publishesNoPointer() {
+        savesAfter(() -> {
+            manager.destroyStream(STREAM).unwrap();
+            createLog();
+        });
+    }
+
+    private void savesAfter(Runnable change) {
+        var loaded = loadAheadOfItsCheckpoint();
+
+        beforeSave = change;
+        loaded.driver().tick();
+        assertThat(loaded.saves()).as("control: the candidate of the old log is saved")
+                  .containsExactly(OLD_CHECKPOINT, OLD_APPLIED);
+        assertThat(lastSave.await().isSuccess()).as("control: the save settled").isTrue();
+        assertThat(claim()).as("no pointer of the ended life").isEqualTo(Option.none());
+        eventually("the block no pointer names is deleted", () -> tier.deletes.contains(tier.puts.getLast()));
+    }
+
     /// An entity whose checkpoint covers [#OLD_CHECKPOINT] and whose fold has applied through [#OLD_APPLIED].
     private Loaded loadAheadOfItsCheckpoint() {
         createLog();
@@ -255,16 +284,19 @@ class EntityCheckpointNewLifeTest {
     private EntityLogSubstrate recordingSaves(List<Long> saves) {
         return (EntityLogSubstrate) Proxy.newProxyInstance(EntityLogSubstrate.class.getClassLoader(),
                                                            new Class<?>[]{EntityLogSubstrate.class},
-                                                           (_, method, args) -> noteSave(saves, method, args).invoke(substrate,
-                                                                                                                     args));
+                                                           (_, method, args) -> forward(saves, method, args));
     }
 
-    private static Method noteSave(List<Long> saves, Method method, Object[] args) {
-        if (method.getName().equals("saveCheckpoint")) {
-            saves.add((Long) args[2]);
+    private Object forward(List<Long> saves, Method method, Object[] args) throws ReflectiveOperationException {
+        if (!method.getName().equals("saveCheckpoint")) {
+            return method.invoke(substrate, args);
         }
 
-        return method;
+        saves.add((Long) args[2]);
+        beforeSave.run();
+        lastSave = (Promise<?>) method.invoke(substrate, args);
+
+        return lastSave;
     }
 
     private record Loaded(EntityFold fold, EntityCheckpointDriver driver, List<Long> saves) {}
