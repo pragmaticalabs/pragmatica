@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.deadsurface.inputfixture;
 
+import picocli.CommandLine.Command;
 import picocli.CommandLine.Mixin;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
@@ -28,6 +29,15 @@ public class OptionFixture {
     @Mixin
     Mixed mixed = new Mixed();
 
+    @Option(names = "--by-uncalled")
+    String readByUncalled;
+
+    @Option(names = "--by-dead-chain")
+    String readByDeadChain;
+
+    @Option(names = "--by-dispatch")
+    String readThroughDispatch;
+
     private String kept;
 
     @Option(names = "--storing")
@@ -38,8 +48,21 @@ public class OptionFixture {
     @Option(names = "--ignoring")
     void ignoring(String value) {}
 
+    @Command(name = "run")
     void run(@Option(names = "--first") String first, @Option(names = "--second") String second) {
         System.out.println(read + stored + kept + first + mixed.mixedRead);
+        Source source = new Dispatched();
+
+        System.out.println(source.value());
+    }
+
+    void uncalled() {
+        System.out.println(readByUncalled);
+        calledOnlyByUncalled();
+    }
+
+    private void calledOnlyByUncalled() {
+        System.out.println(readByDeadChain);
     }
 
     @Override
@@ -50,6 +73,17 @@ public class OptionFixture {
     @Override
     public int hashCode() {
         return readOnlyByIdentity.hashCode();
+    }
+
+    interface Source {
+        String value();
+    }
+
+    class Dispatched implements Source {
+        @Override
+        public String value() {
+            return readThroughDispatch;
+        }
     }
 
     static class Mixed {

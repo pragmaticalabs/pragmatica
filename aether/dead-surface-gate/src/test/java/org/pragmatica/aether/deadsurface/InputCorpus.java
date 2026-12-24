@@ -26,7 +26,7 @@ import org.objectweb.asm.tree.MethodNode;
 
 /// The compiled corpus of the #4545 input-reader check: every class of the given roots, and the reads found in them.
 ///
-/// What counts as a read:
+/// Only methods that something can call are searched, see [CalledMethods]. What counts as a read there:
 /// - a field load (`GETFIELD`/`GETSTATIC`, or a field handle of a lambda), attributed to the class that declares the
 ///   field, so a subclass reading an inherited option counts;
 /// - a method call or method reference, used for record accessors.
@@ -44,7 +44,11 @@ final class InputCorpus {
 
     private InputCorpus(Map<String, ClassNode> classes) {
         this.classes = classes;
-        classes.values().forEach(this::indexReads);
+        var called = CalledMethods.of(classes);
+
+        for (var caller : classes.values()) {
+            caller.methods.stream().filter(called::contains).forEach(method -> indexReads(caller, method));
+        }
     }
 
     static InputCorpus read(List<Path> roots) {
@@ -68,6 +72,11 @@ final class InputCorpus {
                                            + " is compiled by two modules; only one of them "
                                            + "would be examined.");
         }
+    }
+
+    /// A record's generated `equals`/`hashCode`/`toString`: it names every component and reads none for any purpose.
+    static boolean isGeneratedIdentity(InvokeDynamicInsnNode indy) {
+        return OBJECT_METHODS.equals(indy.bsm.getOwner());
     }
 
     Collection<ClassNode> classes() {
@@ -99,11 +108,9 @@ final class InputCorpus {
                                                   node.interfaces.stream()));
     }
 
-    private void indexReads(ClassNode caller) {
-        for (var method : caller.methods) {
-            for (var instruction : method.instructions) {
-                index(caller, method, instruction);
-            }
+    private void indexReads(ClassNode caller, MethodNode method) {
+        for (var instruction : method.instructions) {
+            index(caller, method, instruction);
         }
     }
 
@@ -114,9 +121,7 @@ final class InputCorpus {
                                                                                                                                        field.owner,
                                                                                                                                        field.name);
             case MethodInsnNode call -> called(caller, method, call.owner, call.name, call.desc);
-            case InvokeDynamicInsnNode indy when!OBJECT_METHODS.equals(indy.bsm.getOwner()) -> handles(caller,
-                                                                                                       method,
-                                                                                                       indy);
+            case InvokeDynamicInsnNode indy when!isGeneratedIdentity(indy) -> handles(caller, method, indy);
             default -> {}
         }
     }

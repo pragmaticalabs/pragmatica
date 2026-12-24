@@ -4,6 +4,7 @@
 package org.pragmatica.aether.deadsurface.inputfixture;
 
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 import org.pragmatica.http.routing.RequestContext;
@@ -12,7 +13,7 @@ import org.pragmatica.lang.type.TypeToken;
 
 /// Self-test input of the #4545 check: the binding shapes the management routes use, and fields named for what the
 /// check must say about them.
-public class BodyFixture {
+public class BodyFixture implements Consumer<RequestContext> {
     private static final TypeToken<ByConstant> BY_CONSTANT = TypeToken.typeToken(ByConstant.class);
 
     record ByClass(String used, String unused, List<Nested> nested) {}
@@ -27,7 +28,8 @@ public class BodyFixture {
 
     record Listed(String listedUnused) {}
 
-    void bind(RequestContext context) {
+    @Override
+    public void accept(RequestContext context) {
         context.fromJson(TypeToken.typeToken(ByClass.class)).onSuccess(this::use);
         context.jsonBody(BY_CONSTANT).onSuccess(body -> use(body, ByConstant::byReference));
         context.fromJson(new TypeToken<List<Listed>>() {}).onSuccess(System.out::println);

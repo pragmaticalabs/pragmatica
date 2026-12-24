@@ -24,8 +24,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /// [RequestBodyInputs] takes every field of every management request body. Both are selected by rule, so a new option
 /// or request type is examined with no edit here. Configuration keys are covered elsewhere (#3922, #4032).
 ///
-/// **"Is read" does not prove "has an effect".** A value that is read and only stored, logged, or read by a method nothing
-/// calls, passes this check.
+/// **"Is read" does not prove "has an effect".** A value that is read and only stored or logged passes this check.
+///
+/// A read counts only in a method that something can call. [CalledMethods] says which, and where that is a guess: a
+/// constructor, an annotated method or an override of an outside type is taken as called whether or not it is.
 ///
 /// Also not seen:
 /// - reflective reads: a request serialized or stored whole gives its fields no reader, so they are reported as unread
@@ -62,6 +64,9 @@ class InputReaderLivenessTest {
                             prefix + "#stored",
                             prefix + "#discarded",
                             prefix + "#storing()",
+                            prefix + "#readByUncalled",
+                            prefix + "#readByDeadChain",
+                            prefix + "#readThroughDispatch",
                             prefix + "#ignoring()",
                             prefix + "#run[0]",
                             prefix + "#run[1]",
@@ -72,6 +77,8 @@ class InputReaderLivenessTest {
                             prefix + "#readOnlyByIdentity",
                             prefix + "#discarded",
                             prefix + "#ignoring()",
+                            prefix + "#readByUncalled",
+                            prefix + "#readByDeadChain",
                             prefix + "#run[1]",
                             prefix + "$Mixed#mixedUnread"),
                      members(inputs.stream().filter(input -> !input.read())));
