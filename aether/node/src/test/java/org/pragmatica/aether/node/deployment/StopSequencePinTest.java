@@ -32,13 +32,14 @@ class StopSequencePinTest {
     private static final Path NODE_SOURCE = Path.of("src", "main", "java", "org", "pragmatica", "aether", "node", "AetherNode.java");
     private static final Path WIRING_SOURCE = Path.of("src", "main", "java", "org", "pragmatica", "aether", "node", "deployment", "DeploymentWiring.java");
     private static final Pattern QUIESCE = Pattern.compile("(?:::|\\.)quiesce\\b");
-    private static final Pattern THROUGH_THE_WIRING = Pattern.compile("deploymentWiring\\s*\\.leaveQuorum\\(\\s*\\(\\)\\s*->\\s*router\\.route\\(ClusterStateNotification\\.passive\\(\\)\\)\\s*,"
-                                                                      + "\\s*\\(\\)\\s*->\\s*leaderDeactivation\\s*\\.delivered\\(\\s*reactors\\.executor\\(\"LeaderManager\"\\)\\s*,"
-                                                                      + "\\s*LEADER_DEACTIVATION_BOUND\\s*\\)\\s*,\\s*router::quiesce\\s*\\)");
+    private static final Pattern THROUGH_THE_WIRING = Pattern.compile("deploymentWiring\\s*\\.leaveQuorum\\(\\s*DEPLOYMENT_DRAIN_STOP_BOUND\\s*,\\s*\\(\\)\\s*->\\s*router\\.route\\(ClusterStateNotification\\.passive\\(\\)\\)\\s*,"
+                                                                      + "\\s*\\(\\)\\s*->\\s*Promise\\.all\\(\\s*leaderDeactivation\\s*\\.delivered\\(\\s*reactors\\.executor\\(\"LeaderManager\"\\)\\s*,"
+                                                                      + "\\s*LEADER_DEACTIVATION_BOUND\\s*\\)\\s*,\\s*streamConsumerRuntime\\.flushCursors\\(CONSUMER_CURSOR_STOP_FLUSH_BOUND\\)\\s*\\)"
+                                                                      + "\\s*\\.map\\(\\(_, _\\) -> Unit\\.unit\\(\\)\\)\\s*,\\s*router::quiesce\\s*\\)");
     private static final Pattern INSTALLED = Pattern.compile("leaderManager\\(\\)\\s*\\.installReactExecutor\\(reactors\\.executor\\(\"LeaderManager\"\\)\\)");
     private static final Pattern LEADER_EXECUTOR = Pattern.compile("reactors\\.executor\\(\"LeaderManager\"\\)");
     private static final Pattern RECORDED = Pattern.compile("MessageRouter\\.Entry\\.route\\(LeaderNotification\\.LeaderChange\\.class,\\s*leaderDeactivation::onLeaderChange\\)");
-    private static final Pattern CHAIN_HEAD = Pattern.compile("return NodeStopSequence\\.run\\(NodeStopSequence\\.Steps\\.steps\\(\\(\\) -> stopPrologue\\(backupFlushed\\),\\s*this::leaveQuorum,\\s*this::stopDeploymentWiring,\\s*\\(\\) -> stopNodeComponents\\(backupFlushed\\.get\\(\\)\\),\\s*this::stopStreamStorage,\\s*this::releaseWatchesThenDeactivate,");
+    private static final Pattern CHAIN_HEAD = Pattern.compile("return NodeStopSequence\\.run\\(NodeStopSequence\\.Steps\\.steps\\(\\(\\) -> stopPrologue\\(backupFlushed\\),\\s*this::leaveQuorum,\\s*this::stopDeploymentWiring,\\s*\\(\\) -> stopNodeComponents\\(backupFlushed\\.get\\(\\)\\),\\s*\\(\\) -> stopStreamStorage\\(finalSnapshots\\),\\s*this::releaseWatchesThenDeactivate,");
     private static final String STOP = "public Promise<StopReport> stop() {";
     private static final String FSM2_CLOSE = "private Promise<Unit> stopDeploymentWiring() {";
     private static final String COMPONENTS = "private Promise<Unit> stopNodeComponents(Promise<Unit> backupFlushed) {";
@@ -54,21 +55,22 @@ class StopSequencePinTest {
                                                                "this::leaveQuorum,",
                                                                "this::stopDeploymentWiring,",
                                                                "() -> stopNodeComponents(backupFlushed.get()),",
-                                                               "this::stopStreamStorage,",
+                                                               "() -> stopStreamStorage(finalSnapshots),",
                                                                "this::releaseWatchesThenDeactivate,",
                                                                "listenerStopped(components.managementServer()",
                                                                "listenerStopped(components.appHttpServer()",
                                                                "sliceInvoker::stop,",
-                                                               "this::closeSharedResources,",
-                                                               "this::shutdownStorage,",
+                                                               "() -> closeSharedResourcesBeside(finalSnapshots.get()),",
+                                                               "() -> shutdownStorage(finalSnapshots.get()),",
                                                                "this::stopClusterNodeWithinBound))",
                                                                ".withResult(_ -> closeKvStore())",
                                                                "reactors::markStopping,",
                                                                "periodicTasks::cancel,",
                                                                "backupCoordinatorStop,",
                                                                "() -> startBackupFlush(backupFlushed)",
-                                                               "deploymentWiring.leaveQuorum(() -> router.route(ClusterStateNotification.passive()),",
-                                                               "() -> leaderDeactivation.delivered(",
+                                                               "deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND, () -> router.route(ClusterStateNotification.passive()),",
+                                                               "() -> Promise.all(leaderDeactivation.delivered(",
+                                                               "streamConsumerRuntime.flushCursors(CONSUMER_CURSOR_STOP_FLUSH_BOUND))",
                                                                "router::quiesce);");
 
     /// The occurrences of `quiesce` in `source` and of the sanctioned form of the stop.
@@ -191,11 +193,14 @@ class StopSequencePinTest {
 
         assertThat(fsm2Close(source)).as("the close runs off the stop's thread and is cut at its own bound (#4232)")
                                      .isEqualTo(FSM2_CLOSE
+                                                + " var deadline = System.nanoTime() + DEPLOYMENT_WIRING_STOP_BOUND.nanos();"
                                                 + " return NodeStopSequence.settledWithin(\"deployment wiring\", DEPLOYMENT_WIRING_STOP_BOUND,"
-                                                + " Promise.promise(this::closeDeploymentWiring)); }"
-                                                + " @Contract private void closeDeploymentWiring(Promise<Unit> closed) {"
+                                                + " Promise.promise(closed -> closeDeploymentWiring(closed, deadline))); }"
+                                                + " @Contract private void closeDeploymentWiring(Promise<Unit> closed, long deadline) {"
                                                 + " awaitStopHold(StopStage.DEPLOYMENT_WIRING);"
-                                                + " components.deploymentWiring().stoppedNow(deploymentWiring::stop).onResult(closed::resolve); }");
+                                                + " components.deploymentWiring().stopped(() -> deploymentWiringStopped(deadline)).onResult(closed::resolve); }"
+                                                + " private Promise<Unit> deploymentWiringStopped(long deadline) {"
+                                                + " return deploymentWiring.stopBy(deadline) .async(); }");
     }
 
     /// b06 (#3776 review): `deploymentWiring.stop()` ends the FSM2 interpreters and runs the legacy node FSM's stop, and the ruled order puts it AFTER `leaveQuorum` (R-3776-1):
@@ -206,7 +211,7 @@ class StopSequencePinTest {
     @Test
     void theWiringsStop_isCalledOnce_andOnlyByTheFsm2Close() {
         var source = read(NODE_SOURCE);
-        var calls = Pattern.compile("deploymentWiring(?:\\.stop\\(\\)|::stop)\\b");
+        var calls = Pattern.compile("deploymentWiring(?:\\.stop(?:By)?\\(|::stop(?:By)?\\b)");
 
         assertThat(count(calls, source)).as("the node names the wiring's stop twice: the FSM2 close and the start's teardown (#4273)").isEqualTo(2L);
         assertThat(count(calls, fsm2Close(source))).as("one is the FSM2 close, which the stop sequence runs after leaveQuorum").isEqualTo(1L);
@@ -225,24 +230,24 @@ class StopSequencePinTest {
     }
 
     /// The joins at the end of the components' stop: the backup's flush, then the sealer's (rc5's order), and beside them, nothing after
-    /// them, the settlement of each component stopped there (C-LC-R1). Mutant: drop one of the six and this goes red.
+    /// them, the settlement of each component stopped there (C-LC-R1). Mutant: drop one of the seven and this goes red.
     @Test
     void theFlushes_areJoinedBackupFirstThenStreams_asTheLastStepOfTheComponents() {
         var source = read(NODE_SOURCE);
         var tail = code(source.substring(source.indexOf(COMPONENTS_END)));
 
         assertThat(count(Pattern.compile(Pattern.quote(COMPONENTS_END)), source)).isEqualTo(1L);
-        assertThat(tail).startsWith(COMPONENTS_END + " aggregatorStopped, collectorStopped, invokerCleared, renewalStopped, watchingStopped, formationWithdrawn)); }");
+        assertThat(tail).startsWith(COMPONENTS_END + " aggregatorStopped, collectorStopped, invokerCleared, renewalStopped, swimStopped, forwarderClosed, watchingStopped, formationWithdrawn)); }");
     }
 
-    /// C-LC-R1: every stop of a component with a [ComponentLifecycle] is waited for within a bound, by name: five in the components' stop
+    /// C-LC-R1: every stop of a component with a [ComponentLifecycle] is waited for within a bound, by name: six in the components' stop
     /// ([AetherNode#COMPONENT_TEARDOWN_STOP_BOUND]), the listeners, the wiring's close and the cluster node at their own steps' bounds.
     @Test
     void everyComponentStop_isWaitedForWithinItsStepsBound() {
         var source = code(read(NODE_SOURCE));
 
-        assertThat(count(Pattern.compile("components\\.\\w+\\(\\) ?\\.stopped(Now)?\\("), source)).as("the stops of the nine components").isEqualTo(9L);
-        assertThat(count(Pattern.compile("componentStopped\\(\"[^\"]+\", components\\."), source)).as("waited for in the components' stop").isEqualTo(5L);
+        assertThat(count(Pattern.compile("components\\.\\w+\\(\\) ?\\.stopped(Now)?\\("), source)).as("the stops of the ten components").isEqualTo(10L);
+        assertThat(count(Pattern.compile("componentStopped\\(\"[^\"]+\", components\\."), source)).as("waited for in the components' stop").isEqualTo(6L);
         assertThat(count(Pattern.compile("listenerStopped\\(components\\."), source)).as("the listeners, at their step's bound").isEqualTo(2L);
         assertThat(source).contains("return NodeStopSequence.settledWithin(component, COMPONENT_TEARDOWN_STOP_BOUND, stop);")
                           .contains("return NodeStopSequence.settledWithin(listener, HTTP_LISTENER_STOP_BOUND, stop);")
@@ -279,7 +284,7 @@ class StopSequencePinTest {
 
     @Test
     void theSanctionedForm_isRecognised() {
-        var scan = scan("deploymentWiring.leaveQuorum(() -> router.route(ClusterStateNotification.passive()),\n () -> leaderDeactivation.delivered(reactors.executor(\"LeaderManager\"),\n LEADER_DEACTIVATION_BOUND),\n router::quiesce);");
+        var scan = scan("deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND, () -> router.route(ClusterStateNotification.passive()),\n () -> Promise.all(leaderDeactivation.delivered(reactors.executor(\"LeaderManager\"),\n LEADER_DEACTIVATION_BOUND),\n streamConsumerRuntime.flushCursors(CONSUMER_CURSOR_STOP_FLUSH_BOUND))\n .map((_, _) -> Unit.unit()),\n router::quiesce);");
 
         assertThat(scan.sanctioned()).isEqualTo(1L);
         assertThat(scan.quiesces()).isEqualTo(1L);
@@ -287,8 +292,14 @@ class StopSequencePinTest {
 
     @Test
     void anUnboundedOrPreMadeWait_isNotTheSanctionedForm() {
-        assertThat(scan("deploymentWiring.leaveQuorum(() -> router.route(ClusterStateNotification.passive()),\n Promise::unitPromise,\n router::quiesce);").sanctioned()).isZero();
-        assertThat(scan("deploymentWiring.leaveQuorum(() -> router.route(ClusterStateNotification.passive()),\n () -> reactors.executor(\"LeaderManager\").drained(),\n router::quiesce);").sanctioned()).isZero();
+        assertThat(scan("deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND, () -> router.route(ClusterStateNotification.passive()),\n Promise::unitPromise,\n router::quiesce);").sanctioned()).isZero();
+        assertThat(scan("deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND, () -> router.route(ClusterStateNotification.passive()),\n () -> reactors.executor(\"LeaderManager\").drained(),\n router::quiesce);").sanctioned()).isZero();
+    }
+
+    /// #4259: a quiesced router carries no consensus write, so a stop that does not flush the consumers' cursors before it loses them.
+    @Test
+    void aLeaveWithoutTheConsumersCursorFlush_isNotTheSanctionedForm() {
+        assertThat(scan("deploymentWiring.leaveQuorum(DEPLOYMENT_DRAIN_STOP_BOUND, () -> router.route(ClusterStateNotification.passive()),\n () -> leaderDeactivation.delivered(reactors.executor(\"LeaderManager\"),\n LEADER_DEACTIVATION_BOUND),\n router::quiesce);").sanctioned()).isZero();
     }
 
     private static String skeleton(String planted) {

@@ -77,9 +77,8 @@ class AetherNodeStopBackupWedgeBootTest {
                              .isLessThanOrEqualTo(AetherNode.STOP_BUDGET.nanos());
     }
 
-    /// #4232 (C-4232-STOP, M-2): the backup stop is the flush AND the reap behind it, which kills the git trees still in flight for up to the repository's
-    /// own 60 s command bound. A git tree that cannot be killed is stood in by a registered process that never exits; only the stage's bound at the call
-    /// site ends the stop's wait for it.
+    /// #4232 (C-4232-STOP, M-2): the backup stop is the flush AND the reap behind it, which kills the git trees still in flight and waits for them. A git
+    /// tree that cannot be killed is stood in by a registered process that never exits; only a bound of the stop ends its wait for it.
     @Test
     @Timeout(value = 120, unit = SECONDS)
     void stop_withABackupGitThatCannotBeKilled_settlesWithinTheDeclaredStopBudget() throws Exception {
@@ -93,6 +92,27 @@ class AetherNodeStopBackupWedgeBootTest {
         assertThat(result.isSuccess()).as("the stop completes, with the backup reported: %s", result).isTrue();
         assertThat(tookNanos).as("the stop settled within the declared stop budget %s, took %d ms", AetherNode.STOP_BUDGET, tookNanos / 1_000_000L)
                              .isLessThanOrEqualTo(AetherNode.STOP_BUDGET.nanos());
+    }
+
+    /// #4259, tripwire for the residual: a git that cannot be killed is still running after the stop, and the stop says so before it completes. The reap
+    /// ends at its own bound ([AetherNode#BACKUP_STOP_REAP_BOUND]) and leaves the report beside the repository, so a process that exits right after the
+    /// stop has told the operator that a push may still land. If the git is dead after the stop, the residual is gone: correct the comment of
+    /// [AetherNode#STOP_BUDGET] and this test.
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void stop_withABackupGitThatCannotBeKilled_leavesItRunning_andHasReportedItWhenTheStopCompletes() throws Exception {
+        bootAndStart();
+        registerGitThatNeverExits();
+
+        var stopFlushFailure = tempDir.resolve("backups").resolve("kv-backup.stop-flush-failed");
+
+        assertThat(stopFlushFailure).as("control: no stop-time failure is reported before the stop").doesNotExist();
+        node.stop().await(timeSpan(100).seconds()).onFailure(cause -> fail("the stop must complete: " + cause.message()));
+
+        assertThat(gitNeverExits).as("the unkillable git outlives the stop").isNotDone();
+        assertThat(stopFlushFailure).as("the stop reported the git still running before it completed")
+                                    .content()
+                                    .contains("still running " + AetherNode.BACKUP_STOP_REAP_BOUND.millis() + " ms after the stop");
     }
 
     private void registerGitThatNeverExits() throws Exception {

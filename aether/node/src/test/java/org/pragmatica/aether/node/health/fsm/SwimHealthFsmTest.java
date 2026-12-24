@@ -19,6 +19,7 @@ import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.serialization.Deserializer;
@@ -144,7 +145,7 @@ class SwimHealthFsmTest {
             harness.dispatch(new SwimHealthEvents.PeerConnected(PEER_A, Option.none()));
             assertThat(harness.state()).isInstanceOf(SwimHealthState.Running.class);
 
-            harness.dispatch(new SwimHealthEvents.StopRequested());
+            harness.dispatch(SwimHealthEvents.StopRequested.stopRequested(Promise.promise()));
             assertThat(harness.state()).isInstanceOf(SwimHealthState.Stopped.class);
             assertThat(ctx).isNotNull();
         }
@@ -219,7 +220,7 @@ class SwimHealthFsmTest {
         void startRequested_afterStopBeforeStart_isRefused() {
             buildHarness(true);
 
-            harness.dispatch(new SwimHealthEvents.StopRequested());
+            harness.dispatch(SwimHealthEvents.StopRequested.stopRequested(Promise.promise()));
             harness.dispatch(new SwimHealthEvents.StartRequested());
 
             assertThat(harness.state())
@@ -235,7 +236,7 @@ class SwimHealthFsmTest {
             buildHarness(true);
             var transport = new StubTransport();
 
-            harness.dispatch(new SwimHealthEvents.StopRequested());
+            harness.dispatch(SwimHealthEvents.StopRequested.stopRequested(Promise.promise()));
             harness.dispatch(new SwimHealthEvents.StartRequested());
             harness.dispatch(new SwimHealthEvents.ProtocolReady(swimWithSeeds(), transport, GossipEncryptor.none()));
 
@@ -251,8 +252,8 @@ class SwimHealthFsmTest {
             buildHarness(true);
             harness.dispatch(new SwimHealthEvents.StartRequested());
             harness.dispatch(new SwimHealthEvents.ProtocolReady(swimWithSeeds(), new StubTransport(), GossipEncryptor.none()));
-            harness.dispatch(new SwimHealthEvents.StopRequested());
-            harness.dispatch(new SwimHealthEvents.StopRequested());
+            harness.dispatch(SwimHealthEvents.StopRequested.stopRequested(Promise.promise()));
+            harness.dispatch(SwimHealthEvents.StopRequested.stopRequested(Promise.promise()));
 
             harness.dispatch(new SwimHealthEvents.StartRequested());
 
@@ -265,7 +266,7 @@ class SwimHealthFsmTest {
         @Test
         void startFailed_inClosed_isIgnoredAndTheLatchHolds() {
             buildHarness(true);
-            harness.dispatch(new SwimHealthEvents.StopRequested());
+            harness.dispatch(SwimHealthEvents.StopRequested.stopRequested(Promise.promise()));
 
             harness.dispatch(new SwimHealthEvents.StartFailed());
             harness.dispatch(new SwimHealthEvents.StartRequested());
@@ -281,11 +282,52 @@ class SwimHealthFsmTest {
             buildHarness(true);
             harness.dispatch(new SwimHealthEvents.StartRequested());
             harness.dispatch(new SwimHealthEvents.ProtocolReady(swimWithSeeds(), new StubTransport(), GossipEncryptor.none()));
-            harness.dispatch(new SwimHealthEvents.StopRequested());
+            harness.dispatch(SwimHealthEvents.StopRequested.stopRequested(Promise.promise()));
 
             harness.dispatch(new SwimHealthEvents.StartRequested());
 
             assertThat(harness.state()).isInstanceOf(SwimHealthState.Starting.class);
+        }
+
+        /// #4329: the node's stop report waits for this outcome, so a stop of a detector with nothing running resolves it at once.
+        @Test
+        void stopRequested_withNothingRunning_resolvesItsOutcomeAtOnce() {
+            buildHarness(true);
+
+            assertThat(dispatchedStop().isResolved()).as("first stop, before any start").isTrue();
+            assertThat(dispatchedStop().isResolved()).as("second stop, already closed").isTrue();
+
+            buildHarness(true);
+            harness.dispatch(new SwimHealthEvents.StartRequested());
+
+            assertThat(dispatchedStop().isResolved()).as("stop of a starting detector").isTrue();
+        }
+
+        /// #4329: the outcome is the transport's own: pending until its close settled, and a failed close is not dropped.
+        @Test
+        void stopRequested_inRunning_carriesTheTransportsOutcome() {
+            var swim = swimWithSeeds();
+            var closing = Promise.<Unit> promise();
+            var refused = Causes.cause("the SWIM port stayed bound");
+
+            assertThat(swim.start().isSuccess()).as("fixture protocol must be running").isTrue();
+            buildHarness(true);
+            harness.dispatch(new SwimHealthEvents.StartRequested());
+            harness.dispatch(new SwimHealthEvents.ProtocolReady(swim, new StubTransport(closing), GossipEncryptor.none()));
+
+            var stopped = dispatchedStop();
+
+            assertThat(stopped.isResolved()).as("resolved before the transport closed").isFalse();
+            closing.resolve(refused.result());
+            assertThat(stopped.await(timeSpan(10).seconds())).isEqualTo(refused.result());
+        }
+
+        private Promise<Unit> dispatchedStop() {
+            var stopped = Promise.<Unit> promise();
+
+            harness.dispatch(SwimHealthEvents.StopRequested.stopRequested(stopped));
+
+            return stopped;
         }
     }
 
@@ -570,6 +612,15 @@ class SwimHealthFsmTest {
     /// whether it was stopped, which is what pins the #1308 orphaned-protocol close.
     private static final class StubTransport implements SwimTransport {
         private final AtomicBoolean stopped = new AtomicBoolean();
+        private final Promise<Unit> closed;
+
+        private StubTransport() {
+            this(Promise.unitPromise());
+        }
+
+        private StubTransport(Promise<Unit> closed) {
+            this.closed = closed;
+        }
 
         @Override
         public Promise<Unit> send(InetSocketAddress target, SwimMessage message) {
@@ -585,7 +636,7 @@ class SwimHealthFsmTest {
         public Promise<Unit> stop() {
             stopped.set(true);
 
-            return Promise.unitPromise();
+            return closed;
         }
 
         boolean stopped() {

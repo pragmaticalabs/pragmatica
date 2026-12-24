@@ -33,7 +33,8 @@ public sealed interface StopReport {
         }
     }
 
-    /// Every step settled and none failed.
+    /// What the steps of the stop did: every step settled and none failed. Whether the node kept its data on disk is not part of
+    /// this: it is a state of the node, warned about at boot.
     record Clean() implements StopReport {
         @Override
         public List<StepFailure> failures() {

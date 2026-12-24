@@ -37,18 +37,42 @@ class StopBudgetTest {
     @Test
     void stopBudget_coversTheSumOfTheEnumeratedBounds_withTheLeaveWiringCloseAndSealerBesideTheBackupFlushAndReap() {
         var backup = AetherNode.BACKUP_STOP_FLUSH_BOUND.millis() + AetherNode.BACKUP_STOP_REAP_BOUND.millis();
-        var leave = AetherNode.LEADER_DEACTIVATION_BOUND.millis()
+        var leave = quorumLeaveMillis()
                     + AetherNode.DEPLOYMENT_WIRING_STOP_BOUND.millis()
                     + Math.max(AetherNode.SEALER_STOP_FLUSH_BOUND.millis(), AetherNode.COMPONENT_TEARDOWN_STOP_BOUND.millis());
         var beside = Math.max(backup, leave);
-        var sequential = AetherNode.CONFIG_FEED_RELEASE_BOUND.millis()
-                         + AetherNode.HTTP_LISTENER_STOP_BOUND.millis()
-                         + AetherNode.SHARED_SCOPE_CLOSE_BOUND.millis()
+        var sequential = Math.max(AetherNode.FINAL_SNAPSHOT_STOP_BOUND.millis(), besideTheFinalSnapshotsMillis())
                          + AetherNode.CLUSTER_NODE_STOP_BOUND.millis()
                          + AetherNode.KV_STORE_CLOSE_BOUND.millis();
 
         assertThat(AetherNode.STOP_BUDGET.millis()).as("the declared stop budget %s covers the enumerated stop-path bounds", AetherNode.STOP_BUDGET)
                                                    .isGreaterThanOrEqualTo(beside + sequential);
+    }
+
+    /// The three waits the router quiesce stands behind, beside each other.
+    private static long quorumLeaveMillis() {
+        return Math.max(AetherNode.LEADER_DEACTIVATION_BOUND.millis(),
+                        Math.max(AetherNode.DEPLOYMENT_DRAIN_STOP_BOUND.millis(), AetherNode.CONSUMER_CURSOR_STOP_FLUSH_BOUND.millis()));
+    }
+
+    /// The bounded waits the final storage snapshots run beside, one after another (#4419).
+    private static long besideTheFinalSnapshotsMillis() {
+        return AetherNode.CONFIG_FEED_RELEASE_BOUND.millis()
+               + AetherNode.HTTP_LISTENER_STOP_BOUND.millis()
+               + AetherNode.SHARED_SCOPE_CLOSE_BOUND.millis();
+    }
+
+    @Test
+    void finalSnapshotBound_isFiveSeconds_andCostsNoBudget_whileItFitsTheWaitsItRunsBeside() {
+        assertThat(AetherNode.FINAL_SNAPSHOT_STOP_BOUND).isEqualTo(timeSpan(5).seconds());
+        assertThat(AetherNode.FINAL_SNAPSHOT_STOP_BOUND.millis()).isLessThanOrEqualTo(besideTheFinalSnapshotsMillis());
+    }
+
+    /// #4259: beside the node's drain, so the consumers' final cursor commits lengthen no stop. A longer bound would.
+    @Test
+    void consumerCursorFlushBound_isThreeSeconds_andTheBudgetStaysTwentyEight() {
+        assertThat(AetherNode.CONSUMER_CURSOR_STOP_FLUSH_BOUND).isEqualTo(timeSpan(3).seconds());
+        assertThat(AetherNode.STOP_BUDGET.millis()).isEqualTo(timeSpan(28).seconds().millis());
     }
 
     /// The backup flush is the crash-survival path (C-4232-1): no fit of the budget shortens it.
@@ -62,7 +86,7 @@ class StopBudgetTest {
     @Test
     void deploymentWiringBound_costsNoBudget_whileTheLeaveBranchFitsTheBackupBranch() {
         var backup = AetherNode.BACKUP_STOP_FLUSH_BOUND.millis() + AetherNode.BACKUP_STOP_REAP_BOUND.millis();
-        var leave = AetherNode.LEADER_DEACTIVATION_BOUND.millis()
+        var leave = quorumLeaveMillis()
                     + AetherNode.DEPLOYMENT_WIRING_STOP_BOUND.millis()
                     + Math.max(AetherNode.SEALER_STOP_FLUSH_BOUND.millis(), AetherNode.COMPONENT_TEARDOWN_STOP_BOUND.millis());
 
@@ -89,10 +113,13 @@ class StopBudgetTest {
     void everyDeclaredStopPathBound_isOneTheBudgetKnows() {
         var known = List.of("BACKUP_STOP_FLUSH_BOUND",
                             "BACKUP_STOP_REAP_BOUND",
+                            "DEPLOYMENT_DRAIN_STOP_BOUND",
+                            "CONSUMER_CURSOR_STOP_FLUSH_BOUND",
                             "DEPLOYMENT_WIRING_STOP_BOUND",
                             "SEALER_STOP_FLUSH_BOUND",
                             "COMPONENT_TEARDOWN_STOP_BOUND",
                             "LEADER_DEACTIVATION_BOUND",
+                            "FINAL_SNAPSHOT_STOP_BOUND",
                             "CONFIG_FEED_RELEASE_BOUND",
                             "HTTP_LISTENER_STOP_BOUND",
                             "SHARED_SCOPE_CLOSE_BOUND",

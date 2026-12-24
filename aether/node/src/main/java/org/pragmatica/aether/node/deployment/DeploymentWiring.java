@@ -51,6 +51,7 @@ import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.utility.warning.OperatorWarnings;
 import org.pragmatica.aether.deployment.wiring.FsmTimers;
+import org.pragmatica.aether.deployment.wiring.NodeFsmInterpreter;
 import org.pragmatica.aether.deployment.wiring.NodeReadySender;
 import org.pragmatica.aether.deployment.wiring.SuspicionReportSender;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
@@ -884,15 +885,23 @@ public final class DeploymentWiring {
 
     /// The node is stopping: the FSM2 interpreters close (`Close` only, design 7), and under LEGACY the legacy node FSM is stopped (#3754: its
     /// `Shutdown` ends the scheduling lifetime of its remediation, park-escalation and FAILED-retry timers and closes its consensus door).
-    /// Idempotent.
-    @Contract
-    public void stop() {
+    /// Idempotent. `bound` covers the interpreters' close ([Fsm2System#stop]); the failure names those that had not closed by then.
+    public Result<Unit> stop(TimeSpan bound) {
         nodeReady.onPresent(NodeReadySender::stop);
         suspicionReports.onPresent(SuspicionReportSender::stop);
         quorumTicks.onPresent(ticks -> ticks.cancel(false));
-        system.onPresent(Fsm2System::stop);
+        var closed = system.map(fsm2 -> fsm2.stop(bound)).or(Result.unitResult());
+
         legacyNodeStop.onPresent(Runnable::run);
         log.info("Deployment wiring stopped");
+
+        return closed;
+    }
+
+    /// #4259: [#stop] bounded by what is left until `deadline` ([System#nanoTime]). The arithmetic lives here because the node may not
+    /// reference the interpreters (`WiringArchitectureTest`).
+    public Result<Unit> stopBy(long deadline) {
+        return stop(TimeSpan.timeSpan(NodeFsmInterpreter.millisLeft(deadline)).millis());
     }
 
     /// #3754: ends the schema orchestrator's lifetime, from the node's component stops (after the quiesce and the FSM2 close). The orchestrator
@@ -904,7 +913,7 @@ public final class DeploymentWiring {
     }
 
     /// B13, the first half of the node's stop (design 7, 2a and 2b): the PASSIVE edge is routed, the FSM2 node interpreter drains (the `SUSPEND`s of the
-    /// quorum loss run, within a bound), and only then the router is quiesced (design 7's order, W-16 (a): the quiesce never precedes the drain).
+    /// quorum loss run, within `drainBound`, on the caller), and only then the router is quiesced (design 7's order, W-16 (a): the quiesce never precedes the drain).
     /// Under LEGACY the drain is a no-op and the order is the one the node always had.
     ///
     /// #2688: `delivered` is taken right after PASSIVE is routed and resolves once the reactions that edge queued (the `LeaderChange` the FSM routes onto
@@ -919,24 +928,31 @@ public final class DeploymentWiring {
     ///   scheduler when the caller bounded the wait, and the node's teardown chained here blocks (the final cursor commits are awaited, bounded).
     ///   Without the hop, the `flatMap` into the pooled quiesce resolved the returned promise inline on the thread that resolved `delivered`
     ///   whenever the quiesce finished before `flatMap` looked at it (#3002).
-    public Promise<Unit> leaveQuorum(Runnable routePassive, Supplier<Promise<Unit>> delivered, Runnable quiesce) {
-        return leftQuorum(routePassive, delivered, quiesce).continueOn();
+    public Promise<Unit> leaveQuorum(TimeSpan drainBound,
+                                     Runnable routePassive,
+                                     Supplier<Promise<Unit>> delivered,
+                                     Runnable quiesce) {
+        return leftQuorum(drainBound, routePassive, delivered, quiesce).continueOn();
     }
 
     /// Test seam (#3002): `hop` runs the task that resolves the returned promise ([Promise#continueOn(Executor)]); production uses the async
     /// executor. A test executor that finishes the task before `execute` returns forces the "already resolved when attached" ordering.
-    Promise<Unit> leaveQuorum(Runnable routePassive,
+    Promise<Unit> leaveQuorum(TimeSpan drainBound,
+                              Runnable routePassive,
                               Supplier<Promise<Unit>> delivered,
                               Runnable quiesce,
                               Executor hop) {
-        return leftQuorum(routePassive, delivered, quiesce).continueOn(hop);
+        return leftQuorum(drainBound, routePassive, delivered, quiesce).continueOn(hop);
     }
 
-    private Promise<Unit> leftQuorum(Runnable routePassive, Supplier<Promise<Unit>> delivered, Runnable quiesce) {
+    private Promise<Unit> leftQuorum(TimeSpan drainBound,
+                                     Runnable routePassive,
+                                     Supplier<Promise<Unit>> delivered,
+                                     Runnable quiesce) {
         routePassive.run();
         var reactionsRun = delivered.get();
 
-        system.onPresent(Fsm2System::drainNode);
+        system.onPresent(fsm2 -> fsm2.drainNode(drainBound));
 
         return reactionsRun.flatMap(unit -> quiescedOnPool(quiesce));
     }
@@ -959,9 +975,9 @@ public final class DeploymentWiring {
     }
 
     private Promise<Unit> fsm2Deactivation() {
-        system.onPresent(Fsm2System::deactivateCluster);
-
-        return Promise.unitPromise();
+        return system.map(Fsm2System::deactivateCluster)
+                     .or(Result.unitResult())
+                     .async();
     }
 
     // -- the record --------------------------------------------------------------------------------------------------

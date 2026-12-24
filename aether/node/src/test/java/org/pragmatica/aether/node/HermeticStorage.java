@@ -86,6 +86,12 @@ public sealed interface HermeticStorage {
         return Map.of("artifacts", storageConfigAt(uncreatableRootIn(tempDir), encrypted));
     }
 
+    /// The same map under a root that CAN be created, for a test that reads the report of an orderly stop: a stop writes a final metadata
+    /// snapshot of every instance (#4419), and under the uncreatable root each of them fails and is reported.
+    static Map<String, StorageConfig> writableNodeStorageIn(Path tempDir) {
+        return Map.of("artifacts", storageConfigAt(tempDir.resolve("aether"), false));
+    }
+
     /// Gives a stream volume its storage id, as an earlier boot would have: a volume that holds stream data but no id refuses the
     /// boot, so a test that plants data identifies the volume first (#3923).
     static StorageId identify(Path volume) {

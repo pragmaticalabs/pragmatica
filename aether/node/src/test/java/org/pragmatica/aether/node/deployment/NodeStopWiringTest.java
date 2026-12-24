@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
+import org.pragmatica.lang.io.TimeSpan;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -25,7 +26,7 @@ class NodeStopWiringTest {
             harness.wiring.nodeStop().accept(stops::incrementAndGet);
             assertThat(stops).as("registering runs nothing").hasValue(0);
 
-            harness.wiring.stop();
+            harness.wiring.stop(TimeSpan.timeSpan(5).seconds());
 
             assertThat(stops).as("the node's stop reached the legacy node FSM exactly once").hasValue(1);
             assertThat(harness.wiring.recorded()).contains(POINT + " -> legacy");
@@ -38,7 +39,7 @@ class NodeStopWiringTest {
             var stops = new AtomicInteger();
 
             harness.wiring.nodeStop().accept(stops::incrementAndGet);
-            harness.wiring.stop();
+            harness.wiring.stop(TimeSpan.timeSpan(5).seconds());
 
             assertThat(stops).as("the legacy node FSM is unbound under FSM2: nothing to stop").hasValue(0);
             assertThat(harness.wiring.recorded()).contains(POINT + " -> dropped");
