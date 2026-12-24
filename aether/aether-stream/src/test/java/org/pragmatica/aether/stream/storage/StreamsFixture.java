@@ -34,7 +34,7 @@ import static org.pragmatica.aether.stream.storage.BlockFixtures.epoch;
 
 
 /// A real `streams` storage instance over a temp directory (one `LocalDiskTier`, the logs beside it), seen through a recording
-/// proxy: the proxy logs `putReclaimAnchor`, `seal` and `deleteRef` calls in order and lets a test replace the first two with a
+/// proxy: the proxy logs `putReclaimAnchor`, `seal` and `deleteRef` calls in order and lets a test replace each with a
 /// Promise it holds (failed, or resolved by hand). Everything else is the real instance.
 final class StreamsFixture {
     static final int PARTITION = 0;
@@ -46,6 +46,8 @@ final class StreamsFixture {
     final List<Long> anchorVersions = Collections.synchronizedList(new ArrayList<>());
     volatile Supplier<Promise<Unit>> anchorOverride;
     volatile Supplier<Promise<BlockId>> sealOverride;
+    /// Answers `deleteRef` instead of the instance.
+    volatile Supplier<Promise<Unit>> deleteOverride;
     /// Answers a block `get` instead of the instance; it is handed the real `get` to call when it wants the real answer.
     volatile UnaryOperator<Supplier<Promise<Option<byte[]>>>> getOverride = UnaryOperator.identity();
     /// Run before a `seal`, and before a `putReclaimAnchor`, reaches the instance or its override: the window in which a test calls a second operation.
@@ -112,7 +114,16 @@ final class StreamsFixture {
     }
 
     AhsePartitionStorage open() {
-        return AhsePartitionStorage.open(instance, UID, PARTITION).await().unwrap();
+        return tryOpen().unwrap();
+    }
+
+    /// [#open], for a test that expects the open to fail.
+    Result<AhsePartitionStorage> tryOpen() {
+        return AhsePartitionStorage.open(instance, UID, PARTITION).await();
+    }
+
+    StorageInstance instance() {
+        return instance;
     }
 
     /// Appends `count` records under epoch (1, 1), makes them durable, and returns the offset of the last one.
@@ -200,7 +211,7 @@ final class StreamsFixture {
 
     private Object recordedDelete(Object[] args) {
         events.add("deleteRef:" + args[0]);
-        return null;
+        return deleteOverride == null ? null : deleteOverride.get();
     }
 
     private static Object delegate(StorageInstance real, Method method, Object[] args) throws Throwable {

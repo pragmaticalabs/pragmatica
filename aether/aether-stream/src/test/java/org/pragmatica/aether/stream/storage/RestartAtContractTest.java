@@ -42,8 +42,9 @@ class RestartAtContractTest {
         AHSE {
             @Override
             PartitionStorage filled(Path root) {
-                var storage = written(StreamsFixture.over(root).open());
+                var storage = StreamsFixture.over(root).open();
 
+                written(storage);
                 storage.sync(RECORDS).await().unwrap();
                 storage.seal(2L, 2L).await().unwrap();
                 return storage;
