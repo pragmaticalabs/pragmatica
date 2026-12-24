@@ -668,6 +668,41 @@ class ControlledTimeTest {
                   .onFailure(cause -> assertThat(cause).isInstanceOf(CoreError.Timeout.class));
         }
 
+        @Test
+        void release_refusedSecondHolder_leavesTheFirstOneHolding() {
+            var first = ControlledTime.controlledTime();
+            var second = ControlledTime.controlledTime();
+
+            first.hold(1);
+
+            try {
+                assertThatThrownBy(() -> second.hold(2)).isInstanceOf(IllegalStateException.class);
+                second.release();
+                first.advance(timeSpan(1).seconds());
+            } finally {
+                first.release();
+            }
+        }
+
+        @Test
+        void advance_timerRearmingWithNoDelay_failsAndLeavesNothingCounted() {
+            var time = ControlledTime.controlledTime();
+
+            time.hold(1);
+
+            try {
+                rearmAtOnce();
+                assertThatThrownBy(() -> time.advance(timeSpan(1).seconds())).hasMessageContaining("at one instant");
+                assertThat(TaskCount.running()).isZero();
+            } finally {
+                time.release();
+            }
+        }
+
+        private static void rearmAtOnce() {
+            SharedScheduler.schedule(AcrossTests::rearmAtOnce, timeSpan(0).nanos());
+        }
+
         private List<String> orderWithSeed(long seed) {
             var time = ControlledTime.controlledTime();
             var order = new ArrayList<String>();
