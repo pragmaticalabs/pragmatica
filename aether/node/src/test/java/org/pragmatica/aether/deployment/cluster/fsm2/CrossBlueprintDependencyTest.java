@@ -1239,6 +1239,16 @@ class CrossBlueprintDependencyTest {
         assertRefusedAndUnchanged(SHOP, () -> publishArtifact(SHOP, false));
     }
 
+    /// Red when: the version being rolled out, published during its own rollout, opens an apply beside it.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rolloutActive_thePublishOfTheVersionRolledOut_isRefused(boolean fromArtifact) {
+        var rollout = startOfTheNextShop();
+
+        assertRefusedAndUnchanged(SHOP_V2, () -> publishAny(SHOP_V2, ORDERS_V2, fromArtifact));
+        assertThat(rolloutActive(rollout)).as("control: the rollout is active").isTrue();
+    }
+
     /// Red when: a third version of the blueprint opens an apply during the rollout and moves the slice under it.
     @Test
     void rolloutActive_thePublishOfAnotherVersion_isRefused() {
