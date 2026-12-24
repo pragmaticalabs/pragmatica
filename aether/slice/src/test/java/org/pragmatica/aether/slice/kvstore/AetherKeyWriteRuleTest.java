@@ -4,6 +4,7 @@
 package org.pragmatica.aether.slice.kvstore;
 
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.slice.kvstore.AetherKeyWriteRule.Fence;
@@ -17,6 +18,7 @@ import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.generation.RewindEpoch;
 
 import io.netty.buffer.ByteBuf;
+import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.lang.Option.none;
@@ -33,6 +35,10 @@ import static org.mockito.Mockito.when;
 /// value fence refuse the second value, so this shows THAT a fenced key is not overwritten, not which of several fences
 /// refused it.
 class AetherKeyWriteRuleTest {
+    private static final Set<Fence> REFUSES_FIRST_PLAIN_PUT = Set.of(Fence.LEADER_ONLY,
+                                                                     Fence.FENCED_WRITE_ONLY,
+                                                                     Fence.BOUND_HOLDER);
+
     @Test
     void writeRule_givesAReason_exactlyWhenNothingFences() {
         assertThat(keyTypes().filter(AetherKeyWriteRuleTest::contradictsItsFences)).extracting(Class::getSimpleName)
@@ -91,37 +97,47 @@ class AetherKeyWriteRuleTest {
 
     @Test
     void secondPlainPut_followsTheDeclaredRule() {
-        keyTypes().forEach(this::secondPlainPut_followsTheDeclaredRuleFor);
+        var softly = new SoftAssertions();
+
+        keyTypes().forEach(keyType -> putTwice(softly, keyType));
+        softly.assertAll();
     }
 
-    private void secondPlainPut_followsTheDeclaredRuleFor(Class<? extends AetherKey> keyType) {
+    private void putTwice(SoftAssertions softly, Class<? extends AetherKey> keyType) {
         var key = guarded(mock(keyType));
         var rule = AetherKeyWriteRule.writeRuleOf(key);
 
-        for (var valueType : rule.valueTypes()) {
-            var store = store();
-            var merged = mock(valueType);
-            var first = value(valueType, true, merged);
-            var second = value(valueType, false, merged);
+        rule.valueTypes().forEach(valueType -> putTwice(softly, key, valueType, rule.fences()));
+    }
 
-            put(store, key, first);
-            // A leader-only or fenced-write-only key refuses every plain put, the first one included.
-            if (rule.fences().contains(Fence.LEADER_ONLY) || rule.fences().contains(Fence.FENCED_WRITE_ONLY)) {
-                assertThat(store.get(key).isEmpty()).as("plain put of %s", keyType.getSimpleName()).isTrue();
-                continue;
-            }
+    private void putTwice(SoftAssertions softly,
+                          AetherKey key,
+                          Class<? extends AetherValue> valueType,
+                          Set<Fence> fences) {
+        var store = store();
+        var merged = mock(valueType);
+        var first = value(valueType, true, merged);
+        var second = value(valueType, false, merged);
+        var name = valueType.getSimpleName();
 
-            assertThat(store.get(key).or(second)).as("first put of %s", keyType.getSimpleName()).isSameAs(first);
-            put(store, key, second);
-            var stored = store.get(key).or(first);
+        put(store, key, first);
+        // A plain put cannot create these: the writer is not the leader, or the guarding record is not there.
+        if (fences.stream().anyMatch(REFUSES_FIRST_PLAIN_PUT::contains)) {
+            softly.assertThat(store.get(key).isEmpty()).as("first put of %s refused, fences %s", name, fences).isTrue();
 
-            if (rule.fences().isEmpty()) {
-                assertThat(stored).isSameAs(second);
-            } else if (rule.fences().contains(Fence.MERGE)) {
-                assertThat(stored).isSameAs(merged);
-            } else {
-                assertThat(stored).isNotSameAs(second);
-            }
+            return;
+        }
+
+        softly.assertThat(store.get(key).or(second)).as("first put of %s, fences %s", name, fences).isSameAs(first);
+        put(store, key, second);
+        var stored = store.get(key).or(first);
+
+        if (fences.isEmpty()) {
+            softly.assertThat(stored).as(name).isSameAs(second);
+        } else if (fences.contains(Fence.MERGE)) {
+            softly.assertThat(stored).as(name).isSameAs(merged);
+        } else {
+            softly.assertThat(stored).as("second put of %s, fences %s", name, fences).isNotSameAs(second);
         }
     }
 
@@ -225,8 +241,8 @@ class AetherKeyWriteRuleTest {
         return Stream.of(valueType.getMethods())
                      .filter(candidate -> candidate.getName()
                                                    .equals(method) && !candidate.isBridge())
-                     .findFirst()
-                     .orElseThrow()
+                     .toList()
+                     .getFirst()
                      .getReturnType();
     }
 
