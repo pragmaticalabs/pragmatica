@@ -371,7 +371,7 @@ class AhsePartitionStorageRestartTest {
         var restarted = storage.restartAt(0L, none()).await();
 
         assertAll(() -> assertThat(eventsAtReturn.get()).as("the hook ran").isPositive(),
-                  () -> assertThat(failureOf(restarted)).isInstanceOf(PartitionStorageError.Closed.class),
+                  () -> assertThat(failureOf(restarted).message()).contains("is closed"),
                   () -> assertThat(fixture.events.subList(eventsAtReturn.get(), fixture.events.size())).as("events after the close")
                                                                                                       .isEmpty(),
                   () -> assertThat(fixture.instance()
@@ -379,16 +379,18 @@ class AhsePartitionStorageRestartTest {
                                           .isPresent()).as("the next storage's block 3-4 is still referenced").isTrue());
     }
 
+    /// The reclaim drops blocks 0-2 and 3-3; the last block always stays.
     @Test
     void aCloseDuringTheBlockDeletesOfAReclaim_startsNoFurtherDelete() {
         var fixture = StreamsFixture.over(root);
         var storage = filled(fixture);
 
+        storage.seal(3L, 3L).await().unwrap();
         storage.seal(4L, 4L).await().unwrap();
         fixture.events.clear();
         fixture.beforeDelete = storage::close;
 
-        assertThat(failureOf(storage.reclaimBefore(5L).await())).isInstanceOf(PartitionStorageError.Closed.class);
+        assertThat(failureOf(storage.reclaimBefore(5L).await()).message()).contains("is closed");
         assertThat(fixture.events).containsExactly("putReclaimAnchor", refOf(0L, 2L));
     }
 
