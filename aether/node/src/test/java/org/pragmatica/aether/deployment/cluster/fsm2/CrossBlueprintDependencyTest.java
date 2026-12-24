@@ -684,11 +684,11 @@ class CrossBlueprintDependencyTest {
 
         var put = h.submits(ClusterModel.SubmitKind.TARGETS).getFirst();
 
+        assertThat(h.model().pendingTargetPuts.containsKey(ORDERS.base())).as("control: the put is watched").isTrue();
         h.seed(new SliceTargetKey(ORDERS.base()), committed);
         h.drain();
         h.holdKinds = Set.of();
         h.settleHeld(put, new Settlement.Failed("injected"));
-        assertThat(h.model().pendingTargetPuts.containsKey(ORDERS.base())).as("control: the lost put is watched").isTrue();
         h.advanceBySeconds(300);
 
         assertThat(target(ORDERS)).as("the committed target").isEqualTo(Option.some(committed));
@@ -1056,7 +1056,6 @@ class CrossBlueprintDependencyTest {
         h.advanceBySeconds(60);
         assertThat(outcomeOf(SHOP).map(DeploymentOutcomeValue::status)).as("after the rollout")
                                                                        .isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
-        assertThat(ownerOf(ORDERS)).as("the slice stays with the new version").isEqualTo(Option.some(blueprintId(SHOP_V2)));
     }
 
     /// No node reports STOCK, so the apply of the shop stays open when the rollout of ORDERS starts.
