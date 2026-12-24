@@ -416,23 +416,16 @@ class BlueprintPublishOwnershipTest {
                     .isEqualTo(Option.some(""));
         }
 
-        /// #963 F1 — pins `BlueprintService.confirmOutcomeStart` ITSELF: the retry, not the fence.
+        /// #963 F1: the publish is refused and built again when a terminal of the PREVIOUS apply commits
+        /// between its read and its write.
         ///
-        /// The earlier race test hand-seeded the successor version the retry was supposed to derive,
-        /// so it pinned the applier's fence and left the retry untested — deleting
-        /// `confirmOutcomeStart` outright was **0 red across the whole suite**. That is the
-        /// fixture-supplies-the-thing failure, in the test written to close a race, in a ticket whose
-        /// subject is an unpinned mechanism nobody could see was gone.
+        /// Nothing is seeded in place of what the publish must derive. The cluster node injects the
+        /// terminal while the publish's first transaction is in flight, so that transaction expects an
+        /// outcome that moved. The publish must read again and derive the next version from what it finds.
         ///
-        /// Here nothing is seeded. A terminal for the PREVIOUS apply is injected by the cluster node
-        /// at the moment the publish's first outcome Put is in flight, so that Put is genuinely
-        /// fenced out. The publish must then notice — via a re-read, not a seeded value — re-derive
-        /// against the moved committed version, and win.
-        ///
-        /// Without the retry the record keeps the injected SUCCEEDED and the new apply is
-        /// permanently uncondemnable, which is #963's own defect returning by a different route.
+        /// Red when: the record keeps the injected SUCCEEDED, which leaves the new apply uncondemnable.
         @Test
-        void publish_whoseApplyStartLosesToATerminal_retriesUntilItLands() {
+        void publish_whoseTransactionLosesToATerminal_isBuiltAgainUntilItLands() {
             store.processCommand(new KVCommand.Put<>(AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(OWNER),
                                                      AetherValue.DeploymentOutcomeValue.inProgress(1L, 1L)));
             cluster.injectTerminalBeforeNextOutcomeWrite(OWNER);
@@ -444,9 +437,9 @@ class BlueprintPublishOwnershipTest {
                         + "never created the race it claims to pin")
                     .isEqualTo(1);
             assertThat(recordedOutcomeStatus())
-                    .as("the publish's apply-start lost the first round to a terminal for the previous "
-                        + "apply; confirmOutcomeStart must re-read, re-derive and win, or the new apply "
-                        + "is left uncondemnable behind a stale terminal")
+                    .as("the publish lost the first round to a terminal for the previous apply; it must "
+                        + "read again and win, or the new apply is left uncondemnable behind a stale "
+                        + "terminal")
                     .isEqualTo(Option.some(DeploymentOutcomeStatus.IN_PROGRESS));
         }
 
@@ -519,11 +512,8 @@ class BlueprintPublishOwnershipTest {
                         + "this node's apply history")
                     .isTrue();
             // #963 F2 — assert the COMMAND, not merely the key. Key-level matching cannot tell the
-            // #963 Put of the apply-start record from the pre-#963 Remove, so reverting this path to
-            // a Remove left this test green: `confirmOutcomeStart` writes the record on a LATER
-            // apply, repairing the end state while silently losing the same-batch property this
-            // test exists to pin. The retry made the system robust in a way that hid the breakage
-            // from the mutation that used to catch it.
+            // #963 Put of the apply-start record from a Remove of it, and only the Put says that this
+            // attempt started.
             assertThat(outcomeWrittenWith(AppBlueprintKey.appBlueprintKey(OWNER),
                                           AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(OWNER)))
                     .as("buildAllCommands's outcome write in the blueprint's transaction must put the apply-start "
@@ -544,11 +534,8 @@ class BlueprintPublishOwnershipTest {
                         + "the SAME batch")
                     .isTrue();
             // #963 F2 — assert the COMMAND, not merely the key. Key-level matching cannot tell the
-            // #963 Put of the apply-start record from the pre-#963 Remove, so reverting this path to
-            // a Remove left this test green: `confirmOutcomeStart` writes the record on a LATER
-            // apply, repairing the end state while silently losing the same-batch property this
-            // test exists to pin. The retry made the system robust in a way that hid the breakage
-            // from the mutation that used to catch it.
+            // #963 Put of the apply-start record from a Remove of it, and only the Put says that this
+            // attempt started.
             assertThat(outcomeWrittenWith(AppBlueprintKey.appBlueprintKey(OWNER),
                                           AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(OWNER)))
                     .as("the DSL publish's outcome write in the blueprint's transaction must put the apply-start "
@@ -1019,13 +1006,10 @@ class BlueprintPublishOwnershipTest {
         /// It previously accepted every Put unconditionally, and that omission was load-bearing in
         /// the worst way: it is the exact mechanism `DeploymentOutcomeValue` is fenced by, so every
         /// test in this suite ran against a store that could not reproduce the failure the fence
-        /// exists to prevent. Two mutations were invisible because of it — reverting the successor
-        /// derivation, and deleting `BlueprintService.confirmOutcomeStart` entirely — each leaving
-        /// the whole suite green while breaking the guarantee it is here to pin.
+        /// exists to prevent, and reverting the successor derivation left the whole suite green.
         ///
-        /// A rejected write mutates nothing and does NOT fail the batch it rode in, exactly as the
-        /// real applier behaves, so a fenced-out outcome Put still lets its sibling blueprint Put
-        /// land — which is the state `confirmOutcomeStart` has to detect.
+        /// A rejected plain write mutates nothing and does NOT fail the batch it rode in, exactly as the
+        /// real applier behaves.
         @SuppressWarnings({"unchecked", "rawtypes"})
         Option<AetherValue> processCommand(KVCommand command) {
             return switch (command) {

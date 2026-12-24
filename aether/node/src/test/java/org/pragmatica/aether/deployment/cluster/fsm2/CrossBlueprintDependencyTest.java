@@ -1548,6 +1548,29 @@ class CrossBlueprintDependencyTest {
         assertThat(applyOf(SHOP_V2)).isEqualTo(Option.none());
     }
 
+    /// Red when: a publish that deploys nothing records that its attempt started, which nothing ever ends.
+    @Test
+    void registerOnlyPublish_leavesNoOutcomeInProgress() {
+        nodesFollowTheirGoals();
+        register(SHOP_V2);
+        h.advanceBySeconds(16 * 60);
+
+        assertThat(storedSlices(SHOP_V2)).as("control: the version is registered").containsExactly(ORDERS_V2);
+        assertThat(outcomeOf(SHOP_V2)).isEqualTo(Option.none());
+    }
+
+    /// The version was deployed and its apply ended. Red when: the outcome of that deployment is shown for the registration, or is replaced by one
+    /// that nothing ends.
+    @Test
+    void registerOnlyPublish_overAnEndedDeployment_removesItsOutcome() {
+        nodesFollowTheirGoals();
+
+        assertThat(outcomeOf(SHOP).map(DeploymentOutcomeValue::status)).as("control: the apply ended").isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
+        publishArtifact(SHOP, true).onFailure(cause -> Assertions.fail(cause.message()));
+
+        assertThat(outcomeOf(SHOP)).isEqualTo(Option.none());
+    }
+
     /// Red when: the publish that registered 2.0.0 blocks the rollout from 2.0.0 to 3.0.0, or takes the slice back at the apply deadline.
     @Test
     void rolloutOfARegisteredVersion_thenTheNextRollout_isAllowedAndItsTargetStays() {
@@ -1676,25 +1699,22 @@ class CrossBlueprintDependencyTest {
         assertThat(applyOf(SHOP)).isEqualTo(Option.none());
     }
 
-    /// The record of a publish is missing after its batch, and a newer publish commits before the retry writes. Red when: the retry replaces the
-    /// record of the newer attempt.
+    /// The record of a publish is gone after its write, and a newer publish commits before the first one answers. Red when: the first one writes
+    /// again and replaces the record of the newer attempt.
     @Test
-    void applyRecordRetry_afterANewerPublish_leavesTheNewerRecord() {
+    void applyRecordGone_afterANewerPublish_theNewerRecordStays() {
         nodesFollowTheirGoals();
         var newer = shop("attempt-newer", Set.of());
-        var retried = new ArrayList<String>();
+        var writes = new ArrayList<String>();
 
         afterEveryWrite = () -> {
-            afterEveryWrite = () -> {};
+            writes.add(applyOf(SHOP).map(DeploymentApplyValue::attemptId).or("none"));
             h.seedRemove(new DeploymentApplyKey(blueprintId(SHOP)));
-            beforeTheNextWrite = () -> {
-                storeOpen(newer, h.wallMs);
-                retried.add(newer.attemptId());
-            };
+            storeOpen(newer, h.wallMs);
         };
         publishWithoutDraining(SHOP, ORDERS);
 
-        assertThat(retried).as("control: the publish retried its record").hasSize(1);
+        assertThat(writes).as("control: the publish wrote once, and its own record").hasSize(1).doesNotContain("none", newer.attemptId());
         assertThat(applyOf(SHOP).map(DeploymentApplyValue::attemptId)).isEqualTo(Option.some(newer.attemptId()));
     }
 

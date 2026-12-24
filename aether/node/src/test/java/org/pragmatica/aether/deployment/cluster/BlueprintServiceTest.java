@@ -811,11 +811,7 @@ class BlueprintServiceTest {
                         + "is supposed to make unobservable")
                     .hasSize(1);
             // #963 F2 — assert the COMMAND, not merely the key. Keying alone cannot distinguish the
-            // #963 Put of IN_PROGRESS from the pre-#963 Remove, so reverting the publish paths to a
-            // Remove left this test green: `confirmOutcomeStart` then writes the record on a LATER
-            // apply, repairing the end state while silently losing #759's same-batch property. The
-            // retry makes the system robust in a way that hid the breakage from the mutation that
-            // used to catch it, and this line is what restores the discrimination.
+            // #963 Put of IN_PROGRESS from a Remove, and only the Put says that this attempt started.
             assertThat(outcomeWrites(batchesContainingBoth(blueprintKey, outcomeKey).getFirst(), blueprintKey, outcomeKey))
                     .as("the outcome write in the blueprint's transaction must put the apply-start record — a "
                         + "removal satisfies the key-level assertion above while leaving the record to "
@@ -894,12 +890,11 @@ class BlueprintServiceTest {
                     .isEqualTo("IN_PROGRESS");
         }
 
-        /// #972 — every apply-start write of a publish loses to a terminal for an EARLIER attempt, the
-        /// exhaustion `confirmOutcomeStart` used to fail the publish on. The blueprint is committed and
-        /// the earlier terminal no longer attributes to it, so the publish succeeds rather than telling the
-        /// caller its live blueprint failed to publish.
+        /// #972 — a terminal for an EARLIER attempt lands after the publish committed and before it answers. The
+        /// blueprint is committed and that terminal does not attribute to it, so the publish succeeds rather than
+        /// telling the caller its live blueprint failed to publish.
         @Test
-        void publish_whoseApplyStartWritesAllLoseToAnEarlierAttemptsTerminal_stillSucceeds() {
+        void publish_followedByAnEarlierAttemptsTerminal_succeeds_andIsNotGivenItsOutcome() {
             var outcomeKey = AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(REDEPLOY_ID);
             var racingCluster = new TestClusterNode() {
                 @Override
@@ -928,7 +923,7 @@ class BlueprintServiceTest {
                         .onFailure(cause -> fail("the publish must succeed, got: " + cause.message()));
 
             assertThat(racedService.outcome(REDEPLOY_ID).map(AetherValue.DeploymentOutcomeValue::attemptId))
-                    .as("precondition: every apply-start write lost — the earlier attempt's terminal holds the record")
+                    .as("precondition: the earlier attempt's terminal holds the record")
                     .isEqualTo(Option.some("an-earlier-attempt"));
             assertThat(racedService.get(REDEPLOY_ID).isPresent()).as("the blueprint is committed").isTrue();
             assertThat(racedService.attributedOutcome(REDEPLOY_ID).isEmpty())

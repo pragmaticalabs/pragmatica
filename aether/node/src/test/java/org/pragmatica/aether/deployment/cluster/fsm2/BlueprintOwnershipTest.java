@@ -268,14 +268,20 @@ class BlueprintOwnershipTest {
         assertOwner(h, V1);
     }
 
-    // Red when: the recorded owner keeps a slice it no longer declares from the blueprint that declares it now.
+    // Red when: a slice moves to another blueprint while the target that names its owner is committed, or stays taken after the owner is deleted.
     @Test
-    void aSliceItsOwnerDropped_canBeDeployedByAnotherBlueprint() {
+    void aSliceItsOwnerDropped_staysWithItUntilItsTargetIsGone_thenCanBeDeployedByAnotherBlueprint() {
         var h = running();
 
         deploy(h, V1, "attempt-2", BILLING);
         assertOwner(h, V1);
         deploy(h, FOREIGN, "attempt-9", ORDERS);
+        assertThat(h.warns("blueprint-rejected")).hasSize(1);
+        assertOwner(h, V1);
+
+        delete(h, V1);
+        assertThat(target(h).isEmpty()).as("control: the target went with its owner").isTrue();
+        deploy(h, FOREIGN, "attempt-10", ORDERS);
         assertThat(h.warns("blueprint-rejected")).isEmpty();
         assertOwner(h, FOREIGN);
     }
