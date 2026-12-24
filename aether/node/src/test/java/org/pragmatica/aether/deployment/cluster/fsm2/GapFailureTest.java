@@ -315,7 +315,16 @@ class GapFailureTest {
                       .or(List.of());
     }
 
+    /// The published helper leaves every row at LOADING, which [NodeSim#follows] does not advance: settle LOADED first.
     private static void activateAll(FsmHarness h) {
+        for (var artifact : new Artifact[]{ORDERS, BILLING}) {
+            for (var node : h.model().desiredByArtifact.get(artifact).or(PSet.<NodeId> empty()).toList()) {
+                node(h, node, 11L).settle(artifact, SliceObservedState.LOADED);
+            }
+        }
+
+        h.drain();
+
         for (int round = 0; round < 3; round++) {
             for (var artifact : new Artifact[]{ORDERS, BILLING}) {
                 for (var node : h.model().desiredByArtifact.get(artifact).or(PSet.<NodeId> empty()).toList()) {
