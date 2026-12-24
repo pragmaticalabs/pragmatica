@@ -461,6 +461,12 @@ class ClusterDestroyFailoverTest {
         assertThat(providerCalls).hasValue(0);
         assertThat(removed).isEmpty();
         assertThat(stderr()).contains("NOTHING was deleted").contains("restore the old name");
+        // The provider is never queried here, so the text must not read as a search that came back empty: an operator who
+        // believes it removes the entry with --keep-resources and loses the only pointer to servers still running.
+        assertThat(stderr()).contains("this machine has no record of the cluster's servers")
+                  .contains("the provider was not asked")
+                  .contains("Check the provider console for its servers before --keep-resources")
+                  .doesNotContain("no server was found");
         assertThat(stdout()).doesNotContain("destroyed successfully");
     }
 
