@@ -1322,12 +1322,20 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
     }
 
     /// A listing taken now, not the clear's own: a machine listed again since then keeps its slot. A node the operator started is not listed: the
-    /// registry refuses its binding, and the clear is the operator's own word that it is gone.
+    /// registry refuses its binding, and the clear is the operator's own word that it is gone. With no OBSERVED reservation held there is nothing to release, so
+    /// the provider is not asked: a listing that fails must not refuse the clear.
     private Promise<Unit> releaseCleared(NodeId node, SourceName source, String binding) {
         return isExternalBinding(binding)
                ? releaseExternalHold(node, source, binding)
-               : delegate.instancesForNode(node, source, binding)
-                         .flatMap(listing -> releaseUnlisted(node, source, binding, listing));
+               : heldReservation(node, source, binding, CapacityReservationPhase.OBSERVED).fold(Promise::unitPromise,
+                                                                                                _ -> releaseRelisted(node,
+                                                                                                                     source,
+                                                                                                                     binding));
+    }
+
+    private Promise<Unit> releaseRelisted(NodeId node, SourceName source, String binding) {
+        return delegate.instancesForNode(node, source, binding)
+                       .flatMap(listing -> releaseUnlisted(node, source, binding, listing));
     }
 
     private org.pragmatica.lang.Result<String> reservationBinding(NodeId node, SourceName source) {

@@ -223,8 +223,8 @@ public interface NodeLifecycleManager extends ProviderLifecycle {
 
     /// Returns the capacity the node's CONFIRMED reservation holds, for an operator's clear. It asks the provider again (#2146): the slot is returned only when
     /// the node's label listing is empty and the read of the instance recorded for it says not found or terminated. Without both answers it succeeds and the
-    /// reservation stays, for the inventory pass to decide; a listing that fails fails the call. Idempotent; a node with no matching reservation succeeds.
-    /// Default: nothing to release.
+    /// reservation stays, for the inventory pass to decide; a listing that fails fails the call. Idempotent; a node with no matching reservation succeeds
+    /// with no provider call. Default: nothing to release.
     default Promise<Unit> releaseAfterOperatorClear(NodeId nodeId, SourceName source) {
         return Promise.unitPromise();
     }
