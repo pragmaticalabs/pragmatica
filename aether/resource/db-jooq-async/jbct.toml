@@ -1,0 +1,14 @@
+# #3927 (C-3927-1): the R2DBC adapter code this connector runs on moved here from the deleted integrations/db/{r2dbc,
+# jooq-r2dbc,postgres-r2dbc-adapter} modules, into the private `internal` package. These pins carried over with it
+# (#3029); they are module-wide because jbct.toml has no per-package scope. Burn down by removing a line when its
+# findings reach zero.
+
+[lint.rules]
+# RET-01: void return mandated by the host API (JDK/Netty/JDBC/jOOQ/R2DBC callbacks, AutoCloseable.close) or fire-and-forget
+JBCT-RET-01 = "warning"
+# BND-01: java.util.Optional and reactive publishers cross the R2DBC/driver API boundary of the adapter; migration pending
+JBCT-BND-01 = "warning"
+# EX-01: throws/throw mandated by the JDBC/jOOQ/socket APIs the adapter wraps, or constructor/deserialize guards at its boundary
+JBCT-EX-01 = "warning"
+# RET-04: Void is the type argument of the R2DBC/Reactive Streams API, not a choice
+JBCT-RET-04 = "warning"

@@ -194,7 +194,7 @@ class DhtStorageTierTest {
     }
 
     /// #858 C1/#874: `get`, `put`, `delete` and `exists` are all gated on a per-instance `readGate`
-    /// that `StorageFactory.verifyDhtMarker` resolves post-formation. These pin the ruling's two
+    /// that `StorageFactory.verifyKvMarker` resolves post-formation. These pin the ruling's two
     /// required states: an operation arriving while the gate is still PENDING waits at most a bound
     /// then fails with a named cause; an operation arriving after the gate was already REFUSED fails
     /// immediately with the refusal cause, never waiting the bound. The `put` variants additionally

@@ -12,6 +12,7 @@ import java.util.stream.Collectors;
 
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfig;
 import org.pragmatica.aether.config.cluster.LoadBalancerMode;
+import org.pragmatica.aether.config.cluster.PreflightRule;
 import org.pragmatica.aether.config.cluster.SourceProfile;
 import org.pragmatica.aether.config.cluster.SourceType;
 import org.pragmatica.lang.Cause;
@@ -68,11 +69,11 @@ sealed interface PreflightChecker {
     private static void runCloudChecks(String name, SourceProfile source, List<PreflightResult> results) {
         ProviderResolver.resolveCloudCompute(source)
                         .onSuccess(compute -> results.add(preflightResult(name,
-                                                                          "PF-03",
+                                                                          PreflightRule.CLOUD_CREDENTIALS_RESOLVE.id(),
                                                                           CheckStatus.PASS,
                                                                           "Cloud provider resolved successfully")))
                         .onFailure(cause -> results.add(preflightResult(name,
-                                                                        "PF-03",
+                                                                        PreflightRule.CLOUD_CREDENTIALS_RESOLVE.id(),
                                                                         CheckStatus.FAIL,
                                                                         "Cloud provider resolution failed: " + cause.message())));
     }
@@ -90,20 +91,26 @@ sealed interface PreflightChecker {
     @Contract
     private static void checkSshHost(String name, String host, int port, List<PreflightResult> results) {
         if (isTcpReachable(host, port)) {
-            results.add(preflightResult(name, "PF-05", CheckStatus.PASS, "Host " + host + " reachable on port " + port));
+            results.add(preflightResult(name,
+                                        PreflightRule.SSH_CONNECTIVITY.id(),
+                                        CheckStatus.PASS,
+                                        "Host " + host + " reachable on port " + port));
         } else {
-            results.add(preflightResult(name, "PF-05", CheckStatus.FAIL, "Host " + host + " unreachable on port " + port));
+            results.add(preflightResult(name,
+                                        PreflightRule.SSH_CONNECTIVITY.id(),
+                                        CheckStatus.FAIL,
+                                        "Host " + host + " unreachable on port " + port));
         }
     }
 
     @Contract
     private static void runForgeChecks(String name, List<PreflightResult> results) {
-        checkDockerCli(name, "PF-07", results);
+        checkDockerCli(name, PreflightRule.DOCKER_DAEMON_RUNNING.id(), results);
     }
 
     @Contract
     private static void runDockerChecks(String name, List<PreflightResult> results) {
-        checkDockerCli(name, "PF-07", results);
+        checkDockerCli(name, PreflightRule.DOCKER_DAEMON_RUNNING.id(), results);
     }
 
     @Contract
@@ -123,11 +130,11 @@ sealed interface PreflightChecker {
 
         ProviderResolver.resolveFloatingIpProvider(source)
                         .onSuccess(fip -> results.add(preflightResult(name,
-                                                                      "PF-12",
+                                                                      PreflightRule.FLOATING_IP_PROVIDER.id(),
                                                                       CheckStatus.PASS,
                                                                       "Floating IP provider resolved")))
                         .onFailure(cause -> results.add(preflightResult(name,
-                                                                        "PF-12",
+                                                                        PreflightRule.FLOATING_IP_PROVIDER.id(),
                                                                         CheckStatus.WARN,
                                                                         "Floating IP provider not available: " + cause.message())));
     }

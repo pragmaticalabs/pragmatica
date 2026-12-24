@@ -277,15 +277,16 @@ final class FlakeScan {
     }
 
     /// Everything wrong between the hits and the allow-list; empty means green. Entries are a multiset: two identical
-    /// lines in one file need two entries. `committedCount` is the size the list was last committed at. A `REPO_WALK` hit is
-    /// never an allow-list entry: it needs SourceWalk, or a declaration in [RepoWalkExceptions].
-    static List<String> problems(List<Hit> hits, List<String> entries, int committedCount) {
-        return problems(hits, entries, committedCount, Map.of());
+    /// lines in one file need two entries. A `REPO_WALK` hit is never an allow-list entry: it needs SourceWalk, or a
+    /// declaration in [RepoWalkExceptions]. That the list never grows is not decided here: CI compares it with the merge
+    /// base (`tools/ci/check-flake-allowlist-growth.sh`).
+    static List<String> problems(List<Hit> hits, List<String> entries) {
+        return problems(hits, entries, Map.of());
     }
 
-    /// As [#problems(List, List, int)], with `declaredWalks` (file to the number of walk calls declared in it) excusing `REPO_WALK`
+    /// As [#problems(List, List)], with `declaredWalks` (file to the number of walk calls declared in it) excusing `REPO_WALK`
     /// hits: a file's hits beyond its declared count are reported, and a declared count the hits do not reach is reported stale.
-    static List<String> problems(List<Hit> hits, List<String> entries, int committedCount, Map<String, Integer> declaredWalks) {
+    static List<String> problems(List<Hit> hits, List<String> entries, Map<String, Integer> declaredWalks) {
         var problems = new ArrayList<String>();
         var remaining = new HashMap<String, Integer>();
         var walksLeft = new HashMap<>(declaredWalks);
@@ -299,7 +300,6 @@ final class FlakeScan {
         }
         problems.addAll(staleEntries(remaining));
         problems.addAll(staleWalks(walksLeft));
-        problems.addAll(sizeProblems(entries.size(), committedCount));
         return problems;
     }
 
@@ -327,18 +327,9 @@ final class FlakeScan {
                         .stream()
                         .filter(entry -> entry.getValue() > 0)
                         .map(entry -> "stale allow-list entry (matches no line any more, x" + entry.getValue() + "): " + entry.getKey()
-                                      + "\n    fix: delete it from flake-scan-allowlist.txt and lower COMMITTED_ENTRIES to match")
+                                      + "\n    fix: delete it from flake-scan-allowlist.txt")
                         .sorted()
                         .toList();
-    }
-
-    private static List<String> sizeProblems(int actual, int committed) {
-        return actual > committed
-               ? List.of("the allow-list holds " + actual + " entries against a committed " + committed
-                         + ": it may only shrink; fix the flagged code instead of listing it")
-               : actual < committed
-                 ? List.of("the allow-list shrank to " + actual + " entries: lower COMMITTED_ENTRIES from " + committed + " to " + actual)
-                 : List.of();
     }
 
     static String hash(String text) {

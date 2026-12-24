@@ -75,10 +75,10 @@ Covers all 181 enum entries. HTTP methods and path parameters are unchanged unle
 
 | Old | New |
 |---|---|
-| `/api/ab-tests` | `/api/v1/ab-tests` |
-| `/api/ab-tests/conclude` | `/api/v1/ab-tests/conclude` |
-| `/api/ab-tests/create` | `/api/v1/ab-tests/create` |
-| `/api/ab-tests/metrics` | `/api/v1/ab-tests/metrics` |
+| ~~`/api/ab-tests`~~ | **Route removed in #4328** — neither the unversioned nor the `/v1` form exists |
+| ~~`/api/ab-tests/conclude`~~ | **Route removed in #4328** — neither the unversioned nor the `/v1` form exists |
+| ~~`/api/ab-tests/create`~~ | **Route removed in #4328** — neither the unversioned nor the `/v1` form exists |
+| ~~`/api/ab-tests/metrics`~~ | **Route removed in #4328** — neither the unversioned nor the `/v1` form exists |
 | `/api/alerts` | `/api/v1/alerts` |
 | `/api/alerts/active` | `/api/v1/alerts/active` |
 | ~~`/api/alerts/clear`~~ | **Route removed in #957** — neither the unversioned nor the `/v1` form exists |
@@ -127,7 +127,6 @@ Covers all 181 enum entries. HTTP methods and path parameters are unchanged unle
 | `/api/deploy/complete` | `/api/v1/deploy/complete` |
 | `/api/deploy/promote` | `/api/v1/deploy/promote` |
 | `/api/deploy/rollback` | `/api/v1/deploy/rollback` |
-| `/api/dht/inject` | `/api/v1/dht/inject` |
 | `/api/dht/replication-map` | `/api/v1/dht/replication-map` |
 | `/api/events` | `/api/v1/events` |
 | `/api/health` | `/api/v1/health` |

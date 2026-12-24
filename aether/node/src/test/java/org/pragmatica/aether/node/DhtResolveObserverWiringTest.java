@@ -9,24 +9,18 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// `withResolveFallbackObserver` had no production caller, so every DHT all-miss went unreported. Assembling an
-/// `AetherNode` is too heavy to drive from a unit test, so this is a SOURCE-LEVEL tripwire: it pins that the
-/// assembly wires the logging observer onto the artifact-repo client and keeps the cache client (whose misses
-/// are normal traffic) scoped from the un-observed base. It cannot show the WARN is emitted; the DHT module's
-/// tests pin that.
+/// Ruling C-D7U2-1 Q-D dropped the artifact WARN wiring: the artifact store no longer keeps metadata under DHT keys (pointers live
+/// in the KV store, manifests in storage), so no DHT miss is an artifact miss. Assembling an `AetherNode` is too heavy to drive from
+/// a unit test, so this is a SOURCE-LEVEL tripwire: it pins that the artifact-repo client is the unobserved base client and that
+/// the cache client stays scoped from that base.
 class DhtResolveObserverWiringTest {
     @Test
-    void assembly_wiresLoggingObserverOntoTheArtifactRepoDhtClient() {
+    void assembly_artifactRepoDhtClientIsTheUnobservedBase() {
         var source = AssemblySource.spaced();
 
-        assertThat(source).containsOnlyOnce("var dhtClient = baseDhtClient.withResolveFallbackObserver(LoggingResolveFallbackObserver.loggingResolveFallbackObserver(");
-    }
-
-    @Test
-    void assembly_warnsOnlyForArtifactMetadataKeys() {
-        var source = AssemblySource.spaced();
-
-        assertThat(source).containsOnlyOnce("ArtifactStore::isArtifactMetadataKeyHex");
+        assertThat(source).containsOnlyOnce("var dhtClient = baseDhtClient;")
+                          .doesNotContain("withResolveFallbackObserver")
+                          .doesNotContain("isArtifactMetadataKeyHex");
     }
 
     @Test

@@ -12,7 +12,7 @@ import picocli.CommandLine.Option;
 /// Add PostgreSQL persistence support to an existing Aether slice project.
 @Command(name = "add-persistence", description = "Add PostgreSQL persistence support (pg-codegen, schema, persistence interface)", mixinStandardHelpOptions = true)
 public class AddPersistenceCommand implements Callable<Integer> {
-    @Option(names = {"--package", "-p"}, description = "Package for persistence interface. Starts with '.' = relative to basePackage. Default: .persistence")
+    @Option(names = {"--package", "-p"}, description = "Package for persistence interface. Starts with '.' = relative to basePackage. Default: the io package of the slices (the slice's own with one slice, their common ancestor's with several, basePackage.io with none)")
     String packageOverride;
 
     @Option(names = {"--dir", "-d"}, description = "Project directory (default: current directory)")

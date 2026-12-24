@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.pragmatica.lang.Cause;
@@ -98,6 +99,7 @@ final class DefaultSnapshotManager implements SnapshotManager {
     /// have captured state before the caller's mutation.
     private final ReentrantLock writeLock = new ReentrantLock();
     private volatile long lastSnapshotTimestamp;
+    private final WriterGate writerGate;
 
     DefaultSnapshotManager(MetadataStore metadataStore, SnapshotConfig config) {
         this(metadataStore, config, DefaultSnapshotManager::fsync);
@@ -108,12 +110,39 @@ final class DefaultSnapshotManager implements SnapshotManager {
                            SnapshotConfig config,
                            Function<Path, Result<Unit>> fsync,
                            DegradeReporter degrade) {
-        this(metadataStore, config, fsync, DefaultSnapshotManager::serializeBody, degrade);
+        this(metadataStore, config, fsync, DefaultSnapshotManager::serializeBody, degrade, WriterGate.unguarded());
+    }
+
+    /// Test seam: the sync step beside the gate. A fixture that closes the gate in the sync shows what runs after the write.
+    DefaultSnapshotManager(MetadataStore metadataStore,
+                           SnapshotConfig config,
+                           Function<Path, Result<Unit>> fsync,
+                           WriterGate writerGate) {
+        this(metadataStore,
+             config,
+             fsync,
+             DefaultSnapshotManager::serializeBody,
+             DegradeReporter.degradeReporter("snapshot"),
+             writerGate);
     }
 
     /// The manager of a storage instance whose snapshot failures and fallbacks are reported through `degrade`.
     DefaultSnapshotManager(MetadataStore metadataStore, SnapshotConfig config, DegradeReporter degrade) {
-        this(metadataStore, config, DefaultSnapshotManager::fsync, DefaultSnapshotManager::serializeBody, degrade);
+        this(metadataStore, config, degrade, WriterGate.unguarded());
+    }
+
+    /// As above, on a volume that `writerGate` gives up: each group of file changes (the snapshot with its pointer, the prune, the
+    /// volume identity) holds a permit while it runs, and is refused, changing nothing, once the gate is closed.
+    DefaultSnapshotManager(MetadataStore metadataStore,
+                           SnapshotConfig config,
+                           DegradeReporter degrade,
+                           WriterGate writerGate) {
+        this(metadataStore,
+             config,
+             DefaultSnapshotManager::fsync,
+             DefaultSnapshotManager::serializeBody,
+             degrade,
+             writerGate);
     }
 
     /// Test seam: the sync step only, called once per written partial with its path, after
@@ -138,15 +167,22 @@ final class DefaultSnapshotManager implements SnapshotManager {
                                    SnapshotConfig config,
                                    Function<Path, Result<Unit>> fsync,
                                    BiFunction<MetadataSnapshot, MetadataSnapshot.Body, String> serializer) {
-        this(metadataStore, config, fsync, serializer, DegradeReporter.degradeReporter("snapshot"));
+        this(metadataStore,
+             config,
+             fsync,
+             serializer,
+             DegradeReporter.degradeReporter("snapshot"),
+             WriterGate.unguarded());
     }
 
     private DefaultSnapshotManager(MetadataStore metadataStore,
                                    SnapshotConfig config,
                                    Function<Path, Result<Unit>> fsync,
                                    BiFunction<MetadataSnapshot, MetadataSnapshot.Body, String> serializer,
-                                   DegradeReporter degrade) {
+                                   DegradeReporter degrade,
+                                   WriterGate writerGate) {
         this.degrade = degrade;
+        this.writerGate = writerGate;
         this.metadataStore = metadataStore;
         this.config = config;
         this.fsync = fsync;
@@ -297,7 +333,11 @@ final class DefaultSnapshotManager implements SnapshotManager {
 
     // --- Disk write ---
     private Result<Path> writeSnapshotToDisk(Capture capture) {
-        return ensureDirectory().flatMap(_ -> serializeAndWrite(capture));
+        return whilePermitted("snapshot write", () -> ensureDirectory().flatMap(_ -> serializeAndWrite(capture)));
+    }
+
+    private <T> Result<T> whilePermitted(String operation, Supplier<Result<T>> change) {
+        return writerGate.whilePermitted(operation + " in " + config.snapshotPath(), change);
     }
 
     private Result<Path> ensureDirectory() {
@@ -565,7 +605,8 @@ final class DefaultSnapshotManager implements SnapshotManager {
     /// once per manager, not every tick.
     private void stampVolumeIdentity() {
         config.volumeSentinel()
-              .map(this::ensureSentinel)
+              .map(sentinel -> whilePermitted("volume identity write",
+                                              () -> ensureSentinel(sentinel)))
               .onPresent(result -> result.onFailure(this::warnVolumeStampFailed));
     }
 
@@ -617,7 +658,8 @@ final class DefaultSnapshotManager implements SnapshotManager {
     }
 
     private Result<Unit> performPrune() {
-        return listSnapshotFiles(SnapshotError.PruneFailed::new).flatMap(this::deleteExcessSnapshots);
+        return whilePermitted("snapshot prune",
+                              () -> listSnapshotFiles(SnapshotError.PruneFailed::new).flatMap(this::deleteExcessSnapshots));
     }
 
     private Result<Unit> deleteExcessSnapshots(List<Path> snapshots) {

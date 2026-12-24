@@ -50,6 +50,11 @@ public sealed interface HetznerError extends Cause {
         public String message() {
             return "Failed to parse Hetzner response: " + context + " - " + Causes.fromThrowable(cause).message();
         }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to parse Hetzner response: " + context + " - " + Causes.fromThrowable(cause).clientMessage();
+        }
     }
 
     /// A paginated listing that cannot be completed: `next_page` failed to advance, or the page cap was

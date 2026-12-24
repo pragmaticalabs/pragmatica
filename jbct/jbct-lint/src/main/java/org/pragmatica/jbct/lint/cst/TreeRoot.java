@@ -26,7 +26,7 @@ import static org.pragmatica.lang.Option.some;
 /// `[project] basePackage` the TREE rules cannot use.
 ///
 /// The question is asked only of a root that reads its base package: a main root with at least one collected file whose
-/// mode runs a TREE rule that `[lint.rules]` leaves on. Infrastructure, format-only and disabled roots and test roots
+/// mode runs a structure rule that reads the base package ([StructureRules]) and `[lint.rules]` leaves on. Infrastructure, format-only and disabled roots and test roots
 /// never read the key. Such a root is refused when its base package is absent ([ConfigError.BasePackageRequired]), has
 /// an `io` or `shared` segment after its first ([ConfigError.BasePackageHasRole]), or covers no main file of the root
 /// ([ConfigError.BasePackageCoversNoFile]). A refused root keeps its code rules; only the TREE rules lose the tree.
@@ -38,9 +38,6 @@ import static org.pragmatica.lang.Option.some;
 sealed interface TreeRoot permits TreeRoot.unused {
     record unused() implements TreeRoot {}
 
-    /// The rules that read a root's base package, in the order their coverage lines print.
-    List<String> RULES = List.of("JBCT-TREE-01", "JBCT-TREE-02");
-
     /// The root as the run uses it: refused, without a tree, when it reads its base package and cannot use it.
     static ResolvedRoot judged(ResolvedRoot root) {
         return readsBasePackage(root)
@@ -51,7 +48,7 @@ sealed interface TreeRoot permits TreeRoot.unused {
                : root;
     }
 
-    /// A main root with a collected file, in a mode that runs a TREE rule left on by `[lint.rules]`.
+    /// A main root with a collected file, in a mode that runs a rule reading the base package ([StructureRules]) that `[lint.rules]` leaves on.
     static boolean readsBasePackage(ResolvedRoot root) {
         return ! root.testRoot()
                && !root.files()
@@ -63,7 +60,7 @@ sealed interface TreeRoot permits TreeRoot.unused {
         return CstLinter.rulesFor(context.mode())
                         .stream()
                         .map(LintRule::ruleId)
-                        .filter(RULES::contains)
+                        .filter(StructureRules.baseReaders()::contains)
                         .anyMatch(context::isRuleEnabled);
     }
 
@@ -131,19 +128,24 @@ sealed interface TreeRoot permits TreeRoot.unused {
     /// The declared package of every main file of the root on disk; a file that cannot be read declares none here (the
     /// run reports it as not read).
     private static List<String> mainPackages(ResolvedRoot root) {
+        return mainFiles(root).stream()
+                        .flatMap(file -> SourceFile.sourceFile(file)
+                                                   .map(SourceFile::content)
+                                                   .map(LayerCoverage::packageOf)
+                                                   .stream())
+                        .toList();
+    }
+
+    /// Every main file of the root on disk, through the `[files]` keys of the root's config: the enumeration the run's
+    /// own collection uses, whatever the run was asked to lint.
+    static List<Path> mainFiles(ResolvedRoot root) {
         return FileCollector.collectJavaFiles(List.of(root.path()),
                                               root.config().files(),
-                                              TreeRoot::unreported)
-                            .stream()
-                            .flatMap(file -> SourceFile.sourceFile(file)
-                                                       .map(SourceFile::content)
-                                                       .map(LayerCoverage::packageOf)
-                                                       .stream())
-                            .toList();
+                                              TreeRoot::unreported);
     }
 
     /// A collection message of the pre-pass is dropped (design-out): the run's own collection walks the same root with
     /// the same `[files]` keys and reports it, so printing it here would print it twice.
     @Contract
-    private static void unreported(String message) {}
+    static void unreported(String message) {}
 }

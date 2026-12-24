@@ -156,7 +156,7 @@ class ArchitectureTest {
                   .anyMatch(v -> v.startsWith("Planted2.java: desiredKey()"));
     }
 
-    /// Cluster-assessment delta 6 (`TransportObservation.SelfShutdown` is never emitted; CTO ruling 9f854db8b, parity with LEGACY: the
+    /// Cluster-assessment delta 6 (`TransportObservation.SelfShutdown` was never emitted and is deleted; CTO ruling 9f854db8b, parity with LEGACY: the
     /// leader acts on `NodeRemoved`). Red when: a cluster FSM source consumes a self-shutdown input again.
     @Test
     void theClusterFsm_consumesNoSelfShutdownInput() throws IOException {

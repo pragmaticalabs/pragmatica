@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.AdditionalAnswers;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.aether.deployment.DeploymentMap;
 import org.pragmatica.aether.deployment.cluster.TerminationRetirement;
@@ -23,6 +24,7 @@ import org.pragmatica.aether.deployment.cluster.MembershipLiveness;
 import org.pragmatica.aether.deployment.cluster.NodeLifecycleManager;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementIndex;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementPlanner;
+import org.pragmatica.aether.deployment.cluster.ReapGivenUp;
 import org.pragmatica.aether.deployment.cluster.SourceComputeRegistry;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.deployment.membership.fsm.WorkerJoinDecision;
@@ -68,7 +70,11 @@ import org.pragmatica.serialization.Serializer;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
@@ -201,6 +207,14 @@ class NodeReplacementRealRegistryReapTest {
                 hook.run();
             }
 
+            if (deletesAMark(commands)) {
+                var afterDelete = afterMarkDeleteHook.getAndSet(null);
+
+                if (afterDelete != null) {
+                    afterDelete.run();
+                }
+            }
+
             return Promise.success(applied);
         }
 
@@ -238,7 +252,8 @@ class NodeReplacementRealRegistryReapTest {
         };
         var self = NodeInfo.nodeInfo(CORE, NodeAddress.nodeAddress("localhost", 5000).unwrap());
         var config = new TopologyConfig(CORE, 3, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(self));
-        var observer = TopologyObserver.topologyObserver(config, MessageRouter.mutable(), snapshotSource).unwrap();
+        var router = MessageRouter.mutable();
+        var observer = TopologyObserver.topologyObserver(config, router, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, router).unwrap();
         var ctm = ClusterTopologyManager.clusterTopologyManager(observer,
                                                                 lifecycleManager,
                                                                 AutoHealConfig.DEFAULT.withProvisioningTimeout(timeSpan(provisioningMillis).millis()),
@@ -991,10 +1006,10 @@ class NodeReplacementRealRegistryReapTest {
 
     /// (a) Every raiser goes through the manager: marking raises the event once, naming the node and the cause.
     @Test
-    void markUnconfirmed_raisesTheEventOnce_namingTheNodeAndTheCause() {
+    void reapGivenUp_raisesTheEventOnce_namingTheNodeAndTheCause() {
         listing.set(EnvironmentError.operationNotSupported("provider API down").promise());
-        ctmUnderTest.markUnconfirmed(OLD, "reaper says: provider unreachable");
-        ctmUnderTest.markUnconfirmed(OLD, "a second raiser");
+        ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, "reaper says: provider unreachable");
+        ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, "a second raiser");
 
         within(5, () -> assertThat(warnings.stream().filter(w -> w.startsWith("instance-termination-unconfirmed:" + OLD.id())).toList())
                             .hasSize(1)
@@ -1015,7 +1030,7 @@ class NodeReplacementRealRegistryReapTest {
         terminates.set(0);
         listing.set(EnvironmentError.operationNotSupported("provider API down").promise());
         lists.set(0);
-        ctmUnderTest.markUnconfirmed(OLD, cause);
+        ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, cause);
     }
 
     /// (b) A node marked from outside is re-checked by the active leader and the recovery fires on a real confirmation.
@@ -1768,7 +1783,7 @@ class NodeReplacementRealRegistryReapTest {
         listing.set(Promise.success(List.of(instance(OLD, "i-1", InstanceStatus.RUNNING))));
         assertThat(ctmUnderTest.reapRetired(OLD, WEST, false).await().isFailure()).as("listed, terminate accepted, still listed").isTrue();
 
-        ctmUnderTest.markUnconfirmed(OLD, "still listed");
+        ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, "still listed");
 
         within(10, () -> assertThat(persistedMark(OLD).map(m -> m.seen() && !m.absent()).or(false)).as("seen, and not absent").isTrue());
         assertThat(warnings).anyMatch(w -> w.startsWith("instance-termination-unconfirmed:" + OLD.id()) && w.contains("confirms it by listing"));
@@ -1782,7 +1797,7 @@ class NodeReplacementRealRegistryReapTest {
         put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(3, 1, true));
         listing.set(EnvironmentError.operationNotSupported("provider API down").promise());
         states.put(OLD, "Member");
-        ctmUnderTest.markUnconfirmed(OLD, "provider unreachable");
+        ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, "provider unreachable");
         within(10, () -> assertThat(persistedMark(OLD).isPresent()).isTrue());
         listing.set(Promise.success(List.of()));
         assertThat(ctmUnderTest.reapRetired(OLD, WEST, false).await().isFailure()).as("empty and unseen: absent in memory").isTrue();
@@ -1804,7 +1819,7 @@ class NodeReplacementRealRegistryReapTest {
     void aMarkOfAnInstanceNeverListed_isNotRechecked_isNotClosedByTheSuccessor_andSaysSo() throws Exception {
         put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(3, 1, true));
         assertThat(ctmUnderTest.reapRetired(OLD, WEST, false).await().isFailure()).as("a listing SUCCEEDED and showed nothing: not confirmed gone").isTrue();
-        ctmUnderTest.markUnconfirmed(OLD, "never listed");
+        ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, "never listed");
         within(10, () -> assertThat(persistedMark(OLD).map(m -> !m.seen() && m.absent()).or(false)).as("seen=false, absent=true").isTrue());
         within(5, () -> assertThat(warnings).anyMatch(w -> w.startsWith("instance-termination-unconfirmed:" + OLD.id())
                                                          && w.contains("cannot confirm")
@@ -1856,7 +1871,7 @@ class NodeReplacementRealRegistryReapTest {
     void aFailingListingMark_becomesOperatorOnly_onceAListingSucceedsAndShowsNothing() throws Exception {
         put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(3, 1, true));
         listing.set(EnvironmentError.operationNotSupported("provider API down").promise());
-        ctmUnderTest.markUnconfirmed(OLD, "provider unreachable");
+        ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, "provider unreachable");
         within(10, () -> assertThat(persistedMark(OLD).isPresent()).isTrue());
 
         listing.set(Promise.success(List.of()));
@@ -2023,7 +2038,7 @@ class NodeReplacementRealRegistryReapTest {
         put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(5, 1, true));
         put(new AetherKey.CapacityReservationKey(OLD), new CapacityReservationValue("west", "", "core", CapacityReservationPhase.OBSERVED));
         states.put(OLD, "Member");
-        ctmUnderTest.markUnconfirmed(OLD, "release conflicted");
+        ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, "release conflicted");
         within(10, () -> assertThat(persistedMark(OLD).isPresent()).isTrue());
         Thread.sleep(1000);
 
@@ -2051,7 +2066,7 @@ class NodeReplacementRealRegistryReapTest {
         reapChainHasEnded();
         var calls = lists.get() + terminates.get();
 
-        ctmUnderTest.markUnconfirmed(OLD, "a chain that lost the race");
+        ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, "a chain that lost the race");
 
         within(10, () -> assertThat(raised("instance-termination-confirmed")).isTrue());
         assertThat(lists.get() + terminates.get()).as("closed from the memory").isEqualTo(calls);
@@ -2090,7 +2105,7 @@ class NodeReplacementRealRegistryReapTest {
 
     @Test
     void aWorkerThatJoinsAgain_dropsTheMarkOfItsPreviousIncarnation() {
-        ctmUnderTest.markUnconfirmed(OLD, "never listed");
+        ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, "never listed");
         within(10, () -> assertThat(persistedMark(OLD).isPresent()).isTrue());
 
         ctmUnderTest.onWorkerJoin(new WorkerJoinDecision(OLD, "worker", HlcTimestamp.ZERO));
@@ -2107,6 +2122,16 @@ class NodeReplacementRealRegistryReapTest {
     private final AtomicReference<Promise<List<InstanceInfo>>> oneShotListing = new AtomicReference<>();
     /// Runs once, after the next KV commit through the manager's writer has been applied and before its continuation.
     private final AtomicReference<Runnable> afterProcessHook = new AtomicReference<>();
+    /// Runs once, after the first KV commit through the manager's writer that deleted an unconfirmed-termination mark has been applied (the clear's last durable step).
+    private final AtomicReference<Runnable> afterMarkDeleteHook = new AtomicReference<>();
+
+    private static boolean deletesAMark(List<KVCommand<AetherKey>> commands) {
+        return commands.stream()
+                       .filter(KVCommand.LeaderTransaction.class::isInstance)
+                       .map(command -> (KVCommand.LeaderTransaction<?, ?>) command)
+                       .flatMap(tx -> tx.mutations().stream())
+                       .anyMatch(m -> m.key() instanceof AetherKey.UnconfirmedTerminationKey && m.replacement().isEmpty());
+    }
 
     /// What a later leader's re-mark does: a leader transaction that replaces the exact mark it read (a plain put of a leader-authorized value is refused).
     @SuppressWarnings({"rawtypes", "unchecked"})
@@ -2154,7 +2179,7 @@ class NodeReplacementRealRegistryReapTest {
     private void markWhileListingFails(NodeId node, String cause) {
         put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(3, 1, true));
         listing.set(EnvironmentError.operationNotSupported("provider API down").promise());
-        ctmUnderTest.markUnconfirmed(node, cause);
+        ReapGivenUp.reapGivenUp(ctmUnderTest, node, cause);
         within(10, () -> assertThat(persistedMark(node).isPresent()).isTrue());
     }
 
@@ -2163,7 +2188,7 @@ class NodeReplacementRealRegistryReapTest {
     private void absentMark() {
         put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(3, 1, true));
         assertThat(ctmUnderTest.reapRetired(OLD, WEST, false).await().isFailure()).as("a listing SUCCEEDED and showed nothing").isTrue();
-        ctmUnderTest.markUnconfirmed(OLD, "never listed");
+        ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, "never listed");
         within(10, () -> assertThat(persistedMark(OLD).map(m -> !m.seen() && m.absent()).or(false)).isTrue());
     }
 
@@ -2179,7 +2204,7 @@ class NodeReplacementRealRegistryReapTest {
         var other = new NodeId("other-1");
 
         absentMark();
-        ctmUnderTest.markUnconfirmed(other, "also never listed");
+        ReapGivenUp.reapGivenUp(ctmUnderTest, other, "also never listed");
         within(10, () -> assertThat(persistedMark(other).isPresent()).isTrue());
 
         var result = ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-424242").await();
@@ -2189,7 +2214,7 @@ class NodeReplacementRealRegistryReapTest {
         assertThat(persistedMark(other).isPresent()).as("the other mark is untouched").isTrue();
         within(5, () -> assertThat(warnings).contains("instance-termination-cleared:core-old:Operator alice cleared the unconfirmed termination of retired node core-old: "
                                                       + "the operator attests instance i-424242 was verified and terminated by hand "
-                                                      + "(forced=false; provider state: no instance listed; by id i-424242: not found; the cluster knew instance: never listed; the mark said: never listed)"));
+                                                      + "(forced=false; provider state: no instance listed; by id i-424242: not found; the cluster knew instance: never listed; the mark said: after 12 attempts: never listed)"));
         assertThat(warnings.stream().filter(w -> w.startsWith("instance-termination-cleared:")).count()).as("one event, for one node").isEqualTo(1);
     }
 
@@ -2204,7 +2229,7 @@ class NodeReplacementRealRegistryReapTest {
         within(5, () -> assertThat(warnings).anyMatch(w -> w.startsWith("instance-termination-cleared:core-old:Operator bob cleared ")
                                                            && w.contains("attests instance unknown was verified")
                                                            && w.contains("(forced=true; provider state: provider unreachable: ")
-                                                           && w.contains("; the cluster knew instance: i-1; the mark said: the listing still showed the instance)")));
+                                                           && w.contains("; the cluster knew instance: i-1; the mark said: after 12 attempts: the listing still showed the instance)")));
     }
 
     /// A node that shows life is never cleared: typed refusal, the mark and its warning stay, no event.
@@ -2298,8 +2323,8 @@ class NodeReplacementRealRegistryReapTest {
         joins(OLD);
         within(5, () -> assertThat(persistedMark(OLD).isEmpty()).isTrue());
         states.remove(OLD);
-        ctmUnderTest.markUnconfirmed(OLD, "second incarnation");
-        within(10, () -> assertThat(persistedMark(OLD).map(AetherValue.UnconfirmedTerminationValue::cause).or("")).isEqualTo("second incarnation"));
+        ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, "second incarnation");
+        within(10, () -> assertThat(persistedMark(OLD).map(AetherValue.UnconfirmedTerminationValue::cause).or("")).isEqualTo("after 12 attempts: second incarnation"));
         // The second incarnation's own re-check now lists successfully and finds nothing: it is the permanent warning, once, and the node is
         // recorded as listed-absent - the state the earlier incarnation's late result would otherwise act on.
         listing.set(Promise.success(List.of()));
@@ -2311,7 +2336,7 @@ class NodeReplacementRealRegistryReapTest {
         Thread.sleep(1000);
 
         assertThat(unconfirmedWarnings()).as("the earlier incarnation's late listing raises nothing").isEqualTo(before);
-        assertThat(persistedMark(OLD).map(AetherValue.UnconfirmedTerminationValue::cause).or("")).isEqualTo("second incarnation");
+        assertThat(persistedMark(OLD).map(AetherValue.UnconfirmedTerminationValue::cause).or("")).isEqualTo("after 12 attempts: second incarnation");
     }
 
     /// The node rejoins and is retired again between the clear's commit and its in-memory removal: the later incarnation's in-memory mark stays.
@@ -2321,15 +2346,15 @@ class NodeReplacementRealRegistryReapTest {
         afterProcessHook.set(() -> {
             joins(OLD);
             states.remove(OLD);
-            ctmUnderTest.markUnconfirmed(OLD, "second incarnation");
+            ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, "second incarnation");
         });
 
         assertThat(ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-1", true).await().isSuccess()).isTrue();
-        within(10, () -> assertThat(persistedMark(OLD).map(AetherValue.UnconfirmedTerminationValue::cause).or("")).isEqualTo("second incarnation"));
+        within(10, () -> assertThat(persistedMark(OLD).map(AetherValue.UnconfirmedTerminationValue::cause).or("")).isEqualTo("after 12 attempts: second incarnation"));
         settle();
         var before = unconfirmedWarnings();
 
-        ctmUnderTest.markUnconfirmed(OLD, "third");
+        ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, "third");
         settle();
 
         assertThat(unconfirmedWarnings()).as("the second incarnation's mark is still held in memory: a repeat mark is silent").isEqualTo(before);
@@ -2358,7 +2383,7 @@ class NodeReplacementRealRegistryReapTest {
         put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(3, 1, true));
         assertThat(ctmUnderTest.reapRetired(OLD, WEST, false).await().isFailure()).isTrue();
         ctmUnderTest.setHierarchyStateWriter(org.pragmatica.aether.deployment.cluster.HierarchyStateWriter.unavailable());
-        ctmUnderTest.markUnconfirmed(OLD, "persist failed");
+        ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, "persist failed");
         ctmUnderTest.setHierarchyStateWriter(org.pragmatica.aether.deployment.cluster.HierarchyStateWriter.hierarchyStateWriter(() -> store.getTyped(LeaderKey.INSTANCE, LeaderValue.class),
                                                                                                                                 key -> store.get(key),
                                                                                                                                 this::process));
@@ -2370,7 +2395,7 @@ class NodeReplacementRealRegistryReapTest {
         within(5, () -> assertThat(clearedWarning("the mark said: mark not persisted")).isTrue());
         var before = unconfirmedWarnings();
 
-        ctmUnderTest.markUnconfirmed(OLD, "again");
+        ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, "again");
 
         within(5, () -> assertThat(unconfirmedWarnings()).as("the in-memory mark is gone: marking again warns again").isEqualTo(before + 1));
     }
@@ -2506,31 +2531,73 @@ class NodeReplacementRealRegistryReapTest {
 
     /// Round 2: an EXTERNAL node's mark that persists (its release is refused as inconsistent against an empty ledger) cannot be checked at any provider:
     /// refused with a cause that says so, unless forced.
+    ///
+    /// C-CTM4138-1.am5 (1) revised, must-fail (b): the node HOLDS a committed reservation, so the forced clear asks the release, and the release refused as
+    /// inconsistent STOPS the clear before the mark delete (am2 (5)): a typed StepFailed, the mark and the reservation stay. The retry after the fault clears
+    /// returns the slot once. (Before shape B the clear stood over the refused release and left the reservation.) The manager re-checks only hourly, so that the
+    /// departure reap does not return the slot before the retry does.
     @Test
     void clearUnconfirmed_anExternalNode_isRefusedWithACauseThatSaysThereIsNoProviderToCheck_unlessForced() {
         put(new AetherKey.CapacityReservationKey(OLD), new CapacityReservationValue("west", "", "core", CapacityReservationPhase.OBSERVED));
         put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(0, 1, true));
-        ctmUnderTest.markUnconfirmed(OLD, "operator's own node");
-        within(10, () -> assertThat(persistedMark(OLD).isPresent()).isTrue());
-        settle();
-        assertThat(persistedMark(OLD).isPresent()).as("the mark persists: the external release is refused").isTrue();
+        ctmUnderTest.deactivate();
+        var slow = newManager(lifecycle, false, 3_600_000L, warnings);
 
-        var refusal = refusalOf(ctmUnderTest.clearUnconfirmed(OLD, "alice", "unknown"));
+        ReapGivenUp.reapGivenUp(slow, OLD, "operator's own node");
+        within(10, () -> assertThat(persistedMark(OLD).isPresent()).isTrue());
+
+        var refusal = refusalOf(slow.clearUnconfirmed(OLD, "alice", "unknown"));
 
         assertThat(refusal).isEqualTo(new ClusterTopologyManager.UnconfirmedClearRefusal.ExternalNodeUnchecked(OLD));
         assertThat(refusal.message()).contains("no provider to check this external node; use --force after confirming it is gone");
         assertThat(persistedMark(OLD).isPresent()).isTrue();
 
-        assertThat(ctmUnderTest.clearUnconfirmed(OLD, "alice", "unknown", true).await().isSuccess()).isTrue();
+        var stopped = refusalOf(slow.clearUnconfirmed(OLD, "alice", "unknown", true));
 
-        within(5, () -> assertThat(clearedWarning("(forced=true; provider state: external node: no provider to check; ")).isTrue());
-        settle();
-        assertThat(reservation(OLD).isPresent()).as("the ledger refuses the release as inconsistent: nothing is returned, and the clear still stands").isTrue();
+        assertThat(stopped).as("am5 (1) (b): the release of a held reservation is refused as inconsistent: the clear stops, typed")
+                           .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.StepFailed.class);
+        assertThat(persistedMark(OLD).isPresent()).as("am5 (1) (b): the mark stays").isTrue();
+        assertThat(reservation(OLD).isPresent()).as("am5 (1) (b): nothing was returned").isTrue();
         assertThat(allocated()).isEqualTo(0);
+
+        replaceLedger(new CapacityLedgerValue(0, 1, true), new CapacityLedgerValue(2, 2, true));
+        var retry = slow.clearUnconfirmed(OLD, "alice", "unknown", true).await();
+
+        assertThat(retry.isSuccess()).as("am5 (1) (b): the retry after the fault clears succeeds: " + retry).isTrue();
+        within(5, () -> assertThat(reservation(OLD).isEmpty()).as("the slot is returned").isTrue());
+        assertThat(allocated()).as("once").isEqualTo(1);
+        assertThat(persistedMark(OLD).isEmpty()).isTrue();
+        slow.deactivate();
     }
 
+    /// C-CTM4138-1.am5 (1) revised, must-fail (a): a node that holds NO committed reservation has nothing to return: the clear succeeds and neither release is
+    /// asked, whatever the ledger would answer. The lifecycle the manager runs over is watched, so "never asked" is observed on the call.
+    @Test
+    void clearUnconfirmed_aForcedClearOfANodeWithNoReservation_succeeds_deletesTheMark_andAsksNoRelease() {
+        absentMark();
+        ctmUnderTest.deactivate();
+        var watched = mock(NodeLifecycleManager.class, AdditionalAnswers.delegatesTo(lifecycle));
+        var slow = newManager(watched, false, 3_600_000L, warnings);
+
+        within(10, () -> assertThat(persistedMark(OLD).isPresent()).isTrue());
+        assertThat(reservation(OLD).isEmpty()).as("the node holds no reservation").isTrue();
+        clearInvocations(watched);
+
+        var answer = slow.clearUnconfirmed(OLD, "alice", "unknown", true).await();
+
+        assertThat(answer.isSuccess()).as("am5 (1) (a): a node with no reservation is cleared: " + answer).isTrue();
+        assertThat(persistedMark(OLD).isEmpty()).as("am5 (1) (a): the mark is deleted").isTrue();
+        verify(watched, never()).releaseExternal(any());
+        verify(watched, never()).releaseAfterOperatorClear(any(), any());
+        assertThat(allocated()).as("the ledger is untouched").isEqualTo(3);
+        slow.deactivate();
+    }
+
+    /// A confirmed reservation as production leaves it: it records the instance the node was observed on (#2146). The provider's read of `i-77` follows
+    /// [#listing]: not found while nothing there carries that id.
     private void confirmedReservation() {
-        put(new AetherKey.CapacityReservationKey(OLD), new CapacityReservationValue("west", realBinding, "core", CapacityReservationPhase.OBSERVED));
+        put(new AetherKey.CapacityReservationKey(OLD),
+            new CapacityReservationValue("west", realBinding, "core", CapacityReservationPhase.OBSERVED).withInstanceId("i-77"));
         put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(3, 1, true));
     }
 
@@ -2564,35 +2631,94 @@ class NodeReplacementRealRegistryReapTest {
         assertThat(allocated()).isEqualTo(2);
     }
 
-    /// The node rejoins between the clear's commit and the return of its capacity: the new incarnation keeps its reservation.
+    /// #2146: the clear names no instance, so its own reads show nothing live, but the machine recorded for the node runs under another label. The slot stays: there
+    /// is no proof that the machine is gone. The clear itself completes.
+    @Test
+    void clearUnconfirmed_aCommittedClear_whileTheRecordedInstanceRuns_keepsTheCapacity() {
+        absentMark();
+        confirmedReservation();
+        listing.set(Promise.success(List.of(instance(new NodeId("some-other-node"), "i-77", InstanceStatus.RUNNING))));
+
+        assertThat(ctmUnderTest.clearUnconfirmed(OLD, "alice", "unknown", true).await().isSuccess()).isTrue();
+
+        assertThat(persistedMark(OLD).isEmpty()).as("the clear completed").isTrue();
+        assertThat(reservation(OLD).flatMap(CapacityReservationValue::instanceId)).as("the machine runs: its slot is kept").isEqualTo(Option.some("i-77"));
+        assertThat(allocated()).isEqualTo(3);
+    }
+
+    /// C-CTM4138-1.am5 (2), the success row AFTER THE DELETE (the name is the pre-shape-B one): the node rejoins after the clear's committed mark delete. Under shape B
+    /// the capacity return came BEFORE the delete, so the clear had COMPLETED: it answers success and the capacity was returned once. The in-flight window (the
+    /// rejoin before the capacity return) is [#clearUnconfirmed_aNodeThatRejoinsBeforeTheCapacityReturn_keepsItsReservation].
     @Test
     void clearUnconfirmed_aNodeThatRejoinsAfterTheCommit_keepsItsReservation() throws Exception {
         absentMark();
         confirmedReservation();
-        afterProcessHook.set(() -> {
+        afterMarkDeleteHook.set(() -> {
             joins(OLD);
             states.remove(OLD);
         });
 
-        assertThat(ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77").await().isSuccess()).isTrue();
+        assertThat(ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77").await().isSuccess()).as("after the delete: the clear had completed").isTrue();
 
         settle();
-        assertThat(reservation(OLD).isPresent()).as("the next incarnation's reservation is not returned by the old incarnation's clear").isTrue();
-        assertThat(allocated()).isEqualTo(3);
+        assertThat(reservation(OLD).isEmpty()).as("after the delete: the capacity return preceded it (completed clear)").isTrue();
+        assertThat(allocated()).as("after the delete: the capacity was returned once").isEqualTo(2);
     }
 
-    /// The node shows life after the commit: its capacity is not returned.
+    /// C-CTM4138-1.am5 (2), the success row AFTER THE DELETE (the name is the pre-shape-B one): the node shows life after the mark delete; the clear had completed, so
+    /// the capacity was returned once. The in-flight window is [#clearUnconfirmed_aNodeThatShowsLifeBeforeTheCapacityReturn_keepsItsReservation].
     @Test
     void clearUnconfirmed_aNodeThatShowsLifeAfterTheCommit_keepsItsReservation() throws Exception {
         absentMark();
         confirmedReservation();
-        afterProcessHook.set(() -> states.put(OLD, "Member"));
+        afterMarkDeleteHook.set(() -> states.put(OLD, "Member"));
 
-        assertThat(ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77").await().isSuccess()).isTrue();
+        assertThat(ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77").await().isSuccess()).as("after the delete: the clear had completed").isTrue();
 
         settle();
-        assertThat(reservation(OLD).isPresent()).isTrue();
-        assertThat(allocated()).isEqualTo(3);
+        assertThat(reservation(OLD).isEmpty()).as("after the delete: the capacity return preceded it (completed clear)").isTrue();
+        assertThat(allocated()).as("after the delete: the capacity was returned once").isEqualTo(2);
+    }
+
+    /// C-CTM4138-1.am5 (2), in flight: the node rejoins BEFORE the capacity return, while the provider is being read (the last asynchronous step ahead of it; the
+    /// return's own incarnation and liveness check is synchronous with its commit, so nothing sits between them to hook). The clear does not return the capacity
+    /// of the new incarnation: it keeps its reservation and the ledger still counts it.
+    @Test
+    void clearUnconfirmed_aNodeThatRejoinsBeforeTheCapacityReturn_keepsItsReservation() throws Exception {
+        absentMark();
+        confirmedReservation();
+        Promise<List<InstanceInfo>> held = Promise.promise();
+
+        oneShotListing.set(held);
+        var clear = ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77");
+
+        joins(OLD);
+        states.remove(OLD);
+        held.succeed(List.of());
+        clear.await();
+
+        settle();
+        assertThat(reservation(OLD).isPresent()).as("the next incarnation's reservation is not returned by the old incarnation's clear").isTrue();
+        assertThat(allocated()).as("and the ledger still counts it").isEqualTo(3);
+    }
+
+    /// C-CTM4138-1.am5 (2), in flight: the node shows life BEFORE the capacity return, while the provider is being read: what it holds is kept.
+    @Test
+    void clearUnconfirmed_aNodeThatShowsLifeBeforeTheCapacityReturn_keepsItsReservation() throws Exception {
+        absentMark();
+        confirmedReservation();
+        Promise<List<InstanceInfo>> held = Promise.promise();
+
+        oneShotListing.set(held);
+        var clear = ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-77");
+
+        states.put(OLD, "Member");
+        held.succeed(List.of());
+
+        assertThat(refusalOf(clear)).as("a node that shows life is not cleared").isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.NodeLive.class);
+        settle();
+        assertThat(reservation(OLD).isPresent()).as("a node that shows life keeps its reservation").isTrue();
+        assertThat(allocated()).as("and the ledger still counts it").isEqualTo(3);
     }
 
     /// A forced clear over an instance that is still listed does not return its capacity: a read showed it live.
@@ -2648,7 +2774,7 @@ class NodeReplacementRealRegistryReapTest {
         put(AetherKey.CapacityLedgerKey.INSTANCE, new CapacityLedgerValue(3, 1, true));
         assertThat(ctmUnderTest.reapRetired(OLD, WEST, false).await().isFailure()).isTrue();
         ctmUnderTest.setHierarchyStateWriter(org.pragmatica.aether.deployment.cluster.HierarchyStateWriter.unavailable());
-        ctmUnderTest.markUnconfirmed(OLD, "persist failed");
+        ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, "persist failed");
         ctmUnderTest.setHierarchyStateWriter(org.pragmatica.aether.deployment.cluster.HierarchyStateWriter.hierarchyStateWriter(() -> store.getTyped(LeaderKey.INSTANCE, LeaderValue.class),
                                                                                                                                 key -> store.get(key),
                                                                                                                                 this::process));
@@ -2795,6 +2921,9 @@ class NodeReplacementRealRegistryReapTest {
     @Test
     void clearUnconfirmed_oddAttestedIds_areIdsLikeAnyOther_andNeverThrow() {
         for (var odd : new String[] {"UNKNOWN", "i 1 ; rm", "\u00e9\u00e9", "i-1\n"}) {
+            // A cleared node is attested gone, so a listing that shows nothing no longer raises a doubt: each id is tried on a later life of the node.
+            joins(OLD);
+            states.remove(OLD);
             absentMark();
 
             var result = ctmUnderTest.clearUnconfirmed(OLD, "alice", odd).await();
@@ -2821,7 +2950,7 @@ class NodeReplacementRealRegistryReapTest {
         joins(OLD);
         within(5, () -> assertThat(persistedMark(OLD).isEmpty()).isTrue());
         states.remove(OLD);
-        ctmUnderTest.markUnconfirmed(OLD, "X");
+        ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, "X");
         within(10, () -> assertThat(persistedMark(OLD).isPresent()).isTrue());
         gate.succeed(instance(OLD, "i-1", InstanceStatus.TERMINATED));
         var result = clear.await();
@@ -2852,7 +2981,7 @@ class NodeReplacementRealRegistryReapTest {
         // A manager whose re-check interval is an hour: otherwise the external node's own re-check confirms the mark the moment the ledger is mended.
         var slow = newManager(lifecycle, false, 3_600_000L, warnings);
 
-        slow.markUnconfirmed(OLD, "operator's own node");
+        ReapGivenUp.reapGivenUp(slow, OLD, "operator's own node");
         within(10, () -> assertThat(persistedMark(OLD).isPresent()).isTrue());
         replaceLedger(new CapacityLedgerValue(0, 1, true), new CapacityLedgerValue(2, 2, true));
         var providerCalls = lists.get() + terminates.get();
@@ -2899,7 +3028,7 @@ class NodeReplacementRealRegistryReapTest {
         within(5, () -> assertThat(persistedMark(OLD).isEmpty()).isTrue());
         states.remove(OLD);
         listing.set(EnvironmentError.operationNotSupported("provider API down").promise());
-        ctmUnderTest.markUnconfirmed(OLD, "second incarnation");
+        ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, "second incarnation");
         within(10, () -> assertThat(persistedMark(OLD).isPresent()).isTrue());
 
         assertThat(ctmUnderTest.clearUnconfirmed(OLD, "carol", "i-9", true).await().isSuccess()).isTrue();
@@ -2939,8 +3068,8 @@ class NodeReplacementRealRegistryReapTest {
         assertThat(refusalOf(ctmUnderTest.clearUnconfirmed(OLD, "alice", "i-1", true))).as("the old incarnation's mark is gone: nothing to clear")
             .isInstanceOf(ClusterTopologyManager.UnconfirmedClearRefusal.NotMarked.class);
 
-        ctmUnderTest.markUnconfirmed(OLD, "second incarnation");
-        within(10, () -> assertThat(persistedMark(OLD).map(AetherValue.UnconfirmedTerminationValue::cause).or("")).isEqualTo("second incarnation"));
+        ReapGivenUp.reapGivenUp(ctmUnderTest, OLD, "second incarnation");
+        within(10, () -> assertThat(persistedMark(OLD).map(AetherValue.UnconfirmedTerminationValue::cause).or("")).isEqualTo("after 12 attempts: second incarnation"));
         settle();
         assertThat(anyCleared()).as("the failed attempt raised nothing").isFalse();
     }

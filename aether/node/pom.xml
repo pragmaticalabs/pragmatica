@@ -161,6 +161,12 @@
             <artifactId>resource-http</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- #3800: the `@Jwt` JwtSigner provider, fed by the extension this node stamps from its own JwtConfig. -->
+        <dependency>
+            <groupId>org.pragmatica-lite.aether</groupId>
+            <artifactId>resource-jwt</artifactId>
+            <version>${project.version}</version>
+        </dependency>
         <dependency>
             <groupId>org.pragmatica-lite.aether</groupId>
             <artifactId>resource-notification</artifactId>
@@ -216,7 +222,7 @@
         <dependency>
             <groupId>com.zaxxer</groupId>
             <artifactId>HikariCP</artifactId>
-            <version>7.0.2</version>
+            <version>${hikari.version}</version>
         </dependency>
         <dependency>
             <groupId>org.pragmatica-lite.aether</groupId>

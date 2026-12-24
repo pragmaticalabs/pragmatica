@@ -13,6 +13,7 @@ import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.deployment.node.fsm.NodeDeploymentEvents.NodeArtifactPutReceived;
 import org.pragmatica.aether.deployment.node.fsm.NodeDeploymentEvents.SliceTargetPutReceived;
 import org.pragmatica.aether.deployment.node.fsm.NodeDeploymentEvents.VersionRoutingPutReceived;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceNodeKey;
@@ -116,6 +117,14 @@ class NodeDeploymentStateRollbackOrphanTest {
         Function<Fsm<NodeDeploymentState, ClusterFsmEvent>, NodeDeploymentState> factory =
                 fsm -> buildContext(fsm, ctxHolder, router, kvStore, cluster, sliceStore);
         harness = FsmTestHarness.harness("ndm-rollback-orphan-test-" + SELF.id(), factory);
+    }
+
+    /// The slice is loaded locally AFTER the node became Active. A slice already loaded when the node enters Active, with no delivered
+    /// `NodeArtifactKey` for this node, is the catch-up sweep's (#3028 rule 2) to unload. These tests pin what the node does with a
+    /// loaded slice once its entry arrives, so the slice must not be in the store at the sweep. (They used to load it first and survive
+    /// only because the recording store refuses `deactivateSlice`, which cut the sweep's cleanup short before the unload: #3933.)
+    private void loadedAfterQuorum() {
+        sliceStore.loaded.add(ARTIFACT);
     }
 
     /// The store after a rollback whose UNLOAD never landed: no `SliceTargetKey`, a `NodeArtifactKey`
@@ -257,8 +266,8 @@ class NodeDeploymentStateRollbackOrphanTest {
 
         @Test
         void liveActivate_targetRemoved_isNotActivated() {
-            sliceStore.loaded.add(ARTIFACT);
             harness.dispatch(new QuorumEstablished());
+            loadedAfterQuorum();
 
             dispatchNodeArtifactPut(SELF, ARTIFACT, SliceState.ACTIVATE);
 
@@ -270,8 +279,8 @@ class NodeDeploymentStateRollbackOrphanTest {
         @Test
         void liveActivate_targetCommitted_isActivated() {
             seedCommittedTarget(V1);
-            sliceStore.loaded.add(ARTIFACT);
             harness.dispatch(new QuorumEstablished());
+            loadedAfterQuorum();
 
             dispatchNodeArtifactPut(SELF, ARTIFACT, SliceState.ACTIVATE);
 
@@ -393,8 +402,8 @@ class NodeDeploymentStateRollbackOrphanTest {
 
         @Test
         void deferredActivate_afterQuorumCycle_isActivatedWhenTargetArrives() {
-            sliceStore.loaded.add(ARTIFACT);
             harness.dispatch(new QuorumEstablished());
+            loadedAfterQuorum();
             dispatchNodeArtifactPut(SELF, ARTIFACT, SliceState.ACTIVATE);
             settle();
             assertThat(sliceStore.activateRequests).isEmpty();
@@ -450,8 +459,8 @@ class NodeDeploymentStateRollbackOrphanTest {
         @Test
         void unload_neverPutsActive() {
             seedCommittedTarget(V1);
-            sliceStore.loaded.add(ARTIFACT);
             harness.dispatch(new QuorumEstablished());
+            loadedAfterQuorum();
             cluster.commands.clear();
 
             dispatchNodeArtifactPut(SELF, ARTIFACT, SliceState.UNLOAD);
@@ -633,8 +642,8 @@ class NodeDeploymentStateRollbackOrphanTest {
 
         @Test
         void activateParkedForAMissingTarget_escalatesLikeALoad() {
-            sliceStore.loaded.add(ARTIFACT);
             park(SliceState.ACTIVATE);
+            loadedAfterQuorum();
 
             clock.addAndGet(bound());
             fire();
@@ -777,6 +786,11 @@ class NodeDeploymentStateRollbackOrphanTest {
         @Override public Promise<Unit> start() {return Promise.unitPromise();}
 
         @Override public Promise<Unit> stop() {return Promise.unitPromise();}
+
+        @Override
+        public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> batch) {
+            return apply(batch);
+        }
 
         @Override public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
             commands.addAll(batch);

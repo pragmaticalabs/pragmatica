@@ -74,7 +74,7 @@ public class DependencyVersionResolver {
         return "Dependency parameter '" + dependency.parameterName()
              + "' of type '" + dependency.interfaceQualifiedName()
              + "' is not a slice: it is not annotated @Slice, it is not"
-             + " listed in slice-deps.properties, it is not a resource and it declares no static factory method '" + FactoryClassGenerator.lowercaseFirst(dependency.interfaceSimpleName())
+             + " listed in slice-deps.properties, it is not a resource and it declares no static factory method '" + NamingHelpers.lowercaseFirst(dependency.interfaceSimpleName())
              + "' (which would make it a plain-interface step)";
     }
 

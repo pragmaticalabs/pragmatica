@@ -9,10 +9,12 @@ package org.pragmatica.consensus.leader.fsm;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.leader.LeaderManager.LeaderProposalHandler;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCommitted;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -42,13 +44,24 @@ final class PinNode {
     static FsmTestHarness<LeaderElectionState, ClusterFsmEvent> dormant(MessageRouter router,
                                                                        Predicate<NodeId> pingFresh,
                                                                        BooleanSupplier consensusReady) {
+        return dormant(router, pingFresh, consensusReady, Option::none, LONG, LONG);
+    }
+
+    /// A dormant node with the KV read, the KV-sync grace and the proposal retry delay (which is also the pre-vote's
+    /// back-off between two rounds) of the caller's choosing.
+    static FsmTestHarness<LeaderElectionState, ClusterFsmEvent> dormant(MessageRouter router,
+                                                                       Predicate<NodeId> pingFresh,
+                                                                       BooleanSupplier consensusReady,
+                                                                       Supplier<Option<LeaderCommitted>> kv,
+                                                                       TimeSpan grace,
+                                                                       TimeSpan retryDelay) {
         return FsmTestHarness.<LeaderElectionState, ClusterFsmEvent> harness("pin-node",
                                                                             fsm -> new LeaderElectionContext(fsm,
                                                                                                              SELF,
                                                                                                              Option.some(CLUSTER_HANDLER),
                                                                                                              ALL,
                                                                                                              router,
-                                                                                                             LONG,
+                                                                                                             retryDelay,
                                                                                                              LONG,
                                                                                                              LONG,
                                                                                                              LONG,
@@ -56,8 +69,8 @@ final class PinNode {
                                                                                                              LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
                                                                                                              LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                                                                                              consensusReady::getAsBoolean,
-                                                                                                             Option::none,
-                                                                                                             LONG,
+                                                                                                             kv,
+                                                                                                             grace,
                                                                                                              LONG,
                                                                                                              LONG,
                                                                                                              pingFresh,
@@ -67,7 +80,14 @@ final class PinNode {
     /// Quorum, the view and consensus readiness: the node waits in `AwaitingKvSync` (no KV leader, long grace).
     static FsmTestHarness<LeaderElectionState, ClusterFsmEvent> awaitingKvSync(MessageRouter router,
                                                                               Predicate<NodeId> pingFresh) {
-        var h = dormant(router, pingFresh, () -> true);
+        return awaitingKvSync(router, pingFresh, LONG);
+    }
+
+    /// As above, with the proposal retry delay of the caller's choosing.
+    static FsmTestHarness<LeaderElectionState, ClusterFsmEvent> awaitingKvSync(MessageRouter router,
+                                                                              Predicate<NodeId> pingFresh,
+                                                                              TimeSpan retryDelay) {
+        var h = dormant(router, pingFresh, () -> true, Option::none, LONG, retryDelay);
 
         OnDrainer.dispatch(h, new ClusterFsmEvent.NodeAdded(PEER_A, ALL, seq()));
         OnDrainer.dispatch(h, new ClusterFsmEvent.QuorumEstablished());
@@ -80,7 +100,14 @@ final class PinNode {
     /// `Led(PEER_A)` the way production reaches it: the view, quorum, then the leader commit on the drainer.
     static FsmTestHarness<LeaderElectionState, ClusterFsmEvent> ledUnderPeerA(MessageRouter router,
                                                                              Predicate<NodeId> pingFresh) {
-        var h = awaitingKvSync(router, pingFresh);
+        return ledUnderPeerA(router, pingFresh, LONG);
+    }
+
+    /// As above, with the proposal retry delay of the caller's choosing.
+    static FsmTestHarness<LeaderElectionState, ClusterFsmEvent> ledUnderPeerA(MessageRouter router,
+                                                                             Predicate<NodeId> pingFresh,
+                                                                             TimeSpan retryDelay) {
+        var h = awaitingKvSync(router, pingFresh, retryDelay);
 
         LeaderCommits.commitLeaderOnDrainer(h, PEER_A, 1L);
         assertThat(h.state()).as("instrument: the commit moved the node to Led(PEER_A)")

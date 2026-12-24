@@ -114,7 +114,7 @@ class SecurityValidatorAuthorityTest {
         var keyValue = ApiKeyValue.apiKeyValue(KV_KEY_ID, KvStoreApiKeyValidator.hashKey(KV_PLAINTEXT), 0L, authorizationRole.name());
 
         return kvValidate(keyValue).onFailure(cause -> Assertions.fail("the stored key must authenticate: " + cause.message()))
-                                   .map(authenticated -> authenticated.grant().isPresent())
+                                   .map(TestAdminGrants::minted)
                                    .or(false);
     }
 
@@ -136,6 +136,24 @@ class SecurityValidatorAuthorityTest {
 
         assertThat(kvValidate(revoked).isFailure()).as("a REVOKED ADMIN key past its grace period authenticates nothing, so it mints no grant")
                                                    .isTrue();
+    }
+
+    /// The stored expiry ends the key by itself, whether or not the leader's sweep has marked the record EXPIRED yet.
+    @Test
+    void kvStoredKey_activeAdminKeyPastItsExpiry_isRefused() {
+        var pastExpiry = ApiKeyValue.apiKeyValue(KV_KEY_ID, KvStoreApiKeyValidator.hashKey(KV_PLAINTEXT), 1L, 2L, "ACTIVE", -1L, 0L, AuthorizationRole.ADMIN.name());
+
+        assertThat(kvValidate(pastExpiry).isFailure()).as("an ADMIN key past its expiry authenticates nothing")
+                                                      .isTrue();
+    }
+
+    /// Revoking a key that has already ended leaves it ended, whatever grace the revocation asks for.
+    @Test
+    void kvStoredKey_revokedWithGraceAfterItsExpiry_isRefused() {
+        var ended = ApiKeyValue.apiKeyValue(KV_KEY_ID, KvStoreApiKeyValidator.hashKey(KV_PLAINTEXT), 1L, 2L, "ACTIVE", -1L, 0L, AuthorizationRole.ADMIN.name());
+
+        assertThat(kvValidate(ended.withRevoked(3_600_000L)).isFailure()).as("a revocation does not extend a key past its expiry")
+                                                                         .isTrue();
     }
 
     private static Result<Authenticated> kvValidate(ApiKeyValue keyValue) {

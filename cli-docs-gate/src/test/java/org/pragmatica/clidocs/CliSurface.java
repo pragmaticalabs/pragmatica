@@ -197,8 +197,8 @@ final class CliSurface {
                 || !node.spec().positionalParameters().isEmpty()
                 || looksLikeArgument(token)) {
                 // A positional argument. Stop descending, but keep walking the line: options written
-                // AFTER the first positional are the common shape (`aether ab-tests create -a <x>
-                // --variants <y>`) and stopping here would leave them unchecked.
+                // AFTER the first positional are the common shape (`aether <group> <command> <positional>
+                // --option <value>`) and stopping here would leave them unchecked.
                 descending = false;
                 continue;
             }
@@ -264,7 +264,7 @@ final class CliSurface {
             var character = token.charAt(index);
 
             if (Character.isUpperCase(character) || character > 127) {
-                // `character > 127` catches the typographic ellipsis in `aether streams \u2026`, which is
+                // `character > 127` catches the typographic ellipsis in `aether stream \u2026`, which is
                 // an elision marker in prose, never a command name. Both CLIs name every command in
                 // lower-case ASCII with dashes.
                 return true;

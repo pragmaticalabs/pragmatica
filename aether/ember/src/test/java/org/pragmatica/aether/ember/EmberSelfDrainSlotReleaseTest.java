@@ -49,8 +49,9 @@ class EmberSelfDrainSlotReleaseTest {
 
         selfDrain.invoke(cluster, id.id(), 0);
         selfDrain.invoke(cluster, id.id(), 0);
-        cluster.killNode(id.id()).await(timeSpan(5).seconds());
+        var kill = cluster.killNode(id.id());
 
+        assertThat(kill.isResolved()).as("the kill answers for the stop the drain started, not for a node already gone").isFalse();
         assertThat(stops).hasValue(1);
         assertThat(cluster.getNode(id.id()).isEmpty()).isTrue();
         assertThat(infos).doesNotContainKey(id.id());
@@ -67,6 +68,7 @@ class EmberSelfDrainSlotReleaseTest {
         });
         stop.succeed(Unit.unit());
         assertThat(released.await(timeSpan(6).seconds()).isSuccess()).isTrue();
+        assertThat(kill.await(timeSpan(5).seconds()).isSuccess()).as("the kill resolves once that stop has").isTrue();
         assertThat(available).containsExactly(0);
     }
 

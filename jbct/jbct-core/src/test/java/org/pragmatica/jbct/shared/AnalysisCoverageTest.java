@@ -2,8 +2,8 @@ package org.pragmatica.jbct.shared;
 
 import org.junit.jupiter.api.Test;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.jbct.shared.AnalysisCoverage.analysisCoverage;
+import static org.assertj.core.api.Assertions.assertThat;
 
 
 /// Unit gate for the coverage clause every JBCT summary line now carries (#977).
@@ -36,8 +36,8 @@ class AnalysisCoverageTest {
     @Test
     void render_neverRendersLikeACompleteRun_whenCoverageIsPartial() {
         assertThat(analysisCoverage(2, 1).render()).isNotEqualTo(analysisCoverage(2, 0).render())
-                                                   .startsWith("1 of 2 ")
-                                                   .endsWith(" UNPARSEABLE");
+                  .startsWith("1 of 2 ")
+                  .endsWith(" UNPARSEABLE");
     }
 
     /// The degenerate case: nothing was analysed at all, and the clause has to survive it rather than
@@ -71,13 +71,21 @@ class AnalysisCoverageTest {
 
     @Test
     void gapReport_namesTheGoalTheCountAndTheConsequence_whenCoverageIsPartial() {
-        var report = analysisCoverage(3, 2).gapReport("lint")
-                                           .or("<absent>");
+        var report = analysisCoverage(3, 2).gapReport("lint").or("<absent>");
 
         assertThat(report).startsWith("Parse errors: 2")
-                          .contains("2 file(s) could not be read or parsed")
-                          .contains("NOT analysed by JBCT lint")
-                          .contains("COVERAGE GAP")
-                          .contains("not evidence about those file(s)");
+                  .contains("2 file(s) could not be read or parsed")
+                  .contains("NOT analysed by JBCT lint")
+                  .contains("COVERAGE GAP")
+                  .contains("not evidence about those file(s)");
+    }
+
+    @Test
+    void render_namesCrashedFilesApartFromUnparseableOnes() {
+        var coverage = AnalysisCoverage.analysisCoverage(5, 2, 1);
+
+        assertThat(coverage.render()).isEqualTo("2 of 5 file(s), 2 UNPARSEABLE, 1 CRASHED");
+        assertThat(coverage.gapReport("lint").or("")).startsWith("Parse errors: 2")
+                  .contains("Tool failures: 1 — 1 file(s) made jbct fail");
     }
 }

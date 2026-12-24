@@ -96,6 +96,21 @@ class JdbcSqlConnectorPostgresInstantTest {
         assertStoredAsUtc(2);
     }
 
+    @Test
+    void getObject_instant_readsTimestamptzAndTimestampAsUtcInstantUnderTokyoJvm() {
+        connector.update("INSERT INTO instants VALUES (?, ?)", INSTANT, INSTANT).await().unwrap();
+
+        var read = connector.queryOne("SELECT tz, ts FROM instants",
+                                      row -> row.getObject("tz", Instant.class)
+                                                .flatMap(tz -> row.getObject("ts", Instant.class)
+                                                                  .map(ts -> new Instant[]{tz, ts})))
+                            .await()
+                            .unwrap();
+
+        assertThat(read).as("timestamptz and timestamp both read back as the stored UTC instant")
+                        .containsExactly(INSTANT, INSTANT);
+    }
+
     private static void assertStoredAsUtc() {
         assertStoredAsUtc(1);
     }

@@ -42,6 +42,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent.QuorumEstablished;
 import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.NodeState;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
@@ -339,6 +340,11 @@ class NodeDeploymentStateManifestReadFailureTest {
         @Override public Promise<Unit> start() {return Promise.unitPromise();}
 
         @Override public Promise<Unit> stop() {return Promise.unitPromise();}
+
+        @Override
+        public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> batch) {
+            return apply(batch);
+        }
 
         @Override public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
             commands.addAll(batch);

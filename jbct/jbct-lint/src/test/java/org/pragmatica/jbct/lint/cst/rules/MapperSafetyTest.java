@@ -1,20 +1,29 @@
 package org.pragmatica.jbct.lint.cst.rules;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
+import org.pragmatica.testlogging.SourceWalk;
+
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+
 /// Source-masking helpers shared by the mapper-safety rule family ([MapperSafety#blankStrings],
 /// [MapperSafety#blankNonCode], [MapperSafety#maskForOps]).
 ///
-/// The huge-literal cases are the #540 regression. [MapperSafety#STRING_LITERAL] used to compile
+/// The huge-literal cases are the #540 regression. The literal regex used to compile
 /// its bulk alternatives to a `Loop` node that recurses once per *character*, so masking a literal
 /// longer than ~7250 characters overflowed the stack — the 7481-character scaffold text block in
 /// `SliceProjectInitializer` is what took `jbct score jbct` down. Possessive matching makes the
@@ -29,13 +38,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class MapperSafetyTest {
     /// Far past the ~7250-character limit measured for the pre-fix pattern.
     private static final int HUGE = 12_000;
-
     private static final int SMALL_STACK = 1024 * 1024;
+
+    /// The regex the plain scan replaced (#4392), kept as the reference for what a literal is. Only short inputs are safe.
+    private static final Pattern LITERAL_REFERENCE = Pattern.compile("\"\"\"(?:[^\"\\\\]++|\\\\.|\"(?!\"\"))*\"\"\"|\"(?:[^\"\\\\\\n]++|\\\\.)*\"");
+
+    private static final Pattern TOKEN_REFERENCE = Pattern.compile(LITERAL_REFERENCE.pattern()
+                                                                  + "|" + MapperSafety.COMMENT.pattern(),
+                                                                   Pattern.DOTALL);
 
     /// Filler is `z` so that `contains` assertions are not satisfied by the surrounding `var` /
     /// `drop()` scaffolding.
     private static final String HUGE_BODY = "z".repeat(HUGE);
-
     /// 12 000 characters carrying 200 interior quotes — long enough to have overflowed before the
     /// fix, quote-dense enough to exercise the `"(?!"")` alternative that still costs one iteration
     /// per quote.
@@ -97,7 +111,8 @@ class MapperSafetyTest {
     void containsPartialOperation_hugeTextBlockHidingThrow_reportsNothing() throws Exception {
         var source = hugeTextBlock("throw new IllegalStateException(); ".repeat(HUGE / 35));
 
-        assertEquals("false", onSmallStack(MapperSafetyTest::partialOperation, source),
+        assertEquals("false",
+                     onSmallStack(MapperSafetyTest::partialOperation, source),
                      "a partial op inside a literal must not be reported");
     }
 
@@ -136,6 +151,115 @@ class MapperSafetyTest {
         assertTrue(masked.contains("#"), "a string argument must be masked as present-but-opaque");
     }
 
+    /// The masks try the regex only where a quote or a slash stands (#4336); the plain `find()` loop below is what they replaced.
+    @ParameterizedTest
+    @ValueSource(strings = {"", "no quote and no slash", "\"\"", "a(\"x\")/b/\"y\"", "\"unterminated\nnext(\"closed\")", "\"\"\"\n text \"inner\" \"\" \\\"\"\" more\n\"\"\"; \"after\"", "\"\"\"\n never closed \"x\"", "'\"' + \"s\" + '\"'", "\"back\\\\\" + \"slash\\\"d\"", "a / b / c // tail / \"quoted\"\nnext /* block\n * \"q\" // x\n */ end /", "/* never closed\n // line\n code", "/**/ /***/ / * not a comment */ //", "url(\"http://x/y\") /* \"half */ + \"half\"", "//\r\n/*\r\n*/\"\\\r\"", "\"a\\\n\" // \"b\\\n\"", "\"\"\"\n a \\\n b\n\"\"\" + \"c\\\r\" /* d */", "\"\"\"\n ends in a backslash \\", "\"\\"})
+    void masks_equalPlainRegexScan_forLiteralsAndCommentsInEveryForm(String source) {
+        assertMasksEqualPlainScan(source);
+    }
+
+    @Test
+    void masks_equalPlainRegexScan_forEverySourceOfThisModule() throws IOException {
+        var sources = SourceWalk.files(Path.of("src"))
+                                .stream()
+                                .filter(file -> file.toString()
+                                                    .endsWith(".java"))
+                                .toList();
+
+        assertTrue(sources.size() > 100, "walk is not vacuous");
+        for (var file : sources) {
+            assertMasksEqualPlainScan(Files.readString(file));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {3_000, 100_000})
+    void masks_surviveALiteralOfManyEscapes_onASmallStack(int escapes) throws Exception {
+        var body = "\\n".repeat(escapes);
+
+        for (var literal : List.of("\"" + body + "\"", "\"\"\"\n" + body + "\n\"\"\"")) {
+            var source = "var x = " + literal + "; // tail\n";
+
+            assertFalse(onSmallStack(MapperSafety::blankStrings, source).contains("\\n"));
+            assertFalse(onSmallStack(MapperSafety::maskForOps, source).contains("tail"));
+            assertTrue(onSmallStack(MapperSafety::commentsOnly, source).contains("// tail"));
+            assertTrue(onSmallStack(MapperSafety::collapseLiterals, source).length() < 30);
+        }
+    }
+
+    @Test
+    void masks_keepTheLength_andEqualThePlainScan_withCharactersOutsideTheBasicPlane() {
+        var face = "\uD83D\uDE00";
+        var source = "class A\uD835\uDD38 { /* " + face
+                   + " */\r\n  String s = \"" + face.repeat(20)
+                   + "\";\n"
+                   + "  String t = \"\"\"\n    " + face
+                   + "\n    \"\"\"; char c = '\\''; } // tail " + face
+                   + "\n";
+
+        for (UnaryOperator<String> masker : List.<UnaryOperator<String>> of(MapperSafety::blankNonCode,
+                                                                            MapperSafety::maskForOps,
+                                                                            MapperSafety::commentsOnly,
+                                                                            MapperSafety::blankStrings,
+                                                                            MapperSafety::blankComments)) {
+            assertEquals(source.length(),
+                         masker.apply(source).length());
+        }
+
+        assertMasksEqualPlainScan(source);
+    }
+
+    private static void assertMasksEqualPlainScan(String source) {
+        assertEquals(commentsByRegex(source), MapperSafety.commentsOnly(source));
+        assertEquals(collapsedByRegex(source), MapperSafety.collapseLiterals(source));
+        var blanked = plainFill(source, LITERAL_REFERENCE, ' ');
+
+        assertEquals(blanked, MapperSafety.blankStrings(source));
+        assertEquals(plainFill(source, MapperSafety.COMMENT, ' '), MapperSafety.blankComments(source));
+        assertEquals(plainFill(blanked, MapperSafety.COMMENT, ' '), MapperSafety.blankNonCode(source));
+        assertEquals(plainFill(plainFill(source, LITERAL_REFERENCE, '#'), MapperSafety.COMMENT, ' '),
+                     MapperSafety.maskForOps(source));
+    }
+
+    private static String plainFill(String code, Pattern pattern, char fill) {
+        return pattern.matcher(code)
+                      .replaceAll(match -> blankedCharByChar(match.group(),
+                                                             fill));
+    }
+
+    private static String commentsByRegex(String code) {
+        var sb = new StringBuilder(blankedCharByChar(code, ' '));
+        var tokens = TOKEN_REFERENCE.matcher(code);
+
+        while (tokens.find()) {
+            if (tokens.group().startsWith("/")) {
+                sb.replace(tokens.start(), tokens.end(), tokens.group());
+            }
+        }
+
+        return sb.toString();
+    }
+
+    /// A regex `replaceAll` counts code points and would shorten a surrogate pair.
+    private static String blankedCharByChar(String code, char fill) {
+        var chars = code.toCharArray();
+
+        for (int i = 0; i < chars.length; i++) {
+            if (chars[i] != '\n' && chars[i] != '\r') {
+                chars[i] = fill;
+            }
+        }
+
+        return String.valueOf(chars);
+    }
+
+    private static String collapsedByRegex(String code) {
+        return LITERAL_REFERENCE.matcher(code).replaceAll(match -> match.group()
+                                                                        .startsWith("\"\"\"")
+                                                                   ? "\"\"\"\"\"\""
+                                                                   : "\"\"");
+    }
+
     private static String partialOperation(String source) {
         return String.valueOf(MapperSafety.containsPartialOperation(source));
     }
@@ -145,7 +269,8 @@ class MapperSafetyTest {
     }
 
     private static List<Integer> newlineOffsets(String text) {
-        return IntStream.range(0, text.length())
+        return IntStream.range(0,
+                               text.length())
                         .filter(i -> text.charAt(i) == '\n')
                         .boxed()
                         .toList();
@@ -161,7 +286,6 @@ class MapperSafetyTest {
         thread.setUncaughtExceptionHandler((ignored, error) -> failure[0] = error);
         thread.start();
         thread.join();
-
         assertNull(failure[0], () -> "masking must not blow the stack, but got: " + failure[0]);
 
         return result[0];

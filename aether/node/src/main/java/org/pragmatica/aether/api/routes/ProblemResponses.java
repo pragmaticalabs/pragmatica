@@ -38,7 +38,8 @@ public final class ProblemResponses {
 
     private ProblemResponses() {}
 
-    /// Write a ProblemDetail response derived from a Cause.
+    /// Write a ProblemDetail response derived from a Cause: status from [ManagementStatus], detail from the cause's
+    /// client text, `type` derived from the cause by `ProblemType.of` (`about:blank` for an untyped cause).
     ///
     /// @param response  the underlying response writer
     /// @param cause     failure cause (status taken from `HttpError.status()`, else 500)
@@ -46,13 +47,29 @@ public final class ProblemResponses {
     /// @param requestId request identifier (extension member)
     @Contract
     public static void writeProblem(ResponseWriter response, Cause cause, String instance, String requestId) {
-        var status = resolveStatus(cause);
-        var detail = HttpError.clientMessage(cause);
+        writeProblem(response, cause, resolveStatus(cause), HttpError.clientMessage(cause), instance, requestId);
+    }
 
+    /// Write a ProblemDetail response for a cause whose status and detail the caller owns (a forward failure that names
+    /// its own status, a denial whose text names the plane). The `type` is still derived from the cause, never passed.
+    ///
+    /// @param response  the underlying response writer
+    /// @param cause     failure cause the `type` is derived from
+    /// @param status    routing-layer HTTP status (becomes both wire status and `status` member)
+    /// @param detail    error detail text (becomes the `detail` member)
+    /// @param instance  request path (becomes the `instance` member)
+    /// @param requestId request identifier (extension member)
+    @Contract
+    public static void writeProblem(ResponseWriter response,
+                                    Cause cause,
+                                    HttpStatus status,
+                                    String detail,
+                                    String instance,
+                                    String requestId) {
         write(response, status, detail, requestId, problemJson(cause, status, detail, instance, requestId));
     }
 
-    /// Write a ProblemDetail response with explicit status and detail.
+    /// Write a ProblemDetail response with explicit status and detail and no cause behind it: the `type` is `about:blank`.
     ///
     /// @param response  the underlying response writer
     /// @param status    routing-layer HTTP status (becomes both wire status and `status` member)
@@ -79,7 +96,7 @@ public final class ProblemResponses {
                                               String detail,
                                               String instance,
                                               String requestId) {
-        var problem = ProblemDetail.problemDetail(status, detail, instance, requestId);
+        var problem = ProblemDetail.problemDetail(cause, status, detail, instance, requestId);
 
         return switch (cause) {
             case TypedRefusal typed -> MAPPER.writeAsString(CodedProblem.codedProblem(problem, typed.code()));

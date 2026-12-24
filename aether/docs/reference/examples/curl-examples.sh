@@ -29,7 +29,7 @@ echo
 echo "=== Apply Blueprint ==="
 curl -s -X POST "${AUTH_HEADER[@]}" "$BASE_URL/api/v1/blueprints" \
   -H "Content-Type: application/json" \
-  -d 'id = "my-blueprint"
+  -d 'id = "org.example:my-blueprint:1.0.0"
 
 [[slices]]
 artifact = "org.example:my-slice:1.0.0"
@@ -56,12 +56,6 @@ echo
 
 echo "=== Get Controller Config ==="
 curl -s "${AUTH_HEADER[@]}" "$BASE_URL/api/v1/controller/config" | jq .
-echo
-
-echo "=== Update Controller Config ==="
-curl -s -X POST "${AUTH_HEADER[@]}" "$BASE_URL/api/v1/controller/config" \
-  -H "Content-Type: application/json" \
-  -d '{"cpuScaleUpThreshold": 0.75}' | jq .
 echo
 
 echo "=== Get Alerts ==="

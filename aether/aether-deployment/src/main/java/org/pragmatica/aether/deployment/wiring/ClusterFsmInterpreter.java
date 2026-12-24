@@ -199,7 +199,7 @@ public final class ClusterFsmInterpreter extends FsmRuntime<ClusterInput, TimerI
                                                                       schedule.incarnation(),
                                                                       schedule.delayMs());
             case ClusterEffect.Cancel cancel -> timers().cancel(cancel.timer());
-            case ClusterEffect.Route _, ClusterEffect.Warn _, ClusterEffect.Audit _, ClusterEffect.Log _, ClusterEffect.Metric _, ClusterEffect.Gauge _, ClusterEffect.DispatchMigration _ -> parts.sink().accept(effect);
+            case ClusterEffect.Route _, ClusterEffect.Warn _, ClusterEffect.Audit _, ClusterEffect.Log _, ClusterEffect.Metric _, ClusterEffect.Gauge _, ClusterEffect.DispatchMigration _, ClusterEffect.SendDrainCommand _ -> parts.sink().accept(effect);
         }
     }
 

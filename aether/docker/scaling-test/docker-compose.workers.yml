@@ -21,13 +21,15 @@ services:
       CORE_MAX: "5"
       PEERS: "node-1:aether-node-1:8090,node-2:aether-node-2:8090,node-3:aether-node-3:8090,node-4:aether-node-4:8090,node-5:aether-node-5:8090"
       JAVA_OPTS: "-Xmx256m -XX:+UseZGC"
+      AETHER_CLUSTER_NAME: "scaling-test"
+      AETHER_API_KEYS: "${SOAK_API_KEY:?set in .env}:soak:service:OPERATOR"
     ports:
       - "8185:8080"
       - "8075:8070"
     networks:
       - scaling-network
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8080/health/live"]
+      test: ["CMD", "wget", "--no-check-certificate", "--spider", "-q", "https://localhost:8080/health/live"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -48,13 +50,15 @@ services:
       CORE_MAX: "5"
       PEERS: "node-1:aether-node-1:8090,node-2:aether-node-2:8090,node-3:aether-node-3:8090,node-4:aether-node-4:8090,node-5:aether-node-5:8090"
       JAVA_OPTS: "-Xmx256m -XX:+UseZGC"
+      AETHER_CLUSTER_NAME: "scaling-test"
+      AETHER_API_KEYS: "${SOAK_API_KEY:?set in .env}:soak:service:OPERATOR"
     ports:
       - "8186:8080"
       - "8076:8070"
     networks:
       - scaling-network
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8080/health/live"]
+      test: ["CMD", "wget", "--no-check-certificate", "--spider", "-q", "https://localhost:8080/health/live"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -75,13 +79,15 @@ services:
       CORE_MAX: "5"
       PEERS: "node-1:aether-node-1:8090,node-2:aether-node-2:8090,node-3:aether-node-3:8090,node-4:aether-node-4:8090,node-5:aether-node-5:8090"
       JAVA_OPTS: "-Xmx256m -XX:+UseZGC"
+      AETHER_CLUSTER_NAME: "scaling-test"
+      AETHER_API_KEYS: "${SOAK_API_KEY:?set in .env}:soak:service:OPERATOR"
     ports:
       - "8187:8080"
       - "8077:8070"
     networks:
       - scaling-network
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8080/health/live"]
+      test: ["CMD", "wget", "--no-check-certificate", "--spider", "-q", "https://localhost:8080/health/live"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -102,13 +108,15 @@ services:
       CORE_MAX: "5"
       PEERS: "node-1:aether-node-1:8090,node-2:aether-node-2:8090,node-3:aether-node-3:8090,node-4:aether-node-4:8090,node-5:aether-node-5:8090"
       JAVA_OPTS: "-Xmx256m -XX:+UseZGC"
+      AETHER_CLUSTER_NAME: "scaling-test"
+      AETHER_API_KEYS: "${SOAK_API_KEY:?set in .env}:soak:service:OPERATOR"
     ports:
       - "8188:8080"
       - "8078:8070"
     networks:
       - scaling-network
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8080/health/live"]
+      test: ["CMD", "wget", "--no-check-certificate", "--spider", "-q", "https://localhost:8080/health/live"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -129,13 +137,15 @@ services:
       CORE_MAX: "5"
       PEERS: "node-1:aether-node-1:8090,node-2:aether-node-2:8090,node-3:aether-node-3:8090,node-4:aether-node-4:8090,node-5:aether-node-5:8090"
       JAVA_OPTS: "-Xmx256m -XX:+UseZGC"
+      AETHER_CLUSTER_NAME: "scaling-test"
+      AETHER_API_KEYS: "${SOAK_API_KEY:?set in .env}:soak:service:OPERATOR"
     ports:
       - "8189:8080"
       - "8079:8070"
     networks:
       - scaling-network
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8080/health/live"]
+      test: ["CMD", "wget", "--no-check-certificate", "--spider", "-q", "https://localhost:8080/health/live"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -156,13 +166,15 @@ services:
       CORE_MAX: "5"
       PEERS: "node-1:aether-node-1:8090,node-2:aether-node-2:8090,node-3:aether-node-3:8090,node-4:aether-node-4:8090,node-5:aether-node-5:8090"
       JAVA_OPTS: "-Xmx256m -XX:+UseZGC"
+      AETHER_CLUSTER_NAME: "scaling-test"
+      AETHER_API_KEYS: "${SOAK_API_KEY:?set in .env}:soak:service:OPERATOR"
     ports:
       - "8190:8080"
       - "8180:8070"
     networks:
       - scaling-network
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8080/health/live"]
+      test: ["CMD", "wget", "--no-check-certificate", "--spider", "-q", "https://localhost:8080/health/live"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -183,13 +195,15 @@ services:
       CORE_MAX: "5"
       PEERS: "node-1:aether-node-1:8090,node-2:aether-node-2:8090,node-3:aether-node-3:8090,node-4:aether-node-4:8090,node-5:aether-node-5:8090"
       JAVA_OPTS: "-Xmx256m -XX:+UseZGC"
+      AETHER_CLUSTER_NAME: "scaling-test"
+      AETHER_API_KEYS: "${SOAK_API_KEY:?set in .env}:soak:service:OPERATOR"
     ports:
       - "8191:8080"
       - "8181:8070"
     networks:
       - scaling-network
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8080/health/live"]
+      test: ["CMD", "wget", "--no-check-certificate", "--spider", "-q", "https://localhost:8080/health/live"]
       interval: 5s
       timeout: 3s
       retries: 20

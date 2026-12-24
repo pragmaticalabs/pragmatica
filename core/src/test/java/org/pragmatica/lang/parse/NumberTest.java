@@ -36,8 +36,7 @@ class NumberTest {
     @Test
     void testParseByteFailure() {
         Number.parseByte("128")
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -57,8 +56,7 @@ class NumberTest {
     @Test
     void testParseShortFailure() {
         Number.parseShort("32768")
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -78,8 +76,7 @@ class NumberTest {
     @Test
     void testParseIntFailure() {
         Number.parseInt("not_a_number")
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -99,8 +96,7 @@ class NumberTest {
     @Test
     void testParseLongFailure() {
         Number.parseLong("9223372036854775808")
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -120,8 +116,7 @@ class NumberTest {
     @Test
     void testParseFloatFailure() {
         Number.parseFloat("not_a_float")
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -134,8 +129,7 @@ class NumberTest {
     @Test
     void testParseDoubleFailure() {
         Number.parseDouble("not_a_double")
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -149,8 +143,7 @@ class NumberTest {
     @Test
     void testParseBigIntegerFailure() {
         Number.parseBigInteger("not_a_bigint")
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -172,78 +165,61 @@ class NumberTest {
     @Test
     void testParseBigDecimalFailure() {
         Number.parseBigDecimal("not_a_bigdecimal")
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testNullInputs() {
         Number.parseByte(null)
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
 
         Number.parseShort(null)
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
 
         Number.parseInt(null)
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
 
         Number.parseLong(null)
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
 
         Number.parseFloat(null)
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
 
         Number.parseDouble(null)
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
 
         Number.parseBigInteger(null)
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
 
         Number.parseBigDecimal(null)
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testEmptyStringInputs() {
         Number.parseByte("")
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
 
         Number.parseShort("")
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
 
         Number.parseInt("")
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
 
         Number.parseLong("")
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
 
         Number.parseFloat("")
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
 
         Number.parseDouble("")
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
 
         Number.parseBigInteger("")
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
 
         Number.parseBigDecimal("")
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
     }
 
     // Edge cases
@@ -329,19 +305,15 @@ class NumberTest {
     @Test
     void testParseRadixFailure() {
         Number.parseByte("GG", 16)
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
 
         Number.parseShort("ZZ", 16)
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
 
         Number.parseInt("XYZ", 16)
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
 
         Number.parseLong("!!!", 16)
-                     .onSuccessRun(Assertions::fail)
-                     .onFailure(cause -> assertNotNull(cause.message()));
+                     .onSuccessRun(Assertions::fail);
     }
 }

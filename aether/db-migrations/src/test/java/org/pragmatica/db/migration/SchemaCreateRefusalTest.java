@@ -113,7 +113,7 @@ class SchemaCreateRefusalTest {
                                                                                "set_config", Map.of("v", "set"));
         private final DatabaseConnectorConfig config = new DatabaseConnectorConfig(none(), some(DatabaseType.POSTGRESQL), some("localhost"), none(),
                                                                                    some("test"), none(), none(), PoolConfig.DEFAULT, Map.of(),
-                                                                                   none(), none(), none());
+                                                                                   none(), none());
         private final Cause createFailure;
         private final String role;
 

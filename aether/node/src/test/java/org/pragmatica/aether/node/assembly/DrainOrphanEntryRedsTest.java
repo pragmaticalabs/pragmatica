@@ -289,7 +289,8 @@ class DrainOrphanEntryRedsTest {
                                                          () -> Option.some(LedgerIssuerHarness.LEADER),
                                                          firstTransactionTimesOutAndLandsLater(),
                                                          h.tokens,
-                                                         h.registry);
+                                                         h.registry,
+                                                         h.membership());
 
         h.admitted(worker, 7L);
 
@@ -316,7 +317,8 @@ class DrainOrphanEntryRedsTest {
                                                          () -> Option.some(LedgerIssuerHarness.LEADER),
                                                          apply,
                                                          h.tokens,
-                                                         h.registry);
+                                                         h.registry,
+                                                         h.membership());
         var drains = h.topologyDrainsOver(writer);
 
         h.admitted(TARGET, 7L);
@@ -434,9 +436,12 @@ class DrainOrphanEntryRedsTest {
                                      NodeAddress.nodeAddress("localhost", 5001).unwrap());
         var config = new TopologyConfig(SELF, 5, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(self, peer));
         var snapshots = new DrainEntryOwnershipTest.EmptySnapshotSource();
+        var router = DrainEntryOwnershipTest.quietRouter();
         var observer = TopologyObserver.topologyObserver(config,
-                                                         DrainEntryOwnershipTest.quietRouter(),
-                                                         snapshots)
+                                                         router,
+                                                         snapshots,
+                                                         TopologyObserver.NEVER_DECOMMISSIONED,
+                                                         router)
                                        .unwrap();
         var liveness = MembershipLiveness.membershipLiveness(Set::of,
                                                              Set::of,

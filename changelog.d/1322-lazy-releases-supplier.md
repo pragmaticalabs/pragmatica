@@ -1,0 +1,2 @@
+### Fixed (2026-12-16 — #1322: `Lazy` kept its supplier after a successful evaluation)
+- **An evaluated `Lazy` no longer references its supplier**, so whatever the supplier captured (a large object, the parent of a `map`/`flatMap` chain, the mapping function) becomes collectable once `get()` has succeeded. A failed `get()` (supplier threw) still keeps the supplier and the next `get()` retries it. Synchronization is unchanged: one evaluation under concurrent `get()`, the value (null included) published before `isComputed()` turns true.

@@ -4,7 +4,11 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
+import org.pragmatica.aether.config.BackupConfig;
 import org.pragmatica.aether.config.StorageConfig;
+import org.pragmatica.aether.node.storage.StorageIdentityLock;
+import org.pragmatica.aether.slice.kvstore.StorageId;
+import org.pragmatica.lang.Option;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -27,6 +31,11 @@ public sealed interface HermeticStorage {
 
     /// Default-shaped [StorageConfig] with its disk and snapshot paths under `root`.
     static StorageConfig storageConfigAt(Path root, boolean encrypted) {
+        return storageConfigAt(root, StorageConfig.storageConfig().walPath(), encrypted);
+    }
+
+    /// The same configuration with an explicit `wal_path`; the node reads it from the `streams` section only.
+    static StorageConfig storageConfigAt(Path root, String walPath, boolean encrypted) {
         var defaults = StorageConfig.storageConfig();
 
         return StorageConfig.storageConfig(defaults.memoryMaxBytes(),
@@ -36,7 +45,7 @@ public sealed interface HermeticStorage {
                                            defaults.snapshotMutationThreshold(),
                                            defaults.snapshotMaxInterval(),
                                            defaults.snapshotRetentionCount(),
-                                           defaults.walPath(),
+                                           walPath,
                                            encrypted);
     }
 
@@ -77,5 +86,31 @@ public sealed interface HermeticStorage {
         return Map.of("artifacts", storageConfigAt(uncreatableRootIn(tempDir), encrypted));
     }
 
+    /// Gives a stream volume its storage id, as an earlier boot would have: a volume that holds stream data but no id refuses the
+    /// boot, so a test that plants data identifies the volume first (#3923).
+    static StorageId identify(Path volume) {
+        return identify(StorageIdentityLock.Request.request(volume, "earlier-node"));
+    }
+
+    /// The same for a volume whose WAL disk is explicit.
+    static StorageId identify(StorageIdentityLock.Request request) {
+        var lock = StorageIdentityLock.acquire(request).unwrap().lock().unwrap();
+
+        lock.release();
+
+        return lock.storageId();
+    }
+
     record unused() implements HermeticStorage {}
+
+    /// O-1219-ENC-B.am1/am2: `[backup]` with a remote, rooted in `tempDir`, for a boot test whose node is encrypted over a DHT
+    /// tier but never starts (it is refused at construction for another reason, or asserts only what construction does).
+    /// Construction reads the remote only as configuration, so the path is not created; a test that starts the node and
+    /// needs the leader's push to land creates a bare repository instead.
+    static Option<BackupConfig> constructionOnlyRemoteBackupIn(Path tempDir) {
+        return Option.some(BackupConfig.backupConfig(true,
+                                                     tempDir.resolve("backups").toString(),
+                                                     tempDir.resolve("backup-remote.git").toString(),
+                                                     BackupConfig.RestoreMode.AUTO));
+    }
 }

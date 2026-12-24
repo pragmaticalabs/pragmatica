@@ -208,4 +208,16 @@ class ProjectConfigTest {
     private static String toml(Path dir) throws Exception {
         return Files.readString(dir.resolve("jbct.toml"));
     }
+
+    /// #2530: the default package of an `add-*` command is the package model's `shared` role package, with no technical
+    /// sub-package; an explicit spec is relative with a leading dot, absolute otherwise.
+    @Test
+    void resolvePackage_blankSpec_isTheSharedPackageUnderTheBase_andSpecsStayAsGiven() {
+        var config = new ProjectConfig("com.example.shop", "com.example", "shop");
+
+        assertThat(config.resolvePackage(null)).isEqualTo("com.example.shop.shared");
+        assertThat(config.resolvePackage("  ")).isEqualTo("com.example.shop.shared");
+        assertThat(config.resolvePackage(".events")).isEqualTo("com.example.shop.events");
+        assertThat(config.resolvePackage("org.other.events")).isEqualTo("org.other.events");
+    }
 }

@@ -6,7 +6,9 @@ package org.pragmatica.aether.ember;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -26,6 +28,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.NodeReplacementValue;
 import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
@@ -37,9 +40,11 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 /// installed electorate is sampled on EVERY node and a writer keeps committing to the KV.
 ///
 /// What each scenario pins:
-/// - follower and LEADER replacement at 3 cores: the installed voter set has exactly N members on every sample (a one-out-
-///   one-in swap, never a shrink), the old node ends gone and the new one votes, a successor leader is elected when the
-///   old one was the leader, and every ACKED write is in the final KV (a refused write is retryable, never lost);
+/// - follower and LEADER replacement at 3 and 5 cores: every installed configuration differs from the previous one by exactly
+///   one voter, so the roster goes N -> N+1 -> N (add the replacement, then remove the original; rabia.md :303), never a
+///   shrink; every voting node ends on N voters with the replacement in and the old node out, the old node ends gone, a
+///   successor leader is elected when the old one was the leader, and every ACKED write is in the final KV (a refused write is
+///   retryable, never lost);
 /// - the old node crashed SILENTLY (`blackhole`: the process stops answering, no SWIM leave; `killNode` is a graceful stop and is
 ///   not used for crashes) while the replacement is JOINING: the replacement still completes, and the dead old node
 ///   is never drained;
@@ -65,6 +70,11 @@ class EmberNodeReplacementTest {
     private volatile org.pragmatica.aether.environment.ComputeProvider providerInUse;
 
     private static final String TIMINGS_PROPERTY = NodeReplacementPlanner.Timings.OVERRIDE_PROPERTY;
+    /// The roster invariant of a core replacement (rabia.md :303, C-RV-3), as an assertion description over (n, n+1).
+    private static final String ROSTER_INVARIANT = "every installed roster: %d or %d voters, one voter per change, the removed original never returns";
+    /// O-1219-R: an original whose death membership committed is removed BEFORE its replacement is added, so its replacement may pass
+    /// through n-1; one that was added first (the death committed after the add) passes through n+1. Either way, one voter per change.
+    private static final String DEAD_ORIGINAL_ROSTER_INVARIANT = "every installed roster: %d, %d or %d voters (O-1219-R: a committed-dead original is removed before its replacement is added), one voter per change, the removed original never returns";
 
     private EmberCluster cluster;
     private String priorTimings;
@@ -92,7 +102,7 @@ class EmberNodeReplacementTest {
 
     @Test
     @Timeout(600)
-    void replaceAFollower_atThreeCores_keepsThreeVotersOnEverySample_andLosesNoAckedWrite() {
+    void replaceAFollower_atThreeCores_addsThenRemovesOneVoterPerChange_andLosesNoAckedWrite() {
         replaceAndVerify(3, false, "rpf");
     }
 
@@ -104,7 +114,7 @@ class EmberNodeReplacementTest {
 
     @Test
     @Timeout(900)
-    void replaceAFollower_atFiveCores_keepsFiveVotersOnEverySample_andLosesNoAckedWrite() {
+    void replaceAFollower_atFiveCores_addsThenRemovesOneVoterPerChange_andLosesNoAckedWrite() {
         replaceAndVerify(5, false, "rpf5");
     }
 
@@ -115,21 +125,24 @@ class EmberNodeReplacementTest {
     }
 
     /// Replace one core (the leader or a follower) while sampling every voting node's installed electorate and committing
-    /// writes; then check the outcome. `size` is the electorate size N that must hold on EVERY sample.
+    /// writes; then check the outcome. `size` is the electorate size n: every sample holds n or n+1 voters, every change moves
+    /// one voter, and every voting node ends on n voters with the replacement in the original's seat.
     private void replaceAndVerify(int size, boolean replaceLeader, String prefix) {
         start(size, prefix);
         var leader = awaitLeader();
         var victim = replaceLeader ? leader : followerOf(leader);
         var victimId = victim.self();
-        var watch = Watch.begin(this, size).watching(victimId);
+        var watch = Watch.replacing(this, size).watching(victimId);
 
         leader.nodeReplacementService().begin(victimId, "").await(START_BOUND).onFailure(cause -> throwBecause(cause.message()));
         awaitTerminal(victimId);
         var result = watch.finish();
 
-        assertThat(recordOf(victimId).phase()).isEqualTo(NodeReplacementPhase.DONE);
-        assertThat(result.voterViolations()).as("installed voters == %d on every sample", size).isEmpty();
+        assertThat(recordOf(victimId).phase()).as("reason: %s", recordOf(victimId).reason()).isEqualTo(NodeReplacementPhase.DONE);
+        assertThat(result.voterViolations()).as(ROSTER_INVARIANT, size, size + 1).isEmpty();
         assertThat(result.voterSamples()).as("the sampler really looked: voting-node samples").isGreaterThan(100);
+        assertThat(result.voterSteps()).as("the sampler checked installed changes step by step").isGreaterThan(0);
+        assertFinalRosterHoldsTheReplacement(watch, victimId);
         assertThat(result.phases()).as("the phases walked").contains(NodeReplacementPhase.SWAPPING, NodeReplacementPhase.CANARY, NodeReplacementPhase.DONE);
         assertThat(result.lostAckedWrites()).as("acked writes missing from the final KV").isEmpty();
         assertThat(result.acked()).as("the writer made progress").isGreaterThan(5);
@@ -176,7 +189,7 @@ class EmberNodeReplacementTest {
         var watch = new Watch[1];
         var victimId = crashOldNodeWhileTheReplacementIsJoining("rpk",
                                                                false,
-                                                               victim -> watch[0] = Watch.begin(this, 3).watching(victim),
+                                                               victim -> watch[0] = Watch.replacingADeadOriginal(this, 3).watching(victim),
                                                                probe::begin);
         var result = watch[0].finish();
 
@@ -190,7 +203,9 @@ class EmberNodeReplacementTest {
         assertThat(probe.leaderLooks()).as("the safety sampler read a leader's view of the old node (a sampler that never ran proves nothing)").isGreaterThan(100);
         assertThat(result.voterSamples()).as("the electorate was sampled during the run").isGreaterThan(100);
         assertThat(probe.violations()).as("safety violations sampled during the run").isEmpty();
-        assertThat(result.voterViolations()).as("installed voters == 3 on every sample").isEmpty();
+        // Flipped by O-1219-R (was ROSTER_INVARIANT 3 or 4): the crashed original is committed dead, so its seat may be removed first.
+        assertThat(result.voterViolations()).as(DEAD_ORIGINAL_ROSTER_INVARIANT, 2, 3, 4).isEmpty();
+        assertThat(result.voterSteps()).as("the sampler checked installed changes step by step").isGreaterThan(0);
 
         if (record.phase() == NodeReplacementPhase.FAILED_KEPT_BOTH) {
             // Two safe ways to keep both, each asserted as itself: the leader never saw the old node as dead and never asked it to drain, or
@@ -202,6 +217,7 @@ class EmberNodeReplacementTest {
             }
         } else {
             assertThat(probe.deadAfterMs()).as("DONE only after the leader read the old node as not alive").isGreaterThanOrEqualTo(0L);
+            assertFinalRosterHoldsTheReplacement(watch[0], victimId);
             assertOldGone_newVotes(victimId);
         }
     }
@@ -423,7 +439,7 @@ class EmberNodeReplacementTest {
 
         awaitCondition("the worker is ready", () -> cluster.getNode(worker.id()).filter(AetherNode::isReady).isPresent());
         var cores = installedVoters(leader);
-        var watch = Watch.begin(this, 3).watching(worker);
+        var watch = Watch.untouched(this, 3).watching(worker);
 
         leader.nodeReplacementService().begin(worker, "").await(START_BOUND).onFailure(cause -> throwBecause(cause.message()));
         awaitTerminal(worker);
@@ -455,7 +471,7 @@ class EmberNodeReplacementTest {
         var refusal = leader.nodeReplacementService().beginExternal(victim, leader.self(), "").await(START_BOUND);
 
         assertThat(refusal.isFailure()).as("a member id is not a fresh id").isTrue();
-        var watch = Watch.begin(this, 3).watching(victim);
+        var watch = Watch.replacing(this, 3).watching(victim);
         var begun = leader.nodeReplacementService().beginExternal(victim, chosen, "").await(START_BOUND);
 
         begun.onFailure(cause -> throwBecause(cause.message()));
@@ -468,7 +484,9 @@ class EmberNodeReplacementTest {
 
         assertThat(recordOf(victim).phase()).as("reason: %s", recordOf(victim).reason()).isEqualTo(NodeReplacementPhase.DONE);
         assertThat(recordOf(victim).replacement()).isEqualTo(chosen);
-        assertThat(result.voterViolations()).as("installed voters == 3 on every sample").isEmpty();
+        assertThat(result.voterViolations()).as(ROSTER_INVARIANT, 3, 4).isEmpty();
+        assertThat(result.voterSteps()).as("the sampler checked installed changes step by step").isGreaterThan(0);
+        assertFinalRosterHoldsTheReplacement(watch, victim);
         assertOldGone_newVotes(victim, 3);
     }
 
@@ -515,16 +533,18 @@ class EmberNodeReplacementTest {
                             .toList();
     }
 
-    /// B5: the replacement crashes silently right after the swap. The canary waits long enough for SWIM to declare the death, the
-    /// swap is reverted, and the healthy original survives and votes again.
+    /// B5: the replacement crashes silently in the canary, i.e. after the swap has added it and removed the original (C-RV-2: a
+    /// core revert exists only before the remove is applied). The record ends FAILED_KEPT_BOTH and says why; it never walks
+    /// REVERTING or ROLLED_BACK; the original's seat is gone and stays gone (the sampler keeps watching for its return after the
+    /// terminal commit); the original itself was never drained and still runs.
     @Test
     @Timeout(900)
-    void replacementThatCrashesInTheCanary_isRevertedAndTheOriginalSurvives() {
+    void replacementThatCrashesInTheCanary_afterTheRemove_isKeptBothNeverReverted_andTheOriginalStaysOut() {
         System.setProperty(TIMINGS_PROPERTY, "60000,60000,90000,150000,60000,90000,60000");
         start(3, "rpy");
         var leader = awaitLeader();
         var victim = followerOf(leader).self();
-        var watch = Watch.begin(this, 3).watching(victim);
+        var watch = Watch.replacing(this, 3).watching(victim);
 
         leader.nodeReplacementService().begin(victim, "").await(START_BOUND).onFailure(cause -> throwBecause(cause.message()));
         awaitCondition("the swap is done and the canary runs", 180_000L, () -> phaseIndex(recordOf(victim).phase()) >= phaseIndex(NodeReplacementPhase.CANARY));
@@ -532,14 +552,17 @@ class EmberNodeReplacementTest {
 
         blackhole(replacement);
         awaitTerminal(victim);
+        sleep(10_000);
         var result = watch.finish();
+        var record = recordOf(victim);
 
-        assertThat(recordOf(victim).phase()).as("reason: %s", recordOf(victim).reason()).isEqualTo(NodeReplacementPhase.ROLLED_BACK);
+        assertThat(record.phase()).as("reason: %s", record.reason()).isEqualTo(NodeReplacementPhase.FAILED_KEPT_BOTH);
+        assertThat(record.reason()).startsWith("replacement died in canary").contains("the original's seat is removed and never returns");
+        assertThat(result.phases()).as("after the remove there is no revert").doesNotContain(NodeReplacementPhase.REVERTING, NodeReplacementPhase.ROLLED_BACK);
         assertThat(result.phases()).as("the original was never drained").doesNotContain(NodeReplacementPhase.DRAINING_OLD, NodeReplacementPhase.RETIRING_OLD);
+        assertThat(result.voterViolations()).as(ROSTER_INVARIANT, 3, 4).isEmpty();
         assertThat(result.lostAckedWrites()).isEmpty();
-        awaitCondition("the original votes again and the dead replacement does not",
-                       120_000L,
-                       () -> installedVoters(awaitLeader()).contains(victim) && !installedVoters(awaitLeader()).contains(replacement));
+        assertThat(installedVoters(awaitLeader())).as("the original's seat stays removed").doesNotContain(victim);
         assertThat(cluster.getNode(victim.id()).isPresent()).as("the original is running").isTrue();
     }
 
@@ -563,14 +586,14 @@ class EmberNodeReplacementTest {
     }
 
     /// The instrument can fail: a sampler that never reports a violation proves nothing. Here the electorate is shrunk ON
-    /// PURPOSE (a plain reconfiguration to two members, no replacement involved) while the sampler expects three, and the
-    /// sampler must report it.
+    /// PURPOSE (a plain reconfiguration to two members, no replacement involved) under the sampler a three-core replacement uses
+    /// (three or four voters), and the sampler must report it.
     @Test
     @Timeout(300)
     void controlTheVoterSamplerReportsADeliberatelyShrunkElectorate() {
         start(3, "rpc");
         var leader = awaitLeader();
-        var watch = Watch.begin(this, 3);
+        var watch = Watch.replacing(this, 3);
         var kept = new ArrayList<>(installedVoters(leader));
 
         kept.remove(followerOf(leader).self());
@@ -660,6 +683,16 @@ class EmberNodeReplacementTest {
         return phase.ordinal();
     }
 
+    /// Every voting node, not only the leader, settles on the replacement's roster: size n, the replacement in, the original out.
+    /// A node that applies the last change a little later than the terminal commit is waited for, within a bound.
+    private void assertFinalRosterHoldsTheReplacement(Watch watch, NodeId original) {
+        var replacement = recordOf(original).replacement();
+
+        awaitUpTo(60_000L, () -> watch.finalRosterFaults(original, replacement).isEmpty());
+        assertThat(watch.finalRosterFaults(original, replacement)).as("final rosters: n voters, %s in, %s out", replacement.id(), original.id())
+                                                                  .isEmpty();
+    }
+
     private void assertOldGone_newVotes(NodeId old) {
         assertOldGone_newVotes(old, 3);
     }
@@ -702,14 +735,23 @@ class EmberNodeReplacementTest {
     }
 
     private void awaitCondition(String what, long boundMs, BooleanSupplier condition) {
+        if (!awaitUpTo(boundMs, condition)) {
+            throw new AssertionError("timed out waiting: " + what);
+        }
+    }
+
+    /// Polls `condition` until it holds or `boundMs` passes; returns whether it held.
+    private static boolean awaitUpTo(long boundMs, BooleanSupplier condition) {
         var deadline = System.currentTimeMillis() + boundMs;
 
         while (!condition.getAsBoolean()) {
             if (System.currentTimeMillis() > deadline) {
-                throw new AssertionError("timed out waiting: " + what);
+                return false;
             }
             sleep(250);
         }
+
+        return true;
     }
 
     private static void sleep(long ms) {
@@ -721,29 +763,58 @@ class EmberNodeReplacementTest {
     }
 
     /// Samples the installed electorate of every voting node and keeps a writer committing, for the life of a replacement.
+    ///
+    /// The roster invariant (rabia.md :303, C-RV-3): every installed configuration differs from its predecessor (epoch e -> e+1) by
+    /// exactly one voter, so a core replacement at size n installs n -> n+1 -> n, and a removed original never returns. A sample
+    /// whose epoch is more than one past the node's previous sample skipped a configuration and cannot be checked as a step;
+    /// `voterSteps` counts the steps that were checked.
     private static final class Watch {
-        record Result(List<String> voterViolations, List<String> lostAckedWrites, int acked, int voterSamples, List<NodeReplacementPhase> phases) {}
+        record Result(List<String> voterViolations,
+                      List<String> lostAckedWrites,
+                      int acked,
+                      int voterSamples,
+                      int voterSteps,
+                      List<NodeReplacementPhase> phases) {}
 
         private final EmberNodeReplacementTest test;
         private final int expectedVoters;
+        private final Set<Integer> allowedSizes;
         private final AtomicBoolean running = new AtomicBoolean(true);
         private final List<String> violations = new CopyOnWriteArrayList<>();
         private final List<AetherKey.LogLevelKey> acked = new CopyOnWriteArrayList<>();
         private final AtomicInteger sequence = new AtomicInteger();
         private final AtomicInteger voterSamples = new AtomicInteger();
+        private final AtomicInteger voterSteps = new AtomicInteger();
+        private final Map<NodeId, VoterConfiguration> lastSeen = new ConcurrentHashMap<>();
         private final List<NodeReplacementPhase> phases = new CopyOnWriteArrayList<>();
         private volatile NodeId watched;
         private Thread sampler;
         private Thread writer;
 
-        private Watch(EmberNodeReplacementTest test, int expectedVoters) {
+        private Watch(EmberNodeReplacementTest test, int expectedVoters, Set<Integer> allowedSizes) {
             this.test = test;
             this.expectedVoters = expectedVoters;
+            this.allowedSizes = allowedSizes;
         }
 
-        static Watch begin(EmberNodeReplacementTest test, int expectedVoters) {
-            var watch = new Watch(test, expectedVoters);
+        /// A core replacement at size n: every installed roster holds n or n+1 voters (add, then remove).
+        static Watch replacing(EmberNodeReplacementTest test, int size) {
+            return begin(new Watch(test, size, Set.of(size, size + 1)));
+        }
 
+        /// A core replacement at size n whose original crashed: every installed roster holds n-1, n or n+1 voters. O-1219-R: once
+        /// membership commits the original dead it is removed before the replacement is added (n-1); an add that came first (n+1) is
+        /// followed by that removal.
+        static Watch replacingADeadOriginal(EmberNodeReplacementTest test, int size) {
+            return begin(new Watch(test, size, Set.of(size - 1, size, size + 1)));
+        }
+
+        /// An electorate no command may touch: every installed roster holds exactly n voters.
+        static Watch untouched(EmberNodeReplacementTest test, int size) {
+            return begin(new Watch(test, size, Set.of(size)));
+        }
+
+        private static Watch begin(Watch watch) {
             watch.sampler = Thread.ofPlatform().daemon().start(watch::sample);
             watch.writer = Thread.ofPlatform().daemon().start(watch::write);
 
@@ -753,19 +824,63 @@ class EmberNodeReplacementTest {
         private void sample() {
             while (running.get()) {
                 for (var node : new ArrayList<>(test.live())) {
-                    var voters = installedVoters(node);
-
-                    if (voters.contains(node.self())) {
-                        voterSamples.incrementAndGet();
-                    }
-
-                    if (voters.contains(node.self()) && voters.size() != expectedVoters) {
-                        violations.add(node.self().id() + " installed " + voters.size() + " voters: " + voters);
-                    }
+                    runtime(node).voterConfiguration()
+                                 .filter(configuration -> configuration.contains(node.self()))
+                                 .onPresent(configuration -> look(node.self(), configuration));
                 }
                 Option.option(watched).onPresent(this::notePhase);
                 sleep(50);
             }
+        }
+
+        private void look(NodeId self, VoterConfiguration configuration) {
+            var voters = Set.copyOf(configuration.members());
+
+            voterSamples.incrementAndGet();
+
+            if (!allowedSizes.contains(voters.size())) {
+                violations.add(self.id() + " installed " + voters.size() + " voters: " + voters);
+            }
+
+            Option.option(lastSeen.put(self, configuration))
+                  .filter(previous -> previous.epoch() != configuration.epoch())
+                  .onPresent(previous -> step(self, previous, configuration));
+        }
+
+        private void step(NodeId self, VoterConfiguration previous, VoterConfiguration next) {
+            if (next.epoch() == previous.epoch() + 1) {
+                voterSteps.incrementAndGet();
+            }
+
+            if (next.epoch() == previous.epoch() + 1 && changedVoters(previous, next) != 1) {
+                violations.add(self.id() + " moved " + changedVoters(previous, next) + " voters in one change: epoch " + previous.epoch() + " "
+                               + previous.members() + " -> epoch " + next.epoch() + " " + next.members());
+            }
+
+            Option.option(watched)
+                  .filter(original -> !previous.contains(original) && next.contains(original))
+                  .onPresent(original -> violations.add(self.id() + " re-installed the removed original " + original.id() + ": epoch "
+                                                        + next.epoch() + " " + next.members()));
+        }
+
+        private static long changedVoters(VoterConfiguration previous, VoterConfiguration next) {
+            return previous.members().stream().filter(voter -> !next.contains(voter)).count()
+                   + next.members().stream().filter(voter -> !previous.contains(voter)).count();
+        }
+
+        /// Every live voting node whose installed roster is not the settled outcome of a core replacement: size n, the replacement
+        /// in, the original out.
+        List<String> finalRosterFaults(NodeId original, NodeId replacement) {
+            return test.live()
+                       .stream()
+                       .filter(node -> installedVoters(node).contains(node.self()))
+                       .filter(node -> !holdsTheReplacement(installedVoters(node), original, replacement))
+                       .map(node -> node.self().id() + " installed " + installedVoters(node))
+                       .toList();
+        }
+
+        private boolean holdsTheReplacement(Set<NodeId> voters, NodeId original, NodeId replacement) {
+            return voters.size() == expectedVoters && voters.contains(replacement) && !voters.contains(original);
         }
 
         private void joinSampler() {
@@ -817,7 +932,7 @@ class EmberNodeReplacementTest {
             var finalLeader = test.awaitLeader();
             var lost = acked.stream().filter(key -> finalLeader.kvStore().get(key).isEmpty()).map(AetherKey.LogLevelKey::loggerName).toList();
 
-            return new Result(List.copyOf(violations), lost, acked.size(), voterSamples.get(), List.copyOf(phases));
+            return new Result(List.copyOf(violations), lost, acked.size(), voterSamples.get(), voterSteps.get(), List.copyOf(phases));
         }
     }
 

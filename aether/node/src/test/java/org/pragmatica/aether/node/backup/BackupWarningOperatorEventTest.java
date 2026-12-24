@@ -11,6 +11,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import org.pragmatica.aether.node.backup.BackupWarning.Code;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
+import org.pragmatica.utility.warning.WarningLevel;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import org.junit.jupiter.api.Test;
@@ -29,6 +30,13 @@ class BackupWarningOperatorEventTest {
     void droppedEntityCheckpoints_areRaisedAsAnOperatorWarning() {
         assertRaisedAlone(Code.BACKUP_RESTORE_ENTITY_CHECKPOINTS_DROPPED,
                           OperatorWarningCode.BACKUP_RESTORE_ENTITY_CHECKPOINTS_DROPPED);
+    }
+
+    /// Ruling C-4291-ORPHAN: a restored cursor withheld for want of its group is an operator event, INFO (a point event no operator clears).
+    @Test
+    void aDroppedOrphanCursor_isRaisedAsAnInfoOperatorWarning() {
+        assertRaisedAlone(Code.BACKUP_RESTORE_ORPHAN_CURSOR_DROPPED, OperatorWarningCode.BACKUP_RESTORE_ORPHAN_CURSOR_DROPPED);
+        assertThat(OperatorWarningCode.BACKUP_RESTORE_ORPHAN_CURSOR_DROPPED.level()).isEqualTo(WarningLevel.INFO);
     }
 
     @Test

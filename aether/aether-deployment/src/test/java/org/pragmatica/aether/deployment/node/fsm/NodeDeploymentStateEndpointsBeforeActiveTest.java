@@ -42,6 +42,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent.QuorumEstablished;
 import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.NodeState;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
@@ -75,8 +76,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// the retry path (#771's mitigation) merely papers over.
 ///
 /// Two writers reach ACTIVE, and each is pinned by its own test: the activation chain
-/// (`transitionToActiveWithStreamRefs` → `updateSliceStateWithExtraCommandsAndRetry`) and
-/// `transitionTo(ACTIVE)` (`updateSliceStateWithRetry`) — the writer the ROUTING-ack fast path and
+/// (`transitionToActiveWithStreamRefs` → `updateSliceStateWithExtraCommands`) and
+/// `transitionTo(ACTIVE)` (`updateSliceState`) — the writer the ROUTING-ack fast path and
 /// both stuck remediations use, i.e. the path an HTTP-routed slice takes. Both drive the real code
 /// through the FSM harness with a slice that has one method and record every command the node
 /// submits to consensus, in order.
@@ -148,7 +149,7 @@ class NodeDeploymentStateEndpointsBeforeActiveTest {
 
     /// The other ACTIVE writer. An HTTP-routed slice reaches ACTIVE first through the ROUTING-ack
     /// fast path, and both stuck remediations force it the same way — all three are
-    /// `transitionTo(ACTIVE)` → `updateSliceStateWithRetry`, never the chain's writer above. The
+    /// `transitionTo(ACTIVE)` → `updateSliceState`, never the chain's writer above. The
     /// stuck-ACTIVATING remediation is the entry that needs no cross-node ack: seed ACTIVATING with
     /// the slice loaded and registered for invocation (the remediation's gate), and the forced ACTIVE
     /// it writes must be the endpoint-bearing value.
@@ -247,6 +248,11 @@ class NodeDeploymentStateEndpointsBeforeActiveTest {
         @Override public Promise<Unit> start() {return Promise.unitPromise();}
 
         @Override public Promise<Unit> stop() {return Promise.unitPromise();}
+
+        @Override
+        public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> batch) {
+            return apply(batch);
+        }
 
         @Override public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
             commands.addAll(batch);

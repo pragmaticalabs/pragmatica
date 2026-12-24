@@ -49,10 +49,8 @@ class DHTDepartureSequentialAbsenceTest {
                                                                               DeparturePushTuning.DEFAULT.reportAfter(),
                                                                               TimeSpan.timeSpan(200).millis());
 
-    /// Longer than one resend (300 ms): every page still pending is attempted again while the edge is held.
     /// The target that is absent first and returns; the other is then absent and pruned.
     private static final NodeId RETURNED = N_A;
-    private static final long RESEND_PLUS = 700L;
 
     /// #3345: the plan registers a page for each live node, the newcomer (the live node that gains the key at the departure) first.
     /// No exit starts while a planned page's chain is live, so the other node's page is sent too, although the newcomer's ack
@@ -109,7 +107,7 @@ class DHTDepartureSequentialAbsenceTest {
         var push = h.push();
         h.await(() -> h.pageTargets.contains(first), "page to the first target");
         h.listener.onNodeDeparting(first);
-        h.pause(RESEND_PLUS);
+        h.await(() -> h.pageTargets.contains(other), "the retargeted page to the other target");
         var report = push.await().or(DeparturePushReport.NOT_ENUMERATED);
 
         h.halt();
@@ -168,11 +166,10 @@ class DHTDepartureSequentialAbsenceTest {
         var push = h.push();
         h.await(() -> h.pageTargets.contains(first) && h.pageTargets.contains(other), "pages to both targets");
         h.listener.onNodeDeparting(first);
-        h.pause(RESEND_PLUS);
+        h.awaitResendTick(other);
         h.absent.remove(first);
         h.listener.onNodeRecovered(first);
         h.listener.onNodeDeparting(other);
-        h.pause(RESEND_PLUS);
         var report = push.await().or(DeparturePushReport.NOT_ENUMERATED);
 
         h.halt();
@@ -256,13 +253,16 @@ class DHTDepartureSequentialAbsenceTest {
             return holds(N_A) || holds(N_B);
         }
 
-        void pause(long millis) {
-            try {
-                Thread.sleep(millis);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError(e);
-            }
+        int sendsTo(NodeId target) {
+            return (int) pageTargets.stream().filter(target::equals).count();
+        }
+
+        /// The absence episode spans a resend of a page that is still live: `target`'s page is sent again after the departure just
+        /// made. The resend timer's own consequence (a send), observed, instead of a pause longer than the interval.
+        void awaitResendTick(NodeId target) {
+            var before = sendsTo(target);
+
+            await(() -> sendsTo(target) > before, "a resend to " + target.id());
         }
 
         void await(BooleanSupplier condition, String what) {

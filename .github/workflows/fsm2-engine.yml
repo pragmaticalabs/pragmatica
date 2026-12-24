@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 35
     concurrency:
       group: fsm2-engine-${{ github.event.pull_request.number || github.ref }}-${{ matrix.shard }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     strategy:
       fail-fast: false
       matrix:

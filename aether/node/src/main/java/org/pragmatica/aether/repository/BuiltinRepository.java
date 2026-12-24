@@ -63,9 +63,19 @@ public interface BuiltinRepository extends Repository {
             public String message() {
                 return "Artifact not found in built-in repository: " + detail;
             }
+
+            @Override
+            public String clientMessage() {
+                return "Artifact not found in built-in repository";
+            }
         }
 
         record WriteFailed(Artifact artifact, Throwable cause) implements RepositoryError {
+            @Override
+            public String clientMessage() {
+                return "Artifact write failed";
+            }
+
             @Override
             public String message() {
                 return "Failed to write artifact " + artifact.asString() + " to temp file: " + cause.getMessage();

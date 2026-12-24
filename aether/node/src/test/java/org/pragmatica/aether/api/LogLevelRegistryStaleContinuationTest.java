@@ -10,7 +10,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.LogLevelKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.LogLevelValue;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
@@ -140,7 +140,7 @@ class LogLevelRegistryStaleContinuationTest {
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static LogLevelRegistry registryApplying(Promise<List<Object>> apply) {
-        var node = (RabiaNode<KVCommand<AetherKey>>) Mockito.mock(RabiaNode.class);
+        var node = (ClusterNode<KVCommand<AetherKey>>) Mockito.mock(ClusterNode.class);
 
         Mockito.when(node.apply(Mockito.anyList())).thenReturn((Promise) apply);
 

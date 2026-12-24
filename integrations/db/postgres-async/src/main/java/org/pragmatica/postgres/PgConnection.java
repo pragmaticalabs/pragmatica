@@ -455,6 +455,13 @@ public class PgConnection implements Connection {
         return () -> doUnlisten(channel, unsubscribe);
     }
 
+    /// Ends this connection's LISTEN on `channel` and drops `onNotification` from its handlers, as the [Listening]
+    /// returned by [#subscribe(String, Consumer)] does, for a caller that names the subscription instead of keeping
+    /// that handle: a transaction-mode logical connection, which holds no handle bound to a physical connection.
+    Promise<Unit> unlisten(String channel, Consumer<String> onNotification) {
+        return doUnlisten(channel, () -> stream.unsubscribe(channel, onNotification));
+    }
+
     private Promise<Unit> doUnlisten(String channel, Runnable unsubscribe) {
         if (inTransaction()) {
             return completeScript("UNLISTEN " + channel).withSuccess(_ -> registerOnCommit(unsubscribe))

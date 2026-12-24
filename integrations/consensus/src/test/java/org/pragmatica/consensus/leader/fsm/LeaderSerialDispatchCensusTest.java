@@ -6,21 +6,20 @@
  */
 package org.pragmatica.consensus.leader.fsm;
 
+import static org.pragmatica.consensus.leader.fsm.LeaderFsmFixtures.context;
+import static org.pragmatica.consensus.leader.fsm.LeaderFsmFixtures.holdDrainer;
+import static org.pragmatica.consensus.leader.fsm.LeaderFsmFixtures.recorder;
 import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.contextOf;
 import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.leader.LeaderManager.FsmBackedLeaderManager;
-import org.pragmatica.consensus.leader.LeaderManager.LeaderProposalHandler;
 import org.pragmatica.consensus.leader.LeaderNotification.LeaderChange;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.TransportObservation.ObservationSource;
@@ -28,9 +27,6 @@ import org.pragmatica.consensus.topology.TransportObservation.PeerDisconnected;
 import org.pragmatica.consensus.topology.TransportObservation.PeerJoined;
 import org.pragmatica.consensus.topology.TransportObservation.PeerObservedFaulty;
 import org.pragmatica.consensus.topology.TransportObservation.PeerReconnected;
-import org.pragmatica.consensus.topology.TransportObservation.SelfShutdown;
-import org.pragmatica.lang.Option;
-import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.statemachine.Fsm;
@@ -83,8 +79,6 @@ class LeaderSerialDispatchCensusTest {
                                manager -> manager.peerObservedFaulty(new PeerObservedFaulty(PEER,
                                                                                             List.of(SELF),
                                                                                             ObservationSource.SWIM))),
-                         entry("selfShutdown",
-                               manager -> manager.selfShutdown(new SelfShutdown(SELF, VIEW, ObservationSource.QUIC))),
                          entry("watchClusterState",
                                manager -> manager.watchClusterState(ClusterStateNotification.passive())));
     }
@@ -148,7 +142,7 @@ class LeaderSerialDispatchCensusTest {
     void stop_whenShutdownDispatchThrows_stillClosesTheExecutor() {
         var router = MessageRouter.mutable();
 
-        router.addRoute(LeaderChange.class, LeaderSerialDispatchCensusTest::ignoreChange);
+        router.addRoute(LeaderChange.class, LeaderFsmFixtures::ignoreChange);
         var fsm = Fsm.<LeaderElectionState, ClusterFsmEvent> fsm("leader-serial-census-throwing-stop",
                                                                  f -> context(f, router).dormant(),
                                                                  throwingOnStop());
@@ -163,7 +157,7 @@ class LeaderSerialDispatchCensusTest {
     }
 
     private FsmObserver<LeaderElectionState, ClusterFsmEvent> throwingOnStop() {
-        var recording = recorder();
+        var recording = recorder(observed);
 
         return new FsmObserver<>() {
             @Override
@@ -204,89 +198,15 @@ class LeaderSerialDispatchCensusTest {
                        .toList();
     }
 
-    /// A drainer held by another thread until [HeldDrainer#release].
-    private record HeldDrainer(Thread holder, CountDownLatch latch) {
-        void release() throws InterruptedException {
-            latch.countDown();
-            holder.join(TimeUnit.SECONDS.toMillis(10));
-            assertThat(holder.isAlive()).as("instrument: the holder finished draining").isFalse();
-        }
-    }
-
-    private static HeldDrainer holdDrainer(LeaderElectionContext ctx) throws InterruptedException {
-        var entered = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        var holder = Thread.ofPlatform().start(() -> inbound(ctx).serially(() -> block(entered, release)));
-
-        assertThat(entered.await(10, TimeUnit.SECONDS)).as("instrument: the holder owns the drainer").isTrue();
-
-        return new HeldDrainer(holder, release);
-    }
-
-    private static void block(CountDownLatch entered, CountDownLatch release) {
-        entered.countDown();
-        try {
-            release.await(10, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
     private FsmBackedLeaderManager dormantManager() {
         var router = MessageRouter.mutable();
 
-        router.addRoute(LeaderChange.class, LeaderSerialDispatchCensusTest::ignoreChange);
+        router.addRoute(LeaderChange.class, LeaderFsmFixtures::ignoreChange);
         var fsm = Fsm.<LeaderElectionState, ClusterFsmEvent> fsm("leader-serial-census",
                                                                  f -> context(f, router).dormant(),
-                                                                 recorder());
+                                                                 recorder(observed));
         var ctx = fsm.current().ctx();
 
         return LeaderInboundForTest.manager(ctx, false);
-    }
-
-    private FsmObserver<LeaderElectionState, ClusterFsmEvent> recorder() {
-        return new FsmObserver<>() {
-            @Override
-            public void onTransition(FsmTags tags, LeaderElectionState from, LeaderElectionState to) {
-                observed.add(to);
-            }
-
-            @Override
-            public void onCasLost(FsmTags tags, LeaderElectionState expected, LeaderElectionState actual) {}
-
-            @Override
-            public void onEventIgnored(FsmTags tags, LeaderElectionState state, ClusterFsmEvent event) {
-                observed.add(event);
-            }
-
-            @Override
-            public void onHandled(FsmTags tags, LeaderElectionState state, ClusterFsmEvent event) {
-                observed.add(event);
-            }
-        };
-    }
-
-    private static void ignoreChange(LeaderChange change) {}
-
-    private static LeaderElectionContext context(Fsm<LeaderElectionState, ClusterFsmEvent> fsm, MessageRouter router) {
-        LeaderProposalHandler neverSettling = (_, _) -> Promise.promise();
-        var kvLeader = new AtomicReference<Option<LeaderElectionEvents.LeaderCommitted>>(Option.none());
-
-        return new LeaderElectionContext(fsm,
-                                         SELF,
-                                         Option.some(neverSettling),
-                                         CORES,
-                                         router,
-                                         LONG,
-                                         LONG,
-                                         LONG,
-                                         LONG,
-                                         LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                         LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
-                                         LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
-                                         () -> true,
-                                         kvLeader::get,
-                                         LONG,
-                                         LONG);
     }
 }

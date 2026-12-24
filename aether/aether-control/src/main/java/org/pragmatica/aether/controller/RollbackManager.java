@@ -265,7 +265,16 @@ public interface RollbackManager {
         record RollbackFailed(Artifact artifact, Cause cause) implements RollbackError {
             @Override
             public String message() {
-                return "Rollback failed for " + artifact + ": " + cause.message();
+                return describe(cause.message());
+            }
+
+            @Override
+            public String clientMessage() {
+                return describe(cause.clientMessage());
+            }
+
+            private String describe(String reason) {
+                return "Rollback failed for " + artifact + ": " + reason;
             }
         }
     }

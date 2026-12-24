@@ -10,7 +10,6 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 
 import java.net.SocketAddress;
-import java.time.Instant;
 import java.util.List;
 import java.util.stream.IntStream;
 
@@ -55,7 +54,7 @@ public record TestTopologyManager(int clusterSize, NodeInfo self) implements Top
     @Override
     public Option<NodeState> getState(NodeId id) {
         if (id.equals(self.id())) {
-            return Option.option(NodeState.discovered(self, Instant.now()));
+            return Option.option(NodeState.discovered(self));
         }
         return Option.empty();
     }

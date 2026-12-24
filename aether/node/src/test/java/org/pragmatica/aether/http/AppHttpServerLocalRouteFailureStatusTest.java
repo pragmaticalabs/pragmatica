@@ -15,17 +15,21 @@ import org.pragmatica.aether.config.AppHttpConfig;
 import org.pragmatica.aether.http.HttpRoutePublisher.LocalRouteInfo;
 import org.pragmatica.aether.http.adapter.RouteDecorator;
 import org.pragmatica.aether.http.adapter.SliceRouter;
+import org.pragmatica.aether.http.forward.ForwardError;
 import org.pragmatica.aether.http.handler.HttpRequestContext;
 import org.pragmatica.aether.http.handler.HttpResponseData;
 import org.pragmatica.aether.http.handler.security.SecurityPolicy;
 import org.pragmatica.aether.config.TimeoutsConfig.ForwardingTimeouts;
+import org.pragmatica.aether.invoke.InvocationAdmission;
 import org.pragmatica.aether.slice.ObservabilityCellRegistrar;
+import org.pragmatica.aether.slice.RateGuardError;
 import org.pragmatica.aether.slice.SliceInvokerFacade;
 import org.pragmatica.aether.slice.blueprint.SecurityOverrides;
 import org.pragmatica.aether.slice.kvstore.AetherKey.HttpNodeRouteKey;
 import org.pragmatica.aether.node.entityforward.EntityForwardService;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.WriteOutcome;
+import org.pragmatica.http.ProblemDetailJson;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -34,6 +38,7 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.net.http.HttpClient;
 import java.net.http.HttpResponse;
 import java.time.Duration;
@@ -127,6 +132,48 @@ class AppHttpServerLocalRouteFailureStatusTest {
                                 .contains("may have applied the command")
                                 .contains("retry only an idempotent operation")
                                 .doesNotContain("safe to retry");
+    }
+
+    private static String problemTypeOf(HttpResponse<String> answer) {
+        return ProblemDetailJson.CODEC.decode(answer.body().getBytes(StandardCharsets.UTF_8)).unwrap().type();
+    }
+
+    /// #2791 site `handleLocalRouteFailure`, InvocationAdmission arm: the 503 a draining node answers. The cause is a plain enum (no
+    /// derived URN), so the answer stays `about:blank`.
+    @Test
+    void localRouteFailure_invocationAdmission_answers503_aboutBlankType() throws Exception {
+        var answer = answerFor(InvocationAdmission.Error.DRAINING);
+
+        assertThat(answer.statusCode()).isEqualTo(503);
+        assertThat(problemTypeOf(answer)).isEqualTo("about:blank");
+    }
+
+    /// #2791 site `handleLocalRouteFailure`, transient arm: a typed transient cause answers 503 with the URN derived from it.
+    @Test
+    void localRouteFailure_typedTransientCause_answers503_withTheDerivedType() throws Exception {
+        var answer = answerFor(ForwardError.NotSent.notSent(new Refused("no node to send to")));
+
+        assertThat(answer.statusCode()).isEqualTo(503);
+        assertThat(problemTypeOf(answer)).isEqualTo("urn:pragmatica:problem:forward-error.not-sent");
+    }
+
+    /// #2791 site `handleLocalRouteFailure`, default arm: a typed non-transient cause answers 500 with the URN derived from it.
+    @Test
+    void localRouteFailure_typedNonTransientCause_answers500_withTheDerivedType() throws Exception {
+        var answer = answerFor(new ForwardError.TooLargeToForward(70_000_000, "too large to forward"));
+
+        assertThat(answer.statusCode()).isEqualTo(500);
+        assertThat(problemTypeOf(answer)).isEqualTo("urn:pragmatica:problem:forward-error.too-large-to-forward");
+    }
+
+    /// #2791 site `sendRateLimitResponse`: the 429 a rate guard answers carries the URN derived from the guard's cause, and its limit headers.
+    @Test
+    void localRouteFailure_rateLimitExceeded_answers429_withTheDerivedType() throws Exception {
+        var answer = answerFor(RateGuardError.LimitExceeded.limitExceeded(1_500, 10, 0, 1_700_000_000_000L));
+
+        assertThat(answer.statusCode()).isEqualTo(429);
+        assertThat(answer.headers().firstValue("Retry-After")).contains("2");
+        assertThat(problemTypeOf(answer)).isEqualTo("urn:pragmatica:problem:rate-guard-error.limit-exceeded");
     }
 
     private static Cause entityForwardFailure(WriteOutcome refusal) {

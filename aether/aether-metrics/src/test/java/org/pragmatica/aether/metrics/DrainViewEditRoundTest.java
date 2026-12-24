@@ -224,7 +224,7 @@ class DrainViewEditRoundTest {
                                                                       PeriodicObservationConfig.defaultConfig(),
                                                                       () -> false);
 
-            scheduler.setDrainTargets(() -> Set.of(TARGET));
+            scheduler.setDrainPins(() -> DrainPins.drainPins(1L, Map.of(TARGET, 0L)), () -> 1L);
             scheduler.setMetricsRecipient(CORE::equals);
             collector.setDrainSetObserver(observed::add);
             collector.setMetricsProducerEligibility(_ -> true);
@@ -245,14 +245,14 @@ class DrainViewEditRoundTest {
             var observed = new ArrayList<Set<NodeId>>();
             var collector = ClusterSyncCollector.clusterSyncCollector(LEADER, network);
             var reads = new AtomicInteger();
-            Supplier<Set<NodeId>> flipping = () -> reads.getAndIncrement() == 0
-                                                   ? Set.of(TARGET)
-                                                   : Set.<NodeId>of();
+            Supplier<DrainPins> flipping = () -> reads.getAndIncrement() == 0
+                                                 ? DrainPins.drainPins(1L, Map.of(TARGET, 0L))
+                                                 : DrainPins.drainPins(1L, Map.of());
 
             collector.setDrainSetObserver(observed::add);
             var ctx = context(collector, network, Set.of(), true);
 
-            ctx.setDrainTargets(flipping);
+            ctx.setDrainPins(flipping, () -> 1L);
             ctx.broadcastPing(EPOCH, 5L);
 
             assertThat(observed).as("the feed saw the first read").containsExactly(Set.of(TARGET));
@@ -278,7 +278,10 @@ class DrainViewEditRoundTest {
                                              PeerObservationStore.peerObservationStore(),
                                              PeriodicObservationConfig.defaultConfig(),
                                              () -> isLeader,
-                                             () -> drainTargets);
+                                             () -> DrainPins.drainPins(1L,
+                                                                       drainTargets.stream()
+                                                                                   .collect(java.util.stream.Collectors.toMap(node -> node, node -> 0L))),
+                                             () -> 1L);
 
             ctxRef.set(ctx);
 
@@ -339,7 +342,7 @@ class DrainViewEditRoundTest {
                                    0L,
                                    0L,
                                    Set.of(),
-                                   Set.of(),
+                                   Map.of(),
                                    Map.of(),
                                    Set.of(),
                                    true,

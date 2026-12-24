@@ -173,7 +173,7 @@ class DlqStreamSinkReadFailuresTest {
     private StreamPartitionManager.OwnerServeGate secondReadReclaimsAgain() {
         var reads = new AtomicInteger();
 
-        return (_, _) -> reclaimOnSecondRead(reads);
+        return (stream, partition) -> reclaimOnSecondRead(reads).map(_ -> Option.some(manager.currentOwnerEpoch(stream, partition)));
     }
 
     private Result<Unit> reclaimOnSecondRead(AtomicInteger reads) {

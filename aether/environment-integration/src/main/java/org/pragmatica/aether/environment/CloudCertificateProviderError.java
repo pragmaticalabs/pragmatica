@@ -27,7 +27,16 @@ public sealed interface CloudCertificateProviderError extends Cause {
     record CertificateFetchFailed(String secretPath, Throwable cause) implements CloudCertificateProviderError {
         @Override
         public String message() {
-            return "Certificate fetch failed for '" + secretPath + "': " + Causes.fromThrowable(cause).message();
+            return describe(Causes.fromThrowable(cause).message());
+        }
+
+        @Override
+        public String clientMessage() {
+            return describe(Causes.fromThrowable(cause).clientMessage());
+        }
+
+        private String describe(String thrown) {
+            return "Certificate fetch failed for '" + secretPath + "': " + thrown;
         }
     }
 
@@ -41,7 +50,16 @@ public sealed interface CloudCertificateProviderError extends Cause {
     record CertificateIssueFailed(String nodeId, Throwable cause) implements CloudCertificateProviderError {
         @Override
         public String message() {
-            return "Certificate issue failed for node " + nodeId + ": " + Causes.fromThrowable(cause).message();
+            return describe(Causes.fromThrowable(cause).message());
+        }
+
+        @Override
+        public String clientMessage() {
+            return describe(Causes.fromThrowable(cause).clientMessage());
+        }
+
+        private String describe(String thrown) {
+            return "Certificate issue failed for node " + nodeId + ": " + thrown;
         }
     }
 

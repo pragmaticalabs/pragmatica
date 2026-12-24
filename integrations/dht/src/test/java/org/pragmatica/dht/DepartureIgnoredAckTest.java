@@ -26,7 +26,6 @@ import org.pragmatica.dht.DHTRebalancerTest.TimedSend;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -64,16 +63,16 @@ class DepartureIgnoredAckTest {
         assertThat(run.report().owed()).as("the new tenure's ack delivered the key").isZero();
     }
 
-    /// The target leaves the ring and the run observes it, the ack lands 20 ms later (ignored: its page is dead), then the target is
-    /// back and the run observes that too.
+    /// The target leaves the ring and the run observes it (synchronously, before the ack task is submitted), then the ack lands from
+    /// another thread (ignored: its page is dead), then the target is back and the run observes that too. The order is one task's
+    /// statements, not a delay: no executor lateness can reorder it or push it past the run's window.
     private static Reply ackWhileOutOfTheView(AtomicReference<ScriptedNetwork> self,
                                               ConsistentHashRing<NodeId> ring,
                                               AtomicReference<DeparturePushRun> handle,
                                               TimedSend sent) {
         ring.removeNode(sent.target());
         handle.get().onViewChange();
-        CompletableFuture.runAsync(() -> ackThenRejoin(self.get(), ring, handle.get(), sent),
-                                   CompletableFuture.delayedExecutor(20, TimeUnit.MILLISECONDS));
+        CompletableFuture.runAsync(() -> ackThenRejoin(self.get(), ring, handle.get(), sent));
         return Reply.DROP;
     }
 

@@ -55,7 +55,7 @@ class SchemaHistoryRepositoryDialectWiringTest {
 
         RecordingConnector(DatabaseType type) {
             this.config = new DatabaseConnectorConfig(none(), some(type), some("localhost"), none(), some("test"), none(), none(),
-                                                      PoolConfig.DEFAULT, Map.of(), none(), none(), none());
+                                                      PoolConfig.DEFAULT, Map.of(), none(), none());
         }
 
         @Override

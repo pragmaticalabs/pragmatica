@@ -12,7 +12,6 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.TransportObservation.PeerDisconnected;
 import org.pragmatica.consensus.topology.TransportObservation.PeerJoined;
-import org.pragmatica.consensus.topology.TransportObservation.SelfShutdown;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -64,7 +63,6 @@ class LeaderManagerTest {
             var leaderManager = LeaderManager.leaderManager(self, router);
             router.addRoute(PeerJoined.class, leaderManager::peerJoined);
             router.addRoute(PeerDisconnected.class, leaderManager::peerDisconnected);
-            router.addRoute(SelfShutdown.class, leaderManager::selfShutdown);
             router.addRoute(ClusterStateNotification.class, leaderManager::watchClusterState);
         }
 
@@ -143,7 +141,6 @@ class LeaderManagerTest {
             leaderManager = LeaderManager.leaderManager(self, router, proposalHandler);
             router.addRoute(PeerJoined.class, leaderManager::peerJoined);
             router.addRoute(PeerDisconnected.class, leaderManager::peerDisconnected);
-            router.addRoute(SelfShutdown.class, leaderManager::selfShutdown);
             router.addRoute(ClusterStateNotification.class, leaderManager::watchClusterState);
         }
 

@@ -37,7 +37,7 @@ Line numbers are deliberately omitted — they rot; symbols do not.
 | Owner → replica push | `DefaultReplicationManager.replicateEvent`. The node wires the **batching** manager (`StreamAssembly.streamReplicationManager`, #263): the append section hands each event to `ReplicationBatcher`, whose per-partition send lane sends batches of up to `[streaming] replication_batch_max_events` (100) events or `replication_batch_max_delay` (1 ms) on a flusher thread, through `replicateImmediately` (frame-size chunks, #2820 re-sends); the first event of an idle partition is sent at once. |
 | Read routing (GOVERNOR / NEAREST / ANY_REPLICA / LINEARIZABLE) | `PartitionedStreamAccess.readWithPreference` → `ForwardingReadRouter` |
 | Consumer group coordination (KV-consensus backed) | `consumer/ConsumerGroupCoordinator` |
-| Transactional cursor commit (PostgreSQL) | `consumer/PgTransactionalCursorCommit` — **library only: no production caller** |
+| Transactional cursor commit (PostgreSQL) | none — `consumer/PgTransactionalCursorCommit` was deleted in streams Wave 0 (it had no production caller); the `TransactionalCursorCommit` interface has no implementation |
 | Segment sealer (evicted events → sealed segment) | `segment/SegmentSealer` |
 | Segment compression / encryption | `StorageSegmentSink` supports compress → encrypt → `putRef`; the node wires it with neither (`CompressionCodec.NONE`, no encryptor). `SegmentReader` inverts both. |
 | Tiered read (ring buffer → sealed segments) | `segment/TieredStreamReader` |
@@ -68,7 +68,7 @@ Streams are modelled as partitioned, append-only logs, each partition with one i
 
 **Hot tier.** Events land in an off-heap ring buffer allocated via `Arena.ofShared()`: a 64-byte header (`HEADER_SIZE`, **code constant**), 24-byte index entries (`INDEX_ENTRY_SIZE`, **code constant**), then a data region grown in segments up to the stream's cap.
 
-**Durable log.** On a node with a writable WAL directory, each partition also has a `PartitionWal`. An owner publish is not acknowledged until its record is fsynced there (§3.1, §5). A node whose WAL directory is unwritable refuses to boot unless `aether.allowNonDurableStreams=true` / `AETHER_ALLOW_NON_DURABLE_STREAMS=true` is set. The refusal is `AetherNode.verifyWalBootable` → `decideWalAvailability`, called from the production entrypoint (`Main`) only. Forge and embedded nodes skip it and degrade via `resolveStreamWalDir` with a WARN. Without a WAL, publishes ack with no fsync `[mechanism: writeWalFrame returns a LoggedAppend whose barrier is already resolved when walFor is empty, so awaitDurable passes the offset through]`.
+**Durable log.** On a node with a writable WAL directory, each partition also has a `PartitionWal`. An owner publish is not acknowledged until its record is fsynced there (§3.1, §5). A node whose WAL directory is unwritable refuses to boot unless `aether.allowNonDurableStreams=true` / `AETHER_ALLOW_NON_DURABLE_STREAMS=true` is set. The refusal is `AetherNode.verifyWalBootable` → `decideWalAvailability`, run during a production boot (started by `Main`) only, after the node has taken its stream volume and storage id. Forge and embedded nodes skip it and degrade via `resolveStreamWalDir` with a WARN. Without a WAL, publishes ack with no fsync `[mechanism: writeWalFrame returns a LoggedAppend whose barrier is already resolved when walFor is empty, so awaitDurable passes the offset through]`.
 
 **Cold tier.** Evicted events are serialised into a sealed segment by `SegmentSealer` and handed to a `SegmentSink`. The node wires `StorageSegmentSink` through its two-argument factory: `CompressionCodec.NONE` and no encryptor (re-verified). There is no Postgres-backed sink.
 
@@ -150,7 +150,7 @@ Allocation per delivered event is therefore at least three payload-sized `byte[]
 
 ### 4.5 Transactional cursor commit
 
-`PgTransactionalCursorCommit.commitWithLogic` wraps business writes and a cursor UPSERT in one PostgreSQL transaction, so for side effects that live in that same database, the cursor advances if and only if they commit `[mechanism: single SqlConnector.transactional block]`. **It has no production caller at `ccba0dba5`;** a deployed slice cannot reach it through the runtime. This is not an end-to-end exactly-once delivery guarantee: redelivery before the cursor commit is still possible, and effects outside that database are not covered.
+`PgTransactionalCursorCommit` (business writes and a cursor UPSERT in one PostgreSQL transaction) was deleted in streams Wave 0: it had no production caller, so a deployed slice could never reach it. No stream path provides a transactional cursor commit; consumers are at-least-once, and redelivery before the cursor commit is possible.
 
 ---
 

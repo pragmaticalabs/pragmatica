@@ -1,0 +1,2 @@
+### Removed (2026-12-22 — #4284: P1a, delete the NodeAction.StopNode path)
+- **`NodeAction.StopNode` and `ActionResult.NodeStopped` are gone**, with the three `executeAction` arms that terminated a node without a ticket. Production constructed no `StopNode`; the base is preserved on `historical/stopnode-action`. [mechanism: sealed `NodeAction` has no variant naming a node to stop, so the exhaustive switches refuse any arm or caller]

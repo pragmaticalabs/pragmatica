@@ -46,12 +46,12 @@ class StreamAssemblyLogsTest {
         var history = new ArrayList<AppendLog.EpochStart>();
 
         when(storage.logRoot()).thenReturn(Option.some(Path.of("/streams")));
-        when(storage.readLogRange("orders@7/0", 3L, 16, 0L)).thenReturn(Result.success(page));
+        when(storage.readLogRange("orders@7/0", 3L, 16, 0L, 5L)).thenReturn(Result.success(page));
         when(storage.readLogEpochHistory("orders@7/0")).thenReturn(Result.success(history));
 
         var opener = StreamAssembly.streamLogs(storage).unwrap();
 
-        assertThat(opener.readRange("orders@7/0", 3L, 16, 0L).unwrap()).isSameAs(page);
+        assertThat(opener.readRange("orders@7/0", 3L, 16, 0L, 5L).unwrap()).isSameAs(page);
         assertThat(opener.readEpochHistory("orders@7/0").unwrap()).isSameAs(history);
     }
 
@@ -62,14 +62,14 @@ class StreamAssemblyLogsTest {
         var extent = new AppendLog.LogExtent(0L, 2L, 10L, 10L);
 
         when(storage.logRoot()).thenReturn(Option.some(Path.of("/streams")));
-        when(storage.inspectLog("orders@7/0")).thenReturn(Result.success(extent));
-        when(storage.openLog("orders@7/0")).thenReturn(new StorageError.InspectUnsupported("orders@7/0").result());
+        when(storage.inspectLog("orders@7/0", AppendLog.NO_HELD_BOUND)).thenReturn(Result.success(extent));
+        when(storage.openLog("orders@7/0", AppendLog.NO_HELD_BOUND)).thenReturn(new StorageError.InspectUnsupported("orders@7/0").result());
 
         var opener = StreamAssembly.streamLogs(storage).unwrap();
 
         assertThat(opener.inspect("orders@7/0").unwrap()).isSameAs(extent);
         assertThat(opener.open("orders@7/0").isFailure()).as("open reached the instance's refusal").isTrue();
-        verify(storage).openLog("orders@7/0");
+        verify(storage).openLog("orders@7/0", AppendLog.NO_HELD_BOUND);
     }
 
     @Test

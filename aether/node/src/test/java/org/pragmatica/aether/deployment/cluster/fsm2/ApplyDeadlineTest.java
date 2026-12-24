@@ -12,6 +12,7 @@ import java.util.function.UnaryOperator;
 import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
+import org.pragmatica.aether.slice.blueprint.SecurityOverrides;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.FsmWarningKey;
@@ -434,21 +435,15 @@ class ApplyDeadlineTest {
     /// v14. Red when: a blueprint declaring `schema_required = false` is paused by a PENDING datasource (the requirement is not consulted).
     @Test
     void schemaNotRequired_pendingDatasource_doesNotPauseTheClock() {
-        var toml = """
-                   id = "org.example:app:1.0.0"
-
-                   [[slices]]
-                   artifact = "org.example:orders:1.0.0"
-
-                   [deployment]
-                   strategy = "rolling"
-                   schema_required = false
-                   """;
         var plain = blueprint(APP, false, ATTEMPT, slice(ORDERS, 1, 1, Set.of()));
+        var optedOut = ExpandedBlueprint.expandedBlueprint(ID,
+                                                           plain.blueprint().loadOrder(),
+                                                           Option.none(),
+                                                           SecurityOverrides.EMPTY,
+                                                           false);
         var h = harness(DeploymentAtomicity.ALL_OR_NOTHING, UnaryOperator.identity());
 
-        publish(h, AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(ID, plain.blueprint().loadOrder(), Option.some(toml)), false, ATTEMPT),
-                Option.none());
+        publish(h, AppBlueprintValue.appBlueprintValue(optedOut, false, ATTEMPT), Option.none());
         h.seed(new SchemaVersionKey("ds"), schema(SchemaStatus.PENDING));
         h.advanceBySeconds(16 * 60);
         assertThat(status(h)).isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));

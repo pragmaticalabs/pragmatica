@@ -96,7 +96,7 @@ class LeaderTxFreeArmTripwireTest {
     private static LeaderElectionContext ledContext() {
         var router = MessageRouter.mutable();
 
-        router.addRoute(LeaderChange.class, LeaderTxFreeArmTripwireTest::ignoreChange);
+        router.addRoute(LeaderChange.class, LeaderFsmFixtures::ignoreChange);
 
         var fsm = Fsm.<LeaderElectionState, ClusterFsmEvent> fsm("leader-tx-free-arm-tripwire",
                                                                  f -> LeaderElectionState.Led.fresh(context(f, router), PEER));
@@ -104,8 +104,6 @@ class LeaderTxFreeArmTripwireTest {
         return fsm.current()
                   .ctx();
     }
-
-    private static void ignoreChange(LeaderChange change) {}
 
     private static boolean pingFresh(NodeId leader) {
         return true;

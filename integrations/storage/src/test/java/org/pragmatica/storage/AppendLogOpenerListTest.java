@@ -45,15 +45,15 @@ class AppendLogOpenerListTest {
     /// An opener with no way to list refuses: "cannot look" is never reported as "no logs".
     @Test
     void anOpenerWithoutAListing_refuses() {
-        AppendLog.Opener openOnly = name -> AppendLog.open(root.resolve(name + ".wal"));
+        AppendLog.Opener openOnly = (name, _) -> AppendLog.open(root.resolve(name + ".wal"));
 
         assertThat(openOnly.listLogs().isFailure()).isTrue();
     }
 
     @Test
     void anOpenerBuiltWithAListing_listsThroughIt() {
-        var opener = AppendLog.Opener.opener(name -> AppendLog.open(root.resolve(name + ".wal")),
-                                             name -> AppendLog.inspect(root.resolve(name + ".wal")),
+        var opener = AppendLog.Opener.opener((name, _) -> AppendLog.open(root.resolve(name + ".wal")),
+                                             (name, _) -> AppendLog.inspect(root.resolve(name + ".wal")),
                                              () -> Result.success(List.of("a@1/0")));
 
         assertThat(opener.listLogs().unwrap()).containsExactly("a@1/0");

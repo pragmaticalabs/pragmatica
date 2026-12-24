@@ -28,7 +28,7 @@ import static org.pragmatica.serialization.FrameworkCodecs.frameworkCodecs;
 /// Shared helper that builds deterministic test serializers for single-field `TestCommand`
 /// records used across the Rabia consensus tests. The resulting `SliceCodec` (framework
 /// codecs + the test command codec) lets `StateMachine.Batch.create(serializer, commands)`
-/// compute a stable SHA-256 batch id in tests, mirroring production wire encoding.
+/// build batch ids in tests, hashing the same wire encoding as production.
 public final class TestSerializers {
     private TestSerializers() {}
 

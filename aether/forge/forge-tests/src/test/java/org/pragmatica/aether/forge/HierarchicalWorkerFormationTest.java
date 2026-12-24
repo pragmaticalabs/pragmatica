@@ -99,6 +99,9 @@ class HierarchicalWorkerFormationTest {
                        TimeUnit.MILLISECONDS)
              .until(() -> announcement(community).filter(value -> value.communityTerm() > previous.communityTerm() && survivors.contains(value.governorId()))
                                       .isPresent());
+        // #4408: a dead governor is replaced because it left the roster; recovery after the absence window replaces a rostered one.
+        assertThat(directive(previous.governorId()).isEmpty()).as("the dead governor left the roster before it was replaced")
+                  .isTrue();
         await().atMost(BUDGET.millis(),
                        TimeUnit.MILLISECONDS)
              .until(() -> leader().membershipFsm()

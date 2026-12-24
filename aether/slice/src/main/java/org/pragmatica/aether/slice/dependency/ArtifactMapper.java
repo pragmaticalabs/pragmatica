@@ -37,10 +37,6 @@ public interface ArtifactMapper {
         return toArtifact(className, extractVersion(versionPattern));
     }
 
-    static Result<Artifact> toArtifact(DependencyDescriptor descriptor) {
-        return toArtifact(descriptor.sliceClassName(), descriptor.versionPattern());
-    }
-
     static Result<Artifact> toArtifact(ArtifactDependency dependency) {
         var version = extractVersion(dependency.versionPattern());
 

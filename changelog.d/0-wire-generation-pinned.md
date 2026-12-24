@@ -1,0 +1,2 @@
+### Changed (2026-12-16 — owner ruling O-1216-WIRE: WIRE_GENERATION pinned until GA)
+- **`JoinGenerationGuard.WIRE_GENERATION` stays at 22 until GA; wire changes land without a bump.** No backward compatibility is owed before GA. `scripts/wire-generation-check.sh` now accepts a changed or removed TAG/SHAPE/ENUM line and an added SEMANTIC line (it reports them) and refuses any PR that changes the constant or the baseline's `GENERATION` line. The append-only SEMANTIC history rule and the exit-2 "could not look" behaviour are unchanged.

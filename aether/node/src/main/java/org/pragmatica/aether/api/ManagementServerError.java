@@ -21,6 +21,11 @@ public sealed interface ManagementServerError extends Cause, HttpStatusAware {
 
     record BindFailed(int port, Throwable cause) implements ManagementServerError {
         @Override
+        public String clientMessage() {
+            return "Management server could not bind its port";
+        }
+
+        @Override
         public String message() {
             return "Failed to bind management server on port " + port + ": " + cause.getMessage();
         }

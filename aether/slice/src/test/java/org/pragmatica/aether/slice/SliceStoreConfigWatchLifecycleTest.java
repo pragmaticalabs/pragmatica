@@ -132,43 +132,40 @@ class SliceStoreConfigWatchLifecycleTest {
     // ---------------------------------------------------------------- (vii) dependency ownership
 
     @Test
-    void dependency_isNotReleasedByItsCreatorsUnload_norByAReusingSlice_butByItsOwnUnload() {
+    void dependency_isNeverCreatedByItsConsumersLoad_andIsSubscribedAndReleasedOnlyAsItsOwnEntry() {
         store.loadSlice(X).await();
 
         assertThat(feed.count(X)).isEqualTo(1);
-        assertThat(feed.count(D)).as("the dependency subscribed under ITS artifact, not its creator's").isEqualTo(1);
+        assertThat(feed.count(D)).as("a [slices] dependency is not created on its consumer's node (#3926): nothing subscribed under D").isZero();
+        assertThat(registry.lookup(D).isPresent()).isFalse();
+
+        store.loadSlice(Y).await();
+        store.loadSlice(D).await();
+
+        assertThat(feed.count(D)).as("D loaded as its own entry subscribes once, under its own artifact").isEqualTo(1);
 
         store.unloadSlice(X).await();
 
         assertThat(feed.count(X)).isZero();
-        assertThat(feed.count(D)).as("D outlives X: it is registered and live").isEqualTo(1);
-        assertThat(registry.lookup(D).isPresent()).isTrue();
-
-        store.loadSlice(Y).await();
-
-        assertThat(feed.count(D)).as("Y reuses the registered D: no second subscription, and D's is still the live one").isEqualTo(1);
+        assertThat(feed.count(D)).as("a consumer's unload does not touch D: it is its own entry").isEqualTo(1);
         assertThat(feed.count(Y)).isEqualTo(1);
 
-        store.loadSlice(D).await();
         store.unloadSlice(D).await();
 
         assertThat(feed.count(D)).as("unloading D as its own entry is what releases it").isZero();
         assertThat(feed.count(Y)).isEqualTo(1);
     }
 
+    /// Replaces the rc5 tripwire that pinned the limit "a dependency never loaded as its own entry stays registered and
+    /// subscribed until node stop": that limit existed because the consumer's load created the dependency (#3926).
     @Test
-    void tripwire_aDependencyNeverLoadedAsItsOwnEntry_staysSubscribedUntilNodeStop() {
+    void aDependencyNeverLoadedAsItsOwnEntry_leavesNothingBehindAfterItsConsumersUnload() {
         store.loadSlice(X).await();
         store.unloadSlice(X).await();
 
-        assertThat(feed.count(D)).as("STATED LIMIT: the registry only unregisters through SliceStore.cleanup, so a dependency "
-                                     + "that is never its own entry lives (and stays subscribed) until node stop. If this "
-                                     + "fails the registry gained a dependency-unload hook (ACCEPTED rc5 limit; revisit trigger): unregister "
-                                     + "and feed.releaseAll(D) together, and replace this tripwire").isEqualTo(1);
-
-        feed.shutdown().await();
-
-        assertThat(feed.count(D)).isZero();
+        assertThat(feed.count(D)).as("nothing subscribed under D, so nothing outlives X").isZero();
+        assertThat(registry.lookup(D).isPresent()).isFalse();
+        assertThat(registry.allArtifacts()).as("the consumer's unload leaves the registry empty").isEmpty();
     }
 
     // ---------------------------------------------------------------- residual edge R8
@@ -190,7 +187,7 @@ class SliceStoreConfigWatchLifecycleTest {
     }
 
     @Test
-    void aFailedLoadWithSliceDependencies_isTheSameTypedFailureNamingTheTopLevelSlice_andKeepsItsRegisteredDependency() {
+    void aFailedLoadWithSliceDependencies_isTheSameTypedFailureNamingTheTopLevelSlice_andCreatesNoDependency() {
         var withCodec = storeWithNodeCodec();
 
         var loaded = withCodec.loadSlice(CODEC_THROWS_DEP).await();
@@ -200,7 +197,7 @@ class SliceStoreConfigWatchLifecycleTest {
             assertThat(registry.lookup(CODEC_THROWS_DEP).isPresent()).as("the failed top-level slice is unwound").isFalse();
             assertThat(feed.count(CODEC_THROWS_DEP)).isZero();
         });
-        assertThat(registry.lookup(D).isPresent() && feed.count(D) == 1).as("its dependency was created by this load but stays: it is registered and live").isTrue();
+        assertThat(registry.lookup(D).isPresent() || feed.count(D) > 0).as("its dependency was never created by this load: not registered, not subscribed").isFalse();
     }
 
     /// The failure is the typed `CodecBindFailed`, names the artifact whose load failed, and carries the slice's own
@@ -220,9 +217,8 @@ class SliceStoreConfigWatchLifecycleTest {
 
     @Test
     void unwindingAFailedLoad_neverTakesAwayAnInstanceAnEarlierLoadRegistered() {
-        store.loadSlice(X).await();
-        store.unloadSlice(X).await();
-        assertThat(registry.lookup(D).isPresent() && feed.count(D) == 1).as("precondition: D was registered and subscribed by X's load").isTrue();
+        store.loadSlice(D).await();
+        assertThat(registry.lookup(D).isPresent() && feed.count(D) == 1).as("precondition: D was registered and subscribed by its own earlier load").isTrue();
 
         store.unwindFailedLoad(D, true).await();
 
@@ -237,7 +233,7 @@ class SliceStoreConfigWatchLifecycleTest {
 
     @Test
     void aThrowingCodecOfAnAlreadyRegisteredSlice_isAFailedLoad_notAThrowOutOfComputeIfAbsent_andALaterLoadWorks() {
-        // Registered and subscribed by an EARLIER resolution, as a dependency would be.
+        // Registered and subscribed by an EARLIER resolution.
         DependencyResolver.resolveWithContext(CODEC_THROWS,
                                               repository,
                                               registry,

@@ -65,7 +65,37 @@ public sealed interface StorageError extends Cause {
         }
     }
 
+    /// The volume under the node's storage is too full for this write ([AhseDiskGuard], C-STR-Q10): after the bytes of
+    /// writes already admitted and in flight, `requestedBytes` more would take the usable space below `floorBytes` --
+    /// the critical watermark for an ordinary write; the hard floor for a seal's block and for the anchor write of a seal
+    /// or of retention; the hard floor plus one maximum block and one maximum anchor write for a log rewrite. Refused
+    /// before any byte or file was written. Retryable: it passes once reclaim or an operator frees space. Distinct from
+    /// [TierFull], a tier's own configured cap.
+    record StorageFull(long availableBytes, long requestedBytes, long floorBytes) implements StorageError, Cause.Transient {
+        static StorageFull storageFull(long availableBytes, long requestedBytes, long floorBytes) {
+            return new StorageFull(availableBytes, requestedBytes, floorBytes);
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Storage is full; retry once space is freed";
+        }
+
+        @Override
+        public String message() {
+            return "Storage volume full: " + availableBytes
+                 + " usable bytes after in-flight writes, a write of " + requestedBytes
+                 + " bytes would go below the " + floorBytes
+                 + "-byte floor";
+        }
+    }
+
     record WriteError(String detail) implements StorageError {
+        @Override
+        public String clientMessage() {
+            return "Storage write failed";
+        }
+
         static WriteError writeError(String detail) {
             return new WriteError(detail);
         }
@@ -77,6 +107,11 @@ public sealed interface StorageError extends Cause {
     }
 
     record ReadError(String detail) implements StorageError {
+        @Override
+        public String clientMessage() {
+            return "Storage read failed";
+        }
+
         static ReadError readError(String detail) {
             return new ReadError(detail);
         }

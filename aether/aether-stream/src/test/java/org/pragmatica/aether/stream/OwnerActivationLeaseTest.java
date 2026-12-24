@@ -96,7 +96,7 @@ class OwnerActivationLeaseTest {
         return Promise.success(Unit.unit());
     }
 
-    private static Object causeOf(Result<Unit> result) {
+    private static Object causeOf(Result<?> result) {
         return result.fold(cause -> cause, _ -> "admitted");
     }
 

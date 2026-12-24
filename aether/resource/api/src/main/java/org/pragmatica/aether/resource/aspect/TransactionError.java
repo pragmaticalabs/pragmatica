@@ -57,6 +57,11 @@ public sealed interface TransactionError extends Cause {
             return "Transaction rolled back: " + transactionId + cause.fold(() -> "", TransactionRolledBack::formatCause);
         }
 
+        @Override
+        public String clientMessage() {
+            return "Transaction rolled back: " + transactionId;
+        }
+
         private static String formatCause(Throwable c) {
             return " - " + c.getMessage();
         }
@@ -81,6 +86,11 @@ public sealed interface TransactionError extends Cause {
         @Override
         public String message() {
             return "Transaction operation failed: " + operation + cause.fold(() -> "", OperationFailed::formatCause);
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Transaction operation failed: " + operation;
         }
 
         private static String formatCause(Throwable c) {

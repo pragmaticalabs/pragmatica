@@ -1,0 +1,2 @@
+### Changed (2026-12-17 — #4114: retire the RabiaSlot, RabiaEpoch and RabiaAdopt embedded TLA+ models)
+- **The three pre-redesign Rabia models are retired** (heads, tails, 107 configs, their 22 action fragments, 107 `models.tsv` rows and 2 budget rows). The redesign's `RabiaCore` model replaces them and is embedded in a later Rabia Wave 1 change; until then it runs on the TLA host. No Java code changed: every edited Java line is a `///` doc line.

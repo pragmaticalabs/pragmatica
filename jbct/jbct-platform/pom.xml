@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.pragmatica-lite</groupId>
+        <artifactId>jbct-parent</artifactId>
+        <version>1.0.0-rc5</version>
+    </parent>
+
+    <artifactId>jbct-platform</artifactId>
+    <packaging>jar</packaging>
+
+    <name>JBCT Platform Types</name>
+    <description>The one predicate "is this class provided by the JDK platform", shared by the slice processor and the Maven plugin (C-4029-3)</description>
+
+    <!-- Zero runtime dependencies: JDK only. The slice processor and the Maven plugin both depend on this module, so it
+         must not pull in core (the predicate answers about the JDK image, not about the framework). -->
+    <dependencies>
+        <!-- Testing -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.sonatype.central</groupId>
+                <artifactId>central-publishing-maven-plugin</artifactId>
+                <configuration>
+                    <skipPublishing>false</skipPublishing>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

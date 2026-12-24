@@ -68,5 +68,10 @@ public sealed interface JsonSettingsError extends Cause {
         public String message() {
             return key + " = '" + value + "' is refused: " + reason;
         }
+
+        @Override
+        public String clientMessage() {
+            return "An option value is invalid";
+        }
     }
 }

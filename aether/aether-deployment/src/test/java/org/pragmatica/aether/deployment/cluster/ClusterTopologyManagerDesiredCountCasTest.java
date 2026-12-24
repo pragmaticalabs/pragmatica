@@ -24,7 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// The fenced desired-count write loop (RFC-0018, #570) — `ClusterTopologyManagerRecord.applyDesiredCount`.
 ///
 /// The applier's successor fence rejects a write built on a stale read, but the rejection is
-/// invisible in the apply result (batch merging hands every submitter the full merged result list),
+/// invisible in the apply result,
 /// so the loop confirms SEMANTICALLY: after the apply resolves it re-reads and checks the count it
 /// asked for landed, retrying from the fresh committed value when it did not. These tests script the
 /// reader/applier pair to simulate winning, losing once, and losing every time — the last is the

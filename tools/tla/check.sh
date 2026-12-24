@@ -12,6 +12,14 @@
 # Every "line N ... of module <Module>" position in TLC's output is annotated with its Java source position.
 set -euo pipefail
 module=$1; variant=$2; shift 2
+# Host guard (the only launch site of tlc2.TLC besides trace.py's, which carries the same check): TLC runs only in GitHub CI
+# (GITHUB_ACTIONS=true, set by GitHub's runners) or on a host holding the root-owned marker file. No other env var counts
+# (TLA_HOST is run.sh's host-rows switch, not this). Otherwise exit 2: run.sh reads it as ERROR, never as a verdict.
+tla_marker=/etc/pragmatica-tla-host
+if [[ ${GITHUB_ACTIONS:-} != true && ! -e $tla_marker ]]; then
+  echo "check: REFUSED to launch TLC on host $(uname -n): neither GITHUB_ACTIONS=true nor $tla_marker; TLC runs only on the TLA host (Architect's tlc-q) or in CI" >&2
+  exit 2
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 jar=${TLA_JAR:-$HOME/tools/tla/tla2tools.jar}
 out=${TLA_OUT:-target/tla/$module}

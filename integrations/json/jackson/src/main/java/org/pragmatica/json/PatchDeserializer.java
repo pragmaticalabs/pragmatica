@@ -21,6 +21,7 @@ import java.util.stream.Stream;
 
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Patch;
+import org.pragmatica.lang.utils.Causes;
 
 import tools.jackson.core.JsonParser;
 import tools.jackson.databind.BeanProperty;
@@ -78,9 +79,11 @@ public class PatchDeserializer extends ValueDeserializer<Patch<?>> {
                                        reason(option(property))));
     }
 
-    // Jackson's failure channel is an exception, which JsonMapper lifts into a Result whose message keeps the reason.
+    // The reason is fixed text that names schema elements (the property and its owning type), never a caller's value,
+    // so it is the refusal's client text as well as its message. Jackson's failure channel is an exception, which
+    // JsonMapper lifts into a Result.
     static <T> T refused(DeserializationContext ctxt, String reason) {
-        return ctxt.reportBadDefinition(Patch.class, reason);
+        return JsonRefusal.refuse(ctxt, Patch.class, Causes.cause(reason));
     }
 
     // Jackson asks for the absent value of a creator property only: a field or a setter property would read a missing

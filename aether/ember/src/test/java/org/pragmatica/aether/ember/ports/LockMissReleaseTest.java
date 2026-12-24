@@ -67,6 +67,7 @@ class LockMissReleaseTest {
     private Process spawnHolder(int firstPort, int length) throws Exception {
         var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         var command = List.of(java,
+                              "-XX:+UseCompactObjectHeaders",
                               "-cp",
                               System.getProperty("java.class.path"),
                               HoldChild.class.getName(),

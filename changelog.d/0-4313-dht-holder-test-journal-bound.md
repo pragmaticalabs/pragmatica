@@ -1,0 +1,2 @@
+### Fixed (2026-12-22 — #4313: DHT holder tests gave real journal writes a 300 ms bound)
+- Test-only: `GlobalHolderUnknownOutcomeTest`, `HolderReplayTest` and `GlobalBlockStoreTest` give a store whose calls must succeed a 10 s bound; 300 ms remains only for a late tier put, which forces no journal record `[verified: integrations/dht/src/test/java/org/pragmatica/dht/holder/GlobalHolderUnknownOutcomeTest.java]`.

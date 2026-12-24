@@ -189,16 +189,10 @@ class RabiaEngineTest {
 
         @Test
         @SuppressWarnings("unchecked")
-        void identical_concurrent_submissions_each_complete_and_apply_once_per_submission() throws InterruptedException {
-            // #958: the batch id is a content hash, so two callers submitting byte-identical
-            // commands register the same id. Before the fix, registerBatch() replaced the first
-            // pending batch with the second, dropping the first caller's correlation id from the
-            // local map; commitChanges() completes only the local batch's correlation ids, so the
-            // first promise never settled and surfaced as ApplyTimeout although the command applied.
-            // Guarantee pinned: every caller's promise completes with its own command's outcome.
-            // #2045 (know 32bd170946): a slot satisfies only the correlation ids its Decision carries, so a
-            // submission the Decision does not carry stays pending and applies in a slot of its own; the
-            // command applies once per slot that carries a submission of it, never more.
+        void identical_concurrent_submissions_each_complete_in_a_slot_of_their_own() throws InterruptedException {
+            // Guarantee pinned (#958): every caller's promise completes with its own command's outcome. Two callers
+            // submitting byte-identical commands are two submissions with two batch ids (#4333), so each is decided and
+            // applied in a slot of its own; the command applies once per submission, never more (#2045).
             var target = new RabiaEngine<>(topologyManager,
                                            network,
                                            stateMachine,
@@ -226,55 +220,39 @@ class RabiaEngineTest {
                                  .toList();
 
             assertThat(batches).as("each submission broadcasts its own batch").hasSize(2);
-            assertThat(batches.get(0).id()).as("identical content hashes to one id").isEqualTo(batches.get(1).id());
-            awaitOwnPropose(Phase.ZERO);
-            target.processPropose(new Propose<>(NODE_2, Phase.ZERO, batches.getFirst()));
-            awaitOwnVote1(Phase.ZERO);
-            target.processVoteRound1(new VoteRound1(NODE_2, Phase.ZERO, StateValue.V1));
-            target.processVoteRound1(new VoteRound1(NODE_3, Phase.ZERO, StateValue.V1));
-            awaitOwnVote2(Phase.ZERO);
-            target.processVoteRound2(new VoteRound2(NODE_2, Phase.ZERO, StateValue.V1));
-            target.processVoteRound2(new VoteRound2(NODE_3, Phase.ZERO, StateValue.V1));
-            // Wait for the slot itself, never for one named caller (#2645): the Decision carries the submission the
-            // engine registered first, and that is a race between the two submitting threads, not the test labels.
-            assertThat(awaitCondition(() -> !stateMachine.getProcessedCommands().isEmpty()))
-                .as("slot 0 must apply the command")
-                .isTrue();
-            target.settleForTesting().await();
-            // The Decision carries both ids when this voter's own merged proposal is the one stored for the slot;
-            // otherwise it carries one, and the other caller stays pending until a slot of its own.
-            var slotsCarryingIt = first.get().isResolved() && second.get().isResolved() ? 1 : 2;
-
-            if (slotsCarryingIt == 2) {
-                awaitOwnPropose(new Phase(1));
-                // A peer proposes what it learned from this voter: the leftover, carrying only the undecided correlation id.
-                var leftover = network.getMessages()
-                                      .stream()
-                                      .filter(propose(new Phase(1), NODE_1))
-                                      .map(m -> ((Propose<TestCommand>) m).value())
-                                      .findFirst()
-                                      .orElseThrow();
-                target.processPropose(new Propose<>(NODE_2, new Phase(1), leftover));
-                awaitOwnVote1(new Phase(1));
-                target.processVoteRound1(new VoteRound1(NODE_2, new Phase(1), StateValue.V1));
-                target.processVoteRound1(new VoteRound1(NODE_3, new Phase(1), StateValue.V1));
-                awaitOwnVote2(new Phase(1));
-                target.processVoteRound2(new VoteRound2(NODE_2, new Phase(1), StateValue.V1));
-                target.processVoteRound2(new VoteRound2(NODE_3, new Phase(1), StateValue.V1));
-            }
+            assertThat(batches.get(0).id()).as("each submission has its own id").isNotEqualTo(batches.get(1).id());
+            decideOwnProposal(target, Phase.ZERO);
+            decideOwnProposal(target, new Phase(1));
 
             var firstResult = first.get().await(timeSpan(5).seconds());
             var secondResult = second.get().await(timeSpan(5).seconds());
 
-            assertThat(stateMachine.getProcessedCommands()).as("applied once per slot that carried a submission of it")
-                      .hasSize(slotsCarryingIt)
-                      .containsOnly(command);
+            assertThat(stateMachine.getProcessedCommands()).as("applied once per submission").containsExactly(command, command);
             assertThat(target.pendingBatchCountForTesting()).as("nothing left pending").isZero();
             assertThat(firstResult).as("first caller's promise must settle with its command's outcome")
                       .isEqualTo(Result.success(List.of("result:identical")));
             assertThat(secondResult).as("second caller's promise must settle with its command's outcome")
                       .isEqualTo(Result.success(List.of("result:identical")));
             target.stop().await();
+        }
+
+        /// The peers propose what this voter proposes for `phase` (they learned it from this voter) and vote for it.
+        @SuppressWarnings("unchecked")
+        private void decideOwnProposal(RabiaEngine<TestCommand> target, Phase phase) {
+            awaitOwnPropose(phase);
+            var proposed = network.getMessages()
+                                  .stream()
+                                  .filter(propose(phase, NODE_1))
+                                  .map(m -> ((Propose<TestCommand>) m).value())
+                                  .findFirst()
+                                  .orElseThrow();
+            target.processPropose(new Propose<>(NODE_2, phase, proposed));
+            awaitOwnVote1(phase);
+            target.processVoteRound1(new VoteRound1(NODE_2, phase, StateValue.V1));
+            target.processVoteRound1(new VoteRound1(NODE_3, phase, StateValue.V1));
+            awaitOwnVote2(phase);
+            target.processVoteRound2(new VoteRound2(NODE_2, phase, StateValue.V1));
+            target.processVoteRound2(new VoteRound2(NODE_3, phase, StateValue.V1));
         }
 
         private void submitConcurrently(CountDownLatch start,

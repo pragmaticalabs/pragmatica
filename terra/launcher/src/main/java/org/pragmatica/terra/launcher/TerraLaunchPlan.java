@@ -10,8 +10,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.ServiceLoader;
 
+import org.pragmatica.aether.http.security.JwtSignerSource;
 import org.pragmatica.aether.resource.SpiResourceProvider;
 import org.pragmatica.config.ConfigurationProvider;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -75,7 +77,7 @@ public final class TerraLaunchPlan {
                       .flatMap(TerraLaunchPlan::checkMigrations);
     }
 
-    @org.pragmatica.lang.Contract
+    @Contract
     private static Result<TerraLaunchPlan> read(Path directory, LaunchHttp.RuntimeInputs inputs) throws Exception {
         var blueprintText = Files.readString(directory.resolve("blueprint.toml"));
         var available = ServiceLoader.load(TerraFactory.class)
@@ -216,7 +218,7 @@ public final class TerraLaunchPlan {
 
     /// Start the selected application without an HTTP entry point; the caller owns close().
     public Promise<TerraApplication> startApplication() {
-        var resources = SpiResourceProvider.spiResourceProvider((_, _) -> new TerraLaunchError("Resource configuration must be slice-scoped").result());
+        var resources = resourceProvider();
 
         return TerraMigrations.fromDirectory(blueprint, directory, deployment).flatMap(migrations -> TerraApplication.start(blueprint,
                                                                                                                             factories,
@@ -224,6 +226,18 @@ public final class TerraLaunchPlan {
                                                                                                                             resources.facade(),
                                                                                                                             migrations,
                                                                                                                             metrics));
+    }
+
+    /// The application's resource provider with the runtime extensions this plan owns stamped (#3800 RULING C-3800-1):
+    /// the signing source built from the same [org.pragmatica.aether.config.JwtConfig] the HTTP authenticator is built from, and
+    /// only when that authenticator is a JWT validator. A plan with any other authenticator stamps nothing, so a
+    /// `@Jwt` resource is refused by name.
+    private SpiResourceProvider resourceProvider() {
+        var resources = SpiResourceProvider.spiResourceProvider((_, _) -> new TerraLaunchError("Resource configuration must be slice-scoped").result());
+
+        http.jwtSigning().onPresent(source -> resources.registerExtension(JwtSignerSource.class, source));
+
+        return resources;
     }
 
     private Promise<TerraHttpServer> host(TerraApplication application) {

@@ -203,6 +203,9 @@ public class TestCluster {
                 case Asynchronous.GenesisAnnouncement announcement -> engine.genesisAnnouncement(announcement);
                 case Asynchronous.NewBatch<?> newBatch -> engine.handleNewBatch(newBatch);
                 case Asynchronous.BatchCommitted committed -> engine.handleBatchCommitted(committed);
+                // Rabia W1 RG records: not routed until the engine wave.
+                case Asynchronous.VoterHeartbeat _, Asynchronous.SyncMetaReq _, Asynchronous.SyncMetaResp _,
+                     Asynchronous.SnapshotReq _, Asynchronous.SnapshotResp _ -> {}
             }
         };
     }

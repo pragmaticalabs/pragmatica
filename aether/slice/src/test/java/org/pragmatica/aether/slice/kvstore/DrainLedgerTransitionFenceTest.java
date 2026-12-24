@@ -56,8 +56,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 ///
 /// Marked guesses: (1) `UNKNOWN` (the wire sentinel, never minted) is refused on any entry, started or not; (2) a started CANCELLED end is tested
 /// only as authorized (the arm cannot tell E3's worker role, G32 stated limit) in the named tests; (3) the named tests cover the G32 failure
-/// inputs and one control per row family, and `everyStartedKindAuthorizedTriple_commitsIffItIsInTheTable` drives ALL cells (2 started x 6 kinds
-/// x 2 authorized = 24; the brief said 18) against a table spelled out independently of the production one.
+/// inputs and one control per row family, and `everyStartedKindAuthorizedTriple_commitsIffItIsInTheTable` drives ALL cells (2 started x 7 kinds
+/// x 2 authorized = 28; the brief said 18) against a table spelled out independently of the production one.
 class DrainLedgerTransitionFenceTest {
     private static final NodeId NODE = NodeId.nodeId("core-7").unwrap();
     private static final NodeId HEAD = NodeId.nodeId("core-3").unwrap();
@@ -392,10 +392,12 @@ class DrainLedgerTransitionFenceTest {
     private record Triple(boolean started, EndCause kind, boolean authorized) {}
 
     private static final Set<Triple> TABLE = Set.of(new Triple(true, EndCause.COMPLETED, true),
+                                                    new Triple(true, EndCause.COMPLETED_WITH_DATA_AT_RISK, true),
                                                     new Triple(true, EndCause.TERMINATED, true),
                                                     new Triple(true, EndCause.ATTESTED, true),
                                                     new Triple(true, EndCause.CANCELLED, true),
                                                     new Triple(false, EndCause.COMPLETED, false),
+                                                    new Triple(false, EndCause.COMPLETED_WITH_DATA_AT_RISK, false),
                                                     new Triple(false, EndCause.TERMINATED, false),
                                                     new Triple(false, EndCause.ATTESTED, false),
                                                     new Triple(false, EndCause.SUPERSEDED, false),

@@ -91,12 +91,6 @@ public record SliceModel(String packageName,
         }
     }
 
-    /// Check if any plain interface has annotated methods at all.
-    public boolean hasTransitiveReactive() {
-        return plainInterfaceModels.stream()
-                                   .anyMatch(PlainInterfaceModel::hasAnnotatedMethods);
-    }
-
     /// Get all transitive reactive methods with qualified names.
     public List<TransitiveMethod> transitiveReactiveMethods() {
         return plainInterfaceModels.stream()
@@ -107,64 +101,6 @@ public record SliceModel(String packageName,
                                                         .map(m -> new TransitiveMethod(step.parameterName(),
                                                                                        m)))
                                    .toList();
-    }
-
-    /// Get all transitive methods matching a specific reactive category.
-    public List<TransitiveMethod> transitiveMethodsOfCategory(String category) {
-        return transitiveReactiveMethods().stream()
-                                        .filter(tm -> tm.method()
-                                                        .hasReactiveOfCategory(category))
-                                        .toList();
-    }
-
-    /// Check if any plain interface dependency has transitive subscription methods.
-    public boolean hasTransitiveSubscriptions() {
-        return ! transitiveMethodsOfCategory("subscription").isEmpty();
-    }
-
-    /// Get all transitive subscription methods with qualified names.
-    public List<TransitiveMethod> transitiveSubscriptionMethods() {
-        return transitiveMethodsOfCategory("subscription");
-    }
-
-    /// Check if any plain interface dependency has transitive scheduled methods.
-    public boolean hasTransitiveScheduled() {
-        return ! transitiveMethodsOfCategory("scheduled").isEmpty();
-    }
-
-    /// Get all transitive scheduled methods with qualified names.
-    public List<TransitiveMethod> transitiveScheduledMethods() {
-        return transitiveMethodsOfCategory("scheduled");
-    }
-
-    /// Check if any plain interface dependency has transitive stream subscription methods.
-    public boolean hasTransitiveStreamSubscriptions() {
-        return ! transitiveMethodsOfCategory("stream").isEmpty();
-    }
-
-    /// Get all transitive stream subscription methods with qualified names.
-    public List<TransitiveMethod> transitiveStreamSubscriptionMethods() {
-        return transitiveMethodsOfCategory("stream");
-    }
-
-    /// Check if any plain interface dependency has transitive pg-notification subscription methods.
-    public boolean hasTransitivePgNotificationSubscriptions() {
-        return ! transitiveMethodsOfCategory("pg-notification").isEmpty();
-    }
-
-    /// Get all transitive pg-notification subscription methods with qualified names.
-    public List<TransitiveMethod> transitivePgNotificationSubscriptionMethods() {
-        return transitiveMethodsOfCategory("pg-notification");
-    }
-
-    /// Check if any plain interface dependency has transitive config update subscription methods.
-    public boolean hasTransitiveConfigUpdateSubscriptions() {
-        return ! transitiveMethodsOfCategory("config-update").isEmpty();
-    }
-
-    /// Get all transitive config update subscription methods with qualified names.
-    public List<TransitiveMethod> transitiveConfigUpdateMethods() {
-        return transitiveMethodsOfCategory("config-update");
     }
 
     /// Check if any plain interface has annotated methods at all.
@@ -384,65 +320,16 @@ public record SliceModel(String packageName,
         return Result.unitResult();
     }
 
-    public boolean hasDependencies() {
-        return ! dependencies.isEmpty();
-    }
-
     /// Check if any method has interceptors.
     public boolean hasMethodInterceptors() {
         return methods.stream()
                       .anyMatch(MethodModel::hasInterceptors);
     }
 
-    /// Check if any method has topic subscriptions.
-    public boolean hasSubscriptions() {
-        return methods.stream()
-                      .anyMatch(MethodModel::hasSubscriptions);
-    }
-
-    /// Get all methods that have topic subscriptions.
-    public List<MethodModel> subscriptionMethods() {
-        return methods.stream()
-                      .filter(MethodModel::hasSubscriptions)
-                      .toList();
-    }
-
-    /// Check if any method has scheduled invocations.
-    public boolean hasScheduled() {
-        return methods.stream()
-                      .anyMatch(MethodModel::hasScheduled);
-    }
-
-    /// Get all methods that have scheduled invocations.
-    public List<MethodModel> scheduledMethods() {
-        return methods.stream()
-                      .filter(MethodModel::hasScheduled)
-                      .toList();
-    }
-
-    /// Check if any method has stream subscriptions.
-    public boolean hasStreamSubscriptions() {
-        return methods.stream()
-                      .anyMatch(MethodModel::hasStreamSubscriptions);
-    }
-
     /// Get all methods that have stream subscriptions.
     public List<MethodModel> streamSubscriptionMethods() {
         return methods.stream()
                       .filter(MethodModel::hasStreamSubscriptions)
-                      .toList();
-    }
-
-    /// Check if any method has PostgreSQL notification subscriptions.
-    public boolean hasPgNotificationSubscriptions() {
-        return methods.stream()
-                      .anyMatch(MethodModel::hasPgNotificationSubscriptions);
-    }
-
-    /// Get all methods that have PostgreSQL notification subscriptions.
-    public List<MethodModel> pgNotificationSubscriptionMethods() {
-        return methods.stream()
-                      .filter(MethodModel::hasPgNotificationSubscriptions)
                       .toList();
     }
 

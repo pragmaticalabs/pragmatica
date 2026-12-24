@@ -67,8 +67,8 @@ import static org.awaitility.Awaitility.await;
 /// We deliberately AVOID two unfaithful shortcuts:
 ///   - `EmberCluster.addNode()` twice raw — bypasses the CTM/reconciler deficit→provision logic we
 ///     most suspect (the whole point is to exercise it).
-///   - `EmberCluster.setClusterSize(int)` — this routes a `SetClusterSize` topology message that
-///     mutates only the consensus-side `effectiveClusterSize` atomic; it does NOT write
+///   - `EmberCluster.setClusterSize(int)` (since deleted) — it routed a `SetClusterSize` topology message that
+///     mutated only the consensus-side `effectiveClusterSize` atomic; it did NOT write
 ///     `ClusterConfigKey.CURRENT`, so `configuredCoreCountSupplier` never sees 7 and the
 ///     deficit→provision never fires. Using it would make the probe falsely "pass".
 ///

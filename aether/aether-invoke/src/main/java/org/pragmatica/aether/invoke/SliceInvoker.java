@@ -18,7 +18,6 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.artifact.Artifact;
-import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.endpoint.EndpointRegistry;
 import org.pragmatica.aether.http.forward.AccessibilityFilter;
 import org.pragmatica.aether.http.forward.ForwardError;
@@ -36,12 +35,10 @@ import org.pragmatica.aether.slice.SliceInvokerFacade;
 import org.pragmatica.aether.slice.SliceLoadingFailure;
 import org.pragmatica.aether.slice.topic.MessageContext;
 import org.pragmatica.aether.update.DeploymentManager;
-import org.pragmatica.aether.update.DeploymentManager.ActiveRouting;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.MembershipDecision;
-import org.pragmatica.consensus.topology.TransportObservation;
 import org.pragmatica.lang.utils.Deadline;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -112,6 +109,11 @@ public interface SliceInvoker extends SliceInvokerFacade {
     }
 
     Result<Unit> verifyEndpointExists(Artifact artifact, MethodName method);
+    /// Fire-and-forget call of exactly `slice`: it fails when no instance of that artifact is registered. Against a
+    /// REMOTE callee it reports success once a node is chosen and the request handed to the transport. The hand-over is
+    /// not acknowledged, so the caller learns nothing about what happens next: a refused write, or a node that no longer
+    /// hosts `slice`, still reads as success and the call does not run. Use [#invokeAwaitingCompletion] to learn the
+    /// outcome.
     Promise<Unit> invoke(Artifact slice, MethodName method, Object request);
 
     /// #1723: like [#invoke(Artifact, MethodName, Object)], but resolves only when the callee has COMPLETED the call.
@@ -185,11 +187,6 @@ public interface SliceInvoker extends SliceInvokerFacade {
     @MessageReceiver
     @SuppressWarnings("JBCT-RET-01")
     void onNodeDecommissioned(MembershipDecision.NodeDecommissioned event);
-
-    // Self-shutdown cleanup hook: kept on TransportObservation stream because self-shutdown is not a cluster decision.
-    @MessageReceiver
-    @SuppressWarnings("JBCT-RET-01")
-    void onSelfShutdown(TransportObservation.SelfShutdown event);
 
     Promise<Unit> stop();
     int pendingCount();
@@ -1068,13 +1065,6 @@ class SliceInvokerImpl implements SliceInvoker {
         onNodeDeparture(event.nodeId());
     }
 
-    // Self-shutdown cleanup hook: kept on TransportObservation stream because self-shutdown is not a cluster decision.
-    @Override
-    @SuppressWarnings("JBCT-RET-01")
-    public void onSelfShutdown(TransportObservation.SelfShutdown event) {
-        onNodeDeparture(event.nodeId());
-    }
-
     public org.pragmatica.lang.Unit onNodeDeparture(NodeId departedNode) {
         // A departed node sends no late response: nothing can resolve these, so their outcomes stay unknown.
         lateCompletions.values().removeIf(late -> late.targetNode()
@@ -1182,25 +1172,12 @@ class SliceInvokerImpl implements SliceInvoker {
         log.error("[requestId={}] Failed to deserialize response [{}]: {}", requestId, correlationId, cause.message());
     }
 
+    /// The only candidates are the endpoints registered for exactly `slice`: the request names that artifact and is
+    /// encoded for it, and the receiving node looks it up exactly. A rollout does not move an internal call to another
+    /// version (#3919).
     private Promise<Endpoint> selectEndpoint(Artifact slice, MethodName method, Set<NodeId> refusedNodes) {
-        var artifactBase = ArtifactBase.artifactBase(slice.groupId(), slice.artifactId());
         // #275: an endpoint on a node membership no longer counts reachable is skipped even while its
-        // KV row is still registered. Each arm narrows over the candidate set it will actually draw
-        // from: the weighted pick spans every version of the base, the plain round-robin only `slice`.
-        return deploymentManager.activeRouting(artifactBase)
-                                .map(routing -> selectEndpointWithWeightedRouting(slice,
-                                                                                  artifactBase,
-                                                                                  method,
-                                                                                  routing,
-                                                                                  excludedNodesForBase(artifactBase,
-                                                                                                       method,
-                                                                                                       refusedNodes)))
-                                .or(() -> selectEndpointWithoutRouting(slice, method, refusedNodes));
-    }
-
-    private Promise<Endpoint> selectEndpointWithoutRouting(Artifact slice,
-                                                           MethodName method,
-                                                           Set<NodeId> refusedNodes) {
+        // KV row is still registered.
         var excluded = excludedNodes(slice, method, refusedNodes);
 
         if (excluded.isEmpty()) {
@@ -1244,12 +1221,6 @@ class SliceInvokerImpl implements SliceInvoker {
         return inaccessibleAmong(endpointRegistry.findEndpoints(slice, method));
     }
 
-    /// The same narrowing over EVERY version of the base. The weighted-routing pick draws from
-    /// `findEndpointsForBase`, so this is the only scope that can name every node it may return.
-    private Set<NodeId> inaccessibleNodesForBase(ArtifactBase artifactBase, MethodName method) {
-        return inaccessibleAmong(endpointRegistry.findEndpointsForBase(artifactBase, method));
-    }
-
     private Set<NodeId> inaccessibleAmong(List<Endpoint> endpoints) {
         var candidates = endpoints.stream().map(Endpoint::nodeId).distinct().toList();
         var accessible = Set.copyOf(accessibilityFilter.keepOnlyAccessible(candidates));
@@ -1263,10 +1234,6 @@ class SliceInvokerImpl implements SliceInvoker {
         return union(failedNodes, inaccessibleNodes(slice, method));
     }
 
-    private Set<NodeId> excludedNodesForBase(ArtifactBase artifactBase, MethodName method, Set<NodeId> failedNodes) {
-        return union(failedNodes, inaccessibleNodesForBase(artifactBase, method));
-    }
-
     private static Set<NodeId> union(Set<NodeId> failedNodes, Set<NodeId> inaccessible) {
         if (inaccessible.isEmpty()) {
             return failedNodes;
@@ -1277,26 +1244,6 @@ class SliceInvokerImpl implements SliceInvoker {
         excluded.addAll(inaccessible);
 
         return excluded;
-    }
-
-    private Promise<Endpoint> selectEndpointWithWeightedRouting(Artifact slice,
-                                                                ArtifactBase artifactBase,
-                                                                MethodName method,
-                                                                ActiveRouting routing,
-                                                                Set<NodeId> exclude) {
-        if (log.isDebugEnabled()) {
-            log.debug("[requestId={}] Using weighted routing for {} during active deployment",
-                      InvocationContext.getOrGenerateRequestId(),
-                      slice);
-        }
-
-        return endpointRegistry.selectEndpointWithRouting(artifactBase,
-                                                          method,
-                                                          routing.routing(),
-                                                          routing.oldVersion(),
-                                                          routing.newVersion(),
-                                                          exclude)
-                               .async(NO_ENDPOINT_FOUND);
     }
 
     @Override

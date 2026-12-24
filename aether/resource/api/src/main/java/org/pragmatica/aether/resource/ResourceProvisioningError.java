@@ -32,9 +32,18 @@ public sealed interface ResourceProvisioningError extends Cause {
 
         @Override
         public String message() {
+            return describe(underlying.message());
+        }
+
+        @Override
+        public String clientMessage() {
+            return describe(underlying.clientMessage());
+        }
+
+        private String describe(String reason) {
             return "Failed to create " + resourceType.getSimpleName()
                  + " from config '" + configSection
-                 + "': " + underlying.message();
+                 + "': " + reason;
         }
 
         @Override
@@ -55,6 +64,11 @@ public sealed interface ResourceProvisioningError extends Cause {
         @Override
         public String message() {
             return "Failed to load config for resource: " + configError.message();
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to load config for resource: " + configError.clientMessage();
         }
 
         @Override
@@ -89,6 +103,26 @@ public sealed interface ResourceProvisioningError extends Cause {
         public String message() {
             return "The node's resource provider is closed - shared resources are no longer provisioned";
         }
+    }
+
+    /// A datasource section sets a key that was removed with the feature it configured (#3927: `r2dbc_url`, the R2DBC
+    /// transport). Refused at load rather than bound and ignored, so an operator who still carries the key learns it no
+    /// longer does anything and which keys to use instead.
+    record RemovedConfigKey(String configSection, String key, String replacement) implements ResourceProvisioningError {
+        public static RemovedConfigKey removedConfigKey(String configSection, String key, String replacement) {
+            return new RemovedConfigKey(configSection, key, replacement);
+        }
+
+        @Override
+        public String message() {
+            return "Config section [" + configSection
+                 + "] sets `" + key
+                 + "`, which was removed and is no longer read; delete it. " + replacement;
+        }
+    }
+
+    static RemovedConfigKey removedConfigKey(String configSection, String key, String replacement) {
+        return RemovedConfigKey.removedConfigKey(configSection, key, replacement);
     }
 
     enum ConfigServiceNotAvailable implements ResourceProvisioningError {

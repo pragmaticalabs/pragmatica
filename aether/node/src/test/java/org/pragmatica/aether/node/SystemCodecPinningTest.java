@@ -73,7 +73,8 @@ class SystemCodecPinningTest {
     /// 0..127 is pinned, 0..20 are the primitives, and a retired tag is never reused).
     ///
     /// `BatchCommitted` (#2045) is exempt like the refusals: a voter sends it only when its committed-batch ledger refuses a
-    /// proposal, none in steady state, and no one-byte slot is free to give it.
+    /// proposal, none in steady state, and no one-byte slot is free to give it. `CommittedOutcome` (#4333) is exempt with it: it
+    /// travels only inside a `BatchCommitted`.
     /// The transaction refusal (#3303 RA-2: `Refusal` and its `RefusalKind`) is exempt because no one-byte slot is free to give it
     /// (every slot 0..127 is pinned, the one unpinned slot 85 sits in the worker block, and two are needed). Its cost, stated: it
     /// rides a `TransactionResult` only when the leader REFUSED the transaction (an accepted one carries an empty Option, one byte),
@@ -115,6 +116,38 @@ class SystemCodecPinningTest {
                                                                                  "org.pragmatica.dht.DHTMessage.MigrationPageResponse",
                                                                                  "org.pragmatica.dht.DHTMessage.VerifiedReadRequest");
 
+    /// The D1 ring types of `integrations/dht-api` (7 pins, 3240..3246, C-DHT-2) are exempt, matched by full name and never by prefix,
+    /// because no one-byte slot is free to give them: every slot 0..127 is pinned, retired tags are never reused, and the wire generation
+    /// is frozen to GA (O-1216-WIRE), so nothing can move to make room. Their cost, stated: two wire bytes per type occurrence. Production
+    /// senders at this head:
+    /// - `RingId.Global`, `RingId.Community`: `DrainSpec.ringId` (DrainSpec.java:20), itself the optional `NodeRecordValue.drain`
+    ///   (AetherValue.java:895); no writer populates it yet (its writer lands later), and it rides a KV record value, not a per-lookup frame.
+    /// - `CommunityId`: the optional `NodeRecordValue.communityId` (AetherValue.java:891), likewise unpopulated and not per-lookup;
+    ///   also inside `RingId.Community`.
+    /// - `GcStamp`, `DelSeq`, `RingVersion`, `RingView`: none in D1 (consumer D2+).
+    /// No type here travels inside a DHT lookup frame (nothing under `org.pragmatica.dht` imports `dht.api`). Wave-2 DHT frames join
+    /// only with their own cost line and still fail this test; the set is exactly these seven names.
+    private static final Set<String> DHT_API_RING_TYPES = Set.of("org.pragmatica.dht.api.RingId.Global",
+                                                                 "org.pragmatica.dht.api.RingId.Community",
+                                                                 "org.pragmatica.dht.api.CommunityId",
+                                                                 "org.pragmatica.dht.api.GcStamp",
+                                                                 "org.pragmatica.dht.api.DelSeq",
+                                                                 "org.pragmatica.dht.api.RingVersion",
+                                                                 "org.pragmatica.dht.api.RingView");
+
+    /// The five Rabia Wave 1 records of `RabiaProtocolMessage.Asynchronous` (5 pins, 3300..3304, RG, C-RAB-SEQ-1.am2) are exempt, matched by
+    /// full name and never by prefix, because no one-byte slot is free to give them: every slot 0..127 is pinned, retired tags are never
+    /// reused, and the wire generation is frozen to GA (O-1216-WIRE), so nothing can move to make room. Their cost, stated: two wire bytes
+    /// per type occurrence. Production senders at this head:
+    /// - `VoterHeartbeat`: rides every heartbeat in steady state, so two wire bytes per heartbeat.
+    /// - `SyncMetaReq`, `SyncMetaResp`, `SnapshotReq`, `SnapshotResp`: ride only during catch-up, not in steady state.
+    /// The set is exactly these five names; a sixth record joins only with its own cost line and an edit to the exactness assertion.
+    private static final Set<String> RABIA_W1_RECORDS = Set.of("org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.VoterHeartbeat",
+                                                               "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaReq",
+                                                               "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaResp",
+                                                               "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotReq",
+                                                               "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotResp");
+
     /// The replica feed value types and the cluster directory (W-OBS W2) are exempt because no one-byte slot is free to give them
     /// (every slot 0..127 is pinned). Their cost, stated: the directory rides the `ClusterSync` ping and pong only when strictly newer than
     /// the receiver's acknowledged generation (a membership or epoch change, not steady state), and costs one extra byte per type
@@ -143,6 +176,22 @@ class SystemCodecPinningTest {
                                                                  "org.pragmatica.consensus.drain.EndedAttempt",
                                                                  "org.pragmatica.consensus.drain.DeadLife");
 
+    /// The stream replication and forwarding messages, pinned inside the streams reservation (3170..3239), above the one-byte window.
+    private static final Set<String> STREAM_RPC_TYPES = Set.of("org.pragmatica.aether.stream.rpc.StreamRpc.ReplicateAppend",
+                                                               "org.pragmatica.aether.stream.rpc.StreamRpc.ReplicateAck",
+                                                               "org.pragmatica.aether.stream.rpc.StreamRpc.FetchRange",
+                                                               "org.pragmatica.aether.stream.rpc.StreamRpc.FetchRangeResponse",
+                                                               "org.pragmatica.aether.stream.rpc.StreamRpc.FenceProbe",
+                                                               "org.pragmatica.aether.stream.rpc.StreamRpc.FenceProbeResponse",
+                                                               "org.pragmatica.aether.stream.rpc.WireRecord",
+                                                               "org.pragmatica.aether.stream.rpc.MismatchHint",
+                                                               "org.pragmatica.aether.stream.rpc.StreamForwardRpc.ForwardAppend",
+                                                               "org.pragmatica.aether.stream.rpc.StreamForwardRpc.ForwardAppendReply",
+                                                               "org.pragmatica.aether.stream.rpc.StreamForwardRpc.ForwardRead",
+                                                               "org.pragmatica.aether.stream.rpc.StreamForwardRpc.ForwardReadReply",
+                                                               "org.pragmatica.aether.stream.rpc.ForwardRefusal",
+                                                               "org.pragmatica.aether.stream.rpc.ForwardRefusal.Kind");
+
     /// The transaction-refusal exemption is exactly the two types ruled cold in #3303 RA-2; a third name cannot join it
     /// without this assertion being edited in the same diff.
     @Test
@@ -152,21 +201,51 @@ class SystemCodecPinningTest {
                      KV_TRANSACTION_REFUSAL);
     }
 
+    /// The D1 ring-type exemption names exactly the seven pinned types 3240..3246: a renamed type must not leave a name that
+    /// exempts nothing, and a new name cannot join without this assertion being edited in the same diff.
+    @Test
+    void dhtApiRingTypeExemption_isExactlyTheSevenPinnedTypes() {
+        assertEquals(Set.of("org.pragmatica.dht.api.RingId.Global", "org.pragmatica.dht.api.RingId.Community",
+                            "org.pragmatica.dht.api.CommunityId", "org.pragmatica.dht.api.GcStamp", "org.pragmatica.dht.api.DelSeq",
+                            "org.pragmatica.dht.api.RingVersion", "org.pragmatica.dht.api.RingView"),
+                     DHT_API_RING_TYPES);
+        assertTrue(DHT_API_RING_TYPES.stream().allMatch(name -> SystemTags.TAGS.getOrDefault(name, 0) >= 3240
+                                                                  && SystemTags.TAGS.getOrDefault(name, 0) <= 3246));
+    }
+
+    /// The Rabia W1 exemption names exactly the five pinned records 3300..3304: a renamed record must not leave a name that exempts
+    /// nothing, a name pinned outside 3300..3339 goes red, and a sixth name cannot join without this assertion being edited in the same diff.
+    @Test
+    void rabiaW1RecordExemption_isExactlyTheFiveRgRecords() {
+        assertEquals(Set.of("org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.VoterHeartbeat",
+                            "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaReq",
+                            "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SyncMetaResp",
+                            "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotReq",
+                            "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.SnapshotResp"),
+                     RABIA_W1_RECORDS);
+        assertTrue(RABIA_W1_RECORDS.stream().allMatch(name -> SystemTags.TAGS.getOrDefault(name, 0) >= 3300
+                                                              && SystemTags.TAGS.getOrDefault(name, 0) <= 3339));
+    }
+
     @Test
     void hotProtocolTypes_fitInTheOneByteWindow() {
         var hot = SystemTags.TAGS.entrySet()
                                  .stream()
                                  .filter(entry -> !entry.getKey().endsWith(".SyncRejected") && !entry.getKey().endsWith(".HelloRefused")
                                                   && !entry.getKey().endsWith(".BatchCommitted")
+                                                  && !entry.getKey().endsWith(".CommittedOutcome")
                                                   && !entry.getKey().endsWith(".IdentityRefused")
                                                   && !entry.getKey().endsWith(".AppGossip")
                                                   && !entry.getKey().endsWith(".LeaderPreVoteRequest")
                                                   && !entry.getKey().endsWith(".LeaderPreVoteResponse")
                                                   && !entry.getKey().endsWith(".CommitAdvance")
                                                   && !A6_REPAIR_PLANE.contains(entry.getKey())
+                                                  && !DHT_API_RING_TYPES.contains(entry.getKey())
+                                                  && !RABIA_W1_RECORDS.contains(entry.getKey())
                                                   && !CONTROL_LOG_FORWARD.contains(entry.getKey())
                                                   && !W_OBS_REPLICA_FEED.contains(entry.getKey())
                                                   && !DRAIN_LEDGER_TYPES.contains(entry.getKey())
+                                                  && !STREAM_RPC_TYPES.contains(entry.getKey())
                                                   && !KV_TRANSACTION_REFUSAL.contains(entry.getKey())
                                                   && !KV_FENCED_WRITE.contains(entry.getKey())
                                                   && !entry.getKey().startsWith("org.pragmatica.aether.stream.provenance.")
@@ -177,6 +256,9 @@ class SystemCodecPinningTest {
 
         assertTrue(hot.size() > 60,
                    "Only %d hot types matched the prefixes — the prefixes have drifted from the table".formatted(hot.size()));
+
+        assertTrue(hot.stream().anyMatch(entry -> entry.getKey().startsWith("org.pragmatica.consensus.rabia.RabiaProtocolMessage.")),
+                   "The Rabia W1 exemption must name the five records only: the other Rabia protocol types stay in the hot window");
 
         hot.forEach(entry -> assertTrue(entry.getValue() <= 127,
                                         "%s is pinned to %d and now costs two wire bytes".formatted(entry.getKey(),

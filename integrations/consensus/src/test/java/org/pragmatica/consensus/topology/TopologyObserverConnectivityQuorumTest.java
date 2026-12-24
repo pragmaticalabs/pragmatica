@@ -364,9 +364,12 @@ class TopologyObserverConnectivityQuorumTest {
         void haveQuorum_transportConnectivityOnly_establishesWithoutMembershipViewOrConsensusCommit() {
             var notifications = new CopyOnWriteArrayList<ClusterStateNotification>();
             var transport = new TransportStub();
+            var router = routerCapturing(notifications, transport);
             var observer = TopologyObserver.topologyObserver(tickingConfig(),
-                                                             routerCapturing(notifications, transport),
-                                                             GenerationSnapshotSource.noop())
+                                                             router,
+                                                             GenerationSnapshotSource.noop(),
+                                                             TopologyObserver.NEVER_DECOMMISSIONED,
+                                                             router)
                                            .unwrap();
 
             transport.attach(observer);

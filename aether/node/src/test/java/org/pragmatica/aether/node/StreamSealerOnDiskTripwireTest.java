@@ -97,7 +97,8 @@ class StreamSealerOnDiskTripwireTest {
                                                                                         null,
                                                                                         null,
                                                                                         null,
-                                                                                        null));
+                                                                                        null,
+                                                                                        OpenedStorage.openedStorage(Option.none())));
         } catch (SealerCaptured expected) {
         // the assembly reached the partition manager with its sealer; nothing after that call is needed
         }

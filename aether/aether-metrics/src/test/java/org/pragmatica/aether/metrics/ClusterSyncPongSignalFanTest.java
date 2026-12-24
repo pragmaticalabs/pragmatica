@@ -491,9 +491,6 @@ class ClusterSyncPongSignalFanTest {
         public void peerReconnected(org.pragmatica.consensus.topology.TransportObservation.PeerReconnected p) {}
 
         @Override
-        public void selfShutdown(org.pragmatica.consensus.topology.TransportObservation.SelfShutdown s) {}
-
-        @Override
         public void watchClusterState(org.pragmatica.consensus.topology.ClusterStateNotification q) {}
     }
 }

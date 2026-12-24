@@ -127,6 +127,18 @@ public interface Cause {
     /// to 422. A cause without the marker is never inferred to be a validation failure.
     interface Validation extends Cause {}
 
+    /// A cause that carries a [Throwable]. Its `message()` keeps the throwable's text for logs, where a stack position or a file
+    /// path from an I/O failure is what the operator needs; its client text names only the failure class, because no text sent to a
+    /// client derives from a throwable's message (#2108, #4081). Implementing this interface is the declaration: a type that carries a
+    /// throwable either implements it or overrides [#clientMessage()] itself, and the cause-client-text guard fails a type that does
+    /// neither. A cause that reaches an operator's terminal prints `message()` there, never `clientMessage()`.
+    interface HoldsThrowable extends Cause {
+        @Override
+        default String clientMessage() {
+            return "Internal error: " + getClass().getSimpleName();
+        }
+    }
+
     /// A cause wrapping an underlying cause. The `origin` component of the implementing record
     /// supplies [#source()]; the component cannot be named `source`, because the record accessor's
     /// return type (`Cause`) would clash with [#source()]'s (`Option<Cause>`).

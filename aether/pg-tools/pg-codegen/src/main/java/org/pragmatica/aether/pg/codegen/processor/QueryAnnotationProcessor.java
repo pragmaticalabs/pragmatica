@@ -107,6 +107,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
         if ( roundEnv.processingOver()) {
         return false;}
+        generateJsonbConverters(roundEnv);
         var processed = new java.util.HashSet<String>();
         for ( var element : roundEnv.getRootElements()) {
             if ( element.getKind() != ElementKind.INTERFACE) {
@@ -122,6 +123,21 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
             }
         }
         return false;
+    }
+
+    /// A converter for every record or enum declared `@Jsonb` (#2392), whatever else the compilation holds: the marker
+    /// on the type, unlike the interface-driven factory, needs no `@PgSql` interface.
+    private void generateJsonbConverters(RoundEnvironment roundEnv) {
+        var converters = new JsonbConverters(processingEnv);
+        for ( var element : roundEnv.getElementsAnnotatedWith(Jsonb.class)) {
+            if ( element.getKind() == ElementKind.RECORD || element.getKind() == ElementKind.ENUM) {
+                var type = (TypeElement) element;
+                converters.generate(type)
+                          .onFailure(cause -> error(ProcessorError.jsonbTypeUnsupported(type.getQualifiedName().toString(),
+                                                                                       cause.message()),
+                                                    type));
+            }
+        }
     }
 
     /// Returns true if the given interface should be picked up by the processor.
@@ -274,7 +290,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         // A document method reads one column, so it has no row record to map or check against the SELECT list.
         var resolved = documentRepr.isPresent()
                        ? new TypeMirrorResolver.ResolvedReturn(declared.kind(),
-                                                               declared.innerTypeName(),
+                                                               documentTypeName(execElement, declared),
                                                                declared.simpleTypeName(),
                                                                false,
                                                                Option.empty(),
@@ -305,7 +321,13 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         var pairing = schemaOpt.map(schema -> parsedCst.fold(_ -> SqlParamPairing.Pairing.NONE,
                                                              cst -> SqlParamPairing.pairing(cst, bindOrder, schema)))
                                .or(SqlParamPairing.Pairing.NONE);
-        var boundBody = boundBodyParams(execElement, expansion.bodyParams(), jsonBindTargets(pairing));
+        // A tree the parser cannot give shows no position, so no parameter of that statement is a whole value.
+        var outsideWholeValue = parsedCst.fold(_ -> Set.copyOf(bindOrder),
+                                               cst -> SqlParamPairing.outsideWholeValue(cst, bindOrder));
+        var boundBody = boundBodyParams(execElement,
+                                        expansion.bodyParams(),
+                                        jsonBindTargets(pairing),
+                                        outsideWholeValue);
         var inferred = inferredDocuments(execElement);
         schemaOpt.onPresent(schema -> validateQueryParamTypes(execElement,
                                                               expansion.sql(),
@@ -486,6 +508,15 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     }
 
     // `T` of `Promise<T>`, `Promise<Option<T>>` or `Promise<List<T>>`.
+    // A `List` or `Map` document keeps its type arguments in the generated signature (#3969); no other document
+    // type has any.
+    private static String documentTypeName(ExecutableElement execElement, TypeMirrorResolver.ResolvedReturn declared) {
+        return documentType(execElement.getReturnType(), declared.kind()) instanceof DeclaredType type
+               && JsonbCodecs.isContainer(type.asElement())
+               ? JsonbCodecs.sourceName(type)
+               : declared.innerTypeName();
+    }
+
     private static TypeMirror documentType(TypeMirror returnType, MethodAnalyzer.ReturnKind kind) {
         var inner = ((DeclaredType) returnType).getTypeArguments().getFirst();
         return kind == MethodAnalyzer.ReturnKind.SINGLE
@@ -654,7 +685,8 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
                       : params;
         var boundBody = boundBodyParams(execElement,
                                         rawBody,
-                                        crudJsonBindTargets(parsed, table, rawBody));
+                                        crudJsonBindTargets(parsed, table, rawBody),
+                                        crudOutsideWholeValue(parsed, rawBody));
         validateCrudParamTypes(execElement, parsed, table, boundBody);
         if (recordExpansion.hasExpansion()) {
             validateJsonbComponents(execElement, table, recordParamElement(execElement));
@@ -717,11 +749,10 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
             return null;
         }
         var mapperColumns = boundMapperColumns(execElement, resolved, resolveMapperColumns(execElement, resolved), Set.of());
-        var boundBody = boundBodyParams(execElement,
-                                        recordExpansion.hasExpansion()
-                                        ? recordExpansion.bodyParams()
-                                        : params,
-                                        Set.of());
+        var rawBody = recordExpansion.hasExpansion()
+                      ? recordExpansion.bodyParams()
+                      : params;
+        var boundBody = boundBodyParams(execElement, rawBody, Set.of(), crudOutsideWholeValue(parsed, rawBody));
         return new FactoryGenerator.MethodInfo(methodName,
                                                FactoryGenerator.toSqlConstantName(methodName),
                                                sql,
@@ -860,8 +891,21 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         return isMarked(paramElement) || ValueMappingResolver.resolve(paramElement.asType()).isPresent();
     }
 
+    /// Whether `element` is a JSON document by its own marker or, for a param or a record component, by the marker on
+    /// its type (#2392), `Option` of it included. A method is marked by its own annotation only: its type is its call
+    /// signature.
     private static boolean isMarked(Element element) {
-        return element.getAnnotation(Jsonb.class) != null;
+        return element.getAnnotation(Jsonb.class) != null || hasMarkedType(element);
+    }
+
+    private static boolean hasMarkedType(Element element) {
+        var kind = element.getKind();
+        return (kind == ElementKind.PARAMETER || kind == ElementKind.RECORD_COMPONENT) && isMarkedType(optionElement(element.asType()).or(element.asType()));
+    }
+
+    private static boolean isMarkedType(TypeMirror type) {
+        return type instanceof DeclaredType declared && INFERRED_KINDS.contains(declared.asElement().getKind())
+               && declared.asElement().getAnnotation(Jsonb.class) != null;
     }
 
     private static boolean isScalarType(String typeName) {
@@ -871,31 +915,57 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     /// How `element` (a param or record component) crosses the column boundary when its type is not a plain column
     /// type: a `@Jsonb` document, a value object's `ValueMapping`, a document inferred from a json/jsonb column the
     /// schema knows (`onJsonColumn`), or an `Option` of a column type or value object. Empty when it is none of these.
-    private Option<ColumnRepr> reprFor(Element element, ExecutableElement site, boolean onJsonColumn) {
+    /// A `List` or `Map` is bound as one document only where a whole value is taken. In any other position
+    /// (`outsideWholeValue`) it is never inferred as one, and a marked one is refused.
+    private Option<ColumnRepr> reprFor(Element element,
+                                       ExecutableElement site,
+                                       boolean onJsonColumn,
+                                       boolean outsideWholeValue) {
         var type = element.asType();
+        var misplaced = outsideWholeValue && isContainerType(type);
         if (isMarked(element)) {
+            if (misplaced) {
+                error(ProcessorError.documentOutsideWholeValue(element.getSimpleName().toString()), site);
+            }
             return Option.some(documentRepr(element, type, site, false));
         }
         var binding = ValueMappingResolver.resolve(type);
         if (binding.isPresent()) {
             return binding.map(ColumnRepr.class::cast);
         }
-        if (onJsonColumn && isInferredDocument(type)) {
+        if (onJsonColumn && !misplaced && isInferredDocument(type)) {
             return Option.some(documentRepr(element, type, site, true));
         }
         return optionElement(type).flatMap(QueryAnnotationProcessor::nullableRepr);
     }
 
-    /// A record or enum (or `Option` of one) without a `ValueMapping` is a document when its column is json/jsonb: an
+    /// A record, enum, `List` or `Map` (or `Option` of one) without a `ValueMapping` is a document when its column is
+    /// json/jsonb: an
     /// enum is then a JSON string. On a column the schema does not know, an enum stays marked.
     private static boolean isInferredDocument(TypeMirror type) {
         var target = optionElement(type).or(type);
-        return target instanceof DeclaredType declared && INFERRED_KINDS.contains(declared.asElement()
-                                                                                         .getKind()) && ValueMappingResolver.resolve(target)
-                                                                                                                            .isEmpty();
+        return target instanceof DeclaredType declared && isInferable(declared.asElement()) && ValueMappingResolver.resolve(target)
+                                                                                                                  .isEmpty();
+    }
+
+    private static boolean isContainerType(TypeMirror type) {
+        return optionElement(type).or(type) instanceof DeclaredType declared
+               && JsonbCodecs.isContainer(declared.asElement());
+    }
+
+    private static boolean isInferable(Element element) {
+        return INFERRED_KINDS.contains(element.getKind()) || JsonbCodecs.isContainer(element);
     }
 
     private static final Set<ElementKind> INFERRED_KINDS = Set.of(ElementKind.RECORD, ElementKind.ENUM);
+
+    private static final Set<MethodNameParser.Operator> WHOLE_VALUE_OPERATORS = Set.of(MethodNameParser.Operator.EQUALS,
+                                                                                       MethodNameParser.Operator.NOT_EQUALS,
+                                                                                       MethodNameParser.Operator.GREATER_THAN,
+                                                                                       MethodNameParser.Operator.GREATER_THAN_OR_EQUAL,
+                                                                                       MethodNameParser.Operator.LESS_THAN,
+                                                                                       MethodNameParser.Operator.LESS_THAN_OR_EQUAL,
+                                                                                       MethodNameParser.Operator.BETWEEN);
 
     /// The params that are documents only by inference, when their column is json/jsonb: neither `@Jsonb` nor
     /// value-mapped. A component of an expanded record pairs only with its own column, so it never reaches the regex
@@ -958,8 +1028,9 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     /// the lowering expression for binding).
     private List<FactoryGenerator.MethodParam> boundBodyParams(ExecutableElement execElement,
                                                                List<FactoryGenerator.MethodParam> rawBodyParams,
-                                                               Set<String> jsonTargets) {
-        var reprs = collectBindReprs(execElement, jsonTargets);
+                                                               Set<String> jsonTargets,
+                                                               Set<String> outsideWholeValue) {
+        var reprs = collectBindReprs(execElement, jsonTargets, outsideWholeValue);
 
         validateBindReprs(execElement, rawBodyParams, reprs);
 
@@ -968,12 +1039,14 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
 
     /// Maps each bind target (a method param, or a component of an expanded payload record) to its column
     /// representation when it has one.
-    private Map<String, ColumnRepr> collectBindReprs(ExecutableElement execElement, Set<String> jsonTargets) {
+    private Map<String, ColumnRepr> collectBindReprs(ExecutableElement execElement,
+                                                     Set<String> jsonTargets,
+                                                     Set<String> outsideWholeValue) {
         var reprs = new HashMap<String, ColumnRepr>();
 
         for (var param : execElement.getParameters()) {
             var name = param.getSimpleName().toString();
-            var direct = reprFor(param, execElement, jsonTargets.contains(name));
+            var direct = reprFor(param, execElement, jsonTargets.contains(name), outsideWholeValue.contains(name));
 
             if (direct.isPresent()) {
                 reprs.put(name, direct.expect("checked with isPresent above"));
@@ -992,7 +1065,9 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         for (var component : ((TypeElement) ((DeclaredType) recordParam.asType()).asElement()).getEnclosedElements()) {
             if (component.getKind() == ElementKind.RECORD_COMPONENT) {
                 var name = component.getSimpleName().toString();
-                reprFor(component, execElement, jsonTargets.contains(name)).onPresent(repr -> reprs.put(name, repr));
+                // An expanded record is only an `INSERT`'s values or a `SET` list, so each component is a whole value.
+                reprFor(component, execElement, jsonTargets.contains(name), false)
+                    .onPresent(repr -> reprs.put(name, repr));
             }
         }
     }
@@ -1053,7 +1128,8 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         for (var component : innerElement.getEnclosedElements()) {
             if (component.getKind() == ElementKind.RECORD_COMPONENT) {
                 var name = component.getSimpleName().toString();
-                reprFor(component, execElement, jsonTargets.contains(name)).onPresent(repr -> reprs.put(name, repr));
+                reprFor(component, execElement, jsonTargets.contains(name), false)
+                    .onPresent(repr -> reprs.put(name, repr));
             }
         }
 
@@ -1160,6 +1236,23 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
                 jsonColumn(table, condition.columnName()).onPresent(_ -> names.add(name));
             }
             paramIdx += count;
+        }
+        return names;
+    }
+
+    /// The CRUD params of a condition whose operator does not compare the column with one whole value.
+    private static Set<String> crudOutsideWholeValue(MethodNameParser.ParsedMethod parsed,
+                                                     List<FactoryGenerator.MethodParam> rawBody) {
+        var names = new HashSet<String>();
+        var paramIdx = 0;
+        for (var condition : parsed.conditions()) {
+            var end = Math.min(paramIdx + condition.operator().paramCount(), rawBody.size());
+            if (!WHOLE_VALUE_OPERATORS.contains(condition.operator())) {
+                for (int i = paramIdx; i < end; i++) {
+                    names.add(rawBody.get(i).name());
+                }
+            }
+            paramIdx += condition.operator().paramCount();
         }
         return names;
     }

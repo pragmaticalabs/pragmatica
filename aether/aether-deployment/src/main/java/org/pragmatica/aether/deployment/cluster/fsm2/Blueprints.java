@@ -84,8 +84,9 @@ public sealed interface Blueprints {
             return rejected(m, ctx, id, expanded);
         }
 
-        var put = Routes.classify(m.blueprints.get(id), value);
+        var put = Routes.classify(m, id, value);
 
+        m.unnotifiedAttempts = m.unnotifiedAttempts.remove(id);
         Indexer.indexBlueprint(m, id, value);
         if (value.registerOnly()) {
             return m;

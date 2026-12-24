@@ -38,6 +38,9 @@ public class FormatCommand implements Callable<Integer> {
     @picocli.CommandLine.Option(names = {"--mode"}, description = "JBCT mode for this run, overriding jbct.toml and --config: business, infrastructure, format-only or disabled")
     String mode;
 
+    @picocli.CommandLine.Option(names = {"--threads"}, description = "With --check or --dry-run: number of files processed at the same time (default: 4, or the number of processors when lower). Files are always written one at a time")
+    Integer threads;
+
     /// The exit status when the plan holds no file: unchanged from before the run printed its own lines.
     static final int NOTHING_COLLECTED_EXIT = 0;
 
@@ -53,7 +56,11 @@ public class FormatCommand implements Callable<Integer> {
         }
 
         var plan = planned.unwrap();
-        var performed = Invocation.format(Surface.CLI, action()).flatMap(invocation -> runSeam.apply(plan, invocation));
+        var performed = Invocation.format(Surface.CLI,
+                                          action())
+                                  .flatMap(asked -> asked.withThreads(Option.option(threads),
+                                                                      CliRoots.THREADS_FLAG))
+                                  .flatMap(invocation -> runSeam.apply(plan, invocation));
 
         return CliRoots.finish(performed, verbose, NOTHING_COLLECTED_EXIT);
     }

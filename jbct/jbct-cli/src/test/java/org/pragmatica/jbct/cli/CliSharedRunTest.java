@@ -5,9 +5,13 @@ import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.pragmatica.jbct.lint.cst.RunOutcome.Line;
 
@@ -366,5 +370,52 @@ class CliSharedRunTest {
 
         assertThat(run(new ScoreCommand(), off.toString())).isZero();
         assertThat(text()).doesNotContain("maxDensity").doesNotContain("max-density");
+    }
+
+    // ---- #4336: --threads
+
+    @Test
+    void threads_belowOne_isRefusedByEveryCommand() throws Exception {
+        bothModules();
+
+        for (Object command : List.of(new LintCommand(), new CheckCommand(), new ScoreCommand(), new FormatCommand())) {
+            var name = command.getClass().getSimpleName();
+
+            assertThat(run(command, "--threads", "0", repo.toString())).as(name).isEqualTo(2);
+            assertThat(err.toString()).as(name).contains("Error: --threads must be at least 1, not 0");
+            assertThat(out.toString()).as(name).isEmpty();
+        }
+    }
+
+    @Test
+    void threads_anyCount_givesTheStdoutAndExitOfOneThread() throws Exception {
+        bothModules();
+        for (var index = 0; index < 8; index++) {
+            module("more" + index, "mode = \"business\"\n");
+        }
+
+        for (var command : List.<Supplier<Object>>of(LintCommand::new, CheckCommand::new, ScoreCommand::new)) {
+            assertSameAtAnyThreadCount(command);
+        }
+        assertSameAtAnyThreadCount(FormatCommand::new, "--check");
+    }
+
+    private void assertSameAtAnyThreadCount(Supplier<Object> command, String... options) {
+        var exit = run(command.get(), arguments(options, "--threads", "1"));
+        var stdout = out.toString();
+
+        assertThat(stdout).isNotEmpty();
+        for (var threads : List.of("2", "4", "8")) {
+            assertThat(run(command.get(), arguments(options, "--threads", threads))).as(threads).isEqualTo(exit);
+            assertThat(out.toString()).as(threads).isEqualTo(stdout);
+        }
+        assertThat(run(command.get(), arguments(options))).as("default").isEqualTo(exit);
+        assertThat(out.toString()).as("default").isEqualTo(stdout);
+    }
+
+    private String[] arguments(String[] options, String... more) {
+        return Stream.of(Arrays.stream(options), Arrays.stream(more), Stream.of(repo.toString()))
+                     .flatMap(Function.identity())
+                     .toArray(String[]::new);
     }
 }

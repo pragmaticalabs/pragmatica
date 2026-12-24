@@ -43,21 +43,19 @@ import java.util.TreeSet;
 /// #3846 source scans (memo r3 §2.4 as restated by ruling R1): every scan parses sources with the javac Tree API,
 /// keys each hit by its ENCLOSING METHOD (never by a line) and returns a sorted set the caller asserts EXACTLY.
 ///
-/// - [#sinkHits]: S1. ONE scan over the two sinks of the order (`SerialExecutor.execute`, `Fsm.dispatch`), matched by
-///   name over every call and every member reference, whatever the receiver, so an alias
-///   (`var s = serial; s.execute(r)`) and a handler-side `episode::dispatch` are hits too. It over-reports on purpose:
-///   it fails closed. (`Fsm.followUp` was the third sink until L2 deleted it: a hook's follow-up is now `dispatch`.)
+/// - [#sinkHits]: S1. ONE scan over the sink of the order (`Fsm.dispatch`), matched by name over every call and every
+///   member reference, whatever the receiver, so an alias and a handler-side `episode::dispatch` are hits too. It
+///   over-reports on purpose: it fails closed. (`SerialExecutor.execute` is not scanned: the executor is private to the
+///   context, C-TRBb-1.) (`Fsm.followUp` was the third sink until L2 deleted it: a hook's follow-up is now `dispatch`.)
 /// - [#lifetimeEffects]: S3. `end()`, `schedule(..)`, `scheduleAtFixedRate(..)` whose receiver is neither `SharedScheduler`
 ///   nor a handle (`episode`, `nodeLifetime`; a handle's `schedule` and `scheduleAtFixedRate` are steps bound to its origin, #3846 A9, A10).
 /// - [#hookDispatchers] and [#hookHandleDispatches]: S4a and S4b, over one file (the leader states).
 ///
-/// - [#drainerExits]: R1's "not claimed" rows, the calls out of the drainer into code no scan can read.
-///
 /// The standing assertions are [LeaderSinkScanTest] and [LeaderOrderPathScanTest]; the greps are `scripts/inventory-3846.py`.
 final class SourceScans {
-    /// The two sinks of the order, plus the two in-leader wrappers that reach `Fsm.dispatch` (#3846, lanes C/St/F
+    /// The sink of the order, plus the two in-leader wrappers that reach `Fsm.dispatch` (#3846, lanes C/St/F
     /// delete them one by one; their entries leave the committed sets then).
-    static final Set<String> SINKS = Set.of("execute", "dispatch", "dispatchConfined", "dispatchSelf");
+    static final Set<String> SINKS = Set.of("dispatch", "dispatchConfined", "dispatchSelf");
     static final Set<String> LIFETIME_EFFECTS = Set.of("end", "schedule", "scheduleAtFixedRate");
     static final Set<String> HOOKS = Set.of("onEntry", "onEntered", "onExit", "onCasLost");
     /// A BARE dispatch: one that does not go through an episode handle (`dispatchSelf`, `dispatchConfined`, or `dispatch`
@@ -70,10 +68,6 @@ final class SourceScans {
     /// `nodeLifetime` handle (the view re-assertion, A11, #3846 L3b), and the pre-vote's `current.led`, the `Led` entry's
     /// handle its episode keeps for the round and retry timers (A13, #3846 L3b2).
     static final Set<String> HANDLE_SCHEDULE_RECEIVERS = Set.of("episode", "nodeLifetime", "current.led");
-    /// Calls out of the drainer into code the scan cannot read (ruling R1): the message router and the react executor.
-    /// Every one is a row of the paths table marked "not claimed". The observer lives inside `Fsm` (statemachine, S2's
-    /// scope; production's is `FsmObserver.noop()`), and listeners are reached through `route`.
-    static final Set<String> EXITS = Set.of("route", "react");
     /// The calls whose lambda arguments are tasks of their own (a separate admission): the old `serialized` and the
     /// handle's `schedule`, `scheduleAtFixedRate` and `onResult`, which run their event on the drainer later (#3846 A9, A10).
     static final Set<String> CUTS = Set.of("serialized", "schedule", "scheduleAtFixedRate", "onResult");
@@ -100,11 +94,6 @@ final class SourceScans {
     /// S1. Key: `File:Enclosing > sink`, value: the number of hits in that method.
     static TreeMap<String, Integer> sinkHits(Map<String, String> sources) {
         return count(sources, SINKS::contains, call -> true);
-    }
-
-    /// R1's "not claimed" rows. Key: `File:Enclosing > route|react`, value: the number of calls in that method.
-    static TreeMap<String, Integer> drainerExits(Map<String, String> sources) {
-        return count(sources, EXITS::contains, call -> true);
     }
 
     /// S3. Key: `File:Enclosing > name(receiver)`.

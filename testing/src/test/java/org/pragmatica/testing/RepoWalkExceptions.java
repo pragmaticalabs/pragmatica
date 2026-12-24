@@ -35,6 +35,8 @@ import java.util.Map;
 final class RepoWalkExceptions {
     /// The root is a directory the test itself creates (`@TempDir`, `createTempDirectory`, a data directory under one): no other
     /// module writes there. `M1MeasureTest` is here for the temp copy it walks, and under [#CLASSES] for the class directory it copies.
+    /// `AetherNodeStorageIdentityBootTest` deletes `stream-segments` in its own module directory, which exists only if the boot under
+    /// test wrongly created it; the test asserts first that it is absent.
     private static final List<String> TEMP = List.of(
         "aether/aether-stream/src/test/java/org/pragmatica/aether/stream/EmptiedPartitionRestartTest.java",
         "aether/aether-stream/src/test/java/org/pragmatica/aether/stream/OwnerAdvanceLeaseTest.java",
@@ -62,17 +64,18 @@ final class RepoWalkExceptions {
         "aether/cli/src/test/java/org/pragmatica/aether/cli/cluster/BootstrapLaunchOnceTest.java",
         "aether/cli/src/test/java/org/pragmatica/aether/cli/cluster/BootstrapLaunchOnceTest.java",
         "aether/cli/src/test/java/org/pragmatica/aether/cli/cluster/BootstrapLaunchOnceTest.java",
-        "aether/cli/src/test/java/org/pragmatica/aether/cli/cluster/LedgerDirExtension.java",
         "aether/cli/src/test/java/org/pragmatica/aether/cli/cluster/SshKeyResolverTest.java",
         "aether/ember/src/test/java/org/pragmatica/aether/ember/EmberColdRestartAckedLossTripwireTest.java",
         "aether/ember/src/test/java/org/pragmatica/aether/ember/IdentityRestartHarness.java",
         "aether/ember/src/test/java/org/pragmatica/aether/ember/M1MeasureTest.java",
         "aether/ember/src/test/java/org/pragmatica/aether/ember/StreamTripwireSupport.java",
         "aether/environment/docker/src/test/java/org/pragmatica/aether/environment/docker/SingleFileTarTest.java",
-        "aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/MultiPartitionCrashDurabilityTest.java",
-        "aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/StreamCrashDurabilityTest.java",
+        "aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/LiveDirectoryInspection.java",
+        "aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/LiveDirectoryInspectionTest.java",
+        "aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/LiveDirectoryInspectionTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/http/AppHttpServerIngestGateTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/http/ForwardByReferenceScenario.java",
+        "aether/node/src/test/java/org/pragmatica/aether/node/AetherNodeStorageIdentityBootTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/StorageDegradeEventsTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/StorageFactoryVolumeSentinelTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/StreamDirectoryDurabilityTest.java",
@@ -106,7 +109,11 @@ final class RepoWalkExceptions {
         "aether/node/src/test/java/org/pragmatica/aether/node/deployment/FsmWarningCatalogueTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/deployment/WiringArchitectureTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/deployment/WiringArchitectureTest.java",
-        "aether/pg-tools/pg-parser/src/test/java/org/pragmatica/aether/pg/parser/SqlCorpus.java"
+        "aether/pg-tools/pg-parser/src/test/java/org/pragmatica/aether/pg/parser/SqlCorpus.java",
+        "jbct/slice-processor/src/test/java/org/pragmatica/jbct/slice/FactoryGoldenTest.java",
+        "jbct/slice-processor/src/test/java/org/pragmatica/jbct/slice/FactoryGoldenTest.java",
+        "jbct/slice-processor/src/test/java/org/pragmatica/jbct/slice/FactoryGoldenTest.java",
+        "jbct/slice-processor/src/test/java/org/pragmatica/jbct/slice/FactoryGoldenTest.java"
     );
 
     /// The root is a class directory (the code source of a class the test loaded): complete before the forked JVM that runs the
@@ -119,9 +126,11 @@ final class RepoWalkExceptions {
         "aether/ember/src/test/java/org/pragmatica/aether/ember/M1EchoPreflight.java",
         "aether/ember/src/test/java/org/pragmatica/aether/ember/M1MeasureTest.java",
         "aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/KnownRedExtensionTest.java",
+        "aether/node/src/test/java/org/pragmatica/aether/api/ProblemTypeGoldenTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/api/routes/ManagementStatusCoverageTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/OldArityCallerTripwireTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/ReplicaSeam.java",
+        "aether/resource/db-jooq-async/src/test/java/org/pragmatica/aether/resource/db/jooq/async/NoR2dbcInPublicSurfaceTest.java",
         "integrations/cluster/src/test/java/org/pragmatica/cluster/state/kvstore/ReplicaSeam.java"
     );
 

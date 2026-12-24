@@ -267,6 +267,8 @@ Variable resolution is **two-phase**. The CLI produces two artifacts stored in t
 
 **REQ-4.2.7** (cloud credential propagation): For sources of `type = "cloud"`, the CLI-resolved value of `credentials` MUST be written into each node's per-node TOML overlay under `[cloud.credentials].api_token` so the consensus leader can authenticate with the cloud provider when auto-provisioning nodes during runtime `/api/v1/cluster/scale` operations. The literal token (not the `${env:...}` placeholder) is distributed to every cluster node, because any core node may become the consensus leader after failover and the leader is the sole caller of `ComputeProvider.provision()`. Operators MUST treat the cluster's per-node TOML files as containing the cloud project's full-access credential and protect them accordingly (see [`reference/cloud-integration.md` § Credential Propagation to Nodes](../reference/cloud-integration.md#credential-propagation-to-nodes)). For deployments that cannot accept this propagation model, defer cloud auto-scaling and use external orchestration to call `/api/v1/cluster/scale` only after manually provisioning nodes — or wait for the secrets-provider runtime resolution path (RC2; see issue tracking the investigation).
 
+**REQ-4.2.8** (multi-line values, #2066): a `${env:...}` / `${secrets:...}` value is substituted into the TOML text before it is parsed, so it MUST be a single line without a double quote. A multi-line value (a PEM private key) is written on one line with each newline as the two characters `\n` (`-----BEGIN PRIVATE KEY-----\nMIIE...\n-----END PRIVATE KEY-----`); the TOML parser turns the escape back into the newline. A value holding a real newline, carriage return or quote is refused at resolution, naming the reference and the TOML key it sits under.
+
 ### 4.3 Resolution Pipeline
 
 ```
@@ -932,7 +934,7 @@ The bootstrap command `aether cluster bootstrap --config <file>` executes six se
 
 ## 9. Apply Flow (Desired-State Diffing)
 
-The command `aether cluster apply --config <file>` performs desired-state reconciliation.
+The command `aether cluster apply <file>` performs desired-state reconciliation.
 
 ### 9.1 Prerequisite
 
@@ -943,12 +945,10 @@ The config file is the **complete desired state**. There is no partial config. E
 ```
 1. Parse and validate desired config (same as bootstrap Phase 1)
 2. Fetch current state from running cluster: GET /api/v1/cluster/config
-3. Pre-flight cluster-health check: verify every configured core node
-   is currently responding and consensus reports a healthy leader.
-   Refuse to proceed if the cluster is degraded.
+3. Removed (#3925, #686): no pre-flight cluster-health check runs.
 4. Compute diff at (source, role) granularity
-5. Present plan to operator (terraform-style output)
-6. On confirmation (or --yes flag), execute delta wave by wave
+5. Present the plan to the operator (`--dry-run` stops here)
+6. Apply scale changes (no confirmation prompt)
 7. Update stored cluster config in consensus KV-Store
 ```
 
@@ -956,11 +956,11 @@ The config file is the **complete desired state**. There is no partial config. E
 
 **REQ-9.2.2**: `apply` MUST NOT fall back to local stored state or cached config if the cluster is unreachable — that would risk acting on a stale plan. The "I'm offline, reconcile from cache" use case is deferred to a future `aether cluster bootstrap --resume` extension.
 
-**REQ-9.2.3**: The pre-flight cluster-health check (step 3) refuses to proceed if any configured core is down or consensus reports no stable leader. Operators recover via `aether cluster status` to identify the degraded node before re-running `apply`.
+**REQ-9.2.3**: Removed (#3925, #686). The pre-flight cluster-health refusal existed only in the deleted client-side executor. Check `aether cluster status` before running `apply`.
 
 ### 9.3 Diff Categories
 
-The diff operates at `(source, role)` granularity. Changes are classified, ordered into waves, and executed with the safety policy documented below.
+The diff operates at `(source, role)` granularity. In this release `apply` actuates only worker and core count changes (scale). The other rows of the table, and the replace-before-retire, rolling-restart and ordering rules below it, are not implemented.
 
 | Change Type                          | Symbol | Action                                                                                |
 |--------------------------------------|--------|---------------------------------------------------------------------------------------|
@@ -982,11 +982,11 @@ The diff operates at `(source, role)` granularity. Changes are classified, order
 
 **REQ-9.3.2**: Immutable fields (cluster name) MUST be rejected. The diff MUST report these as errors, not actionable changes.
 
-**REQ-9.3.3**: A wave failure (any node failing to come up or drain within its timeout) **halts in place**. `apply` does not auto-rollback and does not auto-continue. The operator must explicitly re-invoke `apply --resume` to retry the remaining waves. Unwinding the changes already applied (`apply --rollback`) is **not implemented (#686)**: the flag fails with a non-zero exit and changes nothing; the intended behaviour is described under REQ-9.3.5.
+**REQ-9.3.3**: Removed (#3925, #686). The client-side wave rollout it described is deleted; `apply` actuates scale changes only.
 
-**REQ-9.3.4**: Runtime changes that alter the wire protocol between Aether versions cannot use rolling restart — they require a full-cluster replacement via source-level change. The diff engine flags cross-major-version runtime upgrades and forces the replace-before-retire path.
+**REQ-9.3.4**: Removed (#3925, #686). Nothing forces a replace-before-retire path; wave ordering and rolling restart are not performed by `apply`.
 
-**REQ-9.3.5**: `apply --resume` reads the last wave state and continues from the first unfinished wave, re-running pre-flight before each resumption. `apply --rollback` (#686) terminates the VMs the ledger recorded, newest first, as described in `reference/cli.md`; it does not recreate nodes a wave removed (they are listed as not restored). The earlier design intent was to reverse completed waves in LIFO order: re-provision drained nodes, re-join cluster, destroy nodes that were added, restore prior firewall rules.
+**REQ-9.3.5**: Removed (#3925, #686). `apply --resume` and `apply --rollback` do not exist; a server-side rollout is a separate design.
 
 > **Superseded by #1543 (2026-10-09):** the runtime-change and source-level rolling restarts described in this section (drain and destroy a node, then start another in its place, the SSH branch under the same id) are no longer executed: `apply` refuses a runtime change with an error naming the supported ways. Nodes move onto new software by replacement under a fresh id (`aether cluster upgrade --version X.Y.Z --wait`, `POST /api/v1/nodes/replace/{id}`). There is no supported way today to change a source role's runtime profile on a running cluster.
 
@@ -1004,8 +1004,6 @@ Desired: 7 cores, 5 workers, 4 spot (3 sources)
   ~ aws-us-east-1a.worker                runtime: ember -> container   (rolling, max_unavailable=1)
   + aws-us-east-1a.spot                  count=4   instance=t3.medium
   - legacy-office.worker                 (3 nodes will be drained and destroyed)
-
-Apply these changes? [y/N]
 ```
 
 > **The instance types in this sample output are EXAMPLES.** Providers retire instance types and
@@ -1022,11 +1020,8 @@ Apply these changes? [y/N]
 | `aether cluster bootstrap --config <file>` | Full bootstrap from config file |
 | `aether cluster bootstrap --config <file> --dry-run` | Validate and show plan without provisioning |
 | `aether cluster bootstrap --config <file> --resume` | Resume failed bootstrap from last successful phase |
-| `aether cluster apply --config <file>` | Desired-state diff and apply |
-| `aether cluster apply --config <file> --dry-run` | Show diff plan only |
-| `aether cluster apply --config <file> --yes` | Apply without confirmation prompt |
-| `aether cluster apply --resume` | Resume a halted-in-place apply from the first unfinished wave |
-| `aether cluster apply --rollback` | Terminates the VMs the halted apply's ledger recorded (#686); non-zero and ledger kept if any is left |
+| `aether cluster apply <file>` | Desired-state diff and apply |
+| `aether cluster apply <file> --dry-run` | Show diff plan only |
 | `aether cluster destroy [--yes]` | Full cluster teardown |
 
 ### 10.2 Operational Commands
@@ -1148,6 +1143,8 @@ The `CloudProvider` SPI in §11.1 is a **new, higher-level** interface specifica
 
 ### 12.1 Per-Source Checks
 
+The ids below are the registry `PreflightRule` (`aether-config`): an id is defined once here and there, never reused or renumbered. PF-29..PF-33 were never assigned. A spec that plans new checks takes ids above the highest one in this table.
+
 | ID     | Check                                                                 | Source Type | Severity |
 |--------|-----------------------------------------------------------------------|-------------|----------|
 | PF-01  | Source type valid; `inherit` resolves                                 | All         | Error    |
@@ -1174,7 +1171,15 @@ The `CloudProvider` SPI in §11.1 is a **new, higher-level** interface specifica
 | PF-22  | SSH sub-tables: `runtime` must be `"container"` (the only runtime launched over SSH — #1090) | SSH | Error |
 | PF-23  | Provider implements ingress management when `allow_ingress` declared  | Cloud       | Error    |
 | PF-24  | Management port not open to `0.0.0.0/0` while the management plane's effective `security_mode` is `"none"` (its own `[management] security_mode`, else inherited from `[app-http]`) ; also refuses a `security_mode` no node can honour (`[management]` `jwt`, or an unrecognised value in either section) | Cloud       | Error    |
+| PF-25  | `[operations.auto_heal] enabled = false` refused: the flag has no runtime effect, so accepting it would silently do nothing (#575/#675) | All | Error |
+| PF-26  | A key the runtime never reads is refused instead of silently ignored: `[operations.auto_heal]` tunables (#675) and `replacement_ceiling` on a non-cloud source (#1049) | All | Error |
 | PF-27  | A host is declared by at most one SSH source (PF-09 is intra-source)   | SSH         | Error    |
+| PF-28  | A cloud source carries every credential key its provider requires (`CloudCredentialSchema`), and its `node_config` `[cloud.credentials]` location (region/zone/location) does not disagree with the source's own (#2059, #2066) | Cloud | Error |
+| PF-34  | A source whose `[app-http] security_mode` is `"jwt"` carries a usable `jwks_url` (#909) | All | Error |
+| PF-35  | The composed node config loads under the node's own loader: no wrong-typed value, invalid enumerated token, boolean, duration or size, or removed key (#1455) | All | Error |
+| PF-36  | The cluster name fits the provider's server-name budget (`<cluster>-<nodeId>`, at most 63 characters on Hetzner) | Cloud | Error |
+| PF-37  | `cost_class = "spot"` only where a `spot` role is allowed: on a cloud source whose provider supports preemptible instances | All | Error |
+| PF-38  | The fleet cap is the cluster-level `[cluster] max_nodes`; `node_config.cluster.max_nodes` on a source is refused | All | Error |
 
 ### 12.2 Cluster-Level Checks
 
@@ -1394,10 +1399,13 @@ databases.default = "${env:HETZNER_DB_URL}"
 [template.aws-base]
 type = "cloud"
 provider = "aws"
-credentials = "${env:AWS_ACCESS_KEY}"
 # EXAMPLE region — the region decides where your data resides; choose it deliberately.
 region = "us-east-1"
 databases.default = "${env:AWS_DB_URL}"
+
+[template.aws-base.node_config.cloud.credentials]
+access_key_id     = "${env:AWS_ACCESS_KEY_ID}"
+secret_access_key = "${env:AWS_SECRET_ACCESS_KEY}"
 
 [source.hetzner-eu-fsn1-dc14]
 inherit = "hetzner-base"
@@ -1548,8 +1556,11 @@ databases.analytics = "postgresql://user@analytics.example.com:5432/analytics"
 [template.aws-base]
 type = "cloud"
 provider = "aws"
-credentials = "${env:AWS_ACCESS_KEY}"
 databases.default = "postgresql://user@us-rds.example.com:5432/app"
+
+[template.aws-base.node_config.cloud.credentials]
+access_key_id     = "${env:AWS_ACCESS_KEY_ID}"
+secret_access_key = "${env:AWS_SECRET_ACCESS_KEY}"
 
 [source.hetzner-eu-fsn1-dc14]
 inherit = "hetzner-base"
@@ -1697,7 +1708,7 @@ This model supports only a **single deployment type** and a **single runtime** p
 | `DeploymentSpec`            | Split into `SourceProfile` + `RuntimeProfile` + `RoleSubTable`                                             |
 | `ClusterConfigParser`       | Rewrite for new TOML schema, including template inheritance resolver                                       |
 | `ClusterConfigValidator`    | Rewrite with per-source + per-role + cross-source validation                                               |
-| `ClusterConfigDiff`         | Rewrite for `(source, role)` granularity and wave-based apply                                              |
+| `ClusterConfigDiff`         | Rewrite for `(source, role)` granularity (wave-based apply removed, #3925)                                 |
 | `ConfigReferenceResolver`   | Extend with `include` file support and template resolution                                                 |
 | `CloudProvider` SPI         | Gains `checkQuota`, `openIngress`, `closeIngress`, `supportsPreemptible`, `provisionSpot`                  |
 | `EnvironmentIntegration`    | Gains `Option<FloatingIpProvider> floatingIp()` plus per-provider implementations                          |

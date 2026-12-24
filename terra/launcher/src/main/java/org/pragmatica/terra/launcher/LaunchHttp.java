@@ -22,6 +22,7 @@ import org.pragmatica.aether.config.JwtKeyMode;
 import org.pragmatica.aether.config.JwtSecret;
 import org.pragmatica.aether.http.handler.security.SecurityPolicy;
 import org.pragmatica.aether.http.security.HttpAuthenticator;
+import org.pragmatica.aether.http.security.JwtSignerSource;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.http.routing.RouteMountMode;
 import org.pragmatica.http.server.HttpServerConfig;
@@ -38,8 +39,13 @@ import org.pragmatica.terra.http.TerraHttpConfig;
 
 
 /// `unsupplied` names the runtime inputs (deployment secrets) the settings declare but the environment did not supply:
-/// always empty under [RuntimeInputs#REQUIRED], which refuses the load instead.
-record LaunchHttp(TerraHttpConfig config, Fn0<HttpAuthenticator> authenticator, List<String> unsupplied) {
+/// always empty under [RuntimeInputs#REQUIRED], which refuses the load instead. `jwtSigning` (#3800) is present only when
+/// the authenticator is a JWT validator, and is built from the same [JwtConfig] that validator is built from; it is what
+/// the plan stamps for the application's `@Jwt` signer, and carries no accessor to the config or its secret.
+record LaunchHttp(TerraHttpConfig config,
+                  Fn0<HttpAuthenticator> authenticator,
+                  List<String> unsupplied,
+                  Option<JwtSignerSource> jwtSigning) {
     /// Whether a runtime input, a deployment secret, that is absent refuses the load (#3026). A launch needs it. `--check`
     /// runs at build time, where the deployment's secrets are not: it checks everything else, names the absent input,
     /// and the launch keeps refusing.
@@ -48,9 +54,16 @@ record LaunchHttp(TerraHttpConfig config, Fn0<HttpAuthenticator> authenticator, 
         DEFERRED
     }
 
-    private record Security(SecurityPolicy policy, Fn0<HttpAuthenticator> authenticator, List<String> unsupplied) {
+    private record Security(SecurityPolicy policy,
+                            Fn0<HttpAuthenticator> authenticator,
+                            List<String> unsupplied,
+                            Option<JwtSignerSource> jwtSigning) {
         Security(SecurityPolicy policy, Fn0<HttpAuthenticator> authenticator) {
             this(policy, authenticator, List.of());
+        }
+
+        Security(SecurityPolicy policy, Fn0<HttpAuthenticator> authenticator, List<String> unsupplied) {
+            this(policy, authenticator, unsupplied, Option.none());
         }
     }
 
@@ -137,7 +150,8 @@ record LaunchHttp(TerraHttpConfig config, Fn0<HttpAuthenticator> authenticator, 
                                                security.policy())
                               .map(config -> new LaunchHttp(config,
                                                             security.authenticator(),
-                                                            security.unsupplied()));
+                                                            security.unsupplied(),
+                                                            security.jwtSigning()));
     }
 
     private static Result<RouteMountMode> mountMode(ConfigurationProvider settings) {
@@ -351,7 +365,8 @@ record LaunchHttp(TerraHttpConfig config, Fn0<HttpAuthenticator> authenticator, 
                             jwt.keyMode() == JwtKeyMode.HS256 && jwt.sharedSecret()
                                                                     .isEmpty()
                             ? List.of("jwt.secret")
-                            : List.of());
+                            : List.of(),
+                            Option.some(JwtSignerSource.jwtSignerSource(jwt)));
     }
 
     private static Result<JwtConfig> jwtConfig(ConfigurationProvider settings,

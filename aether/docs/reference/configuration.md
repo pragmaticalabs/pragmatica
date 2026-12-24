@@ -62,7 +62,6 @@ before calling `.build()`):
 | `timeouts` | `TimeoutsConfig.timeoutsConfig()` |
 | `workerConfig` | `Option.none()` |
 | `deploymentDefaults` | `DeploymentDefaults.DEFAULT` |
-| `clusterFormation` | `ClusterFormationConfig.defaults()` |
 
 Three fields have no builder stage at all — they're set on the built config, because their
 authoritative source is resolved outside the builder (see the `withAutoHeal`/`withClusterName`/
@@ -142,16 +141,11 @@ ControllerConfig.controllerConfig(
 ```bash
 # View current config
 curl http://localhost:8080/api/v1/controller/config
-
-# Update config
-curl -X POST http://localhost:8080/api/v1/controller/config \
-  -H "Content-Type: application/json" \
-  -d '{
-    "cpuScaleUpThreshold": 0.75,
-    "cpuScaleDownThreshold": 0.15,
-    "evaluationIntervalMs": 2000
-  }'
 ```
+
+`POST /api/v1/controller/config` refuses `cpuScaleUpThreshold`, `cpuScaleDownThreshold`, `callRateScaleUpThreshold` and
+`evaluationIntervalMs` with a 400: the control loop reads none of them (it reads `warmUpPeriodMs`, `sliceCooldownMs` and the scaling
+configuration). The response names the `scalingConfig` setting to use instead.
 
 ## Topology Configuration
 
@@ -367,16 +361,20 @@ truncated read.
 **Reverse-direction refusal.** The legacy-plaintext checks above guard *enabling* encryption over
 existing plaintext; boot also refuses the opposite move — *disabling* encryption (or omitting
 `[storage.encryption]` entirely) over a tier that already holds ciphertext. Both local-disk and DHT
-tiers write a `.encryption-enabled` marker the first time encryption is enabled over them (a file at
-the disk directory's root; a key under the DHT tier's `<name>-blocks` namespace). If that marker is
-present and no keyring resolves for the instance, boot fails with `EncryptedTierRequiresKeyring`
-naming the instance and the key id blocks were last written under, instead of silently handing back
+tiers record a marker the first time encryption is enabled over them: a `.encryption-enabled` file at
+the disk directory's root, and for the DHT tier's `<name>-blocks` namespace an encryption-marker entry in
+Core KV (so it is part of the cluster state `[backup]` saves and restores). If that marker is present
+and no keyring resolves for the instance, boot fails with `EncryptedTierRequiresKeyring` naming the
+instance and, for the disk marker, the key id blocks were last written under (the Core KV marker records
+that the namespace is encrypted, not the key id), instead of silently handing back
 framed `AEC1...` bytes as if they were plaintext content on every read. Recovery: restore
 `[storage.encryption]` with that key id still resolvable in `[storage.encryption.keys]`, or migrate
 to a fresh, unmarked directory or DHT namespace (`#831`). This marker/refusal pair covers the
 per-instance disk/DHT path above and, since `#849`, both sides of the built-in `streams` segment
-tiers: the `stream-segments` DHT namespace is stamped at `stream-segments/.encryption-enabled` on
-the same post-formation admission as every `<name>-blocks` namespace, and refuses the same way.
+tiers: the `stream-segments` DHT namespace carries the same Core KV marker, written and checked on
+the same post-formation admission as every `<name>-blocks` namespace, and refuses the same way. The Core KV marker survives a whole-cluster restart only through `[backup]`: without it the consensus log is in memory only, so a cluster restarted from nothing no longer knows its DHT namespaces were encrypted and this refusal does not fire for them. When the refusal comes from the Core KV marker the key id is not recorded, and the message asks for the original keyring instead of naming a key id.
+
+**Encrypted DHT requires `[backup]` with a remote (O-1219-ENC-B).** Because an encrypted DHT namespace's marker lives only in Core KV, a node refuses to boot with `EncryptedDhtRequiresBackup`, naming the instance, when any instance is encrypted over a DHT tier (or `streams_encrypted` is on with the DHT enabled) and `[backup]` is off, has no `path`, or has a blank `remote`. A local-only backup is refused the same way: it shares the node's failure domain and only the leader holds it. The refused instance builds no tier, and the refused boot writes no encryption marker (a sibling instance built in the same pass may already have created its disk directory). An encrypted instance with no DHT tier (an S3 shared tier, or a node without a DHT) keeps its marker beside its own blocks and is not refused, and neither is a plaintext DHT namespace. Once booted, an encrypted namespace stays gated, and the node stays not-ready, until the leader's backup worker has pushed a capture holding the marker to the remote and recorded that in Core KV (the namespace is then *covered*). Covered means only that a push to the remote holding the marker capture completed. It does not mean that backup can be restored.
 **A refused boot leaves no disk marker behind (`#852`).** Storage construction is two-phase: the
 guards of every configured instance *and* of the built-in `streams` segment tiers all run first, and
 only when all of them pass are the `.encryption-enabled` disk markers written. So a boot refused by
@@ -386,13 +384,18 @@ refusals — stamps no directory at all, and backing the others out to `encrypte
 starts, because there is no marker for their reverse guard to trip on. Two windows stay outside this
 guarantee, and both open only AFTER the boot has been admitted: an I/O error on a marker file, or a
 crash part-way through writing the set, leaves the markers already written (re-running the same
-config completes them; a back-out to `encrypted = false` does not), and the DHT marker is checked
-post-formation (see next paragraph), so its refusal follows disk markers an admitted construction
+config completes them; a back-out to `encrypted = false` does not), and the DHT namespace's Core KV marker is
+checked post-formation (see next paragraph), so its refusal follows disk markers an admitted construction
 already wrote.
 **Timing differs by tier (`#858`/`#874`):** the local-disk marker is checked synchronously during
-storage construction, before the node object exists — a disk read needs no cluster. The DHT marker
-cannot be: its `DHTClient` can only route once cluster formation resolves, so that check runs from
-`start()`, after formation resolves. It does **not** run before the node's HTTP surfaces come up —
+storage construction, before the node object exists — a disk read needs no cluster. The DHT
+namespace's marker cannot be: it lives in Core KV, which this node can read only once cluster formation
+resolves, so that check runs from `start()`, after formation resolves. It reads the marker only once
+the read is current: on a core node, after the `[backup]` restore decision is final (when `[backup]` is
+on) and a consensus barrier round has applied on this node; on a worker, after its replica reports ready
+(re-checked on every attempt) and, with `[backup]` on, the restore decision is final. Until then the
+check answers "pending" and retries, below. [mechanism: `EncryptionMarkerKv#readable` is the only
+precondition of the read, and its unmet branches return non-terminal causes.] It does **not** run before the node's HTTP surfaces come up —
 `managementServer`/`appHttpServer` start earlier in the same `start()` chain and can already accept
 traffic, including the Maven protocol handler's writes, while this check is in flight. What actually
 blocks during that window is every DHT-tier operation on the pending namespace — `get`, `put`,
@@ -403,7 +406,8 @@ already encrypted.
 configured, it fails with `EncryptedTierRequiresKeyring`. That stops the node the same way any other
 `start()` failure does: exit code `1`, the generic "fatal startup failure" path (`Main#exitWithError`).
 See [`node-operations.md`](node-operations.md#exit-codes) for the full table. If the check cannot
-complete (a marker get/put timing out after 30 s, or no DHT quorum while the ring is still converging),
+complete (a marker read or write timing out after 30 s, the restore decision still pending, or no
+consensus quorum yet),
 that is not an answer. The node stays in the cluster and retries with exponential backoff: 1 s,
 doubling to a 30 s cap, jittered, with no give-up bound. Each attempt that fails logs one WARN line
 naming the instance and the attempt number (`DHT encryption-marker check attempt 3 for instance
@@ -438,6 +442,41 @@ resolvable for existing blocks. Re-encrypting already-written blocks under the n
 
 **Migration limitation.** There is no path from an existing plaintext tier to an encrypted one in
 rc4 — enabling `encrypted = true` (or `streams_encrypted = true`) is new-instance/fresh-data only.
+
+## Stream Storage Identity and WAL Directory
+
+Each node's stream data is tied to one id, kept in the file `storage-id` in the node's **stream volume**.
+
+| What | Where | Set by |
+|---|---|---|
+| Stream volume | `stream-segments/` beside the `artifacts` disk path (`/data/aether/stream-segments` by default) | `[storage.artifacts] disk_path` |
+| Id file | `<volume>/storage-id`: one UUID, written once | the node, on an empty volume; an operator, on upgrade |
+| Claim | `<volume>/.storage-identity/`: an exclusive file lock | the node, while it runs |
+| WAL files | `<volume>/<nodeId>/wal`, or `<wal_path>/<nodeId>` | `[storage.streams] wal_path` |
+| WAL disk marker | `<wal_path>/<id>/`, only with an explicit `wal_path` | the node at the mint; an operator, on upgrade |
+
+`wal_path` is the only key of `[storage.streams]` that places data. Give each node a volume of its own, under a parent
+directory of its own: a volume held by another running node or process is refused, and there is no takeover.
+
+**What a node does at boot:**
+
+- Empty volume (a root-level `lost+found` does not count): it mints an id.
+- Volume with an id: it uses it. With `wal_path` set, `<wal_path>/<id>` must be readable.
+- Refused, leaving the volume as found: data but no id file (in the volume, or in `<wal_path>/<nodeId>`); an id file that
+  is not one UUID; an explicit `disk_path` or `wal_path` that does not exist (never created); a missing
+  `<wal_path>/<id>`; a volume that is gone although the node recorded that it was used; a volume held by another
+  writer. The message names the path and what to do.
+- The volume cannot be created, claimed or written, and nothing shows earlier data: a production node refuses to boot.
+  An embedded node (Ember, Forge), or a production node with `AETHER_ALLOW_NON_DURABLE_STREAMS=true`, boots and keeps
+  no stream data on disk: a restart loses records that no other node holds.
+
+**Not detected:** a cloned volume on two hosts (membership refuses the joining node); a volume rolled back or restored
+from an old copy; another node's volume mounted in this node's place; an unmounted volume or WAL disk whose mount point
+exists, which looks empty; `wal_path` removed from the configuration of a volume that has an id; a network filesystem
+without a working lock service. A container with no volume gets a new id each time it is recreated.
+
+Upgrading a node that already has stream data: see
+[Upgrading to 1.0.0-rc6](../operators/runbooks/deployment.md#upgrading-to-100-rc6-storage-identity).
 
 ## Shared Storage Tier Configuration
 
@@ -548,8 +587,8 @@ guards follow the local disk, during storage construction (an object store needs
   that read "no marker" can then list the first ciphertext block another node has just written and refuse with
   `EnablingOverExistingPlaintext`. Nothing is lost and nothing is stamped by the refused node; restarting it
   boots cleanly, because the marker is then present. To avoid the refusal, enable encryption on one node first.
-- **A boot refused after formation keeps the bucket's marker.** When the post-formation DHT marker check refuses a
-  boot (#2268), the node rolls back the disk markers that boot stamped, but never `<prefix>.encryption-enabled`:
+- **A boot refused after formation keeps the bucket's marker.** When the post-formation encryption-marker check of a DHT
+  namespace refuses a boot (#2268), the node rolls back the disk markers that boot stamped, but never `<prefix>.encryption-enabled`:
   the bucket is shared by the cluster, and other nodes may already rely on it. Backing the keyring out after such a
   refusal therefore still meets the marker on the bucket (`EncryptedTierRequiresKeyring`); use a fresh prefix for
   an unencrypted boot.
@@ -725,25 +764,19 @@ var config = AetherNodeConfig.builder()
 
 ## Worker Configuration
 
-```toml
-[worker]
-group_name = "default"
-zone = "local"
-```
+There is no `[worker]` section. Worker nodes were folded into the node layer (#3922): a node that carries `[worker]`
+or `[worker.swim]` is refused at load, with an error naming the key and `removed in rc6`. Every key the section held
+was read by no production code (its only consumer, the worker group-splitting chain, was deleted in #673,
+2026-09-14). Two of them have a live home elsewhere, and the refusal says where:
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `group_name` | string | `"default"` | Logical group name for this worker pool. Parsed, validated and stored; **read by no production code** (see below) |
-| `zone` | string | `"local"` | Zone identifier. Parsed, validated and stored; **read by no production code** (see below). Not the same knob as the `AETHER_ZONE` environment variable |
-| `max_group_size` | — | — | **Removed (#673, 2026-09-14).** A present key is refused at parse: worker group splitting was never wired, and communities are one per source (`<source>-w-0`). Remove the key from any `[worker]` table. |
-| `core_nodes` | string list | `[]` | Core node addresses. Parsed and stored on `WorkerConfig`; **read by no production code** today |
-| `swim.indirect_probes` | int | `3` | Indirect probes per suspected member. Parsed and stored on `SwimSettings`; **read by no production code** today |
-| `swim.max_piggyback` | int | `8` | Maximum piggybacked updates per SWIM message. Parsed and stored on `SwimSettings`; **read by no production code** today |
+| Former key | Where it lives now |
+|------------|--------------------|
+| `[worker] cluster_port` | `[cluster.ports] cluster` |
+| `[worker] zone` | the `AETHER_ZONE` environment variable |
+| `[worker.swim] period`, `probe_timeout`, `suspect_timeout` | `[timeouts.swim]` |
 
-Both keys above are parsed, validated and stored on `AetherNodeConfig`, and then **read by nothing**. Their only
-consumer was the worker group-splitting chain (`GroupMembershipTracker` → `GroupAssignment.computeGroups`), which
-was never wired into a live node and was deleted in #673 (2026-09-14). Setting either key changes no behaviour
-today; they are documented because they are still accepted, not because they do anything.
+Any other former key (`group_name`, `core_nodes`, `max_group_size`, `swim.indirect_probes`, `swim.max_piggyback`) has no
+replacement: delete it. Worker membership uses the cluster SWIM settings.
 
 NodeId-derived zones were removed in #592 (2026-08-17). A node's zone is no longer inferred by splitting its id at
 the last dash — that was identifier parsing rather than zone awareness, and it put `node-1` in a zone called
@@ -775,8 +808,10 @@ When the `[alerts.webhook]` section is absent, webhook delivery is off. A presen
 |-----|------|---------|-------------|
 | `enabled` | boolean | `false` | Turns delivery on. Requires at least one URL: `enabled = true` with an empty `urls` is refused at boot |
 | `urls` | string list | `[]` | Endpoints that receive each forwarded alert as an HTTP `POST` with a JSON body. A node sends to every URL in the list |
-| `retry_count` | int | `3` | Retries, with jittered backoff, after a non-2xx HTTP response. A transport error (connection refused, timeout) is not retried: that delivery fails at once. `0` means one attempt. After the last retry the failure is logged at ERROR and the alert is not re-sent |
+| `retry_count` | int | `3` | Retries, with jittered backoff, after a non-2xx HTTP response. A transport error (connection refused, timeout) or a URL that does not parse is retried the same way. `0` means one attempt. After the last retry the failure is logged at ERROR and the alert is not re-sent |
 | `timeout` | duration | `5s` | Per-request timeout |
+
+Which alerts are forwarded: a threshold alert, when it is raised or changes severity, by every node that evaluates the breach; a node-health alert, once per raise by each node that observes the death (`observedBy` tells the copies apart); the all-instances-failed alert, by the leader. No resolution is sent. Injected alerts are not forwarded. So a webhook can receive one alert for a dead node from every node that observes its death. After a leader change the new leader starts with no failure history: the all-instances-failed alert is sent again only when the new leader sees the failures itself, so if no calls fail after the change, nothing is sent.
 
 ## Backup Configuration
 
@@ -792,7 +827,7 @@ restore = "auto"
 |-------|------|---------|-------------|
 | `enabled` | boolean | `false` | Enable the change-triggered KV backup and the cold-start restore (also needs a non-blank `path`) |
 | `path` | string | env-dependent | Directory holding the backup repository `<path>/kv-backup` |
-| `remote` | string | `""` | Git remote the leader pushes to, fast-forward only |
+| `remote` | string | `""` | Git remote the leader pushes to, fast-forward only. Required (with `enabled` and `path`) when any instance is encrypted over a DHT tier: boot refuses with `EncryptedDhtRequiresBackup` otherwise |
 | `restore` | string | `"auto"` | `auto`: a cold start restores the backup head (fresh when empty); `fresh`: ignore the backup |
 
 Each key is overridable by an environment variable: `AETHER_BACKUP_ENABLED`, `AETHER_BACKUP_PATH`, `AETHER_BACKUP_REMOTE`, `AETHER_BACKUP_RESTORE`.
@@ -1026,26 +1061,32 @@ database = "analytics"
 pool.max_connections = 10
 ```
 
+### Blueprint names
+
+Every key and table in a blueprint is either read or refused. Publish, both as a request body and from an artifact, and `POST /api/v1/blueprints/validate` refuse a name that nothing reads: a misspelled key, an unknown section or `[[table]]`, or a table below or beside a known one. The refusal names the section and the name, and the nearest known name when there is one (`Blueprint name '[deployment] schema_requird' is not read by anything, did you mean [deployment] schema_required?`). A blueprint that is already stored is read the same way. `jbct:generate-blueprint` does not apply this rule: it checks only the section names and root keys of `additions.toml`.
+
+The names read are `id`; `artifact`, `instances`, `minAvailable`, `maxInstances`, `scaleUpThreshold` and `scaleDownThreshold` of each `[[slices]]`; `override_policy` of `[security]`; every route of `[security.overrides]`; and the `[deployment]` keys and canary stages below.
+
 ### Blueprint `[deployment]`
 
-The deployment policy table in the blueprint itself (not `resources.toml`). It exists only when `strategy` is present; without it the blueprint has no deployment config.
+The deployment policy table in the blueprint itself (`blueprint.toml`, or the text submitted to publish), not `resources.toml`. It takes effect when `strategy` or `schema_required` is present, and without one of them its other keys are refused; `schema_required` is resolved once at publish and stored with the blueprint. A `[deployment]` table in `resources.toml` has no effect, and publishing the artifact raises the `deployment-table-in-resources` deploy warning. A project whose blueprint is generated by `jbct:generate-blueprint` writes `[deployment]`, and `[security.overrides]`, in `src/main/blueprint/additions.toml`: the build checks form and section names, publishing checks the values.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `strategy` | string | none (table ignored) | `rolling`, `canary` or `blue-green` |
+| `strategy` | string | `rolling` when `schema_required` is present; otherwise the table's other keys are refused | `rolling`, `canary` or `blue-green` |
 | `max_error_rate` | double | `0.01` | Error-rate ceiling. Parsed and stored on `DeploymentConfig`; of this table the node reads only `schema_required` |
 | `max_latency_ms` | long | `500` | Latency ceiling (ms). Parsed and stored on `DeploymentConfig`; of this table the node reads only `schema_required` |
-| `drain_timeout_ms` | long | `300000` | Drain timeout (ms). Parsed and stored on `DeploymentConfig`; **read by no production code** today. The drain timeout in effect comes from `aether deploy` (`blueGreen.drainTimeoutMs`) |
+| `drain_timeout_ms` | long | `300000` | Drain timeout (ms). Parsed and stored on `DeploymentConfig`; **read by no production code** today. The value given to `aether deploy` (`blueGreen.drainTimeoutMs`) is accepted, and nothing acts on it either |
 | `schema_required` | boolean | `true` | Whether the deployment requires its schema migrations |
 
 Canary stages are an array of tables, `[[deployment.canary.stages]]`, used with `strategy = "canary"`. When the array is absent the defaults are `(traffic_percent, observation_minutes)` = (1,5), (5,5), (25,10), (50,10), (100,0).
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `traffic_percent` | integer | `5` | Share of traffic routed to the new version in this stage. Any number is accepted and truncated to an integer; no range is checked |
-| `observation_minutes` | integer | `5` | Minutes to observe the stage. Any number is accepted and truncated to an integer; no range is checked |
+| `traffic_percent` | integer | `5` | Stage percentage. Not read by the node, and rollouts do not split traffic by percentage. No range is checked |
+| `observation_minutes` | integer | `5` | Intended observation time for the stage. Not read by the node. No range is checked |
 
-A non-numeric value falls back to the default `5`. The stages are parsed and stored on `DeploymentConfig`; no production code reads them today.
+A value that is not an integer is refused. The stages are parsed and stored on `DeploymentConfig`; no production code reads them today.
 
 ## Infrastructure Endpoints (`[endpoints.*]`)
 

@@ -51,24 +51,6 @@ class MalformedValueLoadRefusalTest {
     }
 
     @Test
-    void workerConfigLoader_malformedClusterPort_refusesNamingKeyAndValue() {
-        assertRefused(WorkerConfigLoader.loadFromString("""
-            [worker]
-            core_nodes = ["core-1:localhost:6000"]
-            cluster_port = "6000x"
-            """), "worker.cluster_port", "6000x");
-    }
-
-    @Test
-    void workerConfigLoader_wellFormedClusterPort_loads() {
-        assertThat(WorkerConfigLoader.loadFromString("""
-            [worker]
-            core_nodes = ["core-1:localhost:6000"]
-            cluster_port = 6001
-            """).isSuccess()).isTrue();
-    }
-
-    @Test
     void clusterBootstrapConfigParser_malformedCoreMin_refusesNamingKeyAndValue() {
         assertRefused(ClusterBootstrapConfigParser.parse("""
             config_version = "1.0.0"
@@ -243,11 +225,6 @@ class MalformedValueLoadRefusalTest {
 
     @Test
     void unparseableDurationWithAMillisecondsSibling_isRefusedNotDefaulted() {
-        assertRefusedWithAllowed(WorkerConfigLoader.loadFromString("""
-            [worker]
-            core_nodes = ["core-1:localhost:6000"]
-            heartbeat_interval = "soon"
-            """), "worker.heartbeat_interval", "soon", "a duration such as 30s");
         assertRefusedWithAllowed(ConfigLoader.loadFromString("""
             [cluster]
             environment = "docker"
@@ -256,11 +233,6 @@ class MalformedValueLoadRefusalTest {
             [dht.replication]
             cooldown_delay = "soon"
             """), "dht.replication.cooldown_delay", "soon", "a duration such as 30s");
-        assertThat(WorkerConfigLoader.loadFromString("""
-            [worker]
-            core_nodes = ["core-1:localhost:6000"]
-            heartbeat_interval = "5s"
-            """).isSuccess()).isTrue();
     }
 
     @Test

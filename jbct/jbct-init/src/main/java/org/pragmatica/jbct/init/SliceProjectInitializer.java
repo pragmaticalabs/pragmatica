@@ -590,6 +590,7 @@ public final class SliceProjectInitializer {
         """;
 
     /// Shared with [SliceAdder] (#1998): `jbct add-slice` generated its own copy, which drifted from the linter.
+    /// The slice is a use case, so it carries `@UseCase` (the anchor of the package model) as well as `@Slice` (#2530).
     static final String SLICE_INTERFACE_TEMPLATE = """
         package {{slicePackage}};
 
@@ -597,10 +598,12 @@ public final class SliceProjectInitializer {
         import org.pragmatica.lang.Cause;
         import org.pragmatica.lang.Promise;
         import org.pragmatica.lang.Result;
+        import org.pragmatica.lang.UseCase;
         import org.pragmatica.lang.Verify;
 
 
         /// {{sliceName}} slice.
+        @UseCase
         @Slice
         public interface {{sliceName}} {
             record ValidGreetRequest(String name) {

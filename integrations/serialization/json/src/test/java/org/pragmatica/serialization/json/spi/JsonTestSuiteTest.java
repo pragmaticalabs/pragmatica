@@ -93,8 +93,6 @@ class JsonTestSuiteTest {
 
     /// Where [#INFORMATIVE] departs from Jackson on purpose, with the reason (mirrored in the README).
     static final Map<String, String> DEVIATIONS_FROM_JACKSON = Map.ofEntries(
-                                                                              entry("i_string_not_in_unicode_range.json", "invalid UTF-8 (above U+10FFFF) rejected"),
-                                                                              entry("i_string_overlong_sequence_2_bytes.json", "invalid UTF-8 (overlong) rejected"),
                                                                               entry("i_string_UTF-16LE_with_BOM.json", "input must be UTF-8 (RFC 8259 8.1)"),
                                                                               entry("i_string_utf16BE_no_BOM.json", "input must be UTF-8 (RFC 8259 8.1)"),
                                                                               entry("i_string_utf16LE_no_BOM.json", "input must be UTF-8 (RFC 8259 8.1)"),

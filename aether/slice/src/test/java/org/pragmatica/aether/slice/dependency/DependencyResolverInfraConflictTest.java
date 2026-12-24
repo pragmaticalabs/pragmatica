@@ -34,7 +34,9 @@ import org.pragmatica.lang.type.TypeToken;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// #1184 through `DependencyResolver`, so the requester the conflict names is the one the resolver
-/// passes (`manifest.artifact()`), at both entry points and for both sections. The conflict fires
+/// passes (`manifest.artifact()`), for both sections. The artifact asked for is the one whose own
+/// `[infra]`/`[shared]` sections are processed (#3926: a `[slices]` dependency's sections are not
+/// processed on its consumer's node; the dependency is not loaded there). The conflict fires
 /// while the dependency file is processed, before any slice class is loaded, so the jar needs a
 /// manifest and a dependency file and nothing else. Dependency lines carry the CARET shape the Maven
 /// plugin emits (`PackageSlicesMojo.toArtifactInfo` writes `^<version>`).
@@ -65,20 +67,6 @@ class DependencyResolverInfraConflictTest {
     }
 
     @Test
-    void resolve_failsNamingBothRequesters_whenTheSlicesInfraDependencyConflicts() throws Exception {
-        var repository = repositoryWith(Map.of(SLICE_B, sliceJar(SLICE_B, "[infra]\norg.example:lib:^2.0.0\n")));
-        loadedBySliceA();
-
-        DependencyResolver.resolve(artifact(SLICE_B), repository, SliceRegistry.sliceRegistry(), sharedLoader, NO_INVOKER)
-                          .await()
-                          .onSuccessRun(() -> Assertions.fail("slice-b was loaded although its [infra] version conflicts"))
-                          .onFailure(cause -> {
-                              assertThat(cause).isInstanceOf(SliceLoadingFailure.Fatal.SharedLoaderVersionConflict.class);
-                              assertThat(cause.message()).contains(EXPECTED);
-                          });
-    }
-
-    @Test
     void resolveWithContext_failsNamingBothRequesters_whenTheSlicesInfraDependencyConflicts() throws Exception {
         var repository = repositoryWith(Map.of(SLICE_B, sliceJar(SLICE_B, "[infra]\norg.example:lib:^2.0.0\n")));
         loadedBySliceA();
@@ -97,20 +85,6 @@ class DependencyResolverInfraConflictTest {
     /// slice class (the jar has none — the attribution is what this pins), and slice-b's `[infra]`
     /// conflict then names slice-a.
     @Test
-    void resolve_recordsTheSharedSiteRequester_soALaterInfraConflictNamesIt() throws Exception {
-        var repository = repositoryWith(Map.of(SLICE_A, sliceJar(SLICE_A, "[shared]\norg.example:lib:^1.0.0\n"),
-                                               SLICE_B, sliceJar(SLICE_B, "[infra]\norg.example:lib:^2.0.0\n")));
-
-        DependencyResolver.resolve(artifact(SLICE_A), repository, SliceRegistry.sliceRegistry(), sharedLoader, NO_INVOKER).await();
-
-        assertThat(sharedLoader.loadedBy("org.example", "lib").unwrap()).isEqualTo(SLICE_A);
-        DependencyResolver.resolve(artifact(SLICE_B), repository, SliceRegistry.sliceRegistry(), sharedLoader, NO_INVOKER)
-                          .await()
-                          .onSuccessRun(() -> Assertions.fail("slice-b was loaded although its [infra] version conflicts"))
-                          .onFailure(cause -> assertThat(cause.message()).contains(EXPECTED));
-    }
-
-    @Test
     void resolveWithContext_recordsTheSharedSiteRequester_soALaterInfraConflictNamesIt() throws Exception {
         var repository = repositoryWith(Map.of(SLICE_A, sliceJar(SLICE_A, "[shared]\norg.example:lib:^1.0.0\n"),
                                                SLICE_B, sliceJar(SLICE_B, "[infra]\norg.example:lib:^2.0.0\n")));
@@ -122,6 +96,25 @@ class DependencyResolverInfraConflictTest {
                           .await()
                           .onSuccessRun(() -> Assertions.fail("slice-b was loaded although its [infra] version conflicts"))
                           .onFailure(cause -> assertThat(cause.message()).contains(EXPECTED));
+    }
+
+    /// #3926, the behaviour that changed: a `[slices]` dependency is not loaded on its consumer's node, so ITS
+    /// `[infra]` section is not processed there either. The consumer here asks for slice-b as a dependency, and
+    /// slice-b's `[infra]` version conflicts with what slice-a already loaded; the consumer's load fails for want of
+    /// a slice class (the jar has none), not with slice-b's conflict, and the shared loader keeps slice-a's version.
+    @Test
+    void resolveWithContext_doesNotProcessADependencysInfra_whenItIsOnlyDeclaredAs_slices() throws Exception {
+        var consumer = "org.example:consumer:1.0.0";
+        var repository = repositoryWith(Map.of(consumer, sliceJar(consumer, "[slices]\norg.example:slice-b:^1.0.0\n"),
+                                               SLICE_B, sliceJar(SLICE_B, "[infra]\norg.example:lib:^2.0.0\n")));
+        loadedBySliceA();
+
+        DependencyResolver.resolveWithContext(artifact(consumer), repository, SliceRegistry.sliceRegistry(), sharedLoader, NO_INVOKER)
+                          .await()
+                          .onSuccessRun(() -> Assertions.fail("the consumer has no slice class and must not load"))
+                          .onFailure(cause -> assertThat(cause).isNotInstanceOf(SliceLoadingFailure.Fatal.SharedLoaderVersionConflict.class));
+
+        assertThat(sharedLoader.loadedBy("org.example", "lib").unwrap()).isEqualTo(SLICE_A);
     }
 
     private void loadedBySliceA() throws Exception {

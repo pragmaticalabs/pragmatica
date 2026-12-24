@@ -30,7 +30,7 @@ import org.pragmatica.aether.slice.*;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -44,6 +44,7 @@ import org.pragmatica.net.tcp.security.CertificateBundle;
 import org.pragmatica.net.tcp.security.CertificateRenewalScheduler;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import io.micrometer.core.instrument.MeterRegistry;
@@ -62,7 +63,7 @@ import static org.pragmatica.aether.node.AetherNode.findSelfAddress;
 public sealed interface ManagementAssembly {
     /// What `certRenewal` reads from the assembly built so far.
     record CertRenewalInputs(AetherNodeConfig config,
-                             RabiaNode<KVCommand<AetherKey>> clusterNode,
+                             WorkerNode<KVCommand<AetherKey>> clusterNode,
                              OperatorWarningSink operatorWarningSink,
                              AppHttpServer appHttpServer,
                              AtomicReference<Option<ManagementServer>> managementServerRef) {}
@@ -87,7 +88,7 @@ public sealed interface ManagementAssembly {
     record ManagementServerInputs(AetherNodeConfig config,
                                   KVStore<AetherKey, AetherValue> kvStore,
                                   SliceRowSource sliceRows,
-                                  RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                  WorkerNode<KVCommand<AetherKey>> clusterNode,
                                   Serializer serializer,
                                   Deserializer deserializer,
                                   AetherNode.ResourceProviderSetup resourceProviderSetup,
@@ -208,7 +209,9 @@ public sealed interface ManagementAssembly {
         // as the automatic drain does (same KV-backed guard, same counting rules).
                                                                  NodeLifecycleRoutes.SliceFloor.sliceFloor(SliceOwnershipQuery.minAvailableDrainViolations(kvStore,
                                                                                                                                                            in.sliceRows()),
-                                                                                                           operatorWarningSink));
+                                                                                                           operatorWarningSink,
+                                                                                                           refusalHistory(node,
+                                                                                                                          kvStore)));
 
         managementServer.setOperatorWarningSink(operatorWarningSink);
         managementServerRef.set(Option.some(managementServer));
@@ -224,9 +227,26 @@ public sealed interface ManagementAssembly {
         return managementServer;
     }
 
+    /// #2015: a leader that does not remember a slice-floor refusal reads it from the cluster event log.
+    private static NodeLifecycleRoutes.RefusalHistory refusalHistory(AetherNode node,
+                                                                     KVStore<AetherKey, AetherValue> kvStore) {
+        return NodeLifecycleRoutes.RefusalHistory.refusalHistory(() -> leadershipTerm(kvStore),
+                                                                 node::isLeader,
+                                                                 target -> node.eventAggregator()
+                                                                               .openInLog(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED,
+                                                                                          OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED,
+                                                                                          target));
+    }
+
+    private static long leadershipTerm(KVStore<AetherKey, AetherValue> kvStore) {
+        return kvStore.getTyped(LeaderKey.INSTANCE, LeaderValue.class)
+                      .map(LeaderValue::viewSequence)
+                      .or(0L);
+    }
+
     @SuppressWarnings("JBCT-PAT-01")
     private static Option<CertificateRenewalScheduler> createCertRenewalScheduler(AetherNodeConfig config,
-                                                                                  RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                                                                  WorkerNode<KVCommand<AetherKey>> clusterNode,
                                                                                   AppHttpServer appHttpServer,
                                                                                   Supplier<Option<ManagementServer>> managementServerSupplier,
                                                                                   OperatorWarningSink warningSink) {
@@ -242,7 +262,7 @@ public sealed interface ManagementAssembly {
     @SuppressWarnings("JBCT-PAT-01")
     private static Option<CertificateRenewalScheduler> buildCertRenewalScheduler(AetherNodeConfig config,
                                                                                  org.pragmatica.net.tcp.security.CertificateProvider provider,
-                                                                                 RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                                                                 WorkerNode<KVCommand<AetherKey>> clusterNode,
                                                                                  AppHttpServer appHttpServer,
                                                                                  Supplier<Option<ManagementServer>> managementServerSupplier,
                                                                                  OperatorWarningSink warningSink) {
@@ -265,7 +285,7 @@ public sealed interface ManagementAssembly {
                                                                          String nodeId,
                                                                          String hostname,
                                                                          CertificateBundle bundle,
-                                                                         RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                                                         WorkerNode<KVCommand<AetherKey>> clusterNode,
                                                                          AppHttpServer appHttpServer,
                                                                          Supplier<Option<ManagementServer>> managementServerSupplier,
                                                                          OperatorWarningSink warningSink) {
@@ -286,7 +306,7 @@ public sealed interface ManagementAssembly {
 
     @SuppressWarnings({"JBCT-PAT-01", "JBCT-RET-01"})
     static void onCertificateRenewed(CertificateBundle newBundle,
-                                     RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                     WorkerNode<KVCommand<AetherKey>> clusterNode,
                                      AppHttpServer appHttpServer,
                                      Supplier<Option<ManagementServer>> managementServerSupplier,
                                      TlsRotation renewalAlarm) {
@@ -315,7 +335,7 @@ public sealed interface ManagementAssembly {
     }
 
     @SuppressWarnings("JBCT-PAT-01")
-    private static void triggerCertRotation(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    private static void triggerCertRotation(WorkerNode<KVCommand<AetherKey>> clusterNode,
                                             io.netty.handler.codec.quic.QuicSslContext serverSsl,
                                             io.netty.handler.codec.quic.QuicSslContext clientSsl,
                                             CertificateBundle newBundle,
@@ -328,7 +348,7 @@ public sealed interface ManagementAssembly {
         rotateAppHttpServer(appHttpServer, newBundle, log);
     }
 
-    private static void rotateQuicNetwork(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    private static void rotateQuicNetwork(WorkerNode<KVCommand<AetherKey>> clusterNode,
                                           io.netty.handler.codec.quic.QuicSslContext serverSsl,
                                           io.netty.handler.codec.quic.QuicSslContext clientSsl,
                                           Logger log) {

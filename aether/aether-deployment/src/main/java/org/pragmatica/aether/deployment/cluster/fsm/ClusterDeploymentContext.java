@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster.fsm;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -15,7 +16,9 @@ import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
+import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.config.CommunitySizing;
+import org.pragmatica.aether.deployment.cluster.ClusterDeploymentManager;
 import org.pragmatica.aether.deployment.cluster.CommunityPolicyView;
 import org.pragmatica.aether.deployment.cluster.community.CommunityLivenessView;
 import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
@@ -24,11 +27,13 @@ import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
 import org.pragmatica.aether.deployment.schema.SchemaOrchestratorService;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Promise;
@@ -253,8 +258,52 @@ public final class ClusterDeploymentContext {
     private final AtomicReference<TimeSpan> awaitedTargetBound = new AtomicReference<>(org.pragmatica.aether.slice.SliceState.LOADING.timeout()
                                                                                                                                      .or(TimeSpan.timeSpan(2).minutes()));
 
-    /// A slice whose LOAD the gate refused since `since`; `warned` once the warning was raised, `lastResubmitMs` when its target put was last re-submitted.
-    public record AwaitedTarget(long since, boolean warned, long lastResubmitMs) {}
+    /// A slice whose LOAD the gate refused since `since`; `warned` once the warning was raised, `lastResubmitMs` when its target put was last re-submitted,
+    /// `resubmission` the unowned re-submission that is not known to be applied yet (#4333).
+    public record AwaitedTarget(long since,
+                                boolean warned,
+                                long lastResubmitMs,
+                                Option<TargetResubmission> resubmission) {
+        static AwaitedTarget awaitedTarget(long since,
+                                           boolean warned,
+                                           long lastResubmitMs,
+                                           Option<TargetResubmission> resubmission) {
+            return new AwaitedTarget(since, warned, lastResubmitMs, resubmission);
+        }
+
+        private AwaitedTarget resubmitting(TargetResubmission decision) {
+            return resubmission.filter(decision::repeats)
+                               .isPresent()
+                   ? this
+                   : awaitedTarget(since, warned, lastResubmitMs, Option.some(decision));
+        }
+
+        private AwaitedTarget applied(CorrelationId submissionId) {
+            return awaitedTarget(since,
+                                 warned,
+                                 lastResubmitMs,
+                                 resubmission.filter(current -> !current.submissionId()
+                                                                        .equals(submissionId)));
+        }
+    }
+
+    /// #4333: one decision to put the target of an unowned slice again, and the submission every attempt of it repeats. The decision
+    /// is made from the mirror's `source` and from `lastPut`, the value the leader last submitted; while neither changes, the next
+    /// attempt is the same submission. The value carries the clock, so commands built per attempt would be another submission.
+    public record TargetResubmission(ClusterDeploymentManager.Blueprint source,
+                                     Option<SliceTargetValue> lastPut,
+                                     CorrelationId submissionId,
+                                     List<KVCommand<AetherKey>> commands) {
+        static TargetResubmission targetResubmission(ClusterDeploymentManager.Blueprint source,
+                                                     Option<SliceTargetValue> lastPut,
+                                                     List<KVCommand<AetherKey>> commands) {
+            return new TargetResubmission(source, lastPut, CorrelationId.randomCorrelationId(), List.copyOf(commands));
+        }
+
+        private boolean repeats(TargetResubmission earlier) {
+            return source.equals(earlier.source) && lastPut.equals(earlier.lastPut);
+        }
+    }
 
     /// #241: what the derived-community growth policy has decided but not yet seen commit, and the sources it has refused. Kept here, not in
     /// `Active`, so it survives a leader FSM rebuild on this node.
@@ -301,6 +350,25 @@ public final class ClusterDeploymentContext {
 
     public ConcurrentMap<org.pragmatica.aether.artifact.ArtifactBase, org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue> pendingTargetPuts() {
         return pendingTargetPuts;
+    }
+
+    /// The value the leader last submitted for the slice's base, when it names the slice's version.
+    Option<SliceTargetValue> lastTargetPut(Artifact artifact) {
+        return Option.option(pendingTargetPuts.get(artifact.base())).filter(put -> put.currentVersion()
+                                                                                      .equals(artifact.version()));
+    }
+
+    /// The submission to issue for `decision` (#4333): the one in progress when it was made from the same state, else `decision`
+    /// itself, which replaces it. None when the slice is no longer awaited.
+    Option<TargetResubmission> resubmissionFor(Artifact artifact, TargetResubmission decision) {
+        return Option.option(awaitedTargets.computeIfPresent(artifact, (_, entry) -> entry.resubmitting(decision))).flatMap(AwaitedTarget::resubmission);
+    }
+
+    /// The re-submission was applied (#4333). It is forgotten, so a target that is replaced afterwards is put by a new submission;
+    /// repeating this one would be answered `AlreadyCommitted` and write nothing.
+    @Contract
+    void resubmissionApplied(Artifact artifact, CorrelationId submissionId) {
+        awaitedTargets.computeIfPresent(artifact, (_, entry) -> entry.applied(submissionId));
     }
 
     /// How long the gate may refuse LOAD for a desired slice before the operator is told and the target put is re-submitted; the same default as

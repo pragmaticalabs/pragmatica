@@ -112,7 +112,7 @@ class HelpExitsZeroTest {
         assertThat(tree).contains(List.of(),
                                   List.of("cluster", "apply"),
                                   List.of("nodes", "drain"),
-                                  List.of("streams", "consumer-group", "join"));
+                                  List.of("stream", "publish"));
         assertThat(tree.size()).as("walked commands")
                                .isGreaterThan(100);
         tree.forEach(path -> {

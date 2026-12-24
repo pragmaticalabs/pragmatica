@@ -79,13 +79,13 @@ test_stream_info_after_publish() {
 _pubsub_events_delivered() {
     local id r
     id=$(stream_identity "$STREAM_NAME") || return 1
-    r=$(aether_json streams read "$id" 0) || return 1
+    r=$(aether_json stream read "$id" 0) || return 1
     [ "$(echo "$r" | grep -oE '"offset"[[:space:]]*:' | wc -l | tr -d ' ')" -ge "$1" ]
 }
 
 test_subscriber_receives_events() {
-    # Publish N events through partition 0 and verify them via streams read.
-    # Drives the canonical CLI surface (streams read) rather than re-asserting
+    # Publish N events through partition 0 and verify them via stream read.
+    # Drives the canonical CLI surface (stream read) rather than re-asserting
     # /api/v1/streams/<name> info — the audit (RC1-blocker #15) flagged the prior
     # version for never attaching a consumer.
     local publish_count=10
@@ -104,7 +104,7 @@ test_subscriber_receives_events() {
         return 1
     fi
 
-    # Read events back via the streams read CLI
+    # Read events back via the stream read CLI
     # (STREAM_READ → /api/v1/streams/{namespace}/{stream}/{version}/read/<partition>).
     #
     # The CLI takes the CATALOG IDENTITY, never a bare name: #1044 made a bare name a hard error
@@ -116,12 +116,12 @@ test_subscriber_receives_events() {
         log_fail "stream_identity ${STREAM_NAME} failed — stream absent from the catalog"
         return 1
     }
-    result=$(aether_json streams read "$identity" 0) || {
-        log_fail "streams read failed for ${identity} partition 0"
+    result=$(aether_json stream read "$identity" 0) || {
+        log_fail "stream read failed for ${identity} partition 0"
         return 1
     }
     if [ -z "$result" ]; then
-        log_fail "streams read returned empty response for ${identity} partition 0"
+        log_fail "stream read returned empty response for ${identity} partition 0"
         return 1
     fi
     # ReadEventsResponse → {"events":[{"offset":..., "data":..., "timestamp":...}]}.

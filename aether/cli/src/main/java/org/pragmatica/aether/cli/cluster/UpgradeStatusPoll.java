@@ -13,6 +13,7 @@ import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
 import tools.jackson.databind.JsonNode;
@@ -34,6 +35,7 @@ final class UpgradeStatusPoll implements Supplier<Result<String>> {
 
     private final Supplier<Result<String>> status;
     private final Supplier<Result<String>> topology;
+    private final Supplier<Result<Unit>> sameCluster;
     private final Consumer<String> switchTo;
     private final Consumer<String> note;
     private String current;
@@ -42,22 +44,27 @@ final class UpgradeStatusPoll implements Supplier<Result<String>> {
     private UpgradeStatusPoll(String primary,
                               Supplier<Result<String>> status,
                               Supplier<Result<String>> topology,
+                              Supplier<Result<Unit>> sameCluster,
                               Consumer<String> switchTo,
                               Consumer<String> note) {
         this.current = primary;
         this.status = status;
         this.topology = topology;
+        this.sameCluster = sameCluster;
         this.switchTo = switchTo;
         this.note = note;
     }
 
-    /// `status` and `topology` read from whatever endpoint `switchTo` last installed; `primary` is the one in force now.
+    /// `status`, `topology` and `sameCluster` read from whatever endpoint `switchTo` last installed; `primary` is the one in force
+    /// now. A listed member is followed only if `sameCluster` passes there: its address may since serve another cluster, whose
+    /// finished run is not this one.
     static UpgradeStatusPoll upgradeStatusPoll(String primary,
                                                Supplier<Result<String>> status,
                                                Supplier<Result<String>> topology,
+                                               Supplier<Result<Unit>> sameCluster,
                                                Consumer<String> switchTo,
                                                Consumer<String> note) {
-        return new UpgradeStatusPoll(primary, status, topology, switchTo, note);
+        return new UpgradeStatusPoll(primary, status, topology, sameCluster, switchTo, note);
     }
 
     @Override
@@ -85,7 +92,7 @@ final class UpgradeStatusPoll implements Supplier<Result<String>> {
             }
 
             switchTo.accept(candidate);
-            var answered = status.get();
+            var answered = sameCluster.get().flatMap(_ -> status.get());
 
             if (answered.isSuccess()) {
                 note.accept("  The endpoint " + current

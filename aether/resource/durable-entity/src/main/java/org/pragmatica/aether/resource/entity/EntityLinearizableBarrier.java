@@ -8,6 +8,7 @@ import java.util.function.Function;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamPartitionOwnershipKey;
+import org.pragmatica.aether.slice.kvstore.CoalescedRounds;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -35,23 +36,23 @@ public interface EntityLinearizableBarrier {
 
     /// The production `no-op-round` mechanism (#345 I1): submit a [KVCommand.Noop] through the cluster
     /// apply path — which resolves only after the batch is committed AND applied to THIS node's state
-    /// machine — and bound the wait by `timeout`. The direct mirror of the stream's
+    /// machine — and bound each round by `timeout`. The direct mirror of the stream's
     /// `LinearizableBarrier.noOpRound`, over the SAME `KVCommand`-generic cluster applier and the SAME
-    /// [StreamPartitionOwnershipKey] record family the entity arcs already reuse, so concurrent barriers
-    /// on one arc share a single round via the content-derived batch id; the applier ignores the key.
+    /// [StreamPartitionOwnershipKey] record family the entity arcs already reuse. Concurrent barriers on one
+    /// arc share a round that is not submitted yet, never one in flight ([CoalescedRounds]), so a caller
+    /// waits for at most two rounds.
     ///
     /// Unlike the stream barrier this does NOT rename an expiry to a domain cause: every failure in this
     /// module's vocabulary is keyed by an entity key ([EntityError#key]), and a round is scoped to
     /// an ARC, not a key. The expiry therefore reaches the caller as the transport-level timeout it is.
     static EntityLinearizableBarrier noOpRound(Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                                TimeSpan timeout) {
-        return (keyspace, partition) -> applier.apply(barrierCommand(keyspace, partition))
-                                               .timeout(timeout)
-                                               .mapToUnit();
+        return noOpRound(CoalescedRounds.coalescedRounds(applier, timeout));
     }
 
-    private static List<KVCommand<AetherKey>> barrierCommand(String keyspace, int partition) {
-        return List.of(new KVCommand.Noop<AetherKey>(StreamPartitionOwnershipKey.streamPartitionOwnershipKey(keyspace,
-                                                                                                             partition)));
+    /// As above, over rounds shared with the node's other barriers.
+    static EntityLinearizableBarrier noOpRound(CoalescedRounds rounds) {
+        return (keyspace, partition) -> rounds.awaitRound(StreamPartitionOwnershipKey.streamPartitionOwnershipKey(keyspace,
+                                                                                                                  partition));
     }
 }

@@ -48,7 +48,7 @@ public class PgTransactionPool extends PgConnectible {
 
     @Override
     public Promise<Connection> getConnection() {
-        return Promise.success(new LogicalConnection(this, dataConverter, maxStatements));
+        return Promise.success(new LogicalConnection(this, dataConverter));
     }
 
     private sealed interface BorrowResult {
@@ -116,7 +116,7 @@ public class PgTransactionPool extends PgConnectible {
     /// The stream is open once obtained: a failed connect or validation shuts the connection down (ReleaseChain
     /// invariant, #3635).
     private Promise<Connection> connectPhysical(ProtocolStream stream) {
-        var conn = new PgConnection(stream, dataConverter, 0);
+        var conn = new PgConnection(stream, dataConverter, maxStatements);
 
         return releasingOnFailure(conn.connect(username, password, database, applicationName)
                                       .flatMap(this::validateConnection),
@@ -132,24 +132,61 @@ public class PgTransactionPool extends PgConnectible {
         return Promise.success(connection);
     }
 
+    /// The one return path: a live physical goes to the next pending borrower, or to the idle queue; a disconnected one
+    /// is discarded whether or not a borrower is pending.
     void returnConnection(PgConnection connection) {
         if (connection == null) {
             throw new IllegalArgumentException("'connection' should be not null");
         }
 
-        Runnable action = locked(() -> {
-            var nextUser = pendingBorrows.poll();
-
-            if (nextUser != null) {
-                return () -> nextUser.succeed(connection);
-            } else {
-                idle.add(connection);
-
-                return checkClosed();
-            }
-        });
+        Runnable action = locked(() -> connection.isConnected()
+                                       ? handOn(connection)
+                                       : discard(connection));
 
         Promise.async(action);
+    }
+
+    /// Ends a physical that must not be pooled (its session state is unknown) and frees its slot.
+    void discardConnection(PgConnection connection) {
+        Runnable action = locked(() -> discard(connection));
+
+        Promise.async(action);
+    }
+
+    private Runnable handOn(PgConnection connection) {
+        var nextUser = pendingBorrows.poll();
+
+        if (nextUser != null) {
+            return () -> nextUser.succeed(connection);
+        }
+
+        idle.add(connection);
+
+        return checkClosed();
+    }
+
+    /// Frees the slot under the guard; a pending borrower gets a new physical in it, otherwise a closing pool may finish.
+    private Runnable discard(PgConnection connection) {
+        size--;
+        var refill = pendingBorrows.isEmpty()
+                     ? checkClosed()
+                     : reserveSlot();
+
+        return () -> refillThenShutDown(refill, connection);
+    }
+
+    private Runnable reserveSlot() {
+        size++;
+
+        return this::createPhysicalConnection;
+    }
+
+    /// FER: the shutdown outcome is dropped. The slot is already free and nothing hands this physical out again, so a
+    /// failed shutdown leaves at most a socket that the server or the OS ends on its own.
+    private static Promise<Unit> refillThenShutDown(Runnable refill, PgConnection connection) {
+        refill.run();
+
+        return connection.shutdown();
     }
 
     private void propagateFailure(org.pragmatica.lang.Cause cause) {

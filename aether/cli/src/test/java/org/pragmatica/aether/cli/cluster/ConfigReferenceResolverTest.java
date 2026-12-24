@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.environment.SecretsProvider;
+import org.pragmatica.config.toml.TomlParser;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 
@@ -153,6 +154,48 @@ class ConfigReferenceResolverTest {
             ConfigReferenceResolver.resolveAll(input)
                                    .onSuccess(_ -> Assertions.fail("Expected failure"))
                                    .onFailure(cause -> assertTrue(cause.message().contains("AETHER_MY_APP_TOKEN")));
+        }
+    }
+
+    /// #2066 — a PEM (or any value with a real newline or quote) substituted into a TOML basic string cannot be parsed
+    /// later; the refusal comes here, naming the reference and the TOML key, and teaching the `\n`-escaped form.
+    @Nested
+    class MultiLineValues {
+        private static final String RAW_PEM = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkq\n-----END PRIVATE KEY-----";
+        private static final String ESCAPED_PEM = "-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkq\\n-----END PRIVATE KEY-----";
+        private static final String INPUT = "[cloud.credentials]\nprivate_key_pem = \"${secrets:gcp-pem}\"\n";
+
+        @Test
+        void resolveAll_valueWithRealNewline_isRefusedNamingTheKeyAndTheEscapedForm() {
+            SecretsProvider provider = path -> Promise.success(RAW_PEM);
+
+            ConfigReferenceResolver.resolveAll(INPUT, some(provider))
+                                   .onSuccess(_ -> Assertions.fail("Expected a refusal: a real newline cannot sit in a TOML basic string"))
+                                   .onFailure(cause -> {
+                                       assertTrue(cause.message().contains("private_key_pem"), cause.message());
+                                       assertTrue(cause.message().contains("${secrets:gcp-pem}"), cause.message());
+                                       assertTrue(cause.message().contains("\\n"), cause.message());
+                                   });
+        }
+
+        @Test
+        void resolveAll_valueWithQuote_isRefusedNamingTheKey() {
+            SecretsProvider provider = path -> Promise.success("abc\"def");
+
+            ConfigReferenceResolver.resolveAll(INPUT, some(provider))
+                                   .onSuccess(_ -> Assertions.fail("Expected a refusal: a quote ends the TOML string early"))
+                                   .onFailure(cause -> assertTrue(cause.message().contains("private_key_pem"), cause.message()));
+        }
+
+        @Test
+        void resolveAll_backslashNEscapedValue_isAcceptedAndParsesToTheMultiLineKey() {
+            SecretsProvider provider = path -> Promise.success(ESCAPED_PEM);
+
+            ConfigReferenceResolver.resolveAll(INPUT, some(provider))
+                                   .onFailureRun(Assertions::fail)
+                                   .flatMap(TomlParser::parse)
+                                   .onFailureRun(Assertions::fail)
+                                   .onSuccess(doc -> assertEquals(RAW_PEM, doc.getString("cloud.credentials", "private_key_pem").or("")));
         }
     }
 }

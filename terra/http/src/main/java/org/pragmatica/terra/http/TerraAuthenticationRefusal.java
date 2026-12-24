@@ -8,6 +8,8 @@ import java.util.Map;
 import org.pragmatica.aether.http.security.SecurityError;
 import org.pragmatica.http.HttpError;
 import org.pragmatica.http.HttpStatus;
+import org.pragmatica.http.ProblemType;
+import org.pragmatica.http.ProblemTypeAware;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 
@@ -15,7 +17,7 @@ import org.pragmatica.lang.Option;
 /// A 401 refusal (#2926): carries its `WWW-Authenticate` challenge, when the authenticator names a scheme, and a
 /// client-safe detail. The client body never says which check failed (signature, issuer, key id, ...); the origin
 /// stays below the detail in the cause chain, for the server log only.
-record TerraAuthenticationRefusal(Cause origin, Option<String> challenge) implements HttpError {
+record TerraAuthenticationRefusal(Cause origin, Option<String> challenge) implements HttpError, ProblemTypeAware {
     private static final String REFUSED_DETAIL = "Invalid credentials";
 
     static TerraAuthenticationRefusal refusal(Cause origin, Option<String> challenge) {
@@ -31,6 +33,21 @@ record TerraAuthenticationRefusal(Cause origin, Option<String> challenge) implem
     public Map<String, String> responseHeaders() {
         return challenge.map(value -> Map.of("WWW-Authenticate", value))
                         .or(Map.of());
+    }
+
+    /// The problem type is derived by the one function ([ProblemType#of(Cause)]) from the same cause the client text is
+    /// taken from: a missing credential is itself, every other refusal is a generic invalid credential, so the type says
+    /// no more than the detail does (never which check failed). Declared here because `source()` below is a client-text
+    /// wrapper, which the HttpError see-through would stop at.
+    @Override
+    public String problemType() {
+        return ProblemType.of(clientCause());
+    }
+
+    private Cause clientCause() {
+        return origin instanceof SecurityError.MissingCredentials
+               ? origin
+               : SecurityError.INVALID_API_KEY;
     }
 
     @Override

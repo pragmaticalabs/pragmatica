@@ -44,6 +44,9 @@ class CloudCredentialComposeTest {
         "gcp", Map.of("zone", "europe-west1-b"),
         "azure", Map.of("region", "westeurope"));
 
+    /// The location credential key per provider that reads the source's location (hetzner has none).
+    private static final Map<String, String> LOCATION_KEYS = Map.of("aws", "region", "gcp", "zone", "azure", "location");
+
     private static final Map<String, Map<String, String>> NODE_CREDENTIALS = Map.of(
         "hetzner", Map.of(),
         "aws", Map.of("access_key_id", "AKIAEXAMPLE", "secret_access_key", "secret"),
@@ -155,6 +158,42 @@ class CloudCredentialComposeTest {
         credentials.remove("access_key_id");
 
         assertThat(compose("aws", fields, credentials).isFailure()).as("one scalar cannot stand in for access_key_id").isTrue();
+    }
+
+    /// #2066 — the source's own location overwrote a different explicit one in `node_config`; now the disagreement is
+    /// refused (PF-28 at validation, the same cause at compose), naming the key and both values.
+    @Test
+    void everyLocationProvider_nodeConfigLocationDisagreeingWithTheSource_isRefusedNamingBothValues() {
+        for (var provider : LOCATION_KEYS.keySet()) {
+            var credentials = new LinkedHashMap<>(nodeCredentialsOf(provider));
+            var key = LOCATION_KEYS.get(provider);
+
+            credentials.put(key, "node-config-elsewhere");
+
+            var validated = ClusterBootstrapConfigValidator.validate(parse(provider, fieldsOf(provider), credentials));
+            var composed = compose(provider, fieldsOf(provider), credentials);
+
+            assertThat(validated.isFailure()).as("%s: validate refuses a conflicting %s", provider, key).isTrue();
+            validated.onFailure(cause -> assertThat(cause.message()).contains(key).contains("node-config-elsewhere"));
+            assertThat(composed.isFailure()).as("%s: compose refuses a conflicting %s", provider, key).isTrue();
+            composed.onFailure(cause -> assertThat(cause.message()).contains(key)
+                                                                   .contains("node-config-elsewhere")
+                                                                   .contains(fieldsOf(provider).get(sourceFieldFor(key))));
+        }
+    }
+
+    @Test
+    void everyLocationProvider_nodeConfigLocationEqualToTheSource_isAccepted() {
+        for (var provider : LOCATION_KEYS.keySet()) {
+            var credentials = new LinkedHashMap<>(nodeCredentialsOf(provider));
+            var key = LOCATION_KEYS.get(provider);
+
+            credentials.put(key, fieldsOf(provider).get(sourceFieldFor(key)));
+
+            assertThat(compose(provider, fieldsOf(provider), credentials).isSuccess())
+                .as("%s: the same %s written twice is not a conflict", provider, key)
+                .isTrue();
+        }
     }
 
     private static Option<String> created(String provider, Map<String, String> fields, Map<String, String> credentials) {

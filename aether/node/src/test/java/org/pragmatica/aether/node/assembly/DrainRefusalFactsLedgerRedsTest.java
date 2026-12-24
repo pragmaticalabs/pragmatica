@@ -294,7 +294,7 @@ class DrainRefusalFactsLedgerRedsTest {
     }
 
     private DrainLedgerWriter writerOf(Supplier<Option<LeaderValue>> authority) {
-        return DrainLedgerWriter.drainLedgerWriter(h::ledger, authority, h.applier(), h.tokens, h.registry);
+        return DrainLedgerWriter.drainLedgerWriter(h::ledger, authority, h.applier(), h.tokens, h.registry, h.membership());
     }
 
     private static boolean within(Duration window, BooleanSupplier condition) {
@@ -314,9 +314,12 @@ class DrainRefusalFactsLedgerRedsTest {
                                      NodeAddress.nodeAddress("localhost", 5001).unwrap());
         var config = new TopologyConfig(SELF, 5, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(self, peer));
         var snapshots = new DrainEntryOwnershipTest.EmptySnapshotSource();
+        var router = DrainEntryOwnershipTest.quietRouter();
         var observer = TopologyObserver.topologyObserver(config,
-                                                         DrainEntryOwnershipTest.quietRouter(),
-                                                         snapshots)
+                                                         router,
+                                                         snapshots,
+                                                         TopologyObserver.NEVER_DECOMMISSIONED,
+                                                         router)
                                        .unwrap();
         var liveness = MembershipLiveness.membershipLiveness(Set::of,
                                                              Set::of,

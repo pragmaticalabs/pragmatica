@@ -3,5 +3,7 @@
 # jbct.toml pins CAUSE-01/02 (#720). Burn down by removing a line when its findings reach zero.
 
 [lint.rules]
+# VO-01 ratchet (#3020): zero sites at the gate, so a new factory-less record fails jbct:check here.
+JBCT-VO-01 = "error"
 # RET-01: void return mandated by the host API (JDK/Netty/JDBC/jOOQ/R2DBC/Jackson callbacks, AutoCloseable.close, annotation-processor init) or fire-and-forget I/O; the signature is the API where it is not our choice
 JBCT-RET-01 = "warning"

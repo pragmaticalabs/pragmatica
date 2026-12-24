@@ -62,7 +62,7 @@ class StreamSegmentDhtReclaimTest {
         var setup = StorageFactory.defaultStreamStorage(Option.some(dht), dir, "test-node").unwrap();
 
         setup.dhtMarkerCheck()
-             .onPresent(check -> StorageFactory.verifyDhtMarker(dht, check)
+             .onPresent(check -> StorageFactory.verifyKvMarker(ScriptedMarkerKv.scriptedMarkerKv().core(), check)
                                                .await()
                                                .onFailure(cause -> fail("admitting the streams DHT tier failed: " + cause.message())));
 
@@ -118,7 +118,7 @@ class StreamSegmentDhtReclaimTest {
         var setup = StorageFactory.defaultStreamStorage(Option.some(dht), dir, "test-node").unwrap();
 
         setup.dhtMarkerCheck()
-             .onPresent(check -> StorageFactory.verifyDhtMarker(dht, check)
+             .onPresent(check -> StorageFactory.verifyKvMarker(ScriptedMarkerKv.scriptedMarkerKv().core(), check)
                                                .await()
                                                .onFailure(cause -> fail("admitting the streams DHT tier failed: " + cause.message())));
 
@@ -154,7 +154,7 @@ class StreamSegmentDhtReclaimTest {
         var setup = StorageFactory.defaultStreamStorage(Option.some(dht), dir, "test-node").unwrap();
 
         setup.dhtMarkerCheck()
-             .onPresent(check -> StorageFactory.verifyDhtMarker(dht, check)
+             .onPresent(check -> StorageFactory.verifyKvMarker(ScriptedMarkerKv.scriptedMarkerKv().core(), check)
                                                .await()
                                                .onFailure(cause -> fail("admitting the streams DHT tier failed: " + cause.message())));
 
@@ -189,7 +189,8 @@ class StreamSegmentDhtReclaimTest {
                                                                                          null,
                                                                                          null,
                                                                                          null,
-                                                                                         null));
+                                                                                         null,
+                                                                                         OpenedStorage.openedStorage(Option.none())));
         } catch (RuntimeException afterTheDrain) {
             // the inputs the phase reads after the boot drain are not supplied; the drain is its first storage effect
         }

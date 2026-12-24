@@ -213,9 +213,9 @@ public final class StreamEntityLogSubstrate implements EntityLogSubstrate {
     ///
     /// The check runs on the freshly-created stream too, where it trivially passes — cheaper than
     /// threading "was it created or found" out of the outcome classification. #1564 R8: different replication
-    /// factors are refused typed ([org.pragmatica.aether.slice.ReplicationFactorsError.ChangedOnLiveResource]),
-    /// for a local entry not yet committed as well as the committed one
-    /// [StreamPartitionManager#createDeclaredStream] already refuses.
+    /// factors are refused typed ([org.pragmatica.aether.slice.ReplicationFactorsError.ChangedOnLiveResource]).
+    /// [StreamPartitionManager#createDeclaredStream] already refuses a changed fixed setting of a committed stream;
+    /// this check also covers a local entry not yet committed.
     private Result<Unit> assertExistingShape(String keyspace, int partitionCount, ReplicationFactors replication) {
         var streamName = EntityPartitionArc.arcName(keyspace);
 
@@ -697,18 +697,23 @@ public final class StreamEntityLogSubstrate implements EntityLogSubstrate {
     /// block of its own (every put carries a fresh nonce), displace the committed one at an equal claim, and park it in [#deferred], which a
     /// further restart or a handover before the next advance loses, leaking the block. A new owner holds no such copy, so it still writes a
     /// durable block of its own; a shared or cache copy does not count ([StorageInstance#holdsPrivateDurableCopy]).
+    ///
+    /// A save belongs to the life and cut of the log its state was read under (#1657): `generation` is compared before the pointer is
+    /// published ([#publishInLife]).
     @Override
     public Promise<Unit> saveCheckpoint(String keyspace,
                                         int partition,
                                         long throughOffset,
                                         byte[] snapshot,
-                                        Option<byte[]> lineage) {
+                                        Option<byte[]> lineage,
+                                        long generation) {
         var key = EntityCheckpointKey.entityCheckpointKey(keyspace, partition);
         var replaced = committedPointer(key);
         var frame = CheckpointFrame.frame(keyspace, partition, throughOffset, snapshot, lineage);
 
         return alreadyHeldAt(replaced, throughOffset, frame).flatMap(held -> writeUnlessHeld(held,
                                                                                              key,
+                                                                                             generation,
                                                                                              replaced,
                                                                                              frame,
                                                                                              throughOffset));
@@ -740,23 +745,52 @@ public final class StreamEntityLogSubstrate implements EntityLogSubstrate {
 
     private Promise<Unit> writeUnlessHeld(boolean held,
                                           EntityCheckpointKey key,
+                                          long generation,
                                           Option<ClaimedBlock> replaced,
                                           byte[] frame,
                                           long throughOffset) {
         return held
                ? Promise.unitPromise()
-               : writeThenPublish(key, replaced, frame, throughOffset);
+               : writeThenPublish(key, generation, replaced, frame, throughOffset);
     }
 
     private Promise<Unit> writeThenPublish(EntityCheckpointKey key,
+                                           long generation,
                                            Option<ClaimedBlock> replaced,
                                            byte[] frame,
                                            long throughOffset) {
         return storage.put(frame)
                       .withFailure(_ -> recordUnconfirmed(key, frame))
-                      .flatMap(blockId -> publishThenReclaim(key,
-                                                             replaced,
-                                                             ClaimedBlock.claimedBlock(blockId, throughOffset)));
+                      .flatMap(blockId -> publishInLife(key,
+                                                        generation,
+                                                        replaced,
+                                                        ClaimedBlock.claimedBlock(blockId, throughOffset)));
+    }
+
+    /// #1657: a log destroyed, created again or cut since the state was read makes the block stale, and publishing now would put a
+    /// pointer of it in front of the log as it is. A destroy removes the pointers in its own batch. The check reads this node's view: a
+    /// destroy this node has not applied yet is not seen, and a put submitted before the destroy but ordered after it still lands.
+    /// The comparison and the put are not one step: a destroy or cut applied between them is not seen either.
+    private Promise<Unit> publishInLife(EntityCheckpointKey key,
+                                        long generation,
+                                        Option<ClaimedBlock> replaced,
+                                        ClaimedBlock written) {
+        return cutGeneration(key.keyspace(), key.partition()) == generation
+               ? publishThenReclaim(key, replaced, written)
+               : abandonSave(key, written);
+    }
+
+    /// BER: the block just written is deleted, since no pointer will name it (a delete the store keeps refusing leaks it, logged at WARN).
+    /// The save answers success: the state it carried belongs to a log that is gone or cut, so there is nothing to retry. The driver
+    /// records the offset under the generation of that log, where it bounds no save of the log as it is now.
+    private Promise<Unit> abandonSave(EntityCheckpointKey key, ClaimedBlock written) {
+        LOG.info("Checkpoint of '{}' partition {} through {} is not published: the log was destroyed, created again or cut since its state was read",
+                 key.keyspace(),
+                 key.partition(),
+                 written.through());
+        scheduleDelete(written.block(), AT_ONCE);
+
+        return Promise.unitPromise();
     }
 
     /// BER, the first half (#2536): a put that failed may still have landed on some replicas (no write quorum; the shared tier is never
@@ -1031,7 +1065,12 @@ public final class StreamEntityLogSubstrate implements EntityLogSubstrate {
     }
 
     public Promise<Unit> saveCheckpoint(String keyspace, int partition, long throughOffset, byte[] snapshot) {
-        return saveCheckpoint(keyspace, partition, throughOffset, snapshot, Option.none());
+        return saveCheckpoint(keyspace,
+                              partition,
+                              throughOffset,
+                              snapshot,
+                              Option.none(),
+                              cutGeneration(keyspace, partition));
     }
 
     /// **This pointer is what the retention floor trusts** when reclaiming entity-log segments

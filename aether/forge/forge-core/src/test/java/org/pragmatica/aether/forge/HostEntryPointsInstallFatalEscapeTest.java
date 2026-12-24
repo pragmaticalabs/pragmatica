@@ -26,13 +26,16 @@ import static org.assertj.core.api.Assertions.fail;
 /// - Ember has no `main`: it runs inside the test JVM, where the JUnit extension (`FatalEscapeRecorder`) is the only
 ///   installer (design 8.1 "One installer per JVM"), so there is nothing for Ember to install.
 /// - `AetherCli` and `AetherUp` are named in the design as buffer-only (nobody installs).
+/// - `CompareRun` is buffer-only, and is not a host: the on-demand comparison harness of `aether-stream-benchmark`. It
+///   boots no node; its `main` only drives the JMH runner, and every measured cell runs in a forked JVM (`forks(1)`)
+///   whose `main` is JMH's own.
 /// - The set of `main`s under `aether/**/src/main` is pinned, so a new launcher must be classified here, installer or
 ///   buffer-only, instead of silently shipping without a handler. Mutation: add a `main` to a new class (RED).
 class HostEntryPointsInstallFatalEscapeTest {
     private static final String MAIN = "aether/node/src/main/java/org/pragmatica/aether/Main.java";
     private static final String FORGE = "aether/forge/forge-core/src/main/java/org/pragmatica/aether/forge/ForgeServer.java";
     private static final Set<String> INSTALLERS = Set.of("Main.java", "ForgeServer.java");
-    private static final Set<String> BUFFER_ONLY = Set.of("AetherCli.java", "AetherUp.java");
+    private static final Set<String> BUFFER_ONLY = Set.of("AetherCli.java", "AetherUp.java", "CompareRun.java");
 
     @Test
     void forgeLauncherMain_installsTheFatalEscapeRelay_beforeAnythingElse() throws Exception {

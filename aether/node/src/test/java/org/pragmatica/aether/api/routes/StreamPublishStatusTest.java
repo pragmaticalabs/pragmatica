@@ -99,7 +99,7 @@ class StreamPublishStatusTest {
                        : HttpStatus.INTERNAL_SERVER_ERROR;
 
         assertThat(ManagementStatus.statusOf(onPublish)).as(label(error)).isEqualTo(expected);
-        assertThat(onPublish.message()).as("the engine's message is kept").contains(error.message());
+        assertThat(onPublish.message()).as("the engine's client text is kept (#4080: a type holding a throwable's text or a stored detail answers a fixed client text)").contains(error.clientMessage());
     }
 
     private static String label(Object error) {

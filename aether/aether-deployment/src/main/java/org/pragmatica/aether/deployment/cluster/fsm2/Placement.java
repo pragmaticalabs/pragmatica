@@ -68,7 +68,7 @@ public sealed interface Placement {
         // episode; the other targets are placed as usual. Guarantee: the failure is visible, never silent and never mistaken for a
         // default placement. Mechanism: the warning below (D.6 row 10: once, until the first pass that parses it raises
         // `placement-valid`, or the target is removed).
-        Result.lift(Placement::unparsable,
+        Result.lift(_ -> unparsable(),
                     () -> PlacementPolicy.valueOf(target.effectivePlacement()))
               .onFailure(cause -> invalid(m, ctx, artifact, target, cause))
               .onSuccess(policy -> reconcileWithPolicy(placementValid(m, ctx, base),
@@ -93,15 +93,10 @@ public sealed interface Placement {
                               "Invalid placement " + target.placement() + " for " + artifact + ": " + cause.message());
     }
 
-    /// The cause of an unparsable placement: the exception's message on one line, never its stack trace (the default lift mapper,
-    /// `Causes.fromThrowable`, carries the trace, which reached the operator through GET /api/v1/warnings). A message-less exception
-    /// gives its class name.
-    private static Cause unparsable(Throwable throwable) {
-        return Causes.cause(Option.option(throwable.getMessage())
-                                  .or(() -> throwable.getClass()
-                                                     .getSimpleName())
-                                  .lines()
-                                  .collect(Collectors.joining(" ")));
+    /// The cause of an unparsable placement: a fixed text, never the exception's message (#2108). The raw placement value is
+    /// already in the warning (`Invalid placement <value>`), so the operator keeps the one thing the parse failure adds.
+    private static Cause unparsable() {
+        return Causes.cause("not a known placement policy");
     }
 
     /// D.6 row 10: the first pass that parses the placement of `base` closes every reported version of it: `placement-valid`.

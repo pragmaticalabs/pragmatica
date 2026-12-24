@@ -4,6 +4,7 @@ import java.nio.file.Path;
 import java.util.List;
 
 import org.pragmatica.jbct.lint.Diagnostic;
+import org.pragmatica.jbct.lint.DiagnosticSeverity;
 import org.pragmatica.jbct.lint.LintContext;
 import org.pragmatica.jbct.lint.cst.CstLinter;
 import org.pragmatica.jbct.shared.SourceFile;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -93,6 +95,44 @@ class CstValueObjectFactoryRuleTest {
             assertFalse(flagged.stream()
                                .anyMatch(message -> message.contains("'SeatReleased'")),
                         "nested fact record carries its own topic, was: " + flagged);
+        }
+    }
+
+    /// The gate severity (#3020): a factory-less record fails the build, the `unused` placeholder does not.
+    @Nested
+    class GateSeverity {
+        @Test
+        void factoryless_record_is_reported_at_error() {
+            var severities = lint("""
+                    package org.example;
+                    public record SeatReleased(String seatId, long version) {}
+                    """).stream()
+                        .filter(diagnostic -> diagnostic.ruleId()
+                                                        .equals(RULE_ID))
+                        .map(Diagnostic::severity)
+                        .toList();
+
+            assertEquals(List.of(DiagnosticSeverity.ERROR), severities);
+        }
+
+        @Test
+        void unused_placeholder_record_stays_clean() {
+            assertFalse(hasRule("""
+                    package org.example;
+                    public sealed interface Seat {
+                        record unused(String seatId) implements Seat {}
+                    }
+                    """));
+        }
+
+        @Test
+        void unused_placeholder_in_plain_holder_stays_clean() {
+            assertFalse(hasRule("""
+                    package org.example;
+                    public interface Seats {
+                        record unused(String seatId, long version) {}
+                    }
+                    """));
         }
     }
 

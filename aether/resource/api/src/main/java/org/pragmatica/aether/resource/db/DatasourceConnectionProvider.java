@@ -10,8 +10,6 @@ import java.util.ServiceLoader;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.pragmatica.aether.resource.ResourceFactory;
-import org.pragmatica.aether.resource.ResourceProvisioningError;
-import org.pragmatica.config.ConfigService;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
@@ -48,17 +46,11 @@ public interface DatasourceConnectionProvider {
     }
 
     static DatasourceConnectionProvider datasourceConnectionProvider() {
-        return new DatasourceConnectionProviderInstance(DatasourceConnectionProvider::loadFromConfigService);
+        return new DatasourceConnectionProviderInstance(RemovedDatasourceKeys::loadFromConfigService);
     }
 
     static DatasourceConnectionProvider datasourceConnectionProvider(Fn2<Result<?>, String, Class<?>> configLoader) {
         return new DatasourceConnectionProviderInstance(configLoader);
-    }
-
-    private static Result<?> loadFromConfigService(String section, Class<?> configClass) {
-        return ConfigService.instance()
-                            .toResult(ResourceProvisioningError.ConfigServiceNotAvailable.INSTANCE)
-                            .flatMap(svc -> svc.config(section, configClass));
     }
 }
 
@@ -162,12 +154,11 @@ class DatasourceConnectionProviderInstance implements DatasourceConnectionProvid
         var result = configLoader.apply(configSection, DatabaseConnectorConfig.class)
                                  .map(DatabaseConnectorConfig.class::cast);
 
-        result.onSuccess(config -> log.info("Loaded config for '{}': type={}, jdbcUrl={}, asyncUrl={}, r2dbcUrl={}",
+        result.onSuccess(config -> log.info("Loaded config for '{}': type={}, jdbcUrl={}, asyncUrl={}",
                                             configSection,
                                             config.type(),
                                             presence(config.jdbcUrl()),
-                                            presence(config.asyncUrl()),
-                                            presence(config.r2dbcUrl())))
+                                            presence(config.asyncUrl())))
               .onFailure(cause -> log.error("Failed to load config for section '{}': {}",
                                             configSection,
                                             cause.message()));
@@ -200,11 +191,10 @@ class DatasourceConnectionProviderInstance implements DatasourceConnectionProvid
             }
         }
 
-        log.error("No factory supports config: type={}, jdbcUrl={}, asyncUrl={}, r2dbcUrl={}",
+        log.error("No factory supports config: type={}, jdbcUrl={}, asyncUrl={}",
                   config.type(),
                   config.jdbcUrl(),
-                  config.asyncUrl(),
-                  config.r2dbcUrl());
+                  config.asyncUrl());
 
         return NO_FACTORY.promise();
     }

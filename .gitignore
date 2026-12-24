@@ -48,3 +48,6 @@ PUBLISHING.md
 # Node runtime state must never be committed (including test residue).
 aether/node/data/
 __pycache__/
+
+# A lane's local mutant spec; never committed (ruling C-MUT-BRANCH, #4269).
+/.temper/

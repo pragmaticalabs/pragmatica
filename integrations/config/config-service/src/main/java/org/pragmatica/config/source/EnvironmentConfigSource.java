@@ -49,9 +49,20 @@ public final class EnvironmentConfigSource implements ConfigSource {
     /// @param priority Source priority
     /// @return New EnvironmentConfigSource
     public static EnvironmentConfigSource environmentConfigSource(String prefix, int priority) {
-        var values = fetchFromEnvironment(prefix);
+        return environmentConfigSource(prefix, priority, System.getenv());
+    }
 
-        return new EnvironmentConfigSource(prefix, priority, values);
+    /// Create an EnvironmentConfigSource over an explicit environment: the same prefix filtering and key
+    /// normalization as the process environment gets, for callers that hold the environment as a value.
+    ///
+    /// @param prefix      Prefix to filter environment variables
+    /// @param priority    Source priority
+    /// @param environment Environment variable name to value
+    /// @return New EnvironmentConfigSource
+    public static EnvironmentConfigSource environmentConfigSource(String prefix,
+                                                                  int priority,
+                                                                  Map<String, String> environment) {
+        return new EnvironmentConfigSource(prefix, priority, fetchFromEnvironment(prefix, environment));
     }
 
     @Override
@@ -79,8 +90,7 @@ public final class EnvironmentConfigSource implements ConfigSource {
         return "EnvironmentConfigSource[prefix=" + prefix + "]";
     }
 
-    private static Map<String, String> fetchFromEnvironment(String prefix) {
-        var env = System.getenv();
+    private static Map<String, String> fetchFromEnvironment(String prefix, Map<String, String> env) {
         var result = new LinkedHashMap<String, String>();
         var filteredKeys = filterKeysByPrefix(env, prefix);
 

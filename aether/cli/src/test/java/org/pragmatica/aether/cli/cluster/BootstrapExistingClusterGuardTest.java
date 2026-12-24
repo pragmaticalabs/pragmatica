@@ -296,7 +296,7 @@ class BootstrapExistingClusterGuardTest {
             var bytesBefore = Files.readAllBytes(stateFile);
             var dirBefore = snapshot(stateFile.getParent());
 
-            var cause = ClusterBootstrapOrchestrator.bootstrap(forgeConfig(name), false, false)
+            var cause = ClusterBootstrapOrchestrator.bootstrap(forgeConfig(name), false, false, List.of(), false, "")
                                                     .fold(c -> c, _ -> Assertions.<Cause>fail("expected a refusal"));
 
             assertThat(cause).isInstanceOf(ClusterConfigError.ClusterAlreadyExists.class);
@@ -327,11 +327,11 @@ class BootstrapExistingClusterGuardTest {
 
         @Test
         void bootstrap_resumeOverExistingState_isNotRefusedAsAnExistingCluster() {
-            var state = BootstrapState.initialState(name, "some-other-config-hash", "2026-10-16T00:00:00Z")
+            var state = BootstrapState.initialState(name, ConfigDigest.configDigest("another config"), "2026-10-16T00:00:00Z")
                                       .withClusterSecret("live-cluster-secret");
             assertThat(BootstrapStatePersistence.save(state).isSuccess()).isTrue();
 
-            var cause = ClusterBootstrapOrchestrator.bootstrap(forgeConfig(name), true, false)
+            var cause = ClusterBootstrapOrchestrator.bootstrap(forgeConfig(name), true, false, List.of(), false, "")
                                                     .fold(c -> c, _ -> Assertions.<Cause>fail("expected the hash mismatch"));
 
             assertThat(cause).isNotInstanceOf(ClusterConfigError.ClusterAlreadyExists.class);

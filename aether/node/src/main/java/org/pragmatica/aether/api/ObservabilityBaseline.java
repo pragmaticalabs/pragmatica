@@ -135,8 +135,8 @@ public record ObservabilityBaseline(Option<AdaptiveSampler> sampler,
                ? inner.onSuccess(_ -> onSuccess(context, capture))
                       .onFailure(cause -> onFailure(context,
                                                     capture,
-                                                    cause.message()))
-               : inner.onFailure(cause -> onFailure(context, capture, cause.message()));
+                                                    cause.clientMessage()))
+               : inner.onFailure(cause -> onFailure(context, capture, cause.clientMessage()));
     }
 
     private static ObservationCapture capture(FleetContext context) {

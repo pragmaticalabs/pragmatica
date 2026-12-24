@@ -737,14 +737,14 @@ class SingleParkSleepTest {
     }
 
     @Test
-    void hits_aBoundReadThroughACall_isNotReported_aNamedLimitANameWithAMemberReadsAsState() {
+    void hits_aBoundReadThroughACall_isReported_aClauseWithTheCounterIsTheCountWhateverItsOtherSideReads() {
         assertThat(hitLines("class A {",
                             "    void paces() {",
                             "        for (int i = 0; i < frames.size(); i++) {",
                             "            " + PARK,
                             "        }",
                             "    }",
-                            "}")).isEmpty();
+                            "}")).as(GATE_SCOPE).containsExactly(4);
     }
 
     @Test

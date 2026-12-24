@@ -49,7 +49,9 @@ public interface ValidateOrder {
         }
 
         private static Result<Integer> validateQuantity(int quantity) {
-            return Verify.ensure(quantity, q -> q > 0, _ -> new OrderError.ValidationFailed("Quantity must be positive"));
+            return Verify.ensure(quantity,
+                                 Verify.Is::positive,
+                                 _ -> new OrderError.ValidationFailed("Quantity must be positive"));
         }
     }
 

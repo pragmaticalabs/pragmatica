@@ -155,44 +155,53 @@ class DeployedConfigSectionTest {
         assertThat(slice.getClass().getClassLoader()).isNotSameAs(getClass().getClassLoader());
     }
 
-    /// A `[slices]` dependency must read ITS OWN composite, not its parent's (review S2).
+    /// A slice declaring a `[slices]` dependency reads ITS OWN composite, and so does that dependency
+    /// when it is loaded as its own artifact (review S2; #3926).
     ///
-    /// Before this was fixed, `DependencyResolver` threaded the parent's single loading context
-    /// into every dependency it pulled from the repository; materialization is first-wins and the
-    /// builder was closed over the parent artifact, so the dependency's generated factory read
-    /// `parent.toml ⊕ node`. Here both slices declare the same key with different values and
-    /// nothing in the node layer overrides it: each must observe its own.
+    /// The parent's load no longer instantiates or registers the dependency, so the property is
+    /// stated through the two loads the node actually performs. Both slices declare the same key with
+    /// different values and nothing in the node layer overrides it: each must observe its own.
     @Test
-    void dependencySlice_readsItsOwnConfig_notItsParents(@TempDir Path tempDir) throws Exception {
+    void sliceAndItsDeclaredDependency_eachReadItsOwnConfig_whenLoadedAsOwnEntries(@TempDir Path tempDir) throws Exception {
         var registry = SliceRegistry.sliceRegistry();
         var jars = Map.of(ARTIFACT_COORDS, packageSliceJar(tempDir, ARTIFACT_COORDS, tomlWithHost("parent.internal"), List.of(DEPENDENCY_COORDS)),
                           DEPENDENCY_COORDS, packageSliceJar(tempDir, DEPENDENCY_COORDS, tomlWithHost("dependency.internal"), List.of()));
-        var parent = storeFor(registry, jars, Option.some(emptyNodeComposite())).loadSlice(artifact(ARTIFACT_COORDS))
-                                                                                  .await(TIMEOUT)
-                                                                                  .fold(cause -> fail("parent load failed: " + cause.message()),
-                                                                                        SliceStore.LoadedSlice::slice);
-        var dependency = registry.lookup(artifact(DEPENDENCY_COORDS));
+        var store = storeFor(registry, jars, Option.some(emptyNodeComposite()));
+        var parent = store.loadSlice(artifact(ARTIFACT_COORDS))
+                          .await(TIMEOUT)
+                          .fold(cause -> fail("parent load failed: " + cause.message()),
+                                SliceStore.LoadedSlice::slice);
 
-        assertThat(dependency.isPresent()).describedAs("the dependency must have been registered by the parent's load")
-                                          .isTrue();
-        assertThat(describe(dependency.unwrap())).describedAs("the dependency must observe ITS OWN resources.toml, not the parent's")
+        assertThat(registry.lookup(artifact(DEPENDENCY_COORDS)).isPresent()).describedAs("the parent's load does not instantiate or register its [slices] dependency")
+                                                                            .isFalse();
+
+        var dependency = store.loadSlice(artifact(DEPENDENCY_COORDS))
+                              .await(TIMEOUT)
+                              .fold(cause -> fail("dependency load failed: " + cause.message()),
+                                    SliceStore.LoadedSlice::slice);
+
+        assertThat(describe(dependency)).describedAs("the dependency must observe ITS OWN resources.toml, not the parent's")
                                         .isEqualTo("probe=dependency.internal|8080|true|alpha+beta|3");
         assertThat(describe(parent)).describedAs("the parent keeps its own")
                                     .isEqualTo("probe=parent.internal|8080|true|alpha+beta|3");
     }
 
-    /// The failure side of the same seam: a key the dependency needs and does not have must fail
-    /// the load NAMING THE DEPENDENCY — not succeed by reading the parent's value for it, and not
-    /// fail pointing the operator at the parent.
+    /// The failure side of the same seam: a key the dependency needs and does not have fails ITS load
+    /// naming the dependency — not by reading the parent's value for it, and not by pointing the
+    /// operator at the parent.
     @Test
-    void dependencySlice_refusalNamesTheDependency_whenItsOwnKeyIsMissing(@TempDir Path tempDir) throws Exception {
+    void sliceLoadedAsOwnEntry_refusalNamesItself_whenItsOwnKeyIsMissing(@TempDir Path tempDir) throws Exception {
         var registry = SliceRegistry.sliceRegistry();
         var jars = Map.of(ARTIFACT_COORDS, packageSliceJar(tempDir, ARTIFACT_COORDS, tomlWithHost("parent.internal"), List.of(DEPENDENCY_COORDS)),
                           DEPENDENCY_COORDS, packageSliceJar(tempDir, DEPENDENCY_COORDS, TOML_WITHOUT_SECURE, List.of()));
-        var result = storeFor(registry, jars, Option.some(emptyNodeComposite())).loadSlice(artifact(ARTIFACT_COORDS))
-                                                                                  .await(TIMEOUT);
+        var store = storeFor(registry, jars, Option.some(emptyNodeComposite()));
 
-        assertThat(result.isFailure()).describedAs("the parent declares `secure`; the dependency must not be able to read it from there")
+        assertThat(store.loadSlice(artifact(ARTIFACT_COORDS)).await(TIMEOUT).isSuccess()).describedAs("the parent declares `secure` and loads")
+                                                                                          .isTrue();
+
+        var result = store.loadSlice(artifact(DEPENDENCY_COORDS)).await(TIMEOUT);
+
+        assertThat(result.isFailure()).describedAs("the dependency must not be able to read `secure` from the parent")
                                       .isTrue();
         result.onFailure(cause -> {
                    assertThat(cause.message()).contains(CONFIG_SECTION + ".secure");

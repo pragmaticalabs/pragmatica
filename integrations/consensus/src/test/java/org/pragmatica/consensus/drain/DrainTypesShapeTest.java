@@ -15,9 +15,10 @@ import static org.pragmatica.consensus.drain.DrainFixtures.open;
 /// carries `authorized`, `ReportedInstance` refuses a blank part.
 class DrainTypesShapeTest {
     @Test
-    void endCause_carriesTheFiveCausesThenTheSentinelLast() {
+    void endCause_carriesTheSixCausesThenTheSentinelLast() {
         assertThat(EndCause.values()).containsExactly(EndCause.COMPLETED, EndCause.CANCELLED, EndCause.SUPERSEDED,
-                                                      EndCause.TERMINATED, EndCause.ATTESTED, EndCause.UNKNOWN);
+                                                      EndCause.TERMINATED, EndCause.ATTESTED, EndCause.COMPLETED_WITH_DATA_AT_RISK,
+                                                      EndCause.UNKNOWN);
     }
 
     @Test

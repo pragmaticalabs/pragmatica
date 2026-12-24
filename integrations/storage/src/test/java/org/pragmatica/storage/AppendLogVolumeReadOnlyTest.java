@@ -87,18 +87,18 @@ class AppendLogVolumeReadOnlyTest {
                                                       some(volume.resolve("logs")));
         var opener = AppendLog.Opener.storage(storage);
 
-        assertThat(storage.readLogRange("orders/0", 0, 2, 0).unwrap().records()).extracting(AppendLog.WalRecord::offset)
+        assertThat(storage.readLogRange("orders/0", 0, 2, 0, AppendLog.NO_HELD_BOUND).unwrap().records()).extracting(AppendLog.WalRecord::offset)
                                                                           .containsExactly(0L, 1L);
-        assertThat(opener.readRange("orders/0", 1, 2, 0).unwrap().records()).extracting(AppendLog.WalRecord::offset)
+        assertThat(opener.readRange("orders/0", 1, 2, 0, AppendLog.NO_HELD_BOUND).unwrap().records()).extracting(AppendLog.WalRecord::offset)
                                                                        .containsExactly(1L, 2L);
-        assertThat(storage.readLogRange("orders/0", 0, 10, 0).unwrap().records()).as("the torn tail ends the log")
+        assertThat(storage.readLogRange("orders/0", 0, 10, 0, AppendLog.NO_HELD_BOUND).unwrap().records()).as("the torn tail ends the log")
                                                                            .extracting(AppendLog.WalRecord::offset)
                                                                            .containsExactly(0L, 1L, 2L);
-        assertThat(opener.readRange("orders/0", 0, 10, 0).unwrap().records()).as("through the opener too").hasSize(3);
-        assertThat(storage.readLogRange("orders/9", 0, 10, 0).unwrap()).isEqualTo(AppendLog.RangePage.EMPTY);
+        assertThat(opener.readRange("orders/0", 0, 10, 0, AppendLog.NO_HELD_BOUND).unwrap().records()).as("through the opener too").hasSize(3);
+        assertThat(storage.readLogRange("orders/9", 0, 10, 0, AppendLog.NO_HELD_BOUND).unwrap()).isEqualTo(AppendLog.RangePage.EMPTY);
         var size = Files.size(volume.resolve("logs").resolve("orders/0.wal"));
 
-        assertThat(storage.readLogRange("orders/0", 0, 10, size).unwrap().endPosition()).as("a scan starts where it is told").isEqualTo(size);
+        assertThat(storage.readLogRange("orders/0", 0, 10, size, AppendLog.NO_HELD_BOUND).unwrap().endPosition()).as("a scan starts where it is told").isEqualTo(size);
         assertThat(storage.readLogEpochHistory("orders/0").unwrap()).containsExactly(new AppendLog.EpochStart(EPOCH_ONE, 0));
         assertThat(opener.readEpochHistory("orders/0").unwrap()).containsExactly(new AppendLog.EpochStart(EPOCH_ONE, 0));
         assertThat(snapshot()).isEqualTo(before);
@@ -111,12 +111,12 @@ class AppendLogVolumeReadOnlyTest {
         prepareVolumeWithTornLog();
         var before = snapshot();
         var directory = AppendLog.Opener.directory(volume.resolve("logs"));
-        AppendLog.Opener bare = name -> AppendLog.open(volume.resolve("logs").resolve(name + ".wal"));
+        AppendLog.Opener bare = (name, _) -> AppendLog.open(volume.resolve("logs").resolve(name + ".wal"));
 
-        assertThat(directory.readRange("orders/0", 0, 3, 0).unwrap().records()).extracting(AppendLog.WalRecord::offset)
+        assertThat(directory.readRange("orders/0", 0, 3, 0, AppendLog.NO_HELD_BOUND).unwrap().records()).extracting(AppendLog.WalRecord::offset)
                                                                           .containsExactly(0L, 1L, 2L);
         assertThat(directory.readEpochHistory("orders/0").unwrap()).containsExactly(new AppendLog.EpochStart(EPOCH_ONE, 0));
-        assertThat(bare.readRange("orders/0", 0, 3, 0).isFailure()).isTrue();
+        assertThat(bare.readRange("orders/0", 0, 3, 0, AppendLog.NO_HELD_BOUND).isFailure()).isTrue();
         assertThat(bare.readEpochHistory("orders/0").isFailure()).isTrue();
         assertThat(snapshot()).isEqualTo(before);
     }
@@ -132,7 +132,7 @@ class AppendLogVolumeReadOnlyTest {
                                      ? "bare"
                                      : InvocationHandler.invokeDefault(proxy, method, args));
 
-        assertThat(bare.readLogRange("orders/0", 0, 3, 0).isFailure()).isTrue();
+        assertThat(bare.readLogRange("orders/0", 0, 3, 0, AppendLog.NO_HELD_BOUND).isFailure()).isTrue();
         assertThat(bare.readLogEpochHistory("orders/0").isFailure()).isTrue();
     }
 

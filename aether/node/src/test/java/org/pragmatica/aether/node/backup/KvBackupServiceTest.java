@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.logging.log4j.Level;
@@ -24,14 +25,19 @@ import org.pragmatica.aether.node.backup.BackupWarning.Code;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterIncarnationKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ConfigKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerCoveredKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GossipKeyRotationKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterIncarnationValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ConfigValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerCoveredValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.GossipKeyRotationValue;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec.BackupHeader;
 import org.pragmatica.aether.slice.kvstore.ReplicaFilter;
+import org.pragmatica.cluster.state.kvstore.FencedWriteOnly;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
@@ -44,7 +50,9 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
@@ -1790,6 +1798,228 @@ class KvBackupServiceTest {
         }
     }
 
+    /// O-1219-ENC-B invariant W1: `EncryptionMarkerCoveredKey(ns)` is attested only after a push to a REMOTE landed a capture holding
+    /// `EncryptionMarkerKey(ns) = true` (and not already its attestation). A local-only commit, an unreachable or refusing remote, a capture
+    /// without the marker or with the marker false never attests.
+    @Nested
+    class MarkerCoverageAttestation {
+        private static final String NAMESPACE = "orders-ns";
+        private static final TimeSpan DEADLINE = TimeSpan.timeSpan(5).seconds();
+
+        @Test
+        void noRemote_isALocalCommitOnly_andNeverAttests() {
+            var service = attestingLeaderService(Option.none());
+
+            put(service, marker(), EncryptionMarkerValue.encryptionMarkerValue(true));
+            scheduler.runUntilIdle();
+
+            assertThat(localCommitCount()).as("control: the marker was committed locally").isEqualTo(2);
+            assertThat(attested).as("a local commit is not a kept backup").isEmpty();
+        }
+
+        @Test
+        void unreachableRemote_neverAttests() {
+            var service = attestingLeaderService(Option.some(temp.resolve("absent.git").toString()));
+
+            put(service, marker(), EncryptionMarkerValue.encryptionMarkerValue(true));
+            scheduler.advance(TIMING.quietMillis());
+
+            assertThat(attested).isEmpty();
+        }
+
+        @Test
+        void refusingRemote_neverAttests() {
+            var remote = bareRemote(temp.resolve("remote.git"));
+            var service = attestingLeaderService(Option.some(remote));
+
+            installRefusingHook(remote);
+            put(service, marker(), EncryptionMarkerValue.encryptionMarkerValue(true));
+            scheduler.advance(TIMING.quietMillis());
+
+            assertThat(commitCount(remote)).as("control: only the leadership flush landed").isEqualTo(1);
+            assertThat(attested).as("a failed push attests nothing").isEmpty();
+        }
+
+        @Test
+        void pushedCaptureWithoutTheMarker_neverAttests() {
+            var remote = bareRemote(temp.resolve("remote.git"));
+            var service = attestingLeaderService(Option.some(remote));
+
+            put(service, ConfigKey.forKey("a"), ConfigValue.configValue("a", "1"));
+            scheduler.runUntilIdle();
+
+            assertThat(commitCount(remote)).as("control: the push landed").isEqualTo(2);
+            assertThat(attested).isEmpty();
+        }
+
+        @Test
+        void pushedCaptureWithTheMarkerFalse_neverAttests() {
+            var remote = bareRemote(temp.resolve("remote.git"));
+            var service = attestingLeaderService(Option.some(remote));
+
+            put(service, marker(), EncryptionMarkerValue.encryptionMarkerValue(false));
+            scheduler.runUntilIdle();
+
+            assertThat(commitCount(remote)).as("control: the push landed").isEqualTo(2);
+            assertThat(attested).as("a keyless namespace needs no kept backup").isEmpty();
+        }
+
+        @Test
+        void pushedCaptureWithTheMarkerTrue_attestsItsNamespaceOnce() {
+            var remote = bareRemote(temp.resolve("remote.git"));
+            var service = attestingLeaderService(Option.some(remote));
+
+            put(service, marker(), EncryptionMarkerValue.encryptionMarkerValue(true));
+            scheduler.runUntilIdle();
+
+            assertThat(remoteDocument(remote).entries()).as("control: the remote head holds the marker")
+                                                        .containsEntry(marker(), EncryptionMarkerValue.encryptionMarkerValue(true));
+            assertThat(attested).containsExactly(NAMESPACE);
+        }
+
+        @Test
+        void pushedCaptureAlreadyHoldingTheAttestation_isNotAttestedAgain() {
+            var remote = bareRemote(temp.resolve("remote.git"));
+            var service = attestingLeaderService(Option.some(remote));
+
+            put(service, marker(), EncryptionMarkerValue.encryptionMarkerValue(true));
+            put(service, covered(), EncryptionMarkerCoveredValue.encryptionMarkerCoveredValue());
+            scheduler.runUntilIdle();
+
+            assertThat(commitCount(remote)).as("control: the push landed").isEqualTo(2);
+            assertThat(attested).isEmpty();
+        }
+
+        /// C-ENC-B-CENSUS Q4: a non-leader's graceful-stop flush also attests, because its push is real and holds the capture.
+        @Test
+        void nonLeaderStopFlush_pushingAMarkerTrueCapture_attestsItsNamespace() {
+            var remote = bareRemote(temp.resolve("remote.git"));
+            var service = attestingLeaderService(Option.some(remote));
+
+            put(service, marker(), EncryptionMarkerValue.encryptionMarkerValue(true));
+            service.onLeaderChange(leaderChange(false));
+
+            var stopped = settle(service.stopFlushed(DEADLINE));
+
+            assertThat(stopped.isSuccess()).isTrue();
+            assertThat(remoteDocument(remote).entries()).as("control: the stop flush pushed the marker")
+                                                        .containsEntry(marker(), EncryptionMarkerValue.encryptionMarkerValue(true));
+            assertThat(attested).containsExactly(NAMESPACE);
+        }
+
+        /// C-ENCB-REATTEST: a failed attestation write does not wait for the next push (on a quiet cluster that can be never): the
+        /// existing tick retries it until it commits, and counts each retry.
+        @Test
+        void failedAttestation_withNoFurtherPush_commitsOnARetryTick() {
+            var remote = bareRemote(temp.resolve("remote.git"));
+            var failures = new AtomicInteger(1);
+            var service = attestingLeaderService(Option.some(remote), namespace -> failFirstThenCommit(failures, namespace));
+
+            put(service, marker(), EncryptionMarkerValue.encryptionMarkerValue(true));
+            scheduler.advance(TIMING.quietMillis());
+
+            assertThat(failures.get()).as("control: the first attestation write failed").isZero();
+            assertThat(kvStore.get(covered())).as("control: nothing committed yet").isEqualTo(Option.none());
+
+            scheduler.runUntilIdle(10);
+
+            assertThat(commitCount(remote)).as("no further push followed").isEqualTo(2);
+            assertThat(kvStore.get(covered())).as("the retry committed the attestation")
+                                              .isEqualTo(Option.some(EncryptionMarkerCoveredValue.encryptionMarkerCoveredValue()));
+            assertThat(service.attestationRetries()).isEqualTo(1);
+        }
+
+        private Promise<Unit> failFirstThenCommit(AtomicInteger failures, String namespace) {
+            if (failures.getAndDecrement() > 0) {
+                return Causes.cause("attestation write lost").promise();
+            }
+
+            applyOnly(EncryptionMarkerCoveredKey.forNamespace(namespace).unwrap(), EncryptionMarkerCoveredValue.encryptionMarkerCoveredValue());
+
+            return Promise.unitPromise();
+        }
+
+        @Test
+        void containment_namesEachMarkedNamespaceWithoutItsAttestation_inOrder() {
+            var entries = Map.<AetherKey, AetherValue>of(EncryptionMarkerKey.forNamespace("b-ns").unwrap(),
+                                                         EncryptionMarkerValue.encryptionMarkerValue(true),
+                                                         EncryptionMarkerKey.forNamespace("a-ns").unwrap(),
+                                                         EncryptionMarkerValue.encryptionMarkerValue(true),
+                                                         EncryptionMarkerKey.forNamespace("covered-ns").unwrap(),
+                                                         EncryptionMarkerValue.encryptionMarkerValue(true),
+                                                         EncryptionMarkerCoveredKey.forNamespace("covered-ns").unwrap(),
+                                                         EncryptionMarkerCoveredValue.encryptionMarkerCoveredValue(),
+                                                         EncryptionMarkerKey.forNamespace("plain-ns").unwrap(),
+                                                         EncryptionMarkerValue.encryptionMarkerValue(false),
+                                                         ConfigKey.forKey("a"),
+                                                         ConfigValue.configValue("a", "1"));
+
+            assertThat(KvBackupService.markerNamespacesToAttest(entries)).containsExactly("a-ns", "b-ns");
+        }
+
+        @Test
+        void containment_ofACaptureWithoutAMarker_isEmpty() {
+            assertThat(KvBackupService.markerNamespacesToAttest(Map.of())).isEmpty();
+            assertThat(KvBackupService.markerNamespacesToAttest(Map.<AetherKey, AetherValue>of(covered(), EncryptionMarkerCoveredValue.encryptionMarkerCoveredValue())))
+                .as("an attestation without its marker attests nothing").isEmpty();
+        }
+
+        /// C-ENC-B-CENSUS Q2: a plain key, not write-once — the benign duplicate a flush racing the first Put produces is accepted.
+        @Test
+        void duplicatePutOfTheAttestation_isAccepted() {
+            var value = EncryptionMarkerCoveredValue.encryptionMarkerCoveredValue();
+
+            applyOnly(covered(), value);
+            applyOnly(covered(), value);
+
+            assertThat(covered()).as("no write-once arm").isNotInstanceOf(FencedWriteOnly.class);
+            assertThat(kvStore.fencedWriteOnlyDrops()).isZero();
+            assertThat(kvStore.get(covered())).isEqualTo(Option.some(value));
+        }
+
+        private EncryptionMarkerKey marker() {
+            return EncryptionMarkerKey.forNamespace(NAMESPACE).unwrap();
+        }
+
+        private EncryptionMarkerCoveredKey covered() {
+            return EncryptionMarkerCoveredKey.forNamespace(NAMESPACE).unwrap();
+        }
+    }
+
+    private final List<String> attested = new ArrayList<>();
+
+    /// A leader service whose marker-coverage seam records each attested namespace; the leadership flush has run.
+    private KvBackupService attestingLeaderService(Option<String> remote) {
+        return attestingLeaderService(remote, this::recordAttestation);
+    }
+
+    private KvBackupService attestingLeaderService(Option<String> remote, KvBackupService.MarkerCoverageAttestor attestor) {
+        var repository = GitBackupRepository.gitBackupRepository(temp.resolve("local"), remote, "backup", TimeSpan.timeSpan(30).seconds());
+        var service = KvBackupService.kvBackupService(kvStore,
+                                                      CODEC,
+                                                      repository,
+                                                      scheduler,
+                                                      scheduler::now,
+                                                      warnings::add,
+                                                      TIMING,
+                                                      KvBackupServiceTest::nothingToRelease,
+                                                      attestor);
+
+        incarnation(1);
+        service.onLeaderChange(leaderChange(true));
+        scheduler.advance(TIMING.quietMillis());
+
+        return service;
+    }
+
+    private Promise<Unit> recordAttestation(String namespace) {
+        attested.add(namespace);
+
+        return Promise.unitPromise();
+    }
+
+    private static void nothingToRelease() {}
+
     private void commitLocalOnly() {
         git(temp.resolve("local"), "-c", "user.email=s@x", "-c", "user.name=local", "commit", "--allow-empty", "--quiet", "-m", "local-only");
     }
@@ -1957,7 +2187,7 @@ class KvBackupServiceTest {
 
     private record OtherCluster(KVStore<AetherKey, AetherValue> store, KvBackupService service, List<BackupWarning> warnings) {
         void apply(AetherKey key, AetherValue value) {
-            store.processCommitted(store.createBatch(List.of(new KVCommand.Put<>(key, value))), store.committedRevision() + 1);
+            store.processCommitted(store.createBatch(List.of(committedWrite(key, value))), store.committedRevision() + 1);
         }
 
         void put(AetherKey key, AetherValue value) {
@@ -2134,7 +2364,16 @@ class KvBackupServiceTest {
     }
 
     private void applyOnly(AetherKey key, AetherValue value) {
-        kvStore.processCommitted(kvStore.createBatch(List.of(new KVCommand.Put<>(key, value))), ++slot);
+        kvStore.processCommitted(kvStore.createBatch(List.of(committedWrite(key, value))), ++slot);
+    }
+
+    /// A `FencedWriteOnly` key reaches the store only through `FencedWrite`: a bare `Put` of it is dropped (#4288).
+    private static KVCommand<AetherKey> committedWrite(AetherKey key, AetherValue value) {
+        var put = new KVCommand.Put<AetherKey, AetherValue>(key, value);
+
+        return key instanceof FencedWriteOnly
+               ? KVCommand.FencedWrite.fencedWrite(List.of(put))
+               : put;
     }
 
     private void seedRemote(String remote, BackupHeader header) {

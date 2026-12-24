@@ -44,7 +44,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 ///
 /// - The tail's data lost, all but its last datagram, together with the FIN-only frame that followed it: quiche
 ///   (netty-codec-native-quic 4.2.18, unchanged in 4.2.20) retransmits the data but never the `FIN`. The server holds
-///   every byte, never sees the end of the request, never dispatches it, and the connection idles out (5 s).
+///   every byte, never sees the end of the request and never dispatches it. #4072: the request is still owed a response, so
+///   the connection stays alive and the body's minimum-rate bound answers it 408; before, nothing answered it and the
+///   connection idled out (5 s).
 /// - The same losses with the `FIN` carried by the tail's last DATA frame: the exchange completes. This is what the
 ///   server's response writer and the http-client's request writer now do ([QuicStreamFinisher]).
 /// - Controls: nothing dropped, and the FIN-only frame lost alone, both complete; so the stall comes from the combined
@@ -106,7 +108,7 @@ class Http3FinLossTest {
         assertThat(answer.status()).as("TRIPWIRE #2746: quiche now retransmits a FIN-only frame lost together with data "
                                       + "(" + ATTEMPTS + " attempts in a row); the workaround (FIN on the last data) can be "
                                       + "reconsidered. " + injector.log())
-                  .isEqualTo("closed");
+                  .isEqualTo("408");
     }
 
     private Http3TestClient.Answer stallAttempt() throws Exception {

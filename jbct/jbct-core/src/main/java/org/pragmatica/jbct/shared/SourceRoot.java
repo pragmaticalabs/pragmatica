@@ -2,6 +2,7 @@ package org.pragmatica.jbct.shared;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -27,7 +28,8 @@ public record SourceRoot(Path path) {
         return Result.success(new SourceRoot(path));
     }
 
-    /// Find all Java source files in this source root.
+    /// Find all Java source files in this source root, sorted by path string: the directory order of `Files.walk` differs
+    /// between hosts, and every finding is printed in this order (#4336).
     public Result<List<Path>> findJavaFiles() {
         return lift(Causes::fromThrowable,
                     () -> {
@@ -35,6 +37,7 @@ public record SourceRoot(Path path) {
                             return walk.filter(Files::isRegularFile)
                                        .filter(p -> p.toString()
                                                      .endsWith(".java"))
+                                       .sorted(Comparator.comparing(Path::toString))
                                        .toList();
                         }
                     });

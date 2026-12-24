@@ -537,7 +537,7 @@ Binds `check-jooq-xml` to `verify` and `jooq-codegen-maven` to `generate-sources
 1. Determines the current latest jOOQ version (free tier) at implementation time.
 2. Bumps root `pom.xml` `<jooq.version>` to latest.
 3. Bumps `integrations/db/pom.xml` `<jooq.version>` to latest — fixes existing drift (`3.20.10` vs root `3.20.11` as of this spec).
-4. Addresses any regressions in `integrations/db/jooq` or `integrations/db/jooq-r2dbc` surfaced by the bump.
+4. Addresses any regressions in `integrations/db/jooq` surfaced by the bump.
 5. The XSD version string used in this feature (`JooqXmlConfig.xsdVersion` default, vendored XSD filename) is derived from the jOOQ version fixed by that PR.
 
 This keeps the feature PR focused on the new capability. Reviewers don't have to think about two unrelated changes.

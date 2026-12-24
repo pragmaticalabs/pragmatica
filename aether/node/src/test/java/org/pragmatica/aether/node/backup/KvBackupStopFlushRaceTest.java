@@ -238,6 +238,7 @@ class KvBackupStopFlushRaceTest {
         var harness = uninterrupted(remote, System::currentTimeMillis);
 
         harness.service().stopFlushed(TimeSpan.timeSpan(120).seconds());
+        // Intentional window: the loop must still be deciding after 1.5 s; the count check is its own live control.
         Thread.sleep(1_500);
         assertThat(harness.done().getCount()).as("control: still deciding again").isEqualTo(1L);
         harness.service().stop();
@@ -295,6 +296,7 @@ class KvBackupStopFlushRaceTest {
         var pushesAtTheStop = Files.readAllLines(stamps).size();
         var returnedAfterMs = (System.nanoTime() - startedNanos) / 1_000_000;
 
+        // Intentional absence window after the return; the >= 2 decisions assertion below is the live control.
         Thread.sleep(3_000);
         var lines = Files.readAllLines(stamps);
         var last = Long.parseLong(lines.getLast().strip()) - startedEpoch;
@@ -520,6 +522,7 @@ class KvBackupStopFlushRaceTest {
         awaitFile(started);
         harness.service().stop();
         var live = ProcessHandle.current().descendants().filter(handle -> isGit(handle)).count();
+        // Intentional absence window for the hook; awaitFile(started) above proved git was live when the window opened.
         Thread.sleep(2_500);
 
         assertThat(live).as("no git of the backup is alive when stop() returns").isZero();

@@ -35,7 +35,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 ///   * A throwing `swimLeaveEmitter` does NOT prevent `jvmExit` from running
 ///     (drain is uninterruptible by best-effort side effects).
 class DrainProcedureTest {
-    private static final DrainReason TEST_REASON = DrainReason.OPERATOR_COMMAND;
+    private static final DrainReason TEST_REASON = DrainReason.COMMANDED;
 
     /// #2014: only a COMMANDED drain counts as planned for `QuorumLost` suppression. A QUORUM_LOSS self-drain is the
     /// node that really lost quorum and must stay loud. Returning `true` for every reason turns the second test red.
@@ -328,6 +328,78 @@ class DrainProcedureTest {
             counter.incrementAndGet();
 
             return push;
+        }
+    }
+
+    /// M-A (membership.md section 7.2): a node pushes departure data only under a COMMANDED drain. A local halt (QUORUM_LOSS,
+    /// CORE_ABSENCE, DIRECTIVE_RETIRED, and every other non-COMMANDED reason) stops serving and exits with its copies intact: the push
+    /// is never invoked, and the drain still settles and exits through the quiesced fork, not the grace fork. The COMMANDED arm is the
+    /// positive control: a gate that suppressed every push would turn it red.
+    @Nested
+    class LocalHaltsPushNoData {
+        @Test
+        void quorumLoss_doesNotStartTheDeparturePush_andStillExits() {
+            assertNoPushAndExit(DrainReason.QUORUM_LOSS);
+        }
+
+        @Test
+        void coreAbsence_doesNotStartTheDeparturePush_andStillExits() {
+            assertNoPushAndExit(DrainReason.CORE_ABSENCE);
+        }
+
+        @Test
+        void directiveRetired_doesNotStartTheDeparturePush_andStillExits() {
+            assertNoPushAndExit(DrainReason.DIRECTIVE_RETIRED);
+        }
+
+        @Test
+        void everyNonCommandedReason_doesNotStartTheDeparturePush() {
+            for (var reason : DrainReason.values()) {
+                if (reason != DrainReason.COMMANDED) {
+                    assertNoPushAndExit(reason);
+                }
+            }
+        }
+
+        @Test
+        void commanded_startsTheDeparturePush_once() {
+            var pushStarts = new AtomicInteger(0);
+            var exits = new AtomicInteger(0);
+            var procedure = procedure(pushStarts, exits, new AtomicReference<>());
+
+            procedure.initiate(DrainReason.COMMANDED);
+            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
+            assertThat(pushStarts.get()).isEqualTo(1);
+        }
+
+        private static void assertNoPushAndExit(DrainReason reason) {
+            var pushStarts = new AtomicInteger(0);
+            var exits = new AtomicInteger(0);
+            var settled = new AtomicReference<DepartureOutcome>();
+            var procedure = procedure(pushStarts, exits, settled);
+
+            procedure.initiate(reason);
+            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).as("exit for %s", reason).isEqualTo(1));
+            assertThat(pushStarts.get()).as("departure push starts for %s", reason).isZero();
+            assertThat(settled.get()).as("settled outcome for %s", reason).isEqualTo(DepartureOutcome.COMPLETED);
+            assertThat(procedure.departureOutcome()).as("recorded outcome for %s", reason).isEqualTo(Option.some(DepartureOutcome.COMPLETED));
+        }
+
+        private static DrainProcedure procedure(AtomicInteger pushStarts, AtomicInteger exits, AtomicReference<DepartureOutcome> settled) {
+            return DrainProcedure.drainProcedure(InFlightRequestTracker.inFlightRequestTracker(),
+                                                 () -> {},
+                                                 reason -> {},
+                                                 _ -> countedCompletedPush(pushStarts),
+                                                 exits::incrementAndGet,
+                                                 timeSpan(10).seconds(),
+                                                 () -> HoldAnswer.NOT_HELD,
+                                                 settled::set);
+        }
+
+        private static Promise<DepartureOutcome> countedCompletedPush(AtomicInteger pushStarts) {
+            pushStarts.incrementAndGet();
+
+            return Promise.success(DepartureOutcome.COMPLETED);
         }
     }
 

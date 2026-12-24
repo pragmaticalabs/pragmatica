@@ -6,14 +6,15 @@
  */
 package org.pragmatica.consensus.leader.fsm;
 
+import static org.pragmatica.consensus.leader.fsm.LeaderFsmFixtures.context;
+import static org.pragmatica.consensus.leader.fsm.LeaderFsmFixtures.holdDrainer;
+import static org.pragmatica.consensus.leader.fsm.LeaderFsmFixtures.recorder;
 import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.contextOf;
 import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
 import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.quorumSequenceOf;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -23,7 +24,6 @@ import java.util.stream.Stream;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.leader.LeaderManager.FsmBackedLeaderManager;
-import org.pragmatica.consensus.leader.LeaderManager.LeaderProposalHandler;
 import org.pragmatica.consensus.leader.LeaderNotification.LeaderChange;
 import org.pragmatica.consensus.net.NetworkMessage.LeaderPreVoteRequest;
 import org.pragmatica.consensus.net.NetworkMessage.LeaderPreVoteResponse;
@@ -36,13 +36,11 @@ import org.pragmatica.consensus.topology.TransportObservation.PeerJoined;
 import org.pragmatica.consensus.topology.TransportObservation.PeerObservedFaulty;
 import org.pragmatica.consensus.topology.TransportObservation.PeerReconnected;
 import org.pragmatica.lang.Option;
-import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.statemachine.Fsm;
-import org.pragmatica.statemachine.FsmObserver;
-import org.pragmatica.statemachine.FsmTags;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -226,6 +224,27 @@ class LeaderEntryPointAtomicityTest {
                                                          .anyMatch(fresh));
     }
 
+    /// The converse of the row above: the act is complete when the entry point's task ends, so a task queued AFTER the
+    /// call already sees its outcome. A check task that queues the act as a second task (the push admission split into
+    /// eligibility in one task and dispatch in another) lets every task queued behind the call run between the two.
+    @Test
+    void pushedCommit_isDispatchedWithinItsOwnTask_beforeATaskQueuedBehindIt() throws InterruptedException {
+        var manager = manager(Fixture.DORMANT);
+        var ctx = contextOf(manager);
+        var seenByLaterTask = new AtomicReference<List<Object>>(List.of());
+
+        observed.clear();
+        var held = holdDrainer(ctx);
+
+        manager.onLeaderCommitted(PEER, 5);
+        inbound(ctx).serially(() -> seenByLaterTask.set(outcome()));
+        held.release();
+        inbound(ctx).serially(LeaderEntryPointAtomicityTest::nothing);
+        assertThat(seenByLaterTask.get()).as("the outcome a task queued behind onLeaderCommitted(sequence) saw: the commit "
+                                             + "was dispatched by a task of its own after that one")
+                                         .anyMatch(LeaderEntryPointAtomicityTest::commitsPeer);
+    }
+
     private List<Object> outcome() {
         return Stream.concat(observed.stream(), sent.stream())
                      .toList();
@@ -276,46 +295,14 @@ class LeaderEntryPointAtomicityTest {
                                                                                .equals(SELF_ONLY);
     }
 
-    /// A drainer held by another thread until [HeldDrainer#release]. Shared with [LeaderTimerSerialCensusTest].
-    record HeldDrainer(Thread holder, CountDownLatch latch) {
-        void release() throws InterruptedException {
-            latch.countDown();
-            holder.join(TimeUnit.SECONDS.toMillis(10));
-            assertThat(holder.isAlive()).as("instrument: the holder finished draining")
-                                        .isFalse();
-        }
-    }
-
-    static HeldDrainer holdDrainer(LeaderElectionContext ctx) throws InterruptedException {
-        var entered = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        var holder = Thread.ofPlatform()
-                           .start(() -> inbound(ctx).serially(() -> block(entered, release)));
-
-        assertThat(entered.await(10, TimeUnit.SECONDS)).as("instrument: the holder owns the drainer")
-                                                       .isTrue();
-
-        return new HeldDrainer(holder, release);
-    }
-
-    private static void block(CountDownLatch entered, CountDownLatch release) {
-        entered.countDown();
-        try {
-            release.await(10, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread()
-                  .interrupt();
-        }
-    }
-
     private FsmBackedLeaderManager manager(Fixture fixture) {
         var router = MessageRouter.mutable();
 
-        router.addRoute(LeaderChange.class, LeaderEntryPointAtomicityTest::ignoreChange);
+        router.addRoute(LeaderChange.class, LeaderFsmFixtures::ignoreChange);
         router.addRoute(Send.class, sent::add);
         var fsm = Fsm.<LeaderElectionState, ClusterFsmEvent> fsm("leader-entry-point-atomicity",
                                                                  f -> initial(context(f, router), fixture),
-                                                                 recorder());
+                                                                 recorder(observed));
 
         currentEntry = fsm.current()
                    .ctx()
@@ -330,51 +317,5 @@ class LeaderEntryPointAtomicityTest {
         return fixture == Fixture.ELECTING
                ? ctx.electing()
                : ctx.dormant();
-    }
-
-    private FsmObserver<LeaderElectionState, ClusterFsmEvent> recorder() {
-        return new FsmObserver<>() {
-            @Override
-            public void onTransition(FsmTags tags, LeaderElectionState from, LeaderElectionState to) {
-                observed.add(to);
-            }
-
-            @Override
-            public void onCasLost(FsmTags tags, LeaderElectionState expected, LeaderElectionState actual) {}
-
-            @Override
-            public void onEventIgnored(FsmTags tags, LeaderElectionState state, ClusterFsmEvent event) {
-                observed.add(event);
-            }
-
-            @Override
-            public void onHandled(FsmTags tags, LeaderElectionState state, ClusterFsmEvent event) {
-                observed.add(event);
-            }
-        };
-    }
-
-    private static void ignoreChange(LeaderChange change) {}
-
-    private static LeaderElectionContext context(Fsm<LeaderElectionState, ClusterFsmEvent> fsm, MessageRouter router) {
-        LeaderProposalHandler neverSettling = (_, _) -> Promise.promise();
-        var kvLeader = new AtomicReference<Option<LeaderElectionEvents.LeaderCommitted>>(Option.none());
-
-        return new LeaderElectionContext(fsm,
-                                         SELF,
-                                         Option.some(neverSettling),
-                                         CORES,
-                                         router,
-                                         LONG,
-                                         LONG,
-                                         LONG,
-                                         LONG,
-                                         LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                         LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
-                                         LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
-                                         () -> true,
-                                         kvLeader::get,
-                                         LONG,
-                                         LONG);
     }
 }

@@ -1,0 +1,2 @@
+### Fixed (2026-12-17 — #4073: crash-durability tests no longer fail when a live node renames a file under the walked directory)
+- **`StreamCrashDurabilityTest` and `MultiPartitionCrashDurabilityTest` list WAL files through the new `LiveDirectoryInspection` helper.** An entry that vanishes during the walk (the node's `snapshots/.volume-id.partial` rename) is skipped instead of failing the test with `NoSuchFileException`. Test-only: no production code or assertion changed. [verified: `LiveDirectoryInspectionTest` red 4/2 against a `Files.walk` stub, green 4/0]

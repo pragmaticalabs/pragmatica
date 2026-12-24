@@ -14,6 +14,7 @@ import java.util.stream.Stream;
 import org.pragmatica.aether.config.JwtConfig;
 import org.pragmatica.aether.config.JwtKeyMode;
 import org.pragmatica.aether.config.JwtSecret;
+import org.pragmatica.aether.resource.token.JwtClaims;
 import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -97,14 +98,15 @@ final class JwtSigning {
     }
 
     private static Cause serializationFailed(Cause cause) {
-        return new SecurityError.InvalidCredentials("JWT claims cannot be serialized: " + cause.message());
+        return SecurityError.InvalidCredentials.framing(cause, text -> "JWT claims cannot be serialized: " + text);
     }
 
-    private static Cause payloadFailed(Throwable t) {
-        return new SecurityError.InvalidCredentials("JWT claims cannot form a payload: " + t.getMessage());
+    static Cause payloadFailed(Throwable t) {
+        return new SecurityError.InvalidCredentials("JWT claims cannot form a payload: " + t.getMessage(),
+                                                    "Invalid JWT claims");
     }
 
-    private static Cause signingFailed(Throwable t) {
+    static Cause signingFailed(Throwable t) {
         return new SecurityError.SignatureInvalid("JWT signing failed: " + t.getMessage());
     }
 }

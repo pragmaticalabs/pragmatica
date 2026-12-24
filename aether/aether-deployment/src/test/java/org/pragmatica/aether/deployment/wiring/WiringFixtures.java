@@ -7,6 +7,7 @@ package org.pragmatica.aether.deployment.wiring;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 import io.netty.buffer.ByteBuf;
@@ -26,6 +27,7 @@ import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -121,7 +123,12 @@ final class WiringFixtures {
     /// A `ClusterNode` whose `apply` is scripted and recorded; `self()` is [#SELF].
     static final class StubCluster implements ClusterNode<KVCommand<AetherKey>> {
         final List<List<KVCommand<AetherKey>>> applied = new ArrayList<>();
+        /// The node FSM's applies, each with the submission id it carried (#4333). They are in `applied` too.
+        final List<Submission> submissions = new ArrayList<>();
         Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> script = _ -> Promise.success(List.of());
+        BiFunction<CorrelationId, List<KVCommand<AetherKey>>, Promise<List<Object>>> submissionScript = (_, commands) -> script.apply(commands);
+
+        record Submission(CorrelationId id, List<KVCommand<AetherKey>> commands) {}
 
         @Override
         public NodeId self() {
@@ -149,6 +156,15 @@ final class WiringFixtures {
             applied.add(List.copyOf(commands));
 
             return (Promise<List<R>>)(Promise<?>) script.apply(commands);
+        }
+
+        @SuppressWarnings("unchecked")
+        @Override
+        public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+            applied.add(List.copyOf(commands));
+            submissions.add(new Submission(submissionId, List.copyOf(commands)));
+
+            return (Promise<List<R>>)(Promise<?>) submissionScript.apply(submissionId, commands);
         }
     }
 

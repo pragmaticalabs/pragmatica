@@ -17,6 +17,7 @@ import org.pragmatica.lang.Option;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import static org.pragmatica.aether.stream.GateStampedPublish.publishAt;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -67,7 +68,7 @@ class CommittedProvenanceTest {
 
     private static void publish(StreamPartitionManager owner, Epoch epoch, int count) {
         IntStream.range(0, count)
-                 .forEach(_ -> owner.publishLocal("s", 0, "e".getBytes(UTF_8), 1L, epoch).onFailure(cause -> fail(cause.message())));
+                 .forEach(_ -> publishAt(owner, "s", 0, "e".getBytes(UTF_8), 1L, epoch).onFailure(cause -> fail(cause.message())));
     }
 
     private static ProvenanceEntry entry(Epoch epoch, long start) {

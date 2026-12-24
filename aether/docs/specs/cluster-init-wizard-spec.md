@@ -136,7 +136,7 @@ aether cluster init --name production \
   --core-nodes 5 --worker-nodes 2 --instance-type cpx32 \
   --ssh-public-key ~/.ssh/id_ed25519.pub \
   --firewall restrictive --admin-cidr 203.0.113.0/24 \
-  --lb elected --tls auto \
+  --tls auto \
   --db-host db.internal --db-name production
 ```
 

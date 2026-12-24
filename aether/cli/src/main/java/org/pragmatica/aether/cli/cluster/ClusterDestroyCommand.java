@@ -12,7 +12,9 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
+import org.pragmatica.aether.cli.NonBlankTarget;
 import org.pragmatica.aether.environment.ClusterName;
+import org.pragmatica.aether.management.route.DisruptionBudgetRefusal;
 import org.pragmatica.aether.management.route.LeaderRefusal;
 import org.pragmatica.aether.environment.NodeAddress;
 import org.pragmatica.aether.cli.ExitCode;
@@ -21,8 +23,10 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.Verify;
 import org.pragmatica.lang.utils.Causes;
 
+import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 import tools.jackson.databind.JsonNode;
@@ -45,8 +49,10 @@ class ClusterDestroyCommand implements Callable<Integer> {
     /// happen.
     static final int DRAIN_POLL_INTERVAL_MS = 2000;
     static final int DRAIN_TIMEOUT_SECONDS = 120;
+    static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
 
-    private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
+    /// Lifecycle states of a node that has accepted a drain or a shutdown and not yet left.
+    private static final java.util.Set<String> DRAINING_STATES = java.util.Set.of("DRAINING", "SETTLED");
 
     /// #994 verification finding SF-1 — carries `Result<Option<…>>` rather than `Option<…>`, so
     /// **an UNREADABLE ledger is distinguishable from an ABSENT one.** Under the old `Option` seam a torn
@@ -81,6 +87,9 @@ class ClusterDestroyCommand implements Callable<Integer> {
     /// that are still billing) without writing to the real `~/.aether/clusters.toml`.
     static BiFunction<ClusterRegistry, ClusterName, Result<ClusterRegistry>> registryRemover = ClusterDestroyCommand::removeRegistryEntry;
 
+    @CommandLine.ParentCommand
+    private ClusterCommand parent;
+
     @Option(names = "--yes", description = "Skip interactive confirmation")
     private boolean skipConfirmation;
 
@@ -90,7 +99,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
     /// Raw picocli-bound text, deliberately NOT a [ClusterName]: picocli assigns it before any Aether
     /// code runs, so the parse happens in [#isOverrideAcceptable] / [#destroyCluster] where a rejection
     /// can be reported as a usage error.
-    @Option(names = "--cluster", description = "Override active cluster — destroy named cluster instead (CLI > active-context)")
+    @Option(names = "--cluster", converter = NonBlankTarget.class, description = "Override active cluster — destroy named cluster instead (CLI > active-context)")
     private String clusterNameOverride;
 
     /// #998 — the opt-in for a destroy that CANNOT reach its own cluster. Enumeration failure used to be
@@ -137,7 +146,24 @@ class ClusterDestroyCommand implements Callable<Integer> {
     }
 
     private Result<Integer> executeDestroy(ClusterRegistry registry) {
-        return resolveTarget(registry).flatMap(entry -> destroyCluster(registry, entry));
+        return requireOneTarget().flatMap(_ -> requireConfigAgrees())
+                               .flatMap(_ -> resolveTarget(registry))
+                               .flatMap(entry -> destroyCluster(registry, entry));
+    }
+
+    /// A command built without a parent is not part of a CLI session and has no session endpoint to conflict with.
+    private Result<Unit> requireOneTarget() {
+        return option(parent).map(cluster -> cluster.requireOneTarget(namedCluster()))
+                     .or(Result::unitResult);
+    }
+
+    private Result<Unit> requireConfigAgrees() {
+        return option(parent).map(cluster -> cluster.requireConfigAgrees(namedCluster()))
+                     .or(Result::unitResult);
+    }
+
+    private org.pragmatica.lang.Option<String> namedCluster() {
+        return option(clusterNameOverride).filter(Verify.Is::present);
     }
 
     private Result<ClusterRegistry.ClusterEntry> resolveTarget(ClusterRegistry registry) {
@@ -178,13 +204,83 @@ class ClusterDestroyCommand implements Callable<Integer> {
             return Result.success(ExitCode.ERROR);
         }
 
-        var endpoint = installTargetOverrides(entry);
-
-        return performDestruction(registry, clusterName, endpoint);
+        return unregisteredLedger(registry, clusterName).fold(() -> destroyRegistered(registry, entry, clusterName),
+                                                              state -> Result.success(reapUnregisteredLedger(state)));
     }
 
-    /// #998 — points EVERY management call this destroy makes at the cluster being destroyed, and returns
-    /// that target endpoint (or the refusal) so node enumeration can be skipped rather than misdirected.
+    /// #2745 — a broken key file ends the destroy here, before the first request and before anything is deleted,
+    /// `--force-undrained` included.
+    private Result<Integer> destroyRegistered(ClusterRegistry registry,
+                                              ClusterRegistry.ClusterEntry entry,
+                                              ClusterName clusterName) {
+        return installTargetApiKey(entry).flatMap(_ -> performDestruction(registry,
+                                                                          clusterName,
+                                                                          installTargetEndpoint(entry)));
+    }
+
+    /// C-4074-2 — a cluster whose bootstrap never reached `BootstrapPhasePost.registerAndActivate` has no registry
+    /// entry, so it has no endpoint to enumerate and nothing to drain or deregister; what it has is this machine's
+    /// readable ledger. That is the state a refused `--resume` leaves, and the refusal advises this destroy. Without
+    /// this branch the synthesized blank-endpoint entry failed enumeration and destroy refused, so the advice led
+    /// into a second refusal.
+    ///
+    /// The explicit flags keep their own meaning: `--keep-resources` reaps nothing, and `--force-undrained` asks for
+    /// the undrained teardown with its sweeps. An unreadable ledger reads as absent here and takes the existing
+    /// path, which refuses: it cannot say what is billing.
+    private org.pragmatica.lang.Option<BootstrapState> unregisteredLedger(ClusterRegistry registry,
+                                                                          ClusterName clusterName) {
+        if (keepResources || forceUndrained || isRegistered(registry, clusterName)) {
+            return org.pragmatica.lang.Option.none();
+        }
+
+        return recordedState(clusterName);
+    }
+
+    private static boolean isRegistered(ClusterRegistry registry, ClusterName clusterName) {
+        return registry.entries()
+                       .stream()
+                       .anyMatch(entry -> entry.name()
+                                               .equals(clusterName.value()));
+    }
+
+    /// Reaps exactly the resources the ledger records, through the same cleanup a failed bootstrap runs
+    /// ([ClusterBootstrapOrchestrator#cleanupHook], `BootstrapCleanup::cleanup`): the old implicit reap, now an
+    /// explicit operator choice. It deletes the ledger only on full success and never falls back to the
+    /// cluster-labelled VM or SSH-key sweeps, which select by name and could reach resources this machine never
+    /// recorded.
+    private static int reapUnregisteredLedger(BootstrapState state) {
+        System.out.printf("Cluster '%s' has no registry entry (its bootstrap never registered it), so there is nothing"
+                         + " to drain or deregister. Reaping the %d resource(s) its bootstrap state records.%n",
+                          state.clusterName(),
+                          state.createdResources().size());
+
+        return ClusterBootstrapOrchestrator.cleanupHook()
+                                           .apply(state)
+                                           .fold(cause -> reportLedgerKept(state, cause),
+                                                 _ -> reportLedgerReaped(state));
+    }
+
+    private static int reportLedgerReaped(BootstrapState state) {
+        System.out.printf("Cluster '%s' destroyed: every recorded resource is gone and its bootstrap state is"
+                         + " removed. It can be bootstrapped again.%n",
+                          state.clusterName());
+
+        return ExitCode.SUCCESS;
+    }
+
+    private static int reportLedgerKept(BootstrapState state, Cause cause) {
+        System.err.printf("  Cleanup of cluster '%s' failed: %s%n  Its bootstrap state is kept as the record of what"
+                         + " may still be billing; re-run: aether cluster destroy --cluster %s --yes%n",
+                          state.clusterName(),
+                          cause.message(),
+                          state.clusterName());
+
+        return ExitCode.CLEANUP_FAILED;
+    }
+
+    /// #998 — with [#installTargetApiKey], points EVERY management call this destroy makes at the cluster being
+    /// destroyed; returns that target endpoint (or the refusal) so node enumeration can be skipped rather than
+    /// misdirected.
     ///
     /// Both halves were cross-cluster leaks through [ClusterHttpClient]'s registry fallbacks, and the
     /// endpoint half is why fixing the missing port alone would NOT have made the observed command work:
@@ -199,12 +295,9 @@ class ClusterDestroyCommand implements Callable<Integer> {
     ///   own key is installed here, file first (the same `~/.aether/clusters/<name>/api-key` path
     ///   [ClusterTargetMixin] installs) then its recorded `api_key_env`.
     ///
-    /// Residual, stated rather than hidden: when the target has neither a key file nor an `api_key_env`,
-    /// no override is installed and `resolveApiKey()` still falls back to the active cluster's key. That
-    /// now surfaces as an enumeration failure and a refusal instead of a silently undrained destroy.
-    private Result<String> installTargetOverrides(ClusterRegistry.ClusterEntry entry) {
-        installTargetApiKey(entry);
-
+    /// A target with neither a key file nor an `api_key_env` gets no key but the one the operator typed: the endpoint
+    /// installed here is not the context's, so the active cluster's key is not looked up for it (#584).
+    private static Result<String> installTargetEndpoint(ClusterRegistry.ClusterEntry entry) {
         return targetEndpoint(entry).onSuccess(ClusterHttpClient::setEndpointOverride);
     }
 
@@ -213,9 +306,9 @@ class ClusterDestroyCommand implements Callable<Integer> {
                      .toResult(DestroyError.General.NO_TARGET_ENDPOINT);
     }
 
-    @Contract
-    private static void installTargetApiKey(ClusterRegistry.ClusterEntry entry) {
-        ClusterTargetMixin.apiKeyOf(entry).onPresent(ClusterHttpClient::setApiKeyOverride);
+    /// With no recorded endpoint nothing is dialled, so the key file is not read.
+    private static Result<Unit> installTargetApiKey(ClusterRegistry.ClusterEntry entry) {
+        return targetEndpoint(entry).fold(_ -> Result.unitResult(), _ -> ClusterTargetMixin.installApiKey(entry));
     }
 
     /// #995 — against a healthy 3-node cloud cluster this emitted NOTHING for ~2.5 minutes and deleted
@@ -251,12 +344,12 @@ class ClusterDestroyCommand implements Callable<Integer> {
 
         prepareClusterTrust(endpoint, state);
 
-        return fetchNodeIds(endpoint, siblingEndpoints(endpoint, state)).fold(_ -> onEnumerationFailed(registry,
-                                                                                                       clusterName,
-                                                                                                       endpoint),
-                                                                              nodeIds -> destroyEnumerated(registry,
-                                                                                                           clusterName,
-                                                                                                           nodeIds));
+        return fetchNodeIds(endpoint, siblingEndpoints(endpoint, state), clusterName).fold(_ -> onEnumerationFailed(registry,
+                                                                                                                    clusterName,
+                                                                                                                    endpoint),
+                                                                                           nodeIds -> destroyEnumerated(registry,
+                                                                                                                        clusterName,
+                                                                                                                        nodeIds));
     }
 
     /// An unreadable ledger arrives here as ABSENT, which is deliberate and is NOT a softening of #994's
@@ -274,7 +367,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
         var accounting = reconcile(nodeIds, state);
 
         reportUnlisted(accounting);
-        var outcome = drainAndShutdown(nodeIds, isDockerCluster(state));
+        var outcome = drainAndShutdown(nodeIds, isDockerCluster(state), destroyRequests(state, clusterName));
         var drainResults = outcome.drains();
         var shutdownResults = outcome.shutdowns();
 
@@ -354,14 +447,43 @@ class ClusterDestroyCommand implements Callable<Integer> {
     private Result<Integer> onEnumerationFailed(ClusterRegistry registry,
                                                 ClusterName clusterName,
                                                 Result<String> endpoint) {
+        if (forceUndrained && !keepResources && hasNoLedger(clusterName)) {
+            return Result.success(refuseWithoutLedger(registry, clusterName));
+        }
+
         if (forceUndrained) {
-            System.out.println("  --force-undrained: continuing with an EMPTY node list. Drain and shutdown are"
-                              + " skipped and the VMs are deleted without a graceful drain, as requested.");
+            System.out.printf("  --force-undrained: The cluster did not confirm its name '%s' and list its nodes, so NOTHING was"
+                             + " drained or shut down. The destroy goes on anyway, as requested.%n",
+                              clusterName);
 
             return destroyEnumerated(registry, clusterName, List.of());
         }
 
         return Result.success(refuseUndrainedDestroy(clusterName, endpoint));
+    }
+
+    private static boolean hasNoLedger(ClusterName clusterName) {
+        return stateLoader.apply(clusterName)
+                          .map(org.pragmatica.lang.Option::isEmpty)
+                          .or(false);
+    }
+
+    /// With nothing drained and no ledger, nothing is deleted and the provider is not asked. A renamed entry and a re-run after a
+    /// failed registry save look alike from here, so one refusal covers both and keeps the entry.
+    private static int refuseWithoutLedger(ClusterRegistry registry, ClusterName clusterName) {
+        System.err.printf("  REFUSING to report '%s' destroyed: this machine has no record of the cluster's servers (no bootstrap ledger)"
+                         + " and the provider was not asked, so NOTHING was deleted and the registry entry is kept.%n",
+                          clusterName);
+        System.err.printf("  If the cluster was renamed, restore the old name: rename [clusters.%s] in %s back to it (ledgers are"
+                         + " kept by name in %s), then re-run.%n",
+                          clusterName,
+                          registry.registryPath(),
+                          BootstrapStatePersistence.AETHER_DIR);
+        System.err.printf("  Check the provider console for its servers before --keep-resources; only if they are already gone: aether"
+                         + " cluster destroy --cluster %s --yes --force-undrained --keep-resources%n",
+                          clusterName);
+
+        return ExitCode.ERROR;
     }
 
     private static int refuseUndrainedDestroy(ClusterName clusterName, Result<String> endpoint) {
@@ -606,12 +728,14 @@ class ClusterDestroyCommand implements Callable<Integer> {
     ///
     /// The fix installs the SAME anchor bootstrap installs — the cluster's own CA and nothing else. This is
     /// not a relaxation: verification is strictly narrower than the JDK default, not wider, and
-    /// [ClusterHttpClient#enableTlsSkipVerify] (trust-all) is deliberately NOT used here. #209 removed that
+    /// [ClusterHttpClient#enableTlsSkipVerify] (trust-all) is deliberately NOT used here: only the operator's own `-k` installs it. #209 removed that
     /// shortcut from the bootstrap path for the same reason it must not reappear on this one — destroy
     /// presents the operator API key and issues shutdown commands over this channel.
     @Contract
     static void prepareClusterTrust(Result<String> endpoint, org.pragmatica.lang.Option<BootstrapState> state) {
-        httpsEndpoint(endpoint).onPresent(_ -> installTrustForHttps(state));
+        // Under `-k` no anchor is installed, so neither message below would be true.
+        httpsEndpoint(endpoint).filter(_ -> !ClusterHttpClient.tlsSkipVerify())
+                     .onPresent(_ -> installTrustForHttps(state));
     }
 
     /// `https` is the signal, and it is the one bootstrap itself writes:
@@ -734,65 +858,68 @@ class ClusterDestroyCommand implements Callable<Integer> {
     /// target with no recorded endpoint short-circuits here instead of silently querying the active
     /// cluster. The `Result` is returned rather than flattened by `.or(List.of())`: that flattening is what
     /// made an unreachable cluster indistinguishable from an empty one.
-    Result<List<String>> fetchNodeIds(Result<String> endpoint) {
-        return fetchNodeIds(endpoint, List.of());
+    Result<List<String>> fetchNodeIds(Result<String> endpoint, ClusterName clusterName) {
+        return fetchNodeIds(endpoint, List.of(), clusterName);
     }
 
     /// #1023 — the recorded endpoint first, then each sibling address in turn.
-    Result<List<String>> fetchNodeIds(Result<String> endpoint, List<String> siblings) {
+    Result<List<String>> fetchNodeIds(Result<String> endpoint, List<String> siblings, ClusterName clusterName) {
         logPhase(DestroyPhase.ENUMERATE_NODES, enumerationAnnouncement(endpoint, siblings));
 
-        return firstSuccessfulEnumeration(endpoint, siblings).onFailure(cause -> warnNodeEnumerationFailed(cause,
-                                                                                                           endpoint))
-                                         .onSuccess(ClusterDestroyCommand::reportNodesFound);
+        return endpoint.flatMap(primary -> firstSuccessfulEnumeration(primary, siblings, clusterName))
+                       .onFailure(cause -> warnNodeEnumerationFailed(cause, endpoint))
+                       .onSuccess(ClusterDestroyCommand::reportNodesFound);
     }
 
-    /// The first candidate that answers KEEPS the endpoint override, so DRAIN and SHUTDOWN follow the node
-    /// that proved reachable instead of the one the registry happens to name. Enumerating from a live node
-    /// and then draining against a dead one would be a fix in name only.
+    /// The first candidate that passes [DestroyRequests#requireServes] and lists the nodes KEEPS the endpoint override,
+    /// so DRAIN and SHUTDOWN follow the node that proved reachable instead of the one the registry happens to name.
+    /// Enumerating from a live node and then draining against a dead one would be a fix in name only.
     ///
-    /// When every candidate fails, the PRIMARY endpoint's failure is the one returned and reported: it is
-    /// the endpoint the operator recorded, and the siblings are a recovery path, not a redefinition of the
-    /// target. This is also what keeps the #998 diagnostics — the port-less note, and the refusal itself —
-    /// attached to the endpoint they are about.
-    private static Result<List<String>> firstSuccessfulEnumeration(Result<String> endpoint, List<String> siblings) {
-        var primary = endpoint.flatMap(_ -> listNodes());
+    /// When none does, the failure names every address tried and what each answered, and the override goes back to the
+    /// endpoint the operator recorded: the siblings are a recovery path, not a redefinition of the target.
+    private static Result<List<String>> firstSuccessfulEnumeration(String primary,
+                                                                   List<String> siblings,
+                                                                   ClusterName clusterName) {
+        var answers = new ArrayList<String>();
+        var recorded = enumerateFrom(primary, clusterName, answers);
 
-        return primary.isSuccess() || siblings.isEmpty()
-               ? primary
-               : enumerateFromSiblings(primary, endpoint, siblings);
-    }
+        if (recorded.isSuccess()) {
+            return recorded;
+        }
 
-    private static Result<List<String>> enumerateFromSiblings(Result<List<String>> primary,
-                                                              Result<String> endpoint,
-                                                              List<String> siblings) {
-        announceSiblingFallback(primary, siblings);
+        if (!siblings.isEmpty()) {
+            announceSiblingFallback(recorded, siblings);
+        }
+
         for (var candidate : siblings) {
-            var attempt = enumerateFrom(candidate);
+            System.out.printf("  Trying recorded node address %s...%n", candidate);
+            var attempt = enumerateFrom(candidate, clusterName, answers);
 
             if (attempt.isSuccess()) {
+                reportSiblingSucceeded(candidate);
+
                 return attempt;
             }
         }
 
-        restorePrimaryEndpoint(endpoint);
+        ClusterHttpClient.setEndpointOverride(primary);
 
-        return primary;
+        return DestroyError.NoAddressOfCluster.noAddressOfCluster(clusterName, answers).result();
     }
 
-    private static Result<List<String>> enumerateFrom(String candidate) {
-        System.out.printf("  Trying recorded node address %s...%n", candidate);
+    private static Result<List<String>> enumerateFrom(String candidate, ClusterName clusterName, List<String> answers) {
         ClusterHttpClient.setEndpointOverride(candidate);
 
-        return listNodes().onSuccess(_ -> reportSiblingSucceeded(candidate))
-                        .onFailure(cause -> reportSiblingFailed(candidate, cause));
+        return DestroyRequests.requireServes(clusterName)
+                              .flatMap(_ -> listNodes())
+                              .onFailure(cause -> answers.add(candidate + ": " + cause.message()));
     }
 
     @Contract
-    private static void announceSiblingFallback(Result<List<String>> primary, List<String> siblings) {
-        System.out.printf("  The recorded endpoint did not answer (%s). Trying %d other node address(es)"
+    private static void announceSiblingFallback(Result<List<String>> recorded, List<String> siblings) {
+        System.out.printf("  The recorded endpoint is not used (%s). Trying %d other node address(es)"
                          + " recorded at bootstrap — any live node forwards this request to the leader.%n",
-                          primary.fold(Cause::message, _ -> "no failure"),
+                          recorded.fold(Cause::message, _ -> "no failure"),
                           siblings.size());
     }
 
@@ -803,24 +930,12 @@ class ClusterDestroyCommand implements Callable<Integer> {
                           candidate);
     }
 
-    @Contract
-    private static void reportSiblingFailed(String candidate, Cause cause) {
-        System.err.printf("  %s did not answer: %s%n", candidate, cause.message());
-    }
-
-    /// Every sibling failed, so the target goes back to what the operator recorded. Leaving the override
-    /// pointing at the last address tried would make the refusal describe an endpoint nobody chose.
-    @Contract
-    private static void restorePrimaryEndpoint(Result<String> endpoint) {
-        endpoint.onSuccess(ClusterHttpClient::setEndpointOverride);
-    }
-
     private static String enumerationAnnouncement(Result<String> endpoint, List<String> siblings) {
         return siblings.isEmpty()
-               ? String.format("Listing cluster nodes from %s (one request, timeout %ds)",
+               ? String.format("Listing cluster nodes from %s (timeout %ds per request)",
                                endpoint.or("<no endpoint resolved>"),
                                requestTimeoutSeconds())
-               : String.format("Listing cluster nodes from %s (timeout %ds), falling back to %d other node"
+               : String.format("Listing cluster nodes from %s (timeout %ds per request), falling back to %d other node"
                               + " address(es) recorded at bootstrap if it does not answer",
                                endpoint.or("<no endpoint resolved>"),
                                requestTimeoutSeconds(),
@@ -876,7 +991,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
                               + " to ~/.aether/clusters.toml and re-run.");
     }
 
-    private static List<String> extractNodeIds(JsonNode root) {
+    static List<String> extractNodeIds(JsonNode root) {
         var result = new ArrayList<String>();
 
         if (!root.isArray()) {
@@ -903,14 +1018,33 @@ class ClusterDestroyCommand implements Callable<Integer> {
     }
 
     DrainShutdownOutcome drainAndShutdown(List<String> nodeIds, boolean dockerCluster) {
-        var servingNode = servingNodeId(nodeIds, dockerCluster);
+        return drainAndShutdown(nodeIds, dockerCluster, DestroyRequests.currentEndpointOnly());
+    }
 
-        warnServingNodeUnidentified(nodeIds, servingNode);
+    private static DestroyRequests destroyRequests(org.pragmatica.lang.Option<BootstrapState> state,
+                                                   ClusterName clusterName) {
+        var endpoint = ClusterHttpClient.resolveEndpoint();
+
+        return DestroyRequests.destroyRequests(endpoint, siblingEndpoints(endpoint, state), clusterName);
+    }
+
+    private DrainShutdownOutcome drainAndShutdown(List<String> nodeIds,
+                                                  boolean dockerCluster,
+                                                  DestroyRequests requests) {
+        var servingNode = servingNodeId(requests, nodeIds, dockerCluster);
+        // With other addresses to move to, losing the serving node early does not fail the requests after it.
+        if (!requests.hasSiblings()) {
+            warnServingNodeUnidentified(nodeIds, servingNode);
+        }
+
         var ordered = servingNodeLast(nodeIds, servingNode);
-        var drainResults = drainAllNodes(ordered, servingNode);
+        var drainResults = drainAllNodes(requests, ordered, servingNode);
 
         return new DrainShutdownOutcome(drainResults,
-                                        shutdownAllNodes(ordered, departedNodes(drainResults), heldNodes(drainResults)));
+                                        shutdownAllNodes(requests,
+                                                         ordered,
+                                                         departedNodes(drainResults),
+                                                         heldNodes(drainResults)));
     }
 
     /// With several nodes and no host match, the node relaying these requests may be drained mid-list, and every later
@@ -948,14 +1082,16 @@ class ClusterDestroyCommand implements Callable<Integer> {
     /// process (#1868, v1872). Its host is matched against each node's cluster-transport host
     /// (`NODE_ENDPOINT_GET`); a failed lookup or a host that matches nothing yields `none()`, and the order is then
     /// left as enumerated — best effort, stated, never a guess.
-    private static org.pragmatica.lang.Option<String> servingNodeId(List<String> nodeIds, boolean dockerCluster) {
+    private static org.pragmatica.lang.Option<String> servingNodeId(DestroyRequests requests,
+                                                                    List<String> nodeIds,
+                                                                    boolean dockerCluster) {
         var endpointHost = ClusterHttpClient.resolveEndpoint()
                                             .option()
                                             .flatMap(ClusterDestroyCommand::parseEndpoint)
                                             .map(URI::getHost);
 
         return endpointHost.flatMap(host -> nodeIds.stream()
-                                                   .filter(id -> nodeTransportHost(id).map(host::equals)
+                                                   .filter(id -> nodeTransportHost(requests, id).map(host::equals)
                                                                                   .or(false))
                                                    .findFirst()
                                                    .map(org.pragmatica.lang.Option::some)
@@ -988,16 +1124,15 @@ class ClusterDestroyCommand implements Callable<Integer> {
         return "127.0.0.1".equals(host) || "localhost".equals(host);
     }
 
-    private static org.pragmatica.lang.Option<String> nodeTransportHost(String nodeId) {
-        return ClusterHttpClient.fetch(NODE_ENDPOINT_GET,
-                                       List.of(nodeId))
-                                .flatMap(MAPPER::readTree)
-                                .map(node -> node.path("address")
-                                                 .asText(""))
-                                .option()
-                                .filter(address -> address.contains(":"))
-                                .map(address -> address.substring(0,
-                                                                  address.lastIndexOf(':')));
+    private static org.pragmatica.lang.Option<String> nodeTransportHost(DestroyRequests requests, String nodeId) {
+        return requests.fetch(NODE_ENDPOINT_GET, nodeId)
+                       .flatMap(MAPPER::readTree)
+                       .map(node -> node.path("address")
+                                        .asText(""))
+                       .option()
+                       .filter(address -> address.contains(":"))
+                       .map(address -> address.substring(0,
+                                                         address.lastIndexOf(':')));
     }
 
     /// The serving node goes LAST; every other node keeps its enumerated order.
@@ -1014,7 +1149,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
     }
 
     /// The serving node is the cluster endpoint itself, so its own address is the target's own address: the
-    /// process halting is observed as that address refusing connections, exactly as for a WaveExecutor poll.
+    /// process halting is observed as that address refusing connections.
     private static boolean waitForServingNodeToHalt(String nodeId) {
         return ClusterHttpClient.resolveEndpoint()
                                 .option()
@@ -1038,10 +1173,12 @@ class ClusterDestroyCommand implements Callable<Integer> {
     }
 
     List<NodeResult> drainAllNodes(List<String> nodeIds) {
-        return drainAllNodes(nodeIds, org.pragmatica.lang.Option.none());
+        return drainAllNodes(DestroyRequests.currentEndpointOnly(), nodeIds, org.pragmatica.lang.Option.none());
     }
 
-    List<NodeResult> drainAllNodes(List<String> nodeIds, org.pragmatica.lang.Option<String> servingNode) {
+    private List<NodeResult> drainAllNodes(DestroyRequests requests,
+                                           List<String> nodeIds,
+                                           org.pragmatica.lang.Option<String> servingNode) {
         logPhase(DestroyPhase.DRAIN_NODES, drainAnnouncement(nodeIds.size()));
         var results = new ArrayList<NodeResult>();
 
@@ -1050,7 +1187,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
                               nodeId,
                               DRAIN_TIMEOUT_SECONDS,
                               DRAIN_POLL_INTERVAL_MS);
-            var result = drainSingleNode(nodeId, servingNode);
+            var result = drainSingleNode(requests, nodeId, servingNode);
 
             results.add(result);
         }
@@ -1067,24 +1204,57 @@ class ClusterDestroyCommand implements Callable<Integer> {
                                (long) nodeCount * DRAIN_TIMEOUT_SECONDS);
     }
 
-    private NodeResult drainSingleNode(String nodeId, org.pragmatica.lang.Option<String> servingNode) {
-        // #1720: destroy drains every node without undeploying, so it takes every slice below its floor by definition.
-        var drainResult = ClusterHttpClient.post(NODE_DRAIN, List.of(nodeId), ClusterHttpClient.forceQuery(true), "{}");
+    private NodeResult drainSingleNode(DestroyRequests requests,
+                                       String nodeId,
+                                       org.pragmatica.lang.Option<String> servingNode) {
+        var sent = requests.post(NODE_DRAIN, nodeId);
 
-        if (drainResult.isFailure()) {
-            var cause = drainResult.fold(c -> c, _ -> null);
+        return sent.answer()
+                   .fold(cause -> sent.mayHaveBeenAccepted()
+                                  ? afterRefusedDrainRetry(requests, nodeId, servingNode, cause)
+                                  : classifyRefusal(nodeId, "drain", cause),
+                         _ -> awaitDeparture(requests,
+                                             nodeId,
+                                             servingNode,
+                                             NodeResult.succeeded(nodeId)));
+    }
 
-            return classifyRefusal(nodeId, "drain", cause);
+    /// An earlier attempt may have been accepted and the retry was refused: the node's own lifecycle is read, and the
+    /// refusal's wording is not. A node seen draining is waited for as drained. A node already gone says nothing about
+    /// whether a drain was ever accepted, so it is reported as departed.
+    private static NodeResult afterRefusedDrainRetry(DestroyRequests requests,
+                                                     String nodeId,
+                                                     org.pragmatica.lang.Option<String> servingNode,
+                                                     Cause refusal) {
+        var poll = requests.fetch(NODE_LIFECYCLE_GET, nodeId);
+
+        if (isDraining(poll)) {
+            return awaitDeparture(requests, nodeId, servingNode, NodeResult.succeeded(nodeId));
         }
 
-        var success = servingNode.filter(nodeId::equals).isPresent()
+        return DrainCompletion.isDeparted(poll)
+               ? awaitDeparture(requests, nodeId, servingNode, NodeResult.departed(nodeId))
+               : classifyRefusal(nodeId, "drain", refusal);
+    }
+
+    /// The serving node's halt is polled at its own address only while that address is still the one in use; once the
+    /// destroy has moved to another node, its departure is read through the cluster like any other node's.
+    private static NodeResult awaitDeparture(DestroyRequests requests,
+                                             String nodeId,
+                                             org.pragmatica.lang.Option<String> servingNode,
+                                             NodeResult onDeparture) {
+        var success = servingNode.filter(nodeId::equals).isPresent() && requests.onFirstEndpoint()
                       ? waitForServingNodeToHalt(nodeId)
-                      : waitForDrainComplete(nodeId);
+                      : waitForDrainComplete(requests, nodeId);
 
         if (success) {
-            System.out.printf("  Node %s drained.%n", nodeId);
+            System.out.printf("  Node %s %s.%n",
+                              nodeId,
+                              onDeparture.drainUnconfirmed()
+                              ? "departed"
+                              : "drained");
 
-            return NodeResult.succeeded(nodeId);
+            return onDeparture;
         }
 
         System.err.printf("  Node %s did not finish draining in time.%n", nodeId);
@@ -1093,18 +1263,30 @@ class ClusterDestroyCommand implements Callable<Integer> {
                                  "timed out after " + DRAIN_TIMEOUT_SECONDS + "s waiting for the drain to complete");
     }
 
+    private static boolean isDraining(Result<String> poll) {
+        return poll.flatMap(MAPPER::readTree)
+                   .map(node -> node.path("state")
+                                    .asText(""))
+                   .fold(_ -> false, DRAINING_STATES::contains);
+    }
+
     /// The reason the summary warning carries per node (#587 review NIT-2): a refusal keeps its HTTP
     /// status (a 409 is the cluster's disruption budget or a non-READY node, a 401/403 the credential),
     /// anything else its cause text — the transcript above has the full body, the one-line summary
     /// has enough to tell "refused" from "unreachable".
-    /// The disruption budget's refusal carries no structured code: it is an HTTP 409 whose problem document `detail` begins
-    /// `Conflict: Disruption budget exceeded: draining` (`NodeLifecycleRoutes#budgetExceededError`). So it is recognised by status 409 plus that
-    /// exact phrase; any other 409, any 5xx, a timeout or an unreachable node is a failure.
+    /// The disruption budget's refusal is an HTTP 409 whose problem document carries [DisruptionBudgetRefusal#PROBLEM_TYPE].
+    /// Its wording is not read (#1032); any other 409, any 5xx, a timeout or an unreachable node is a failure.
     static boolean isDisruptionBudgetRefusal(Cause cause) {
         return cause instanceof ClusterHttpClient.HttpError.ApiError apiError
                && apiError.statusCode() == 409
-               && apiError.body()
-                          .contains("Disruption budget exceeded: draining");
+               && DisruptionBudgetRefusal.PROBLEM_TYPE.equals(problemType(apiError.body()));
+    }
+
+    private static String problemType(String body) {
+        return MAPPER.readTree(body)
+                     .map(problem -> problem.path("type")
+                                            .asText(""))
+                     .or("");
     }
 
     /// The typed refusal of a drain or a shutdown of the current leader: HTTP 409 whose problem body carries the wording
@@ -1151,11 +1333,11 @@ class ClusterDestroyCommand implements Callable<Integer> {
     /// Polls through the cluster endpoint, a member OTHER than the target (the serving node is drained last), so
     /// the lifecycle GET's 404 — membership's committed departure — is the completion signal; see
     /// [DrainCompletion#isDeparted].
-    private static boolean waitForDrainComplete(String nodeId) {
+    private static boolean waitForDrainComplete(DestroyRequests requests, String nodeId) {
         var deadline = System.currentTimeMillis() + (long) DRAIN_TIMEOUT_SECONDS * 1000;
 
         while (System.currentTimeMillis() < deadline) {
-            if (DrainCompletion.isDeparted(ClusterHttpClient.fetch(NODE_LIFECYCLE_GET, List.of(nodeId)))) {
+            if (DrainCompletion.isDeparted(requests.fetch(NODE_LIFECYCLE_GET, nodeId))) {
                 return true;
             }
 
@@ -1166,18 +1348,15 @@ class ClusterDestroyCommand implements Callable<Integer> {
     }
 
     List<NodeResult> shutdownAllNodes(List<String> nodeIds) {
-        return shutdownAllNodes(nodeIds, java.util.Set.of(), java.util.Set.of());
-    }
-
-    List<NodeResult> shutdownAllNodes(List<String> nodeIds, java.util.Set<String> alreadyDeparted) {
-        return shutdownAllNodes(nodeIds, alreadyDeparted, java.util.Set.of());
+        return shutdownAllNodes(DestroyRequests.currentEndpointOnly(), nodeIds, java.util.Set.of(), java.util.Set.of());
     }
 
     /// A node whose departure the drain wait observed has halted: there is nothing left to shut down, and the
     /// request would go to an endpoint that may itself be that halted node.
-    List<NodeResult> shutdownAllNodes(List<String> nodeIds,
-                                      java.util.Set<String> alreadyDeparted,
-                                      java.util.Set<String> held) {
+    private List<NodeResult> shutdownAllNodes(DestroyRequests requests,
+                                              List<String> nodeIds,
+                                              java.util.Set<String> alreadyDeparted,
+                                              java.util.Set<String> held) {
         logPhase(DestroyPhase.SHUTDOWN_NODES,
                  nodeIds.isEmpty()
                  ? "Nothing to shut down — the node list is empty"
@@ -1199,13 +1378,40 @@ class ClusterDestroyCommand implements Callable<Integer> {
             }
 
             System.out.printf("Shutting down node %s...%n", nodeId);
-            var result = ClusterHttpClient.post(NODE_SHUTDOWN, List.of(nodeId), ClusterHttpClient.forceQuery(true), "{}");
-
-            results.add(result.fold(cause -> classifyRefusal(nodeId, "shutdown", cause),
-                                    _ -> NodeResult.succeeded(nodeId)));
+            results.add(shutdownSingleNode(requests, nodeId));
         }
 
         return List.copyOf(results);
+    }
+
+    private static NodeResult shutdownSingleNode(DestroyRequests requests, String nodeId) {
+        var sent = requests.post(NODE_SHUTDOWN, nodeId);
+
+        return sent.answer()
+                   .fold(cause -> sent.mayHaveBeenAccepted()
+                                  ? afterRefusedShutdownRetry(requests, nodeId, cause)
+                                  : classifyRefusal(nodeId, "shutdown", cause),
+                         _ -> NodeResult.succeeded(nodeId));
+    }
+
+    /// A node that has gone needs no shutdown. A node still draining proves nothing about this one: an earlier drain
+    /// leaves the same state, so the shutdown is reported unconfirmed.
+    private static NodeResult afterRefusedShutdownRetry(DestroyRequests requests, String nodeId, Cause refusal) {
+        var poll = requests.fetch(NODE_LIFECYCLE_GET, nodeId);
+
+        if (DrainCompletion.isDeparted(poll)) {
+            return NodeResult.succeeded(nodeId);
+        }
+
+        if (isDraining(poll)) {
+            System.err.printf("  Node %s: shutdown unconfirmed. An attempt got no answer and the retry was refused.%n",
+                              nodeId);
+
+            return NodeResult.failed(nodeId,
+                                     "shutdown unconfirmed: the node is draining, as an earlier drain also leaves it");
+        }
+
+        return classifyRefusal(nodeId, "shutdown", refusal);
     }
 
     private static Result<ClusterRegistry> removeRegistryEntry(ClusterRegistry registry, ClusterName name) {
@@ -1237,15 +1443,16 @@ class ClusterDestroyCommand implements Callable<Integer> {
         System.out.printf("Cluster '%s' destruction summary:%n", clusterName);
         System.out.printf("  Nodes processed: %d%n", nodeIds.size());
         System.out.printf("  Drains succeeded: %d/%d%s%n",
-                          countSuccesses(drainResults),
+                          countDrained(drainResults),
                           drainResults.size(),
                           skippedNote(nodeIds));
         System.out.printf("  Shutdowns succeeded: %d/%d%s%n",
                           countSuccesses(shutdownResults),
                           shutdownResults.size(),
                           skippedNote(nodeIds));
-        System.out.printf("  Outcome: drained %d, held for quorum %d%s, failed %d%s%s%n",
-                          countSuccesses(drainResults),
+        System.out.printf("  Outcome: drained %d%s, held for quorum %d%s, failed %d%s%s%n",
+                          countDrained(drainResults),
+                          departedSuffix(drainResults),
                           heldNames(drainResults).size(),
                           heldSuffix(heldNames(drainResults)),
                           failureCount(drainResults),
@@ -1433,6 +1640,24 @@ class ClusterDestroyCommand implements Callable<Integer> {
                       .count();
     }
 
+    private static long countDrained(List<NodeResult> drainResults) {
+        return countSuccesses(drainResults) - countDeparted(drainResults);
+    }
+
+    private static long countDeparted(List<NodeResult> drainResults) {
+        return drainResults.stream()
+                           .filter(NodeResult::drainUnconfirmed)
+                           .count();
+    }
+
+    private static String departedSuffix(List<NodeResult> drainResults) {
+        var departed = countDeparted(drainResults);
+
+        return departed == 0
+               ? ""
+               : ", departed " + departed + " (drain not confirmed)";
+    }
+
     @SuppressWarnings("JBCT-EX-01")
     private static void sleepQuietly() {
         try {
@@ -1450,27 +1675,32 @@ class ClusterDestroyCommand implements Callable<Integer> {
 
     /// `reason` is empty for a success and names why otherwise (refused with a status, timed out,
     /// error) — it travels into the summary warning so the one-line outcome says more than a count.
-    record NodeResult(String nodeId, boolean success, String reason, boolean heldForQuorum) {
+    record NodeResult(String nodeId, boolean success, String reason, boolean heldForQuorum, boolean drainUnconfirmed) {
         NodeResult(String nodeId, boolean success) {
-            this(nodeId, success, "", false);
+            this(nodeId, success, "", false, false);
         }
 
         NodeResult(String nodeId, boolean success, String reason) {
-            this(nodeId, success, reason, false);
+            this(nodeId, success, reason, false, false);
         }
 
         static NodeResult succeeded(String nodeId) {
-            return new NodeResult(nodeId, true, "", false);
+            return new NodeResult(nodeId, true, "", false, false);
+        }
+
+        /// The node has gone and no shutdown is owed, but no drain of it is known to have been accepted.
+        static NodeResult departed(String nodeId) {
+            return new NodeResult(nodeId, true, "", false, true);
         }
 
         static NodeResult failed(String nodeId, String reason) {
-            return new NodeResult(nodeId, false, reason, false);
+            return new NodeResult(nodeId, false, reason, false, false);
         }
 
         /// Refused by the cluster's disruption budget: a destroy can never drain a majority of the cores, so this is EXPECTED, not a failure.
         /// The node is not shut down; the VM deletion that follows removes it.
         static NodeResult held(String nodeId, String reason) {
-            return new NodeResult(nodeId, false, reason, true);
+            return new NodeResult(nodeId, false, reason, true, false);
         }
 
         boolean failure() {
@@ -1481,6 +1711,20 @@ class ClusterDestroyCommand implements Callable<Integer> {
     /// #998 — destroy's own refusals, as causes rather than as printed text, so the enumeration gate can
     /// FAIL for a reason instead of producing an empty list that looks like a healthy empty cluster.
     sealed interface DestroyError extends Cause {
+        /// No address passed [DestroyRequests#requireServes] and listed the nodes. `answers` holds one `address: what it
+        /// answered` entry per address tried.
+        record NoAddressOfCluster(ClusterName clusterName, List<String> answers) implements DestroyError {
+            static NoAddressOfCluster noAddressOfCluster(ClusterName clusterName, List<String> answers) {
+                return new NoAddressOfCluster(clusterName, List.copyOf(answers));
+            }
+
+            @Override
+            public String message() {
+                return "no address answered as a node of cluster '" + clusterName.value()
+                     + "' and listed its nodes. " + String.join("; ", answers);
+            }
+        }
+
         enum General implements DestroyError {
             NO_TARGET_ENDPOINT("no endpoint is recorded for this cluster, so its nodes cannot be enumerated."
                               + " The active cluster's endpoint is deliberately NOT used as a fallback:"

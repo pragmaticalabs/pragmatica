@@ -71,7 +71,7 @@ public final class DrainProcedure {
 
     /// The push-settled emitter of the factories that carry no node-reported-state holder: they exist for tests and hosts with no
     /// holder to latch. Production builds through the hold-aware factory, where the emitter is a required argument.
-    private static final Runnable NO_PUSH_SETTLED = () -> {};
+    private static final Consumer<DepartureOutcome> NO_PUSH_SETTLED = _ -> {};
 
     /// How long before the grace deadline the departure legs must resolve (#2034): time to log the outcome and reach the
     /// quiesced-fork exit before the grace fork forces it. [taste, marked: settle by forge drain timings]
@@ -97,13 +97,19 @@ public final class DrainProcedure {
     /// UNKNOWN forgo it for good (the answer is never re-read) and only the grace fork exits. The grace fork never reads it,
     /// as it ignores both flags above. Every factory but the hold-aware one defaults it to NOT_HELD.
     private final Supplier<HoldAnswer> holdAnswer;
-    /// Invoked once, from [#onPushSettled], after the outcome is recorded and before the quiesced-exit check: the node's
-    /// `SETTLED` report (#3413 P6) is set here, and from no other path. Total by contract (a holder latch).
-    private final Runnable pushSettledEmitter;
+    /// Invoked once, from [#onPushSettled], after the outcome is recorded and before the quiesced-exit check, with that outcome: the
+    /// node's `SETTLED` report (#3413 P6) is set here, and from no other path. Takes the outcome so a consumer of the settle cannot
+    /// receive it without the at-risk fact (#3980 D2). Total by contract (a holder latch).
+    private final Consumer<DepartureOutcome> pushSettledEmitter;
     private final AtomicReference<DrainState> state = new AtomicReference<>(DrainState.INACTIVE);
     /// Why this node is draining, set by the single winning [#initiate] BEFORE anything the drain triggers
     /// (the drainee's consensus going passive happens synchronously inside it). Null until initiated.
     private final AtomicReference<DrainReason> initiatedReason = new AtomicReference<>();
+
+    /// The push this drain episode runs, chosen by the single winning [#initiate] from its reason ([#pushFor]): the configured
+    /// `departurePush` for a COMMANDED drain, an already-settled no-op for every local halt. The one place a data push is decided.
+    private final AtomicReference<Function<DrainWindow, Promise<DepartureOutcome>>> episodePush = new AtomicReference<>(NO_DEPARTURE_PUSH);
+
     /// Two-condition exit gate (issue #427): [#performExit] via the quiesced fork runs only once BOTH
     /// the in-flight tracker has drained AND the graceful-departure push has settled (acks in, or its
     /// own bounded budget expired). The grace-deadline fork ([#onGraceExpired]) ignores both flags —
@@ -125,7 +131,7 @@ public final class DrainProcedure {
                            Runnable jvmExit,
                            TimeSpan drainTimeout,
                            Supplier<HoldAnswer> holdAnswer,
-                           Runnable pushSettledEmitter) {
+                           Consumer<DepartureOutcome> pushSettledEmitter) {
         this.tracker = tracker;
         this.swimLeaveEmitter = swimLeaveEmitter;
         this.drainInitiatedEmitter = drainInitiatedEmitter;
@@ -254,7 +260,7 @@ public final class DrainProcedure {
                                                 Function<DrainWindow, Promise<DepartureOutcome>> departurePush,
                                                 Runnable jvmExit,
                                                 Supplier<HoldAnswer> holdAnswer,
-                                                Runnable pushSettledEmitter) {
+                                                Consumer<DepartureOutcome> pushSettledEmitter) {
         return drainProcedure(tracker,
                               swimLeaveEmitter,
                               drainInitiatedEmitter,
@@ -274,7 +280,7 @@ public final class DrainProcedure {
                                          Runnable jvmExit,
                                          TimeSpan drainTimeout,
                                          Supplier<HoldAnswer> holdAnswer,
-                                         Runnable pushSettledEmitter) {
+                                         Consumer<DepartureOutcome> pushSettledEmitter) {
         return new DrainProcedure(tracker,
                                   swimLeaveEmitter,
                                   drainInitiatedEmitter,
@@ -293,7 +299,9 @@ public final class DrainProcedure {
 
     /// Kick off the §8.2 procedure. Single-shot: re-entries while `DRAINING` or `EXITED`
     /// are no-ops by design (the cluster will not change its mind once a node has
-    /// decided to halt itself).
+    /// decided to halt itself). The reason decides whether data moves ([#pushFor]): only a
+    /// `COMMANDED` drain pushes departure data; every other reason is a local halt that stops
+    /// serving and exits with the node's copies intact.
     @Contract
     public void initiate(DrainReason reason) {
         if (!state.compareAndSet(DrainState.INACTIVE, DrainState.DRAINING)) {
@@ -303,6 +311,7 @@ public final class DrainProcedure {
         drainStartNanos = System.nanoTime();
         drainStartMillis = System.currentTimeMillis();
         initiatedReason.set(reason);
+        episodePush.set(pushFor(reason));
         log.warn("DrainProcedure: DRAINING (reason={}) — closing tracker gate, grace={}ms",
                  reason,
                  drainTimeout.millis());
@@ -312,15 +321,25 @@ public final class DrainProcedure {
         SharedScheduler.schedule(this::onGraceExpired, drainTimeout);
     }
 
+    /// M-A (membership.md section 7.2): a node pushes departure data only under a COMMANDED drain, where the committed authority
+    /// has placed the copies elsewhere. A local halt (`QUORUM_LOSS`, `CORE_ABSENCE`, `DIRECTIVE_RETIRED`, and any other reason) only
+    /// stops serving: it pushes nothing and narrows no replica set, so its copies stay intact (`NoLastCopyLoss`). The no-op push
+    /// settles [DepartureOutcome#COMPLETED] at once, so the quiesced-fork exit gate and the `SETTLED` report are unchanged.
+    private Function<DrainWindow, Promise<DepartureOutcome>> pushFor(DrainReason reason) {
+        return reason == DrainReason.COMMANDED
+               ? departurePush
+               : NO_DEPARTURE_PUSH;
+    }
+
     /// Kick off the bounded graceful-departure push (issue #427, D1). Started ONLY from the
     /// tracker-quiesced continuation ([#onTrackerDrained]) — after in-flight accepted requests have
     /// completed — so the chunk enumeration snapshots storage AFTER the last in-flight write lands,
     /// never concurrently with it. The [DrainWindow] bounds it (#2034); `onResult` fires on settle and
     /// flips the `pushSettled` gate. A synchronous throw from the push, or a failed push, is isolated
-    /// and counts as [DepartureOutcome#COMPLETED] — the drain must proceed regardless (FER: the push's own
-    /// report already named what it left behind).
+    /// and counts as [DepartureOutcome#COMPLETED_WITH_DATA_AT_RISK] — the drain must proceed regardless (FER: degrade forward, the exit
+    /// gates are unchanged; the guarantee earned is that "not every page was acked" is never read as a clean `COMPLETED`, #3980 D2).
     private void startDeparturePush() {
-        runDeparturePushSafely().onResult(result -> onPushSettled(result.or(DepartureOutcome.COMPLETED)));
+        runDeparturePushSafely().onResult(result -> onPushSettled(result.or(DepartureOutcome.COMPLETED_WITH_DATA_AT_RISK)));
     }
 
     private Promise<DepartureOutcome> runDeparturePushSafely() {
@@ -329,14 +348,15 @@ public final class DrainProcedure {
                                              () -> state.get() == DrainState.EXITED);
 
         return Result.lift(Causes::fromThrowable,
-                           () -> departurePush.apply(window))
+                           () -> episodePush.get()
+                                            .apply(window))
                      .fold(DrainProcedure::kickoffFailed, promise -> promise);
     }
 
     private static Promise<DepartureOutcome> kickoffFailed(Cause cause) {
-        log.warn("DrainProcedure: departure push kickoff failed: {} — drain proceeds", cause.message());
+        log.warn("DrainProcedure: departure push kickoff failed: {} — drain proceeds, data at risk", cause.message());
 
-        return Promise.success(DepartureOutcome.COMPLETED);
+        return Promise.success(DepartureOutcome.COMPLETED_WITH_DATA_AT_RISK);
     }
 
     /// Best-effort `SelfDrainInitiated` emit. A throwing emitter does not interrupt the drain — the
@@ -379,16 +399,16 @@ public final class DrainProcedure {
     }
 
     /// Departure-push settled (acks in, or its bounded window ended). Records and logs the outcome, then flips the second exit
-    /// gate, so the outcome is known before `jvmExit` runs. Then runs the push-settled emitter: the node reports `SETTLED`.
+    /// gate, so the outcome is known before `jvmExit` runs. Then runs the push-settled emitter with the outcome: the node reports `SETTLED`.
     private void onPushSettled(DepartureOutcome outcome) {
         departureOutcome.set(Option.some(outcome));
         if (outcome == DepartureOutcome.COMPLETED_WITH_DATA_AT_RISK) {
-            log.warn("DrainProcedure: drain completed with data at risk — sole-copy DHT chunk(s) unconfirmed on any survivor; "
+            log.warn("DrainProcedure: drain completed with data at risk — sole-copy DHT chunk(s) unconfirmed on any survivor, or the push failed; "
                     + "halting anyway (see the departure-push report and the dht-departure-sole-copy-at-risk event)");
         }
 
         pushSettled.set(true);
-        pushSettledEmitter.run();
+        pushSettledEmitter.accept(outcome);
         maybeExit();
     }
 

@@ -10,6 +10,7 @@ import org.pragmatica.aether.deployment.cluster.ClusterDeploymentManager;
 import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentContext.AwaitedTarget;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Option;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarnings;
 
@@ -25,7 +26,7 @@ import org.slf4j.LoggerFactory;
 /// version and duration, and (2) re-submits the target put while the blueprint is still desired and no committed target names the version. Both
 /// repeat at most once per bound, so a lost put costs one extra put per bound, never a storm. The re-submission of a slice that a blueprint owns goes
 /// through the blueprint fence of `Active#resubmitTarget` (#2628), so a deleted blueprint's target is never put back; an unowned slice is a
-/// plain put of the value the leader last submitted. It is idempotent. `slice-start-deferral-ended` follows when the target commits or the blueprint is no longer desired.
+/// plain put of the value the leader last submitted, and one submission however often it is repeated (#4333). `slice-start-deferral-ended` follows when the target commits or the blueprint is no longer desired.
 /// Time is the context clock, never counted ticks.
 final class AwaitedTargetWatch {
     private static final Logger log = LoggerFactory.getLogger(AwaitedTargetWatch.class);
@@ -49,7 +50,10 @@ final class AwaitedTargetWatch {
            .compute(artifact,
                     (_, existing) -> {
                         var entry = existing == null
-                                    ? new AwaitedTarget(now, false, now)
+                                    ? AwaitedTarget.awaitedTarget(now,
+                                                                  false,
+                                                                  now,
+                                                                  Option.none())
                                     : existing;
                         var due = now - entry.since() >= bound;
                         var warn = due && !entry.warned();
@@ -57,11 +61,12 @@ final class AwaitedTargetWatch {
 
                         outcome[0] = warn;
                         outcome[1] = resubmit;
-                        snapshot[0] = new AwaitedTarget(entry.since(),
-                                                        entry.warned() || warn,
-                                                        resubmit
-                                                        ? now
-                                                        : entry.lastResubmitMs());
+                        snapshot[0] = AwaitedTarget.awaitedTarget(entry.since(),
+                                                                  entry.warned() || warn,
+                                                                  resubmit
+                                                                  ? now
+                                                                  : entry.lastResubmitMs(),
+                                                                  entry.resubmission());
 
                         return snapshot[0];
                     });
@@ -152,15 +157,12 @@ final class AwaitedTargetWatch {
 
     /// The value the leader last submitted for this base when it names the version, else one rebuilt from the mirror (a new leader's case).
     private SliceTargetValue pendingValue(Artifact artifact, ClusterDeploymentManager.Blueprint blueprint) {
-        var pending = active.ctx().pendingTargetPuts().get(artifact.base());
-
-        return pending != null && pending.currentVersion()
-                                         .equals(artifact.version())
-               ? pending
-               : SliceTargetValue.sliceTargetValue(artifact.version(),
-                                                   blueprint.instances(),
-                                                   blueprint.minInstances(),
-                                                   blueprint.owner());
+        return active.ctx()
+                     .lastTargetPut(artifact)
+                     .or(() -> SliceTargetValue.sliceTargetValue(artifact.version(),
+                                                                 blueprint.instances(),
+                                                                 blueprint.minInstances(),
+                                                                 blueprint.owner()));
     }
 
     private static String subject(Artifact artifact) {

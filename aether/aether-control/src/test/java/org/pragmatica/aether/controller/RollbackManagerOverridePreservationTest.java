@@ -274,9 +274,6 @@ class RollbackManagerOverridePreservationTest {
         public void peerReconnected(TransportObservation.PeerReconnected p) {}
 
         @Override
-        public void selfShutdown(TransportObservation.SelfShutdown s) {}
-
-        @Override
         public void watchClusterState(ClusterStateNotification q) {}
     }
 }

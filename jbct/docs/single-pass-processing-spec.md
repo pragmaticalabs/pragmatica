@@ -45,8 +45,8 @@ The JBCT Maven plugin exposes two goals — `format` and `lint` — both of whic
 
 Maven invokes these as **sequential, independent Mojo instances** with no shared state. Each goal's implementation parses every file independently:
 
-- `FormatMojo` → `JbctFormatter` → `FlowFormatter.java:60-62` constructs `new Java25Parser()` per file and parses.
-- `LintMojo` → `JbctLinter` → `CstLinter.java:69` reuses one `Java25Parser` instance across files (so packrat memoization helps within the lint goal) but never sees the format goal's parse trees.
+- `FormatMojo` → `FlowFormatter.java:60-62` constructs `new Java25Parser()` per file and parses.
+- `LintMojo` → `CstLinter.java:69` reuses one `Java25Parser` instance across files (so packrat memoization helps within the lint goal) but never sees the format goal's parse trees.
 
 Net cost: **every `.java` file is parsed at least twice in a full build** — once during format, once during lint.
 
@@ -269,9 +269,9 @@ Backward-compatible: existing `format(Source)` callers untouched; new `formatTre
 
 Same pattern. `CstLinter.java:69` is inside a `lint(Source)` method that performs parse then rule evaluation. Extract `lintTree(CstNode, Source)`; have `lint(Source)` parse-then-delegate.
 
-### 6.3 `JbctFormatter` and `JbctLinter` Facades
+### 6.3 `FlowFormatter` and `CstLinter` Entry Points
 
-These wrapper classes exposed by the Mojos may need parallel signature additions. Keep the `(Source) → ...` entry points and add `(CstNode, Source) → ...` overloads. The orchestrator calls the latter; the standalone Mojos call the former.
+These are the single entry points the Mojos call; each needs the parallel signature addition. Keep the `(Source) → ...` entry points and add `(CstNode, Source) → ...` overloads. The orchestrator calls the latter; the standalone Mojos call the former.
 
 ---
 
@@ -357,7 +357,7 @@ The Mojo is annotated `threadSafe = true` like today's siblings. The reused pars
 
 - Extract `formatTree(CstNode, Source)` in `FlowFormatter`.
 - Extract `lintTree(CstNode, Source)` in `CstLinter`.
-- Update `JbctFormatter` / `JbctLinter` facades to expose tree-accepting overloads.
+- Expose tree-accepting overloads on the `FlowFormatter` / `CstLinter` entry points.
 - Tests: existing `format(Source)` and `lint(Source)` paths continue to pass; new tree-accepting paths covered by direct unit tests with hand-built CSTs.
 
 Exit criteria: `mvn -pl jbct test` green.

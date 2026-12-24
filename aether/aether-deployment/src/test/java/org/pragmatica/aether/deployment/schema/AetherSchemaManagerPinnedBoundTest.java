@@ -65,7 +65,7 @@ class AetherSchemaManagerPinnedBoundTest {
         private final List<Duration> pinnedBounds = new ArrayList<>();
         private final DatabaseConnectorConfig config = new DatabaseConnectorConfig(none(), some(DatabaseType.POSTGRESQL), some("localhost"), none(),
                                                                                    some("test"), none(), none(), PoolConfig.DEFAULT, Map.of(),
-                                                                                   none(), none(), none());
+                                                                                   none(), none());
 
         @Override
         public <T> Promise<T> pinned(Duration statementTimeout, TransactionCallback<T> body, TransactionCallback<Unit> release) {

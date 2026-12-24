@@ -64,7 +64,8 @@ class ClusterSyncLeaderDirectoryTest {
                                              PeerObservationStore.peerObservationStore(),
                                              PeriodicObservationConfig.defaultConfig(),
                                              () -> leader,
-                                             () -> Set.of());
+                                             () -> DrainPins.drainPins(1L, Map.of()),
+                                             () -> 1L);
 
             ctxRef.set(ctx);
 
@@ -151,7 +152,7 @@ class ClusterSyncLeaderDirectoryTest {
                                                                  5L,
                                                                  0L,
                                                                  Set.of(),
-                                                                 Set.of(),
+                                                                 Map.of(),
                                                                  java.util.Map.of(),
                                                                  Set.of(),
                                                                  false,
@@ -191,7 +192,7 @@ class ClusterSyncLeaderDirectoryTest {
                                                                  5L,
                                                                  0L,
                                                                  Set.of(),
-                                                                 Set.of(),
+                                                                 Map.of(),
                                                                  Map.of(),
                                                                  Set.of(),
                                                                  false,

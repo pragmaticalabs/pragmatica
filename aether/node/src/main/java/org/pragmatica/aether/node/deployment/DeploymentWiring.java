@@ -6,8 +6,11 @@ package org.pragmatica.aether.node.deployment;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ScheduledFuture;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
@@ -25,8 +28,18 @@ import org.pragmatica.aether.slice.kvstore.ObservedSliceListener;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
+import org.pragmatica.aether.deployment.cluster.fsm2.MembershipSlice;
+import org.pragmatica.aether.deployment.cluster.fsm2.Timing;
+import org.pragmatica.aether.deployment.membership.committed.NodeReadyMessage;
+import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
+import org.pragmatica.aether.deployment.membership.committed.NodeSideHolder;
+import org.pragmatica.aether.deployment.membership.committed.QuorumServingMonitor;
+import org.pragmatica.aether.deployment.membership.committed.QuorumServingRule.QuorumTimeout;
+import org.pragmatica.aether.deployment.membership.committed.SuspicionReportMessage;
+import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
 import org.pragmatica.aether.deployment.membership.fsm.WorkerJoinDecision;
 import org.pragmatica.aether.deployment.membership.fsm.WorkerLeaveDecision;
+import org.pragmatica.aether.deployment.membership.ntt.QuorumLossDetector;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmInput;
 import org.pragmatica.aether.deployment.schema.SchemaOrchestratorService;
 import org.pragmatica.cluster.state.kvstore.KVNotificationRouter;
@@ -34,12 +47,17 @@ import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.hlc.HlcTimestamp;
+import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
+import org.pragmatica.utility.warning.OperatorWarnings;
 import org.pragmatica.aether.deployment.wiring.FsmTimers;
+import org.pragmatica.aether.deployment.wiring.NodeReadySender;
+import org.pragmatica.aether.deployment.wiring.SuspicionReportSender;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.aether.deployment.cluster.TerminationRetirement;
 import org.pragmatica.aether.node.AetherNodeConfig;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.leader.LeaderNotification;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.MembershipDecision;
@@ -48,10 +66,15 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.SharedScheduler;
+import org.pragmatica.messaging.Message;
 import org.pragmatica.messaging.MessageRouter;
 
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import static org.pragmatica.lang.Promise.promise;
 
@@ -78,6 +101,7 @@ import static org.pragmatica.lang.Promise.promise;
 /// hook (B5), the self-ready signal (B6) and the stop drain (B13). Every cluster-side hook (B1.cluster, B7, B8, B9, B12, B14, B16) stays
 /// unbound or a counted drop on a worker: a worker never leads.
 public final class DeploymentWiring {
+    private static final Logger log = LoggerFactory.getLogger(DeploymentWiring.class);
     private static final String LEGACY_TARGET = "legacy";
     private static final String DROPPED_TARGET = "dropped";
     /// The drop point of a config change applied before the FSM2 system is attached (#2757).
@@ -87,22 +111,53 @@ public final class DeploymentWiring {
     /// of tokens and incarnations, delta 7).
     public record Node(NodeId self, LongSupplier revision, BooleanSupplier replaying, AdmissionSeam admissions) {}
 
+    /// The links a core's suspicion reports leave by: the cores of the local membership, the peers connected now, the targeted send
+    /// of the cluster network, and `local`, this node's own router.
+    public record SuspicionLinks(Supplier<Set<NodeId>> cores,
+                                 Supplier<Set<NodeId>> connectedPeers,
+                                 BiConsumer<NodeId, ProtocolMessage> send,
+                                 Consumer<Message> local) {
+        public static SuspicionLinks suspicionLinks(Supplier<Set<NodeId>> cores,
+                                                    Supplier<Set<NodeId>> connectedPeers,
+                                                    BiConsumer<NodeId, ProtocolMessage> send,
+                                                    Consumer<Message> local) {
+            return new SuspicionLinks(cores, connectedPeers, send, local);
+        }
+
+        /// Not a broadcast: that one also reaches the workers, which have no route for the report and would warn about every one.
+        @Contract
+        private void deliver(SuspicionReportMessage message) {
+            var connected = connectedPeers.get();
+
+            cores.get().stream().filter(connected::contains).forEach(peer -> send.accept(peer, message));
+            local.accept(message);
+        }
+    }
+
     private final DeploymentEngine engine;
+    private final NodeId self;
     private final boolean worker;
     private final MeterRegistry registry;
     private final EngineMarkerGuard guard;
     private final AdmissionSeam admissions;
     private final Fsm2Routes routes;
+    private final Option<NodeSideHolder> nodeSide;
+    private final Option<QuorumServingMonitor> quorumMonitor;
+    private volatile Option<ScheduledFuture<?>> quorumTicks = Option.none();
     private final Map<String, String> bindings = new ConcurrentSkipListMap<>();
     private volatile Option<Fsm2System> system = Option.none();
     private volatile Option<Runnable> legacyNodeStop = Option.none();
+    private volatile Option<NodeReadySender> nodeReady = Option.none();
+    private volatile Option<SuspicionReportSender> suspicionReports = Option.none();
 
     private DeploymentWiring(DeploymentEngine engine,
                              boolean worker,
                              MeterRegistry registry,
                              EngineMarkerGuard guard,
-                             Node node) {
+                             Node node,
+                             Runnable ownDeparted) {
         this.engine = engine;
+        this.self = node.self();
         this.worker = worker;
         this.registry = registry;
         this.guard = guard;
@@ -113,6 +168,48 @@ public final class DeploymentWiring {
         bindings.put("B20.LineageMint", "marker=" + engine);
         bindings.put("B21.SliceRows", nodeTarget("fsm2:SliceRowSource.observed"));
         this.routes = Fsm2Routes.fsm2Routes(routeTargets(node, this::deliverToNode, this::deliverToCluster));
+        this.nodeSide = nodeSideOf(worker, node.self(), ownDeparted);
+        this.quorumMonitor = nodeSide.map(holder -> QuorumServingMonitor.quorumServingMonitor(holder));
+    }
+
+    /// The core's one [NodeSideHolder] (lane L7a, OneNodeSidePerNode), at the Init of its record on the global ring (a core record
+    /// is on the global ring, C-4137-1); a worker holds none (worker records wait for Q-D). The core's record route writes it; the
+    /// NodeReady sender reads it (lane L7c, [#bindNodeReady]), and lane L7h's quorum monitor steps and reads it. `ownDeparted` runs once, on its own
+    /// thread, when the record the holder applied says this node has departed.
+    private static Option<NodeSideHolder> nodeSideOf(boolean worker, NodeId self, Runnable ownDeparted) {
+        return worker
+               ? Option.none()
+               : Option.some(NodeSideHolder.nodeSideHolder(NodeSide.nodeSide(self, MembershipSlice.GLOBAL_RING),
+                                                           ownDeparted));
+    }
+
+    /// The core's quorum timer (lane L7h, membership N-3/A-3): one `NodeQuorumTick` per leader heartbeat interval, and
+    /// [#QUORUM_TIMEOUT] ticks without a majority heartbeat halt the node. Marked guess: the spec fixes no `quorum_loss_timeout`,
+    /// only `quorum_heartbeat_interval <= quorum_loss_timeout / 5`; 15 ticks of 1 s keeps today's 15 s `QuorumLossDetector`
+    /// split timeout.
+    static final long QUORUM_TICK_MS = Timing.DEFAULT.heartbeatInterval();
+    /// Design-out: the literal is positive, the factory's only refusal.
+    static final QuorumTimeout QUORUM_TIMEOUT = QuorumTimeout.quorumTimeout(15).unwrap();
+
+    private static ScheduledFuture<?> quorumTicking(QuorumServingMonitor monitor) {
+        return SharedScheduler.scheduleAtFixedRate(() -> monitor.onTick(QUORUM_TIMEOUT),
+                                                   TimeSpan.timeSpan(QUORUM_TICK_MS).millis());
+    }
+
+    /// The core's node-side holder; none on a worker (tests).
+    Option<NodeSideHolder> nodeSideHolder() {
+        return nodeSide;
+    }
+
+    /// The core's quorum monitor (lane L7h, C-L9-1), over the core's ONE [NodeSideHolder] (OneNodeSidePerNode, v4248a N1):
+    /// the record apply and the heartbeat and tick steps update the same side. None on a worker (tests).
+    Option<QuorumServingMonitor> quorumServingMonitor() {
+        return quorumMonitor;
+    }
+
+    /// The core's armed quorum tick, from [#start] (v4271a F2): none on a worker, under LEGACY, or before [#start]; [#stop] cancels it (tests).
+    Option<ScheduledFuture<?>> quorumTicks() {
+        return quorumTicks;
     }
 
     /// The FSM2 routes' targets: the node's stamp accessors and, for the writer's boot token, its admission seam (delta 7).
@@ -128,13 +225,15 @@ public final class DeploymentWiring {
     }
 
     /// The node's wiring: builds the engine marker guard over the node's own committed mirror (a refused node exits through `exit`), and records
-    /// every binding. The guard's window is `engineMismatchWindowMs`.
+    /// every binding. The guard's window is `engineMismatchWindowMs`. A core whose own committed record says it has departed exits through
+    /// `exit` too ([#ownDeparted]), unless `draining` says the node's drain already runs.
     public static DeploymentWiring deploymentWiring(AetherNodeConfig config,
                                                     boolean worker,
                                                     KVStore<AetherKey, AetherValue> store,
                                                     AdmissionSeam admissions,
                                                     MeterRegistry registry,
                                                     OperatorWarningSink warnings,
+                                                    BooleanSupplier draining,
                                                     Runnable exit) {
         var guard = EngineMarkerGuard.engineMarkerGuard(config.deploymentEngine(),
                                                         config.self(),
@@ -158,9 +257,35 @@ public final class DeploymentWiring {
                                                () -> store.notificationRevision()
                                                           .or(0L),
                                                store::isReplaying,
-                                               admissions));
+                                               admissions),
+                                      () -> ownDeparted(config.self(), draining, warnings, exit));
 
         return listeningForInstalls(wiring, store);
+    }
+
+    /// This node applied its own departed record: the majority removed it, and its NodeId cannot serve again, so one operator warning says so
+    /// and the node exits through `exit`. A node whose drain already runs keeps the drain's own exit: it is leaving as planned, and the drain's
+    /// grace deadline bounds it.
+    private static Unit ownDeparted(NodeId self,
+                                    BooleanSupplier draining,
+                                    OperatorWarningSink warnings,
+                                    Runnable exit) {
+        if (draining.getAsBoolean()) {
+            log.info("Node {} applied its own departed record while draining; the drain exits the node", self.id());
+
+            return Unit.unit();
+        }
+
+        OperatorWarnings.raise(log,
+                               warnings,
+                               OperatorWarningCode.NODE_REMOVED_BY_MAJORITY,
+                               self.id(),
+                               "Node {} was removed by the majority; start it under a fresh NodeId. The node exits now, and a restart under"
+                              + " the same NodeId exits again.",
+                               self.id());
+        exit.run();
+
+        return Unit.unit();
     }
 
     /// D8: on an FSM2 worker every replay item of the store, the replica feed's and the metadata channel's alike, tells the node FSM which snapshot it
@@ -181,13 +306,14 @@ public final class DeploymentWiring {
     }
 
     /// The routes resolve the interpreters when an input arrives, not when the routes are built: the system is assembled after the route table
-    /// is, and a notification can only arrive once the table is wired.
+    /// is, and a notification can only arrive once the table is wired. `ownDeparted` runs once when this core applied its own departed record.
     public static DeploymentWiring deploymentWiring(DeploymentEngine engine,
                                                     boolean worker,
                                                     MeterRegistry registry,
                                                     EngineMarkerGuard guard,
-                                                    Node node) {
-        return new DeploymentWiring(engine, worker, registry, guard, node);
+                                                    Node node,
+                                                    Runnable ownDeparted) {
+        return new DeploymentWiring(engine, worker, registry, guard, node, ownDeparted);
     }
 
     private boolean deliverToNode(NodeFsmInput input, long revision, boolean replay) {
@@ -283,6 +409,62 @@ public final class DeploymentWiring {
         return system;
     }
 
+    /// Lane L7c (C-L5A-1): binds the core's [NodeReadySender] over its node-side holder. Its `NodeReady` goes to `peers` (every
+    /// other core, through the cluster network) and to `local` (this node's own router): the leader the report is for may be
+    /// this node, and a broadcast skips its sender. Every core's route delivers it to that core's cluster FSM, and only an
+    /// active leader's FSM acts on it (a dormant one drops it). The sender runs from [#start()] to [#stop()]. On a worker, or
+    /// under LEGACY, nothing is bound. The resend interval is the production `Timing.nodeReadyResend`: [Fsm2System#timing]
+    /// builds the production [Timing] from [Timing#DEFAULT] and overrides only the tick and the apply bounds.
+    @Contract
+    public void bindNodeReady(Consumer<ProtocolMessage> peers, Consumer<Message> local) {
+        if (isFsm2()) {
+            nodeReady = nodeSide.map(holder -> NodeReadySender.nodeReadySender(holder,
+                                                                               message -> reported(peers, local, message),
+                                                                               FsmTimers.sharedScheduler(),
+                                                                               Timing.DEFAULT.nodeReadyResend()));
+            nodeReady.onPresent(_ -> bindings.put("B9.NodeReadySender", "fsm2:NodeReadySender"));
+        }
+    }
+
+    /// Binds the core's [SuspicionReportSender]: every `Timing.suspicionReport` it reports the cores this node holds failed to every other
+    /// connected core and to this node itself, because the leader evaluates its tally only on its own report. It runs from [#start()] to
+    /// [#stop()]. On a worker, or under LEGACY, nothing is bound. The timings are the production ones: [Fsm2System#timing] leaves the
+    /// suspicion timings of [Timing#DEFAULT] as they are, so the leader expires a report by the same interval.
+    @Contract
+    public void bindSuspicionReports(SuspicionReportSender.Facts facts,
+                                     SuspicionLinks links,
+                                     FsmTimers.TimerService clock) {
+        if (isFsm2() && !worker) {
+            suspicionReports = Option.some(SuspicionReportSender.suspicionReportSender(self,
+                                                                                       facts,
+                                                                                       links::deliver,
+                                                                                       clock,
+                                                                                       Timing.DEFAULT,
+                                                                                       System::currentTimeMillis));
+            bindings.put("B9.SuspicionReportSender", "fsm2:SuspicionReportSender");
+        }
+    }
+
+    /// What the suspicion reports read on this node: the quorum-loss detector, the core half of the local membership's DEAD set (a worker is
+    /// no voter and never departs by a tally), the peers connected now, and the monotonic clock.
+    public static SuspicionReportSender.Facts suspicionFacts(QuorumLossDetector detector,
+                                                             Supplier<Map<NodeId, MemberDescriptor>> deadMembers,
+                                                             Supplier<Set<NodeId>> connectedPeers,
+                                                             LongSupplier monoNs) {
+        return SuspicionReportSender.Facts.facts(detector::isArmed,
+                                                 detector::currentReport,
+                                                 () -> MembershipInputs.deadSet(deadMembers.get()).cores(),
+                                                 connectedPeers,
+                                                 monoNs);
+    }
+
+    private static Unit reported(Consumer<ProtocolMessage> peers, Consumer<Message> local, NodeReadyMessage message) {
+        peers.accept(message);
+        local.accept(message);
+
+        return Unit.unit();
+    }
+
     // -- legacy hooks ------------------------------------------------------------------------------------------------
     /// A legacy hook taking one event. Under LEGACY the target itself; under FSM2 a counted drop.
     public <T> Consumer<T> legacy(String point, Consumer<T> target) {
@@ -365,6 +547,8 @@ public final class DeploymentWiring {
 
     private void registerFsm2Kv(KVNotificationRouter.Builder<AetherKey, AetherValue> builder) {
         routes.register(builder);
+        nodeSide.onPresent(holder -> routes.registerNodeRecords(builder, holder));
+        quorumMonitor.onPresent(monitor -> routes.registerQuorumHeartbeats(builder, monitor));
         Fsm2Routes.CLUSTER_PUT_FAMILIES.forEach(type -> bindings.put("B1.cluster." + type.getSimpleName() + ".put",
                                                                      "fsm2:Fsm2Routes"));
         Fsm2Routes.CLUSTER_REMOVE_FAMILIES.forEach(type -> bindings.put("B1.cluster." + type.getSimpleName() + ".remove",
@@ -456,10 +640,20 @@ public final class DeploymentWiring {
         entries.add(MessageRouter.Entry.route(MembershipDecision.NodeRemoved.class,
                                               decision -> system.onPresent(fsm2 -> fsm2.membership()
                                                                                        .onNodeRemoved(decision))));
+        // Lane L7c (C-L5A-1): a core's NodeReady, from a peer or from this node, reaches the cluster FSM's membership step.
+        entries.add(MessageRouter.Entry.route(NodeReadyMessage.class,
+                                              message -> system.onPresent(fsm2 -> fsm2.clusterInterpreter()
+                                                                                      .deliver(ClusterInput.NodeReady.nodeReady(message)))));
+        // A core's suspicion report, from a peer or from this node, reaches the cluster FSM; only an active leader's tally counts it.
+        entries.add(MessageRouter.Entry.route(SuspicionReportMessage.class,
+                                              message -> system.onPresent(fsm2 -> fsm2.clusterInterpreter()
+                                                                                      .deliver(ClusterInput.SuspicionReported.suspicionReported(message)))));
         bindings.put("B7.LeaderChange", "fsm2:Fsm2System.onLeaderChange");
         bindings.put("B8.LeaderKey", "fsm2:Fsm2Routes.leaderEntries");
         bindings.put("B9.NodeJoined", "fsm2:MembershipInputs");
         bindings.put("B9.NodeRemoved", "fsm2:MembershipInputs");
+        bindings.put("B9.NodeReadyMessage", "fsm2:ClusterInput.NodeReady");
+        bindings.put("B9.SuspicionReportMessage", "fsm2:ClusterInput.SuspicionReported");
     }
 
     /// B3: the 5 s activation level-heal. Under LEGACY the legacy driver; under FSM2 the interpreter's entry request.
@@ -682,6 +876,10 @@ public final class DeploymentWiring {
     public void start() {
         guard.evaluate();
         system.onPresent(Fsm2System::start);
+        nodeReady.onPresent(NodeReadySender::start);
+        suspicionReports.onPresent(SuspicionReportSender::start);
+        quorumTicks = quorumMonitor.filter(_ -> isFsm2()).map(DeploymentWiring::quorumTicking);
+        log.info("Deployment wiring started ({})", engine);
     }
 
     /// The node is stopping: the FSM2 interpreters close (`Close` only, design 7), and under LEGACY the legacy node FSM is stopped (#3754: its
@@ -689,8 +887,12 @@ public final class DeploymentWiring {
     /// Idempotent.
     @Contract
     public void stop() {
+        nodeReady.onPresent(NodeReadySender::stop);
+        suspicionReports.onPresent(SuspicionReportSender::stop);
+        quorumTicks.onPresent(ticks -> ticks.cancel(false));
         system.onPresent(Fsm2System::stop);
         legacyNodeStop.onPresent(Runnable::run);
+        log.info("Deployment wiring stopped");
     }
 
     /// #3754: ends the schema orchestrator's lifetime, from the node's component stops (after the quiesce and the FSM2 close). The orchestrator

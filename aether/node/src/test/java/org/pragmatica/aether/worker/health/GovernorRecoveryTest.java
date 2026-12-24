@@ -7,6 +7,7 @@ package org.pragmatica.aether.worker.health;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -72,5 +73,93 @@ class GovernorRecoveryTest {
         recovery.poll();
         assertThat(granted).containsExactly(next);
         assertThat(directory.members("c")).containsExactlyInAnyOrder(old, next);
+    }
+
+    private static final NodeId CORE = new NodeId("core");
+    private static final NodeId OLD = new NodeId("old");
+    private static final NodeId NEXT = new NodeId("next");
+    private static final TimeSpan WINDOW = TimeSpan.timeSpan(20).seconds();
+    private static final TimeSpan TICK = TimeSpan.timeSpan(1).seconds();
+
+    /// One community whose committed governor is OLD, with the report path, the candidate proofs and the clock in the
+    /// test's hands. `second(...)` is one ping interval in production order: challenge, report, recovery poll.
+    private static final class Rig {
+        private final AtomicLong clock = new AtomicLong(1);
+        private final AtomicBoolean leader = new AtomicBoolean(true);
+        private final CommunityMemberDirectory directory = CommunityMemberDirectory.communityMemberDirectory();
+        private final GovernorAnnouncementValue authority = GovernorAnnouncementValue.governorAnnouncementValue(OLD, List.of(OLD, NEXT), "old:9");
+        private final CommunityHealthIndex reports = CommunityHealthIndex.communityHealthIndex(CORE, _ -> Option.some(authority), directory::assignment, clock::get, WINDOW, 100);
+        private final GovernorCandidateHealth candidates = GovernorCandidateHealth.governorCandidateHealth(directory::assignment, clock::get, WINDOW, 2);
+        private final List<NodeId> probes = new ArrayList<>();
+        private final List<NodeId> granted = new ArrayList<>();
+        private final GovernorRecovery recovery;
+
+        private Rig() {
+            directory.put(OLD, ActivationDirectiveValue.worker("c", ""));
+            directory.put(NEXT, ActivationDirectiveValue.worker("c", ""));
+            var grants = new GovernorAuthority() {
+                public Promise<GovernorAuthorityMessage.Response> handle(GovernorAuthorityMessage.Request request) { return Promise.success(new GovernorAuthorityMessage.Response(CORE, "c", 1, Option.none())); }
+                public Promise<Option<GovernorAnnouncementValue>> reconcile(String community, NodeId candidate, long expectedTerm, String address) {
+                    granted.add(candidate);
+                    return Promise.success(Option.some(authority));
+                }
+            };
+            recovery = GovernorRecovery.governorRecovery(directory, reports, candidates, _ -> Option.some(authority), grants,
+                leader::get, _ -> Option.some("host:9"), probes::add, clock::get, WINDOW, TICK);
+        }
+
+        private void second(boolean incumbentReady) {
+            clock.addAndGet(TICK.nanos());
+            var request = reports.request("c").unwrap();
+            var self = new CommunityHealthMessage.MemberHealth(OLD, 1, true, incumbentReady, TimeSpan.timeSpan(0).nanos());
+            assertThat(reports.accept(OLD, new CommunityHealthMessage.Report(OLD, "c", request.governorTerm(), request.incarnation(), request.sequence(), List.of(self)))).isTrue();
+            recovery.poll();
+        }
+    }
+
+    /// #4408: the request path keeps every rostered incumbent, so recovery is the only way out for a governor that is
+    /// alive and answers each challenge but stays not READY. Its reports prove the path, not the governor.
+    @Test void incumbentAliveAndReportingButNotReady_isReplacedAfterTheWindow() {
+        var rig = new Rig();
+        rig.second(true);
+        for (int second = 1; second < 20; second++) {
+            rig.second(false);
+        }
+        assertThat(rig.reports.isReachable(OLD)).isTrue();
+        assertThat(rig.probes).as("19 s after the last READY report").isEmpty();
+
+        rig.second(false);
+        assertThat(rig.probes).as("the window ends 20 s after the last READY report").containsExactly(NEXT);
+        assertThat(rig.candidates.recordPong(NEXT, "READY", new MetricObservation(1, 1, System.currentTimeMillis(), Map.of()))).isTrue();
+        rig.second(false);
+        assertThat(rig.granted).containsExactly(NEXT);
+    }
+
+    /// A governor that is not READY for less than the window keeps its place, however often that happens.
+    @Test void incumbentReadyAgainInsideTheWindow_startsTheWindowAnew() {
+        var rig = new Rig();
+        for (int second = 1; second <= 100; second++) {
+            rig.second(second % 19 == 0);
+        }
+        assertThat(rig.probes).isEmpty();
+        assertThat(rig.granted).isEmpty();
+    }
+
+    /// A leader's window counts only its own tenure: what it saw missing before losing the leadership is forgotten.
+    @Test void leadershipLostAndRegained_startsTheWindowAnew() {
+        var rig = new Rig();
+        rig.recovery.poll();
+        rig.clock.addAndGet(WINDOW.nanos() - 1);
+        rig.recovery.poll();
+        rig.leader.set(false);
+        rig.recovery.poll();
+        rig.leader.set(true);
+        rig.recovery.poll();
+        rig.clock.addAndGet(WINDOW.nanos() - 1);
+        rig.recovery.poll();
+        assertThat(rig.probes).isEmpty();
+        rig.clock.incrementAndGet();
+        rig.recovery.poll();
+        assertThat(rig.probes).containsExactly(NEXT);
     }
 }

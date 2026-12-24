@@ -66,6 +66,7 @@ class RequestGateVirtualTimeTest {
     private static DefaultHttpRequest head(String... extraHeaders) {
         var head = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/up");
 
+        head.headers().set(HttpHeaderNames.HOST, "x");
         for (int index = 0; index < extraHeaders.length; index += 2) {
             head.headers().set(extraHeaders[index], extraHeaders[index + 1]);
         }

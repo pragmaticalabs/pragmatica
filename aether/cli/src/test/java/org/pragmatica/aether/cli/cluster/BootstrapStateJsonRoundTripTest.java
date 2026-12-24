@@ -9,6 +9,7 @@ import org.pragmatica.aether.environment.FirewallId;
 import org.pragmatica.lang.Option;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.pragmatica.aether.environment.ClusterName.clusterName;
@@ -144,5 +145,29 @@ class BootstrapStateJsonRoundTripTest {
         var restoredFirewall = (CreatedResource.CloudFirewall) restored.createdResources().get(0);
         assertEquals(armId, restoredFirewall.firewallId().value(),
                      "ARM resource-path id (containing '/') must round-trip exactly");
+    }
+
+    @Test
+    void bootstrapState_roundTrip_preservesAllSevenResourceTypes() {
+        var resources = allSevenTypes();
+        var state = resources.stream()
+                             .reduce(baseState(), BootstrapState::withResource, (a, b) -> b);
+
+        BootstrapState.fromJson(state.toJson())
+                      .onFailure(cause -> fail(cause.message()))
+                      .onSuccess(restored -> assertEquals(resources, restored.createdResources()));
+    }
+
+    private static List<CreatedResource> allSevenTypes() {
+        return List.of(CreatedResource.ProvisionedVm.provisionedVm("hetzner", "vm-1", "eu-1", "core"),
+                       CreatedResource.CloudFirewall.cloudFirewall("hetzner",
+                                                                   FirewallId.firewallId("77").unwrap(),
+                                                                   sourceNameOrDefault("eu-1"),
+                                                                   firewallName("aether-eu-1").unwrap()),
+                       CreatedResource.FloatingIpAssignment.floatingIpAssignment("cloud", "203.0.113.9", "eu-1-core-0"),
+                       CreatedResource.DockerNetwork.dockerNetwork("aether-net"),
+                       CreatedResource.DockerContainer.dockerContainer("c-1", "eu-1"),
+                       CreatedResource.SshDeployedConfig.sshDeployedConfig("10.0.0.1", "/etc/aether/aether.toml"),
+                       CreatedResource.SshKeyResource.sshKeyResource("hetzner", 4242L, "aether-key"));
     }
 }

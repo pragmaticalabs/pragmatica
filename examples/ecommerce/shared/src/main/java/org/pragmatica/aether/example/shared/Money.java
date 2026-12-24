@@ -48,9 +48,7 @@ public record Money(BigDecimal amount, Currency currency) {
     public static final Money ZERO_USD = money(BigDecimal.ZERO, USD).expect("Money.ZERO_USD");
 
     public static Result<Money> money(BigDecimal amount, Currency currency) {
-        return Verify.ensure(amount,
-                             a -> a.compareTo(BigDecimal.ZERO) >= 0,
-                             NEGATIVE_AMOUNT)
+        return Verify.ensure(amount, Verify.Is::nonNegative, NEGATIVE_AMOUNT)
                      .map(a -> a.setScale(2, RoundingMode.HALF_UP))
                      .map(a -> new Money(a, currency));
     }

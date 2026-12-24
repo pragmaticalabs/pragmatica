@@ -84,7 +84,7 @@ class OomExitProbeTest {
 
     private static Process launch(Path out, List<String> extraJvmFlags) throws Exception {
         var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        var command = new ArrayList<>(List.of(java, "-Xmx32m", "-XX:+UseSerialGC"));
+        var command = new ArrayList<>(List.of(java, "-XX:+UseCompactObjectHeaders", "-Xmx32m", "-XX:+UseSerialGC"));
 
         command.addAll(extraJvmFlags);
         command.addAll(List.of("-cp", testClassesDir().toString(), OomExitProbeMain.class.getName()));

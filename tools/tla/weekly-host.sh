@@ -12,7 +12,7 @@
 #            A missing, unreadable, malformed or empty registry (or no auto host) is a NOT-GREEN row, reason no-host-config: there is no built-in list (#3887).
 #   collect  every 10 min; a no-op unless a run is pending. When the run's weekly.done marker exists it pulls log + results,
 #            derives the verdict with weekly-verdict.py (zero rows is never GREEN), appends ONE row to verdict.tsv and removes
-#            the remote checkout. A run without a marker after TLA_WEEKLY_STALL_SECS (default 172800 = 48 h: the four rows' caps sum to 108000 s, plus up to 3600 s of memory wait each) becomes NOT-GREEN reason=stalled.
+#            the remote checkout. A run without a marker after TLA_WEEKLY_STALL_SECS (default 172800 = 48 h: the five rows' caps sum to 129600 s, plus up to 3600 s of memory wait each: 147600 s) becomes NOT-GREEN reason=stalled.
 # This script writes no tracker, no event: the router reads verdict.tsv (sweep-state/tlc_weekly.py): TLC-RED / TLC-NOT-GREEN, and
 # TLC-MISSING when no verdict row is newer than 8 days. The scheduler is not the thing that notices it did not run.
 # State dir (TLA_WEEKLY_DIR, default ~/IdeaProjects/oss/internal/sweep-state/tlc-weekly): run.json, verdict.tsv, runs/<id>/{log,results}.

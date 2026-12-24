@@ -1,0 +1,2 @@
+### Changed (2026-12-17 — streams Wave 0: wire tags 3170..3239 reserved, five #3458 holds tombstoned)
+- **Unassigned stream-mem holds retired** (C-STR-1 Q1, Q15). The streams range 3170..3239 is reserved by #4078; tags 3011..3013, 3015 and 3016 of the #3458 `stream-mem` block are tombstoned: never allocated, never to be pinned. No tag is pinned or moved, so no wire format changes. [verified: `SystemTagsLedgerTest#retiredStreamTags_haveNoLiveClass`, `noTwoReservations_overlap`]

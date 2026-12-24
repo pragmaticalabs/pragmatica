@@ -402,14 +402,8 @@ aether/
         ├── jdbc/
         │   └── JdbcSqlConnectorFactory.java       (SPI: SqlConnector via JDBC)
         │
-        ├── r2dbc/
-        │   └── R2dbcSqlConnectorFactory.java      (SPI: SqlConnector via R2DBC, priority 10)
-        │
-        ├── jooq/jdbc/
-        │   └── JdbcJooqConnectorFactory.java      (SPI: JooqConnector via JDBC)
-        │
-        └── jooq-r2dbc/
-            └── R2dbcJooqConnectorFactory.java     (SPI: JooqConnector via R2DBC, priority 10)
+        └── jooq/jdbc/
+            └── JdbcJooqConnectorFactory.java      (SPI: JooqConnector via JDBC)
 ```
 
 ## Runtime Flow

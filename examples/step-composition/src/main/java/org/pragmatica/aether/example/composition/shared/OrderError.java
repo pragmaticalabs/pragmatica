@@ -30,6 +30,11 @@ public sealed interface OrderError extends Cause {
 
     record PersistenceFailed(Throwable cause) implements OrderError {
         @Override
+        public String clientMessage() {
+            return "Order persistence failed";
+        }
+
+        @Override
         public String message() {
             return "Persistence failed: " + cause.getMessage();
         }

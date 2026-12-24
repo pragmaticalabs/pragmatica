@@ -312,10 +312,18 @@ class BasePackageRequiredTest {
     }
 
     @Test
-    void bothTreeRulesOff_theRootDoesNotReadTheKey() throws IOException {
-        var root = mainSources(module(BUSINESS + "[lint.rules]\nJBCT-TREE-01 = \"off\"\nJBCT-TREE-02 = \"off\"\n"));
+    void everyRuleThatReadsTheKeyOff_theRootDoesNotReadTheKey() throws IOException {
+        var root = mainSources(module(BUSINESS + "[lint.rules]\nJBCT-TREE-01 = \"off\"\nJBCT-TREE-02 = \"off\"\nJBCT-ANC-05 = \"off\"\n"));
 
         assertNoRefusal(plan(root));
+    }
+
+    /// `JBCT-ANC-05` reads the base package like the TREE rules do (#2528): left on alone, it keeps the key required.
+    @Test
+    void anchorNetRuleLeftOn_stillReadsTheKey() throws IOException {
+        var root = mainSources(module(BUSINESS + "[lint.rules]\nJBCT-TREE-01 = \"off\"\nJBCT-TREE-02 = \"off\"\n"));
+
+        assertInstanceOf(ConfigError.BasePackageRequired.class, refusalOf(plan(root)));
     }
 
     @Test

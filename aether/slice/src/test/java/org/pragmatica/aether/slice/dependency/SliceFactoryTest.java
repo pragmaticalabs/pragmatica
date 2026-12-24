@@ -114,7 +114,7 @@ class SliceFactoryTest {
 
     @Test
     void creates_slice_with_no_dependencies() {
-        SliceFactory.createSlice(SimpleSliceFactory.class, STUB_CONTEXT, List.of(), List.of()).await().onFailureRun(Assertions::fail).onSuccess(slice -> {
+        SliceFactory.createSlice(SimpleSliceFactory.class, STUB_CONTEXT).await().onFailureRun(Assertions::fail).onSuccess(slice -> {
             assertThat(slice).isInstanceOf(SimpleSlice.class);
         });
     }
@@ -123,7 +123,7 @@ class SliceFactoryTest {
     void creates_slice_with_dynamic_dependencies() {
         // Dependencies are passed but not used in factory call
         // (they're resolved via SliceCreationContext at runtime)
-        SliceFactory.createSlice(OrderServiceFactory.class, STUB_CONTEXT, List.of(), List.of()).await().onFailureRun(Assertions::fail).onSuccess(slice -> {
+        SliceFactory.createSlice(OrderServiceFactory.class, STUB_CONTEXT).await().onFailureRun(Assertions::fail).onSuccess(slice -> {
             assertThat(slice).isInstanceOf(OrderService.class);
         });
     }
@@ -132,7 +132,7 @@ class SliceFactoryTest {
     void fails_when_factory_method_not_found() {
         // NoMethodFactory doesn't have the required noMethodSlice() method
         class NoMethodFactory {}
-        SliceFactory.createSlice(NoMethodFactory.class, STUB_CONTEXT, List.of(), List.of()).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
+        SliceFactory.createSlice(NoMethodFactory.class, STUB_CONTEXT).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
             assertThat(cause.message()).contains("Factory method not found");
             assertThat(cause.message()).contains("noMethodSlice");
         });
@@ -146,7 +146,7 @@ class SliceFactoryTest {
                 return Promise.success(new SimpleSlice());
             }
         }
-        SliceFactory.createSlice(WrongParamCountFactory.class, STUB_CONTEXT, List.of(), List.of()).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
+        SliceFactory.createSlice(WrongParamCountFactory.class, STUB_CONTEXT).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
             assertThat(cause.message()).contains("Parameter mismatch");
             assertThat(cause.message()).contains("expected 1");
             assertFactoryContractMismatchNamesNoDirection(cause.message());
@@ -161,7 +161,7 @@ class SliceFactoryTest {
                 return Promise.success(new SimpleSlice());
             }
         }
-        SliceFactory.createSlice(WrongFirstParamFactory.class, STUB_CONTEXT, List.of(), List.of()).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
+        SliceFactory.createSlice(WrongFirstParamFactory.class, STUB_CONTEXT).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
             assertThat(cause.message()).contains("factory parameter 0 must be SliceCreationContext");
             assertFactoryContractMismatchNamesNoDirection(cause.message());
         });
@@ -175,7 +175,7 @@ class SliceFactoryTest {
         var loader = new HidingClassLoader(hiddenType);
         var factoryClass = loader.loadClass(GhostParamFactory.class.getName());
 
-        SliceFactory.createSlice(factoryClass, STUB_CONTEXT, List.of(), List.of()).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
+        SliceFactory.createSlice(factoryClass, STUB_CONTEXT).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
             assertThat(cause).isInstanceOf(SliceLoadingFailure.Fatal.ServedPackageLacksClass.class);
             assertThat(cause.message()).startsWith("Class resolution failed in ");
             assertThat(cause.message()).doesNotContain("Parameter mismatch");
@@ -193,7 +193,7 @@ class SliceFactoryTest {
         var loader = new HidingClassLoader(GhostAspect.class.getName(), GhostArrayParamFactory.class.getName());
         var factoryClass = loader.loadClass(GhostArrayParamFactory.class.getName());
 
-        SliceFactory.createSlice(factoryClass, STUB_CONTEXT, List.of(), List.of()).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
+        SliceFactory.createSlice(factoryClass, STUB_CONTEXT).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
             assertThat(cause.message()).contains("rebuild against this runtime version")
                                        .contains("slice references class " + GhostAspect.class.getName())
                                        .doesNotContain("[L");
@@ -298,7 +298,7 @@ class SliceFactoryTest {
         try (var sliceLoader = new SliceClassLoader(new URL[]{consumerJar}, sharedLoader)) {
             var factoryClass = sliceLoader.loadClass(BUY_TICKET_PROBE_FACTORY);
 
-            SliceFactory.createSlice(factoryClass, STUB_CONTEXT, List.of(), List.of()).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
+            SliceFactory.createSlice(factoryClass, STUB_CONTEXT).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
                 assertThat(cause.message()).contains("(that loader has loaded [org.example:provider:1.0.0])");
             });
         }
@@ -322,7 +322,7 @@ class SliceFactoryTest {
         try (var sliceLoader = new SliceClassLoader(new URL[]{consumerJar}, sharedLoader)) {
             var factoryClass = sliceLoader.loadClass(RUNTIME_GHOST_CONSUMER_FACTORY);
 
-            SliceFactory.createSlice(factoryClass, STUB_CONTEXT, List.of(), List.of()).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
+            SliceFactory.createSlice(factoryClass, STUB_CONTEXT).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
                 assertThat(cause.message()).contains("slice references class " + RUNTIME_GHOST_TYPE)
                                            .contains("whose package " + RUNTIME_PACKAGE + " is served by ")
                                            .doesNotContain("is served by SharedLibraryClassLoader")
@@ -342,7 +342,7 @@ class SliceFactoryTest {
         try (var sliceLoader = new SliceClassLoader(new URL[]{consumerJar}, sharedLoader)) {
             var factoryClass = sliceLoader.loadClass(PRESENT_CONSUMER_FACTORY);
 
-            SliceFactory.createSlice(factoryClass, STUB_CONTEXT, List.of(), List.of()).await()
+            SliceFactory.createSlice(factoryClass, STUB_CONTEXT).await()
                         .onFailure(cause -> Assertions.fail(cause.message()))
                         .onSuccess(slice -> assertThat(slice).isNotNull());
         }
@@ -360,7 +360,7 @@ class SliceFactoryTest {
         try (var sliceLoader = new SliceClassLoader(new URL[]{consumerJar}, sharedLoader)) {
             var factoryClass = sliceLoader.loadClass(PRESENT_CONSUMER_FACTORY);
 
-            SliceFactory.createSlice(factoryClass, STUB_CONTEXT, List.of(), List.of()).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
+            SliceFactory.createSlice(factoryClass, STUB_CONTEXT).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
                 assertThat(cause.message()).contains("Class " + PRESENT_PROBE_TYPE + " referenced by " + PRESENT_CONSUMER_FACTORY)
                                            .contains("no loader above it serves package " + PROBE_PACKAGE);
             });
@@ -384,7 +384,7 @@ class SliceFactoryTest {
             // real Throwable and neither may reach the class-resolution diagnosis.
             for (var expected : List.of("java.lang.ExceptionInInitializerError",
                                         "Could not initialize class " + CLINIT_BOOM_FACTORY)) {
-                SliceFactory.createSlice(factoryClass, STUB_CONTEXT, List.of(), List.of()).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
+                SliceFactory.createSlice(factoryClass, STUB_CONTEXT).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
                     assertThat(cause.message()).as("attempt reporting %s", expected)
                                                .contains("Unexpected slice loading error")
                                                .contains(expected)
@@ -548,7 +548,7 @@ class SliceFactoryTest {
 
             assertThat(factoryClass.getClassLoader()).as("child-first: the jar defines the factory").isSameAs(sliceLoader);
 
-            SliceFactory.createSlice(factoryClass, STUB_CONTEXT, List.of(), List.of()).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
+            SliceFactory.createSlice(factoryClass, STUB_CONTEXT).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
                 assertThat(cause.message()).contains("Class " + missingType + " referenced by " + factoryName)
                                            .contains("not on this slice's classloader")
                                            .contains("no loader above it serves package " + packageName)
@@ -586,7 +586,7 @@ class SliceFactoryTest {
         try (var sliceLoader = new SliceClassLoader(new URL[]{consumerJar}, sharedLoader)) {
             var factoryClass = sliceLoader.loadClass(BUY_TICKET_PROBE_FACTORY);
 
-            SliceFactory.createSlice(factoryClass, STUB_CONTEXT, List.of(), List.of()).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
+            SliceFactory.createSlice(factoryClass, STUB_CONTEXT).await().onSuccessRun(Assertions::fail).onFailure(cause -> {
                 assertThat(cause.message()).contains("slice references class " + SEAT_SELLABILITY_PROBE + ", whose package " + PROBE_PACKAGE
                                                     + " is served by SharedLibraryClassLoader[" + providerJar + "] but the class is not")
                                            .contains("(that loader has loaded [" + loadedArtifact + "])")

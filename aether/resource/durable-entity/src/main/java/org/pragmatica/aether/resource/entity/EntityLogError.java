@@ -99,9 +99,18 @@ public sealed interface EntityLogError extends Cause {
     record FoldFailed(String keyspace, int partition, Cause reason) implements EntityLogError {
         @Override
         public String message() {
+            return render(reason.message());
+        }
+
+        @Override
+        public String clientMessage() {
+            return render(reason.clientMessage());
+        }
+
+        private String render(String held) {
             return "Entity keyspace '" + keyspace
                  + "' partition " + partition
-                 + " could not be rebuilt from its log: " + reason.message();
+                 + " could not be rebuilt from its log: " + held;
         }
     }
 
@@ -127,11 +136,20 @@ public sealed interface EntityLogError extends Cause {
     record ReplicationBarrierUnmet(String keyspace, int partition, long offset, int required, Cause reason) implements EntityLogError {
         @Override
         public String message() {
+            return render(reason.message());
+        }
+
+        @Override
+        public String clientMessage() {
+            return render(reason.clientMessage());
+        }
+
+        private String render(String held) {
             return "Entity keyspace '" + keyspace
                  + "' partition " + partition
                  + " write at offset " + offset
                  + " is durable on the owner but did not reach " + required
-                 + " in-sync replica(s): " + reason.message()
+                 + " in-sync replica(s): " + held
                  + " — the record IS present and locally served; do not blindly retry an update"
                  + " (it would apply the mutator twice) — re-read and decide from the observed state";
         }

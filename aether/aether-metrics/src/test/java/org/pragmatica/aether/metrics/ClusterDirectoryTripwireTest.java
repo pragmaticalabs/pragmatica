@@ -68,7 +68,8 @@ class ClusterDirectoryTripwireTest {
                                              PeerObservationStore.peerObservationStore(),
                                              PeriodicObservationConfig.defaultConfig(),
                                              () -> leader,
-                                             () -> Set.of(DRAINED));
+                                             () -> DrainPins.drainPins(1L, Map.of(DRAINED, 0L)),
+                                             () -> 1L);
 
             ctxRef.set(ctx);
 

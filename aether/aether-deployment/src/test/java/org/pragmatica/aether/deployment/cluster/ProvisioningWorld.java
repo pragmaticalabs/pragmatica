@@ -53,6 +53,7 @@ import org.pragmatica.swim.HealthSnapshot;
 import org.pragmatica.swim.SwimHealth;
 
 import static org.pragmatica.aether.deployment.membership.MembershipConfig.membershipConfig;
+import static org.pragmatica.aether.deployment.membership.ntt.FsmCoreMembershipFixture.fsmCoreMembership;
 import static org.pragmatica.aether.deployment.membership.ntt.LeaderReconciler.leaderReconciler;
 import static org.pragmatica.aether.deployment.membership.ntt.PresenceSampler.presenceSampler;
 import static org.pragmatica.aether.environment.ClusterName.maybeClusterName;
@@ -410,7 +411,7 @@ final class ProvisioningWorld {
             this.ctm = newCtm(bypassCapacityLayer ? model : lifecycle);
             this.reconciler = leaderReconciler(membershipConfig(),
                                                sampler,
-                                               fsm,
+                                               fsmCoreMembership(fsm),
                                                () -> target,
                                                () -> term,
                                                ctm,
@@ -442,7 +443,8 @@ final class ProvisioningWorld {
             }
 
             var config = new TopologyConfig(self, TARGET, timeSpan(60).seconds(), timeSpan(1).seconds(), nodes);
-            var observer = TopologyObserver.topologyObserver(config, MessageRouter.mutable(), snapshotSource).unwrap();
+            var router = MessageRouter.mutable();
+            var observer = TopologyObserver.topologyObserver(config, router, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, router).unwrap();
             var window = realTimeSweeps ? timeSpan(60).millis() : timeSpan(1).hours();
             var autoHeal = AutoHealConfig.autoHealConfig(timeSpan(1).millis(), window).unwrap();
             var liveness = MembershipLiveness.membershipLiveness(fsm::coreCountedMembers,

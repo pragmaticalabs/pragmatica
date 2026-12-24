@@ -34,7 +34,16 @@ public sealed interface MigrationError extends Cause {
     record StepFailed(String stepDescription, Cause cause) implements MigrationError {
         @Override
         public String message() {
-            return "Migration step failed: " + stepDescription + " — " + cause.message();
+            return describe(cause.message());
+        }
+
+        @Override
+        public String clientMessage() {
+            return describe(cause.clientMessage());
+        }
+
+        private String describe(String reason) {
+            return "Migration step failed: " + stepDescription + " — " + reason;
         }
     }
 

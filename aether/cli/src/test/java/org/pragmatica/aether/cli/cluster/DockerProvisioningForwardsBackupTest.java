@@ -8,7 +8,6 @@ import java.util.List;
 
 import org.pragmatica.aether.cli.cluster.ClusterBootstrapOrchestrator.BootstrapContext;
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser;
-import org.pragmatica.aether.config.cluster.NodeRole;
 import org.pragmatica.aether.environment.CloudConfig;
 import org.pragmatica.aether.environment.EnvironmentIntegration;
 import org.pragmatica.aether.environment.EnvironmentIntegrationFactory;
@@ -22,8 +21,8 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.environment.SourceName.sourceNameOrDefault;
 
-/// #1968: the two CLI call sites that provision a DOCKER source's nodes (`BootstrapPhaseProvision.provisionSource` on bootstrap,
-/// `WaveExecutor.provisionBySourceType` on a scale wave) must hand the Docker provider the source's `[backup]`. Each is driven from
+/// #1968: the CLI call site that provisions a DOCKER source's nodes (`BootstrapPhaseProvision.provisionSource` on bootstrap)
+/// must hand the Docker provider the source's `[backup]`. It is driven from
 /// its dispatch point with a factory that records the [CloudConfig] it is given, so a call site that resolves the provider
 /// WITHOUT the source's backup (`resolveDockerComputeWithoutBackup`) turns these red.
 class DockerProvisioningForwardsBackupTest {
@@ -89,15 +88,6 @@ class DockerProvisioningForwardsBackupTest {
                                                 config.sources().get("local"),
                                                 5150,
                                                 org.pragmatica.aether.environment.ClusterName.clusterName("dock").unwrap());
-
-        assertForwarded();
-    }
-
-    @Test
-    void scaleWaveProvisioning_handsTheDockerProviderTheSourcesBackup() {
-        var config = ClusterBootstrapConfigParser.parse(WITH_BACKUP).unwrap();
-
-        WaveExecutor.provisionBySourceType(sourceNameOrDefault("local"), config.sources().get("local"), NodeRole.CORE, 1, config, ApplyRecorder.applyRecorder(ApplyStateFixtures.state(config.cluster().name())));
 
         assertForwarded();
     }

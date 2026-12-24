@@ -98,26 +98,9 @@ class LeaderTripwireRowsTest {
                         "static Runnable arm(LeaderElectionContext ctx, " + EVENT + " event) { return () -> ctx.dispatchConfined(org.pragmatica.lang.Option.none(), event); }",
                         CONTROL_CURRENT, "dispatchConfined", "has private access in"));
 
-    private static Stream<Named<TripwireRow>> laneRows(String lane) {
+    static Stream<Named<TripwireRow>> tripwireRows() {
         return TRIPWIRES.stream()
-                        .filter(row -> row.lane().equals(lane))
                         .map(row -> Named.of(row.id(), row));
-    }
-
-    static Stream<Named<TripwireRow>> laneStRows() {
-        return laneRows("St");
-    }
-
-    static Stream<Named<TripwireRow>> laneCRows() {
-        return laneRows("C");
-    }
-
-    static Stream<Named<TripwireRow>> laneMRows() {
-        return laneRows("M");
-    }
-
-    static Stream<Named<TripwireRow>> laneFRows() {
-        return laneRows("F");
     }
 
     /// The instrument of every tripwire row: each control compiles in the row's own package, so a refusal of the row comes
@@ -131,36 +114,17 @@ class LeaderTripwireRowsTest {
         }
     }
 
-    /// Every lane has a row: a lane filter that matches nothing would leave its tripwire and its twin vacuous.
+    /// The ratchet: a deleted row would silently shrink the tripwire list. (An empty `@MethodSource` already fails the
+    /// parameterized test, so only a shrinking list needs this count.)
     @Test
-    void tripwireLanes_everyLaneHasRows() {
-        assertThat(TRIPWIRES.stream().map(TripwireRow::lane).distinct().toList()).containsExactlyInAnyOrder("St", "C", "M", "F");
+    void tripwireRows_areTheFourteenOfLaneA() {
         assertThat(TRIPWIRES).as("the 14 rows of the lane A tripwire list").hasSize(14);
     }
 
-    // The real assertions: each lane's rows must not compile under INV-E (every flipping lane has landed).
-
+    /// The real assertion: each row must not compile under INV-E (every flipping lane has landed).
     @ParameterizedTest
-    @MethodSource("laneStRows")
-    void tripwireLaneSt_underInvE_doesNotCompile(TripwireRow row) throws Exception {
-        assertRefusedUnderInvE(row);
-    }
-
-    @ParameterizedTest
-    @MethodSource("laneCRows")
-    void tripwireLaneC_underInvE_doesNotCompile(TripwireRow row) throws Exception {
-        assertRefusedUnderInvE(row);
-    }
-
-    @ParameterizedTest
-    @MethodSource("laneMRows")
-    void tripwireLaneM_underInvE_doesNotCompile(TripwireRow row) throws Exception {
-        assertRefusedUnderInvE(row);
-    }
-
-    @ParameterizedTest
-    @MethodSource("laneFRows")
-    void tripwireLaneF_underInvE_doesNotCompile(TripwireRow row) throws Exception {
+    @MethodSource("tripwireRows")
+    void tripwire_underInvE_doesNotCompile(TripwireRow row) throws Exception {
         assertRefusedUnderInvE(row);
     }
 

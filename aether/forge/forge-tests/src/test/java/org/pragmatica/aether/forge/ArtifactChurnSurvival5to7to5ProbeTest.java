@@ -60,9 +60,9 @@ import static org.awaitility.Awaitility.await;
 /// `LeaderReconciler.onConfigChange()` (AetherNode.java:3609-3610) → deficit→provision (up-leg) and
 /// surplus-drain→departure-push (down-leg). This is the faithful managed path #427 targets.
 ///
-/// CAVEAT RESOLVED: an earlier draft used `EmberCluster.setClusterSize`, which routes only to
-/// `TopologyObserver.handleSetClusterSize` (TopologyObserver.java:845) — it moves the
-/// `effectiveClusterSize` quorum denominator but never writes `ClusterConfigKey`, so it would NOT
+/// CAVEAT RESOLVED: an earlier draft used `EmberCluster.setClusterSize` (since deleted), which routed
+/// only to a `SetClusterSize` handler on the observer — it moved the
+/// `effectiveClusterSize` quorum denominator but never wrote `ClusterConfigKey`, so it would NOT
 /// fire the provision/drain reconciler and the churn could no-op. This version drives the KV path,
 /// so the physical scale actually happens.
 ///

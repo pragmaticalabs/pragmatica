@@ -22,14 +22,25 @@ import java.util.regex.Pattern;
 /// - [When#BEFORE]: right before the read, the gap between the write that began the tenure (or the statement before the read) and the read.
 ///
 /// The hook runs on the reader's own thread, inside the reader's frames, so it interleaves exactly where the read is. It is disarmed before it
-/// runs: the `deactivate` and `activate` it calls read this cell too and cannot fire it again.
+/// runs: the `deactivate` and `activate` it calls read this cell too and cannot fire it again. A hook set with [#hold] stays armed and stops every reader.
 final class HookedCell implements ActivationTenure.TenureCell {
     enum When {
         BEFORE,
         AFTER
     }
 
-    private record Trigger(Set<String> methods, When when, Runnable hook) {}
+    /// Whose reads can fire the hook: any thread's, or only the thread that armed it. A chain driven synchronously from the arming thread ([Scope#ARMING_THREAD])
+    /// must not have its hook fired by the read of another chain on a timer thread (a retry of an earlier reap, #4054).
+    enum Scope {
+        ANY_THREAD,
+        ARMING_THREAD
+    }
+
+    private record Trigger(Set<String> methods, When when, Runnable hook, Scope scope, Thread armedBy, boolean standing) {
+        boolean admits(Thread reader) {
+            return scope == Scope.ANY_THREAD || armedBy == reader;
+        }
+    }
 
     private static final String MANAGER = ClusterTopologyManagerRecord.class.getName();
     private static final Pattern LAMBDA = Pattern.compile("lambda\\$(.+)\\$\\d+");
@@ -37,25 +48,46 @@ final class HookedCell implements ActivationTenure.TenureCell {
     private final AtomicLong value = new AtomicLong();
     private final AtomicReference<Trigger> armed = new AtomicReference<>();
     private final AtomicBoolean fired = new AtomicBoolean();
+    private final AtomicReference<Thread> firedBy = new AtomicReference<>();
 
     static HookedCell hookedCell() {
         return new HookedCell();
     }
 
-    /// Arms the one-shot hook: it runs on the first read made inside any of `methods`.
+    /// Arms the one-shot hook: it runs on the first read made inside any of `methods`, by any thread.
     void arm(When when, Runnable hook, String... methods) {
+        arm(Scope.ANY_THREAD, when, hook, methods);
+    }
+
+    /// Arms the one-shot hook for `scope`: with [Scope#ARMING_THREAD] only reads by the thread that armed it can fire it.
+    void arm(Scope scope, When when, Runnable hook, String... methods) {
         fired.set(false);
-        armed.set(new Trigger(Set.of(methods), when, hook));
+        firedBy.set(null);
+        armed.set(new Trigger(Set.of(methods), when, hook, scope, Thread.currentThread(), false));
+    }
+
+    /// Runs `hook` before EVERY read made inside any of `methods`, by any thread, until something else is armed. A hold needs this: a one-shot hook that re-arms
+    /// itself leaves a gap in which a second reader passes unheld (#4363). The hook must not read this cell inside one of `methods`.
+    @Contract
+    void hold(Runnable hook, String... methods) {
+        fired.set(false);
+        firedBy.set(null);
+        armed.set(new Trigger(Set.of(methods), When.BEFORE, hook, Scope.ANY_THREAD, Thread.currentThread(), true));
     }
 
     boolean fired() {
         return fired.get();
     }
 
+    /// Whether the hook ran on `thread`: the read it interleaved was made by that thread's own chain.
+    boolean firedOn(Thread thread) {
+        return firedBy.get() == thread;
+    }
+
     @Override
     public long get() {
         var trigger = armed.get();
-        var due = trigger != null && trigger.methods().contains(nearestManagerMethod());
+        var due = trigger != null && trigger.admits(Thread.currentThread()) && trigger.methods().contains(nearestManagerMethod());
 
         if (due && trigger.when() == When.BEFORE) {
             fire(trigger);
@@ -78,7 +110,8 @@ final class HookedCell implements ActivationTenure.TenureCell {
 
     @Contract
     private void fire(Trigger trigger) {
-        if (armed.compareAndSet(trigger, null)) {
+        if (trigger.standing() || armed.compareAndSet(trigger, null)) {
+            firedBy.set(Thread.currentThread());
             fired.set(true);
             trigger.hook().run();
         }

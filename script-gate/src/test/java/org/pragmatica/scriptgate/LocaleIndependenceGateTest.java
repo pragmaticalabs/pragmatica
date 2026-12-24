@@ -80,7 +80,7 @@ class LocaleIndependenceGateTest {
                                                          "integrations/storage/src/main/java/org/pragmatica/storage/AppendLog.java",
                                                          "jbct/jbct-format/src/main/java/org/pragmatica/jbct/format/FormattingError.java",
                                                          "jbct/jbct-parser/src/main/java/org/pragmatica/jbct/parser/Java25Parser.java",
-                                                         "jbct/slice-processor/src/main/java/org/pragmatica/jbct/slice/generator/FactoryClassGenerator.java",
+                                                         "jbct/slice-processor/src/main/java/org/pragmatica/jbct/slice/generator/CodecOverrideGenerator.java",
     // console report of the jbct CLI (human text); the CLI's JSON writers are gated, see HUMAN_ONLY_METHODS
                                                          "jbct/jbct-lint/src/main/java/org/pragmatica/jbct/lint/cst/shape/ShapeCensus.java",
     // benchmark console table; example slice's tax description shown to a person

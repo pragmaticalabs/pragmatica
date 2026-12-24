@@ -46,7 +46,7 @@ x-node-common: &node-common
     AETHER_MGMT_PORT_BASE: "5150"
     AETHER_APP_PORT_BASE: "8069"
     # Test cluster: enable dev-mode endpoints (scheduled-tasks/inject, alerts/inject,
-    # traces/inject, dht/inject, certificates/configure-short-validity). Production
+    # traces/inject, certificates/configure-short-validity). Production
     # clusters keep this unset. Required by suite 08's Last_execution_advances and
     # other test-only injection paths.
     AETHER_INSECURE_DEV_MODE: "true"

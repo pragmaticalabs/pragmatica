@@ -40,6 +40,7 @@ import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.NodeState;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Cause;
@@ -824,7 +825,7 @@ class ClusterDeploymentStateActiveTest {
                 activeWithSchemaRecord(SchemaStatus.PENDING,
                                        new RecordingSchemaOrchestrator(SchemaError.LockAcquisitionFailed.lockAcquisitionFailed(DATASOURCE)));
 
-                assertThat(capture.messages(Level.ERROR)).as("control: a genuine failure is logged at ERROR")
+                assertThat(capture.messages(Level.ERROR)).as("control: a genuine failure is logged at ERROR, and it is the only one")
                                                          .hasSize(1)
                                                          .allMatch(message -> message.contains("Schema migration failed"));
             }
@@ -1301,6 +1302,11 @@ class ClusterDeploymentStateActiveTest {
 
         /// When set, every apply is recorded and never resolves: a write in flight (or lost) that nothing continues from.
         volatile boolean neverResolves;
+
+        @Override
+        public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> batch) {
+            return apply(batch);
+        }
 
         @Override public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
             commands.addAll(batch);

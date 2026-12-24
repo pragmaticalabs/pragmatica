@@ -68,10 +68,17 @@ public interface StreamPublisher<T> {
         /// group appends in order and stops at the first failure, so this event is NOT in the log.
         record PrecedingEventFailed(int partition, Cause cause, String message) implements StreamPublisherError {
             public static PrecedingEventFailed precedingEventFailed(int partition, Cause cause) {
-                return new PrecedingEventFailed(partition,
-                                                cause,
-                                                "Not attempted: an earlier event of partition " + partition
-                                               + " failed: " + cause.message());
+                return new PrecedingEventFailed(partition, cause, notAttempted(partition, cause.message()));
+            }
+
+            /// #4080: the client text derives from the held cause's `clientMessage()`, never from its `message()`.
+            @Override
+            public String clientMessage() {
+                return notAttempted(partition, cause.clientMessage());
+            }
+
+            private static String notAttempted(int partition, String held) {
+                return "Not attempted: an earlier event of partition " + partition + " failed: " + held;
             }
         }
     }

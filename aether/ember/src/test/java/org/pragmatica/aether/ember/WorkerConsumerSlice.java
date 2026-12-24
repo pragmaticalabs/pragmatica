@@ -70,7 +70,7 @@ final class WorkerConsumerSlice {
 
     /// Writes the slice jar for `artifact` under `root` in Maven layout and returns the fixture over a staged repository rooted there.
     static WorkerConsumerSlice stagedAt(Path root, Artifact artifact) throws IOException {
-        writeJar(jarPath(root, artifact), artifact);
+        stageJar(root, artifact, SLICE_CLASS);
 
         return new WorkerConsumerSlice(artifact, RepositoryType.Staged.staged(root, Set.of(artifact)));
     }
@@ -92,7 +92,16 @@ final class WorkerConsumerSlice {
     /// is the system's. The apply first places the slice on a core (CORE_ONLY is a target's default), so a caller that needs the worker-only state waits
     /// for it with [#awaitHostedByWorkersOnly].
     void deployOnWorkers(EmberCluster cluster) {
-        var applied = StreamTripwireSupport.post(leaderPort(cluster), "/api/v1/blueprints", "application/toml", blueprint());
+        deploy(cluster, blueprint());
+    }
+
+    /// [#deployOnWorkers] with a declared `minAvailable`, the slice floor a drain must leave ACTIVE.
+    void deployOnWorkers(EmberCluster cluster, int minAvailable) {
+        deploy(cluster, blueprint() + "minAvailable = %d%n".formatted(minAvailable));
+    }
+
+    private void deploy(EmberCluster cluster, String blueprint) {
+        var applied = StreamTripwireSupport.post(leaderPort(cluster), "/api/v1/blueprints", "application/toml", blueprint);
 
         assertThat(applied.acked()).as("the blueprint declaring %s is applied: %s", artifact, applied).isTrue();
         StreamTripwireSupport.awaitUntil(() -> targetCommitted(cluster), TARGET_BOUND_MS, "the blueprint apply committed the SliceTarget of " + artifact);
@@ -176,6 +185,11 @@ final class WorkerConsumerSlice {
                            .anyMatch(result -> result instanceof KVCommand.TransactionResult accepted && accepted.transactionId().equals(id) && accepted.accepted());
     }
 
+    /// Writes a slice jar for `artifact` under `root` in Maven layout, whose manifest names `sliceClass` (a factory on the test classpath).
+    static void stageJar(Path root, Artifact artifact, String sliceClass) throws IOException {
+        writeJar(jarPath(root, artifact), artifact, sliceClass);
+    }
+
     private static Path jarPath(Path root, Artifact artifact) throws IOException {
         var directory = root.resolve(artifact.groupId().id().replace('.', '/'))
                             .resolve(artifact.artifactId().id())
@@ -186,14 +200,14 @@ final class WorkerConsumerSlice {
         return directory.resolve(artifact.artifactId().id() + "-" + artifact.version().withQualifier() + ".jar");
     }
 
-    private static void writeJar(Path jar, Artifact artifact) throws IOException {
+    private static void writeJar(Path jar, Artifact artifact, String sliceClass) throws IOException {
         var manifest = new Manifest();
 
         manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
         manifest.getMainAttributes().putValue("Slice-Artifact", artifact.asString());
-        manifest.getMainAttributes().putValue("Slice-Class", SLICE_CLASS);
+        manifest.getMainAttributes().putValue("Slice-Class", sliceClass);
         try (var out = new JarOutputStream(Files.newOutputStream(jar), manifest)) {
-            out.putNextEntry(new JarEntry("META-INF/dependencies/" + SLICE_CLASS));
+            out.putNextEntry(new JarEntry("META-INF/dependencies/" + sliceClass));
             out.write("".getBytes(StandardCharsets.UTF_8));
             out.closeEntry();
         }

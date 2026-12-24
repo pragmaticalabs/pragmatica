@@ -76,7 +76,7 @@ class ProblemResponsesChainTest {
         assertThat(body.get()).contains("retry the request");
     }
 
-    /// #2944: an exhausted ab-test / rolling-update fence write used to reach the wire as a 500; it is a 409 carrying the retry hint.
+    /// #2944: an exhausted rolling-update fence write used to reach the wire as a 500; it is a 409 carrying the retry hint.
     @Test
     void writeProblem_ofExhaustedSliceTargetFence_answers409WithRetryHint() {
         var status = new AtomicReference<HttpStatus>();
@@ -93,33 +93,9 @@ class ProblemResponsesChainTest {
             public ResponseWriter header(String name, String value) {
                 return this;
             }
-        }, new SliceTargetFenceError.Contended("ab-test-conclude t1", 6), "/api/ab-test/t1/conclude", "req-3");
+        }, new SliceTargetFenceError.Contended("rolling-update d1", 6), "/api/v1/deploy/promote/d1", "req-3");
 
         assertThat(status.get()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(body.get()).contains("retry the request");
-    }
-
-    /// #2964: an A/B lifecycle write commits the test's state before the fence write, so its refusal is a 409 whose body does NOT say
-    /// "retry the request" (the phrase the CLI retries a 409 on), while the single-transaction writers' refusal still does.
-    @Test
-    void writeProblem_ofAbTestFenceRefusal_answers409WithoutTheRetryHint() {
-        var status = new AtomicReference<HttpStatus>();
-        var body = new AtomicReference<String>();
-
-        ProblemResponses.writeProblem(new ResponseWriter() {
-            @Override
-            public void write(HttpStatus responseStatus, byte[] bytes, ContentType contentType) {
-                status.set(responseStatus);
-                body.set(new String(bytes, StandardCharsets.UTF_8));
-            }
-
-            @Override
-            public ResponseWriter header(String name, String value) {
-                return this;
-            }
-        }, new SliceTargetFenceError.ContendedAfterStateChange("ab-test-conclude t1", 6, "CONCLUDING"), "/api/ab-test/t1/conclude", "req-4");
-
-        assertThat(status.get()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(body.get()).contains("CONCLUDING").doesNotContain("retry the request");
     }
 }

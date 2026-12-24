@@ -26,6 +26,7 @@ import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.config.IntrinsicConfigProvider;
 import org.pragmatica.config.LayeredConfigProvider;
 import org.pragmatica.config.NamedConfigProvider;
+import org.pragmatica.config.RuntimeSecretKeys;
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.config.toml.TomlParser;
 import org.pragmatica.lang.Cause;
@@ -192,11 +193,16 @@ public interface SliceStore {
     /// local/deployment values — e.g. docker's node aether.toml matching the slice — make the order moot,
     /// which is why this was latent until a divergent cloud deployment exercised it.) Presence is
     /// order-independent: a section is in the composite iff it is in either layer.
+    ///
+    /// The node composite enters the slice-visible provider only through [RuntimeSecretKeys#AETHER]: the secrets the
+    /// runtime itself reads (jwt, cluster and API keys, cloud credentials, key material) are absent from it, the slice's
+    /// own layer and the operator's app settings are not touched (#3800, ruling C-3800-2).
     static ConfigurationProvider layerSliceComposite(ConfigurationProvider intrinsic,
                                                      ConfigurationProvider nodeComposite) {
         var labelledIntrinsic = NamedConfigProvider.namedConfigProvider("slice.toml", intrinsic);
 
-        return LayeredConfigProvider.layered(List.of(nodeComposite, labelledIntrinsic));
+        return LayeredConfigProvider.layered(List.of(RuntimeSecretKeys.AETHER.hiddenFrom(nodeComposite),
+                                                     labelledIntrinsic));
     }
 
     /// The text of `META-INF/resources.toml` shipped in the slice jar at `sliceJarUrl` — and in that jar
@@ -322,8 +328,8 @@ public interface SliceStore {
         /// A load can fail AFTER the slice was created, subscribed and registered (its codec cannot be bound, say): no
         /// entry is ever created, so no unload will ever come for it. Take back what THIS load did - unregister the
         /// slice, release its subscriptions and release the resources it provisioned, together; releasing a slice that
-        /// stays registered is wrong, and so is unregistering one it did not register (an earlier load, as a dependency,
-        /// owns that instance).
+        /// stays registered is wrong, and so is unregistering one it did not register (an unload of the same artifact still
+        /// in flight owns that instance).
         ///
         /// #2975: the resources are released through the same facade call a slice's generated `stop()` makes, under the
         /// slice's scope (`artifact.asString()`). Without it every failed load leaked what it had provisioned before the
@@ -762,18 +768,24 @@ public interface SliceStore {
             return Promise.unitPromise();
         }
 
+        /// The entry is already out of the map, so nothing else will ever retry: the three steps run in order whatever
+        /// the earlier ones did (release the config watches, stop, then unregister and close the class loader), and the
+        /// first failure among the first two is what the caller gets. A failed or timed-out `stop()` therefore never
+        /// leaves the slice registered or its class loader open.
         private Promise<Unit> unloadEntry(Artifact artifact, LoadedSliceEntry entry) {
             log.debug("Unloading slice {}", artifact);
 
-            return releaseConfigWatches(artifact).flatMap(_ -> stopForUnload(entry))
-                                       .map(_ -> cleanup(artifact, entry))
+            return releaseConfigWatches(artifact).fold(released -> stopThenFinish(artifact, entry, released))
                                        .onFailure(cause -> log.warn("Failed to unload slice {}: {}",
                                                                     artifact,
                                                                     cause.message()));
         }
 
-        /// Release BEFORE `stop()`: a failing or timing-out `stop()` skips `cleanup`, and a release placed there
-        /// would be skipped with it. Once this returns no delivery starts; a delivery in flight is awaited
+        private Promise<Unit> stopThenFinish(Artifact artifact, LoadedSliceEntry entry, Result<Unit> released) {
+            return stopForUnload(entry).fold(stopped -> finishUnload(artifact, entry, released.flatMap(_ -> stopped)));
+        }
+
+        /// Release BEFORE `stop()`: once this returns no delivery starts; a delivery in flight is awaited
         /// (bounded by the feed's callback timeout), so a callback never runs against a closed resource.
         private Promise<Unit> releaseConfigWatches(Artifact artifact) {
             return configFeed.map(feed -> feed.releaseAll(artifact.asString()))
@@ -788,8 +800,15 @@ public interface SliceStore {
                    : Promise.unitPromise();
         }
 
+        /// Cleanup cannot change the outcome: it is carried through, failed or not.
+        private Promise<Unit> finishUnload(Artifact artifact, LoadedSliceEntry entry, Result<Unit> outcome) {
+            return Result.success(cleanup(artifact, entry))
+                         .flatMap(_ -> outcome)
+                         .async();
+        }
+
         private Unit cleanup(Artifact artifact, LoadedSliceEntry entry) {
-            registry.unregister(artifact);
+            unregisterQuietly(artifact);
             closeClassLoader(entry.classLoader());
             entries.remove(artifact);
             log.debug("Slice {} unloaded", artifact);

@@ -102,7 +102,7 @@ class EmberFsm2WorkerArmTest {
 
         assertThat(directivePresent(placed)).as("control: the worker was ADMITTED (directive present) before the kill").isTrue();
         assertThat(recordPresent(placed)).as("control: the worker has no departure record before the kill").isFalse();
-        cluster.killNode(placed.id()).await(STOP_BOUND);
+        assertThat(cluster.killNode(placed.id()).await(STOP_BOUND).isSuccess()).as("worker %s stops", placed.id()).isTrue();
         awaitCondition("B9/C17b: the leader retires the departed worker: its departure record and activation directive leave in one transaction",
                        () -> !recordPresent(placed) && !directivePresent(placed));
         awaitCondition("C17: the departed worker's desired keys are removed", () -> !desiredFor(leader(), placed));

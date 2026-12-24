@@ -53,8 +53,8 @@ class SystemSecurityValidatorTest {
         SecurityValidator.permitAllValidator()
                          .validate(request, SecurityPolicy.apiKeyRequired())
                          .onFailureRun(() -> fail("Expected success"))
-                         .onSuccess(authenticated -> assertThat(authenticated.grant().isEmpty()).as("permitAll minted a grant")
-                                                                                                 .isTrue());
+                         .onSuccess(authenticated -> assertThat(TestAdminGrants.minted(authenticated)).as("permitAll minted a grant")
+                                                                                                 .isFalse());
     }
 
     @Test
@@ -88,10 +88,26 @@ class SystemSecurityValidatorTest {
         return holder[0];
     }
 
+    /// The principal named on the grant, read inside the scope that minted it: outside it the gated accessor refuses.
+    private static String grantedByInScope(SecurityValidator validator) {
+        var grantedBy = new String[1];
+
+        RequestScope.requestScope().run(() -> grantedBy[0] = grantedByOf(validator.validate(REQUEST, SecurityPolicy.apiKeyRequired()).unwrap()));
+
+        return grantedBy[0];
+    }
+
+    private static String grantedByOf(Authenticated authenticated) {
+        return authenticated.liveGrant()
+                            .unwrap()
+                            .map(grant -> grant.grantedBy().value())
+                            .or("");
+    }
+
     private static Authenticated observeInScope(SecurityValidator validator, boolean[] liveInScope) {
         var authenticated = validator.validate(REQUEST, SecurityPolicy.apiKeyRequired()).unwrap();
 
-        liveInScope[0] = authenticated.grant().map(AdminGrant::live).or(false);
+        liveInScope[0] = authenticated.liveGrant().map(Option::isPresent).or(false);
         return authenticated;
     }
 
@@ -107,7 +123,7 @@ class SystemSecurityValidatorTest {
         assertThat(management.enabled()).isFalse();
         assertThat(authenticated.context().isAuthenticated()).as("the context stays empty").isFalse();
         assertThat(live[0]).as("the grant was live at the match").isTrue();
-        assertThat(authenticated.grant().map(grant -> grant.grantedBy().value()).or("")).isEqualTo("service:security-off");
+        assertThat(grantedByInScope(management.validator())).isEqualTo("service:security-off");
     }
 
     /// Outside a request scope the OFF grant is born dead (`mint` captures the scope bound on the thread; none is bound
@@ -117,8 +133,8 @@ class SystemSecurityValidatorTest {
         var management = managementFor(config(SecurityMode.NONE, Option.none()));
         var authenticated = management.validator().validate(REQUEST, SecurityPolicy.apiKeyRequired()).unwrap();
 
-        assertThat(authenticated.grant().isEmpty()).as("a grant is minted").isFalse();
-        assertThat(authenticated.grant().map(AdminGrant::live).or(true)).as("but it is dead outside a scope").isFalse();
+        assertThat(TestAdminGrants.minted(authenticated)).as("a grant is minted").isTrue();
+        assertThat(TestAdminGrants.refusedAsDead(authenticated)).as("but it is dead outside a scope").isTrue();
     }
 
     /// An ON config with no credential fails, enabled. Red if the enabled test is inverted.

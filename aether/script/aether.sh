@@ -39,4 +39,4 @@ fi
 # Mirrors the installed launcher (~/.aether/bin/aether) so a dev run can carry the
 # same JVM options - notably -Dmaven.repo.local, which decides which Maven local
 # repository `artifacts push` reads fixtures from.
-exec java ${AETHER_JAVA_OPTS:-} -jar "$JAR_FILE" "$@"
+exec java -XX:+UseCompactObjectHeaders ${AETHER_JAVA_OPTS:-} -jar "$JAR_FILE" "$@"

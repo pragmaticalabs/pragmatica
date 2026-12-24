@@ -123,6 +123,9 @@ import org.slf4j.LoggerFactory;
 /// locally, a non-replica read-forwards (automatic via `PartitionedStreamAccess` once the replica
 /// registry is populated by the `ReplicaSetController`).
 ///
+/// **Serving-node facts (#2503).** API-originated events exist on one node only and pass no gate:
+/// [#raisedOnServingNodeOnly].
+///
 /// **Owner-gated emit (folds B3).** The owner observes the same consensus-derived facts on every
 /// node, so an un-gated `emit` would write the same event once per node → duplicated, racy log. The
 /// aggregator therefore publishes ONLY when this node is the OWNER of
@@ -191,6 +194,7 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
     /// retention maxCount); a larger configured maxCount would need this raised in lock-step.
     public static final int MAX_RETAINED_EVENTS = 10_000;
     private static final int FETCH_BATCH = MAX_RETAINED_EVENTS;
+    private static final Cause EVENT_LOG_UNBOUND = Causes.cause("the cluster event log is not bound yet");
 
     private final Supplier<FrameworkStreamPublisher<ClusterEvent>> publisherSupplier;
     private final Supplier<FrameworkStreamConsumer<ClusterEvent>> consumerSupplier;
@@ -231,6 +235,14 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
     /// A recovery is published exactly when its key is here, so it never appears without the warning it closes and is
     /// never throttled away from one an operator saw. Bounded by the (code, subject) pairs the node can raise.
     private final Set<String> openRecoverable = ConcurrentHashMap.newKeySet();
+
+    /// Event types whose fact exists on the serving node only, see [#raisedOnServingNodeOnly].
+    private static final Set<Class<? extends ClusterEvent>> SERVING_NODE_ONLY = Set.of(ClusterEvent.ConfigChanged.class,
+                                                                                       ClusterEvent.BlueprintDeployed.class,
+                                                                                       ClusterEvent.BlueprintDeleted.class,
+                                                                                       ClusterEvent.AccessDenied.class,
+                                                                                       ClusterEvent.AlertInjected.class,
+                                                                                       ClusterEvent.TraceInjected.class);
 
     /// The codes whose subject is an UNAUTHENTICATED value, and which therefore get the cap below. Any other recoverable code keeps every subject
     /// it raises: dropping a legitimate operator event is the worse failure, and only these subjects can be forged.
@@ -545,6 +557,51 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
                                            .map(this::extractPayloads));
     }
 
+    /// Whether `condition` about `subject` is open in the retained log (#2015): the last event there of the condition or of its
+    /// recovery `closer` is the condition. A leader that does not remember a subject asks this before it raises either of the two.
+    /// Fails when the log cannot be read, so "not there" and "unknown" stay apart. A log that ends in the recovery also drops this
+    /// node's own throttle window and open mark of the condition: another node closed it, and the next occurrence is a new one.
+    /// "Last" is by the event's `at`, not by log offset, so clock skew between two leaders can order a recovery before the refusal it
+    /// closed, which then reads as open (from reading the code, not reproduced).
+    public Promise<Boolean> openInLog(OperatorWarningCode condition, OperatorWarningCode closer, String subject) {
+        return Option.option(consumerSupplier.get())
+                     .fold(() -> EVENT_LOG_UNBOUND.<List<ClusterEvent>> promise(),
+                           _ -> events())
+                     .map(events -> lastCodeOf(events, condition, closer, subject))
+                     .map(last -> openAfter(last, condition, closer, subject));
+    }
+
+    private static Option<String> lastCodeOf(List<ClusterEvent> events,
+                                             OperatorWarningCode condition,
+                                             OperatorWarningCode closer,
+                                             String subject) {
+        return Option.from(events.stream()
+                                 .filter(ClusterEvent.OperatorWarning.class::isInstance)
+                                 .filter(event -> subject.equals(event.details().get("subject")))
+                                 .map(event -> event.details()
+                                                    .get("code"))
+                                 .filter(code -> condition.code()
+                                                          .equals(code) || closer.code()
+                                                                                 .equals(code))
+                                 .reduce((_, later) -> later));
+    }
+
+    private boolean openAfter(Option<String> last,
+                              OperatorWarningCode condition,
+                              OperatorWarningCode closer,
+                              String subject) {
+        last.filter(closer.code()::equals).onPresent(_ -> forgetClosed(throttleKey(condition, subject)));
+
+        return last.filter(condition.code()::equals)
+                   .isPresent();
+    }
+
+    @Contract
+    private void forgetClosed(String conditionKey) {
+        openRecoverable.remove(conditionKey);
+        operatorWarningThrottle.remove(conditionKey);
+    }
+
     /// Oldest still-retained offset for partition 0. Empty/absent partition → 0 (fetch from start).
     private static long retainedTailOffset(StreamMetadata metadata) {
         return metadata.partitions()
@@ -612,12 +669,14 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
     }
 
     private static List<ClusterEvent> filterSince(List<ClusterEvent> events, Instant since) {
-        long sinceMillis = since.toEpochMilli();
-
         return events.stream()
-                     .filter(e -> e.at()
-                                   .physicalMillis() > sinceMillis)
+                     .filter(event -> isAfter(event, since))
                      .toList();
+    }
+
+    /// Compared as instants: `since` comes from a caller, and `Instant.toEpochMilli` overflows on a far-future one.
+    private static boolean isAfter(ClusterEvent event, Instant since) {
+        return Instant.ofEpochMilli(event.at().physicalMillis()).isAfter(since);
     }
 
     /// #1640: an event can be in the log twice. A publish whose outcome was unknown may have landed, and its
@@ -660,8 +719,16 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
     /// cannot yet be determined (bootstrap window) the owner-check returns false and the event is
     /// dropped+logged. If the publisher is not yet bound (bootstrap window) the event is likewise
     /// logged rather than dropped silently — spec §13.3.
+    ///
+    /// Events [raised on the serving node only][#raisedOnServingNodeOnly] pass neither gate (#2503).
     @Contract
     public void emit(ClusterEvent event) {
+        if (raisedOnServingNodeOnly(event)) {
+            publishSafely(event);
+
+            return;
+        }
+
         if (replayingCheck.getAsBoolean()) {
             LOG.debug("ClusterEventAggregator: snapshot/resync replay in progress — suppressing side-effect emit of {}",
                       event);
@@ -750,6 +817,17 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
     private Option<NodeId> committedLeaderNow() {
         return committedLeader.get()
                               .orElse(committedLeaderLookup);
+    }
+
+    /// #2503: the fact behind these events exists on one node, the one that served the API request. No other
+    /// node raises it, so the owner gate would lose it on a non-owner, and it is never a product of replay.
+    /// The serving node publishes it; the publisher forwards the write to the partition owner.
+    ///
+    /// Guarantee: one publish per accepted request, redelivered on failure and read once by `eventId`
+    /// ([ClusterEventRedelivery]). The redelivery queue is in memory and bounded, so the event is lost if this
+    /// node dies, or the redelivery drops it (overflow, expiry, permanent failure), before the write lands.
+    private static boolean raisedOnServingNodeOnly(ClusterEvent event) {
+        return SERVING_NODE_ONLY.contains(event.getClass());
     }
 
     /// Split the owner-gate's two falses (#957) so the loud one is actually loud.
@@ -1643,7 +1721,7 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
     }
 
     /// #2306: every exit from lagging closes the warning. Observing again is [#onObserverResumed]; promotion to voter is the
-    /// ACTIVE branch of [#onQuorumStateChange]; leaving the cluster is [#onSelfShutdown] and [#onMembershipDecision]. A crash
+    /// ACTIVE branch of [#onQuorumStateChange]; leaving the cluster is [#onMembershipDecision]. A crash
     /// publishes nothing from this node, and the node's NODE_FAILED supersedes the open warning. A close with no open warning
     /// publishes nothing (#752), so the exits need no state of their own.
     private void closeObserverLag(String how) {
@@ -1651,12 +1729,6 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
         onOperatorWarning(OperatorWarning.operatorWarning(OperatorWarningCode.OBSERVER_CONSENSUS_RESUMED,
                                                           selfNode.id(),
                                                           "Observer " + selfNode.id() + " " + how));
-    }
-
-    /// #2306: this node is shutting down; a lag warning still open for it is closed.
-    @Contract
-    public void onSelfShutdown(TransportObservation.SelfShutdown event) {
-        closeObserverLag("is shutting down, no longer lagging");
     }
 
     private void closeObserverLagWhenSelfLeaves(MembershipDecision decision) {
@@ -2214,55 +2286,57 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
                                              String.valueOf(event.attemptedNodes().size()))));
     }
 
+    /// Scaling and reconciliation facts are decided on the leader and routed in process there, so no other node raises
+    /// them: they publish through [#emitLocal]. An owner gate would drop them whenever the leader is not the owner.
     @Contract
     public void onScaledUp(ScalingEvent.ScaledUp event) {
-        emit(new ScaleUp(hlcClock.now(),
-                         Severity.INFO,
-                         event.artifact().asString()
-                        + " scaled up from " + event.previousInstances()
-                        + " to " + event.newInstances()
-                        + " instances",
-                         Map.of("artifact",
-                                event.artifact().asString(),
-                                "previousInstances",
-                                String.valueOf(event.previousInstances()),
-                                "newInstances",
-                                String.valueOf(event.newInstances()))));
+        emitLocal(new ScaleUp(hlcClock.now(),
+                              Severity.INFO,
+                              event.artifact().asString()
+                             + " scaled up from " + event.previousInstances()
+                             + " to " + event.newInstances()
+                             + " instances",
+                              Map.of("artifact",
+                                     event.artifact().asString(),
+                                     "previousInstances",
+                                     String.valueOf(event.previousInstances()),
+                                     "newInstances",
+                                     String.valueOf(event.newInstances()))));
     }
 
     @Contract
     public void onScaledDown(ScalingEvent.ScaledDown event) {
-        emit(new ScaleDown(hlcClock.now(),
-                           Severity.INFO,
-                           event.artifact().asString()
-                          + " scaled down from " + event.previousInstances()
-                          + " to " + event.newInstances()
-                          + " instances",
-                           Map.of("artifact",
-                                  event.artifact().asString(),
-                                  "previousInstances",
-                                  String.valueOf(event.previousInstances()),
-                                  "newInstances",
-                                  String.valueOf(event.newInstances()))));
+        emitLocal(new ScaleDown(hlcClock.now(),
+                                Severity.INFO,
+                                event.artifact().asString()
+                               + " scaled down from " + event.previousInstances()
+                               + " to " + event.newInstances()
+                               + " instances",
+                                Map.of("artifact",
+                                       event.artifact().asString(),
+                                       "previousInstances",
+                                       String.valueOf(event.previousInstances()),
+                                       "newInstances",
+                                       String.valueOf(event.newInstances()))));
     }
 
     @Contract
     public void onScaleCapped(ScalingEvent.ScaleCapped event) {
-        emit(new ScaleCapped(hlcClock.now(),
-                             Severity.WARNING,
-                             event.artifact().asString()
-                            + " scaling capped at " + event.cappedAtInstances()
-                            + " instances (requested " + event.requestedInstances()
-                            + ", reason: " + event.reason()
-                            + ")",
-                             Map.of("artifact",
-                                    event.artifact().asString(),
-                                    "requestedInstances",
-                                    String.valueOf(event.requestedInstances()),
-                                    "cappedAtInstances",
-                                    String.valueOf(event.cappedAtInstances()),
-                                    "reason",
-                                    event.reason())));
+        emitLocal(new ScaleCapped(hlcClock.now(),
+                                  Severity.WARNING,
+                                  event.artifact().asString()
+                                 + " scaling capped at " + event.cappedAtInstances()
+                                 + " instances (requested " + event.requestedInstances()
+                                 + ", reason: " + event.reason()
+                                 + ")",
+                                  Map.of("artifact",
+                                         event.artifact().asString(),
+                                         "requestedInstances",
+                                         String.valueOf(event.requestedInstances()),
+                                         "cappedAtInstances",
+                                         String.valueOf(event.cappedAtInstances()),
+                                         "reason",
+                                         event.reason())));
     }
 
     @Contract
@@ -2288,7 +2362,7 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
                      ? new ScaleUp(hlcClock.now(), Severity.INFO, summary, details)
                      : (ClusterEvent) new ScaleDown(hlcClock.now(), Severity.INFO, summary, details);
 
-        emit(event2);
+        emitLocal(event2);
     }
 
     @Contract
@@ -2941,11 +3015,12 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
     public void onConnectionFailed(NetworkServiceMessage.ConnectionFailed event) {
         emit(new ConnectionFailed(hlcClock.now(),
                                   Severity.WARNING,
-                                  "Connection to node " + event.nodeId().id() + " failed: " + event.cause().message(),
+                                  "Connection to node " + event.nodeId().id()
+                                 + " failed: " + event.cause().clientMessage(),
                                   Map.of("nodeId",
                                          event.nodeId().id(),
                                          "cause",
-                                         event.cause().message())));
+                                         event.cause().clientMessage())));
     }
 
     private Option<Long> computeAndRemoveDuration(String trackingKey) {

@@ -158,7 +158,7 @@ of its interface addresses, not the configuration it was supposed to boot with]
 
 FIP-11. **Configuration errors are refused, never defaulted.** An unknown `load_balancer` value, a
 `floating_ip` source on a provider with no `FloatingIpProvider`, an IP in two pools, or an empty
-eligible-role set is a validation error at parse/preflight. [mechanism: PF-28..PF-32, §7.3] (B9 shows
+eligible-role set is a validation error at parse/preflight. [mechanism: PF-39..PF-43, §7.3] (B9 shows
 the current parser silently defaulting.)
 
 FIP-12. **Rate of provider calls is bounded.** Moves are event-driven; verification reads are one
@@ -230,7 +230,7 @@ readiness_grace = "5s"                # §8.2
   (a /64), the entry is the one address inside the /64 that DNS publishes; the provider matches it
   by containment (fixes B7).
 - `load_balancer_ips` is removed (decision Q2; pre-GA, no migration).
-- Spot nodes are not eligible (PF-31 refuses `spot` in `eligible_roles`): a spot reclaim is a death
+- Spot nodes are not eligible (PF-42 refuses `spot` in `eligible_roles`): a spot reclaim is a death
   with no make-before-break.
 
 ### 7.2 Eligibility predicate
@@ -249,16 +249,16 @@ Input 6 is new: each node includes the set of pool addresses present on its inte
 cluster-sync pong, next to `NodeReportedState` (enumerated with `java.net.NetworkInterface`, no
 privilege needed).
 
-### 7.3 Validation (new PF rules; numbers continue after PF-27)
+### 7.3 Validation (new PF rules; numbers continue after PF-38, the highest id in the `PreflightRule` registry — see `cluster-bootstrap-spec.md` §12.1)
 
 | Rule | Refuses |
 |---|---|
-| PF-28 | `load_balancer` value not in `none` / `external` / `floating_ip` (replaces the silent default, B9) |
-| PF-29 | `floating_ip` on a source whose provider has no `FloatingIpProvider`, or on SSH; Forge/Docker use the no-op provider |
-| PF-30 | empty `pool`, a malformed address, a duplicate address, or one address in two pools |
-| PF-31 | `eligible_roles` empty, containing `spot`, or naming a role with no sub-table on the source |
-| PF-32 | preflight: an IP not owned by the account, or whose compatible zones exclude every zone of the source (the checks PF-12/PF-13 promised and never ran, B11) |
-| PF-33 | `pool` size above `eligible node count × maxIpsPerNode` (provider capability) — warning, not error, because the eligible count changes at runtime |
+| PF-39 | `load_balancer` value not in `none` / `external` / `floating_ip` (replaces the silent default, B9) |
+| PF-40 | `floating_ip` on a source whose provider has no `FloatingIpProvider`, or on SSH; Forge/Docker use the no-op provider |
+| PF-41 | empty `pool`, a malformed address, a duplicate address, or one address in two pools |
+| PF-42 | `eligible_roles` empty, containing `spot`, or naming a role with no sub-table on the source |
+| PF-43 | preflight: an IP not owned by the account, or whose compatible zones exclude every zone of the source (the checks PF-12/PF-13 promised and never ran, B11) |
+| PF-44 | `pool` size above `eligible node count × maxIpsPerNode` (provider capability) — warning, not error, because the eligible count changes at runtime |
 
 ## 8. Reconcile loop
 
@@ -408,13 +408,13 @@ caches the mapping per listing; a node whose instance cannot be resolved is not 
 | GCP | Remove the instance's access config, add one with the static IP: **two requests, unserved between them** | None | 1 per NIC (one external IPv4 per access config); the node's ephemeral external IP is replaced | Q1 |
 | Azure | Dissociate the public IP from one NIC ip-configuration, associate to another: two requests | None for the primary ip-configuration; secondary ones need guest setup | 1 without guest setup | Q1 |
 | Docker / Forge | No-op provider: the table and triggers run, traffic is unaffected | — | unbounded | no-op (in-JVM tests) |
-| SSH | Refused (PF-29); VRRP is out of scope | — | — | refused |
+| SSH | Refused (PF-40); VRRP is out of scope | — | — | refused |
 
 AWS/GCP/Azure facts in this table come from provider documentation, not from this codebase (no
 client call for addresses exists in `integrations/cloud/{aws,gcp,azure}`) [unverified].
 
 **Missing implementation rule:** a provider without a `FloatingIpProvider` is refused at
-validation (PF-29). There is no silent fallback to `none` and no no-op provider for a real cloud.
+validation (PF-40). There is no silent fallback to `none` and no no-op provider for a real cloud.
 
 ### 10.3 Hetzner guest setup
 
@@ -487,13 +487,13 @@ repo-wide grep for `ELECTED`, `"elected"` and `elected LB` that nothing remains 
   the leader's initial assignment; the CLI no longer calls the provider);
 - `BootstrapPhaseFirewall` `elected` gates and warnings (B11): the auto-open applies to
   `floating_ip` sources;
-- `PreflightChecker.checkFloatingIpIfElected` → PF-32;
+- `PreflightChecker.checkFloatingIpIfElected` → PF-43;
 - `BootstrapCleanup.detachFloatingIp` becomes a real `unassign` driven by the configured pool
   (the leader, not the CLI, makes assignments now, so the CLI's `CreatedResource` ledger cannot
   list them); `aether cluster destroy` unassigns every pool IP before deleting servers (Hetzner may
   already unassign on server deletion [unverified]; the explicit call does not depend on it). Pool
   IPs themselves are operator-owned and never released by teardown;
-- `parseLoadBalancerMode` silent default → PF-28;
+- `parseLoadBalancerMode` silent default → PF-39;
 - docs: cluster-bootstrap-spec REQ-5.1.3.2, REQ-5.1.4.2, REQ-5.1.7.3, REQ-5.1.8.2, §6.3 (REQ-6.3.1–6.3.5),
   §11.1a/§11.2 floating-IP rows; `bootstrap-config.md` `load_balancer` rows; feature catalog rows
   147/197/198; `cluster-generation-spec.md`, `cluster-init-wizard-spec.md`,
@@ -520,7 +520,7 @@ Each unit/in-JVM test names the production line it pins and is shown red with th
 | T11 | guest alias missing → node not eligible on Hetzner; eligible on a `NONE` provider | FIP-10 |
 | T12 | zone: IP with compatible zones {A} never assigned to a zone-B node | predicate 5 |
 | T13 | no eligible node → no unassign, status `UNSERVED` | FIP-09 |
-| T14 | validation: PF-28..PF-31 each refuse their case; an unknown mode string is an error, not `none` | FIP-11 |
+| T14 | validation: PF-39..PF-42 each refuse their case; an unknown mode string is an error, not `none` | FIP-11 |
 | T15 | Hetzner provider: paged listing, IPv6 containment match, server id from placement record | B2, B6, B7 fixes |
 | T16 | codec: new key/value carry `SystemTags` pins (`SystemCodecPinningTest` catches an unpinned type by registry membership), the wire-assignment baseline is re-recorded (`WireAssignmentTripwireTest`), and both round-trip | §6 |
 | T17 | renderer: eligible-role cloud-init contains one alias per pool address; ineligible role contains none | §10.3 |
@@ -547,7 +547,7 @@ run:
 ## 15. Delivery sequence
 
 1. SPI v2 + Hetzner provider fixes (B2, B6, B7) + T15.
-2. Config surface, PF-28..PF-33, `elected` removal (§13) + T14.
+2. Config surface, PF-39..PF-44, `elected` removal (§13) + T14.
 3. Committed records + reconciler + triggers + make-before-break + T1–T13, T16.
 4. Guest alias rendering + pong alias report + T11, T17.
 5. Observability quad (§12).
@@ -576,10 +576,10 @@ remain.
 
 | # | Question | Ruling | By |
 |---|---|---|---|
-| Q1 | rc5 provider scope | Hetzner first, then AWS (single-request move). GCP and Azure later, with their one-IP-per-node and two-request limits documented. PF-29 refuses the rest until then. | owner, 2026-10-03 |
+| Q1 | rc5 provider scope | Hetzner first, then AWS (single-request move). GCP and Azure later, with their one-IP-per-node and two-request limits documented. PF-40 refuses the rest until then. | owner, 2026-10-03 |
 | Q2 | Config shape | New `[source.X.floating_ip]` sub-table; `load_balancer_ips` is not kept (pre-GA, no migration). | owner, 2026-10-03 |
 | Q3 | Pool changes at runtime; new aliases on existing Hetzner nodes | `cluster apply` is extended to accept pool changes as a leader-committed config write. New aliases reach existing Hetzner nodes by rolling replacement in rc5. | owner, 2026-10-03 |
-| Q4 | Source with no nodes in its eligible roles | Refused at validation (PF-31). Cores are used only if the operator opts them in explicitly. | owner, 2026-10-03 |
+| Q4 | Source with no nodes in its eligible roles | Refused at validation (PF-42). Cores are used only if the operator opts them in explicitly. | owner, 2026-10-03 |
 | Q5 | Readiness beyond lifecycle ACTIVE | Yes, but #1869 is the prerequisite: readiness must first reflect a drain. "App HTTP bound and answering" follows later as a pong field. Until then the readiness trigger uses the leader's pong view (B15). | owner, 2026-10-03 |
 | Q6 | Rebalance default | **`manual`.** A move resets every open TCP/QUIC connection on the IP, so the platform does not trade live connections for balance on its own initiative; operators rebalance on purpose. `on_imbalance` remains an opt-in, governed by `rebalance_pacing`. | owner, 2026-10-03 |
 | Q7 | Operator move/pin endpoint | Not in rc5; rebalance-now only. | owner, 2026-10-03 |

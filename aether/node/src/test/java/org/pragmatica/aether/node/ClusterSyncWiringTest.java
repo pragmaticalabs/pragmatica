@@ -42,7 +42,7 @@ class ClusterSyncWiringTest {
         var code = assemblyCode();
 
         assertThat(code).containsOnlyOnce("metricsCollector.addPongListener(pong->metricsScheduler.onPongReceived(pong.sender()));");
-        assertThat(code).containsOnlyOnce("metricsScheduler.setDrainTargets(drainCommandRegistry::drainTargets);");
+        assertThat(code).containsOnlyOnce("metricsScheduler.setDrainPins(drainCommandRegistry::pins,drainCommandRegistry::currentTerm);");
     }
 
     /// #3413 P10b: ONE holder reaches both the collector (the follower's offer) and the scheduler (the leader's own stamp), and the stamp

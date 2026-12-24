@@ -37,6 +37,7 @@ two things a gate needs to tell apart:
 | 0 | Everything collected was analysed, and nothing was found |
 | 1 | Everything collected was analysed, and rule violations (or, with `--fail-on-warning`, warnings) were found |
 | 2 | Some collected file could not be read or parsed, so the run cannot speak for it — and, for `lint` only, the run found no Java files at all (#1100) |
+| 3 | `jbct` itself failed on at least one file. The file is named (with the rule, when one was running) and the other files are still checked (#4392). It outranks `1` and `2`. `format` and `check` share it |
 
 **Coverage is stated, never assumed.** A run that could not read every file it collected reports
 `checked 1 of 2 file(s), 1 UNPARSEABLE` in its summary line and never renders as a pass, however
@@ -61,6 +62,13 @@ A `lint` run that found no Java files exits `2`: examining nothing is a coverage
 
 `shape-census` and `obligations` are reports rather than gates: they still exit 0 over a partial run,
 but each states the gap rather than omitting it silently.
+
+**Files are processed in parallel.** `check`, `lint`, `score`, `format --check` and `format --dry-run`
+work on several files at the same time: 4, or the number of processors when that is lower. `--threads <n>`
+changes it (`--threads 1` processes one file at a time); a value below 1 is refused with exit code 2.
+The output does not depend on the count. Files found in a directory are reported in path order; files given
+as arguments keep the order of the arguments. `format` without `--check` or `--dry-run` writes files and
+always processes one at a time.
 
 ### `jbct skeleton`
 
@@ -119,11 +127,17 @@ class Docs 6:1-29:1 doc@3
 <plugin>
     <groupId>org.pragmatica-lite</groupId>
     <artifactId>jbct-maven-plugin</artifactId>
-    <version>1.0.0-rc5</version>
+    <version>1.0.0-rc4</version>
 </plugin>
 ```
 
 Code-quality goals: `jbct:format`, `jbct:format-check`, `jbct:lint`, `jbct:check`, `jbct:score`.
+
+`jbct:check`, `jbct:lint`, `jbct:score` and `jbct:format-check` process files in parallel; `-Djbct.threads=<n>`
+(or `<threads>` in the plugin configuration) sets how many, with the same default as the CLI, and a value below 1
+fails the build. The count applies to each module's goal execution, so a parallel Maven build (`-T`) multiplies it.
+`jbct:format` and `jbct:process` write files and always process one at a time, but a value below 1 fails them
+like every other goal.
 
 Slice and blueprint goals: `jbct:process`, `jbct:collect-slice-deps`, `jbct:verify-slice`,
 `jbct:package-slices`, `jbct:install-slices`, `jbct:deploy-slices`, `jbct:generate-blueprint`,
@@ -188,7 +202,18 @@ run and report. `infrastructure`, `format-only` and `disabled` roots never read 
   ancestor of `P`. A workflow importing its sibling workflow is sideways.
 - `JBCT-TREE-02` (WARNING): a main file is declared under `R`. Test roots are judged by no tree rule.
 
-Both rules print a coverage line per run, `JBCT-TREE-01: judged K of N file(s)` (`0 of N` included).
+### Anchors
+
+A type is an **anchor** when it carries `@UseCase` (`org.pragmatica.lang`) or `@Slice`
+(`org.pragmatica.aether.slice.annotation`), named through an import of the annotation, an on-demand import of its package,
+or its fully qualified name; a `@Slice` of another library, or a simple name with no import, is not one. A type with both
+annotations is one anchor.
+
+- `JBCT-ANC-05` (WARNING): an interface with the use-case shape (an `execute` entry with nested `Request`/`Response`
+  records or a static factory returning its own type) that carries no anchor. Judged only in a main root with a
+  package tree, inside it.
+
+Every structure rule prints a coverage line per run, `JBCT-TREE-01: judged K of N file(s)` (`0 of N` included).
 
 ### Architecture / layering rules
 

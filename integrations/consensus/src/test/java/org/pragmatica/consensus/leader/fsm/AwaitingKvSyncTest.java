@@ -26,8 +26,10 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.pragmatica.consensus.leader.fsm.LeaderCommits.commitLeader;
+import static org.pragmatica.consensus.leader.fsm.LeaderFsmFixtures.noneOnFirstCall;
 import static org.pragmatica.consensus.fsm.Observations.seq;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCommitted.leaderCommitted;
@@ -56,6 +58,13 @@ class AwaitingKvSyncTest {
             Option<LeaderProposalHandler> proposalHandler,
             Option<NodeId> kvLeader,
             TimeSpan kvSyncGraceDelay) {
+        return buildHarness(proposalHandler, () -> kvLeader, kvSyncGraceDelay);
+    }
+
+    private FsmTestHarness<LeaderElectionState, ClusterFsmEvent> buildHarness(
+            Option<LeaderProposalHandler> proposalHandler,
+            Supplier<Option<NodeId>> kvLeader,
+            TimeSpan kvSyncGraceDelay) {
         return FsmTestHarness.<LeaderElectionState, ClusterFsmEvent>harness(
                 "awaiting-kv-sync-test",
                 fsm -> {
@@ -72,7 +81,7 @@ class AwaitingKvSyncTest {
                                                         LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
                                                         LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
                                                         () -> true,
-                                                        () -> kvLeader.map(leader -> leaderCommitted(leader, 1L)),
+                                                        () -> kvLeader.get().map(leader -> leaderCommitted(leader, 1L)),
                                                         kvSyncGraceDelay);
                     return ctx.dormant();
                 });
@@ -118,7 +127,9 @@ class AwaitingKvSyncTest {
     /// through AwaitingKvSync in a single dispatch tick — no grace timer scheduled.
     @Test
     void awaitingKvSync_kvSupplierHasLeaderOnEntry_synchronousTransitionToLed() {
-        var h = buildHarness(Option.none(), Option.some(PEER_A), LONG_KV_SYNC_GRACE);
+        // The supplier answers none to the QuorumWaiting entry's read and the leader to AwaitingKvSync's own pull, so
+        // the adoption below can only come from that pull.
+        var h = buildHarness(Option.none(), noneOnFirstCall(() -> Option.some(PEER_A)), LONG_KV_SYNC_GRACE);
 
         // Populate topology BEFORE entering AwaitingKvSync so adoptLeaderIfInTopology accepts
         // the synthesized LeaderCommitted event. (The harness's `consensusReadySupplier`

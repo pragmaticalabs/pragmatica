@@ -69,12 +69,16 @@ class ReconcilerSingleFlightGateProbeTest {
         var calls = new AtomicInteger();
         var reconciler = CoreVoterReconciler.coreVoterReconciler(A,
                                                                  () -> true,
+                                                                 () -> true,
                                                                  () -> Option.some(CURRENT),
                                                                  () -> Option.some(CURRENT),
                                                                  () -> 3,
                                                                  () -> Set.of(A, B, D),
                                                                  Map::of,
+                                                                 Set::of,
                                                                  () -> Set.of(C),
+                                                                 Set::of,
+                                                                 () -> 3,
                                                                  roster -> {
                                                                      calls.incrementAndGet();
 
@@ -142,7 +146,8 @@ class ReconcilerSingleFlightGateProbeTest {
             @Override
             public UpgradeRunPlanner.Observation observe() {
                 return new UpgradeRunPlanner.Observation(Map.of(CORE_1, new Member("core", "1.0.0"), CORE_2, new Member("core", "1.0.0")),
-                                                         Map.<NodeId, NodeReplacementValue> of());
+                                                         Map.<NodeId, NodeReplacementValue> of(),
+                                                         Set.of());
             }
 
             @Override

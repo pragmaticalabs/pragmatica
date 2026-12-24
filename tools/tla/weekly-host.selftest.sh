@@ -60,10 +60,10 @@ check "collect before the done marker writes no verdict" "$([[ -e $t/state/verdi
 # 2 a forced red row is RED and named
 printf '1\n' > "$fix/192.0.2.6.done"
 printf 'run-host: profile=full rows=2 green=1 red=1 not-started=0 wall=9s RED\n' > "$fix/192.0.2.6.log"
-res Fsm2Leader code_goals OK RabiaAdopt rjT_resync_savefail RED > "$fix/192.0.2.6.results"
+res Fsm2Leader code_goals OK Beta rjT_resync_savefail RED > "$fix/192.0.2.6.results"
 bash "$here/weekly-host.sh" collect >/dev/null
 check "forced red row: status" "$(last 5)" RED
-check "forced red row: named" "$(last 7)" RabiaAdopt/rjT_resync_savefail
+check "forced red row: named" "$(last 7)" Beta/rjT_resync_savefail
 check "collect removed the remote checkout" "$([[ -e $fix/removed.192.0.2.6 ]] && echo removed || echo kept)" removed
 check "collect cleared the pending run" "$([[ -e $t/state/run.json ]] && echo pending || echo clear)" clear
 

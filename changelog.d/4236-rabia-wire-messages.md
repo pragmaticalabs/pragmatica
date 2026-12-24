@@ -1,0 +1,2 @@
+### Added (2026-12-20 — #4236: Rabia Wave 1 wire records pinned in 3300..3339)
+- **Five Rabia protocol records** (`VoterHeartbeat`, `SyncMetaReq`, `SyncMetaResp`, `SnapshotReq`, `SnapshotResp`) join `RabiaProtocolMessage.Asynchronous` with wire tags 3300..3304, inside the rabia-w1 reservation. They cost two wire bytes each occurrence (`VoterHeartbeat` per steady-state heartbeat); the hot-window test exempts exactly these five names, pinned by an exactness assertion. Wire generation unchanged. Not wired into the engine yet.

@@ -13,8 +13,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /// `FloatingIpAssignment.provider()` used to be a constant `"cloud"` overriding the record's own component,
-/// so the provider a caller passed was written to the ledger as `"cloud"` and read back as `"cloud"`. Both
-/// ledgers (`bootstrap-state.json`, `apply-state.json`) must carry the real provider through a round trip.
+/// so the provider a caller passed was written to the ledger as `"cloud"` and read back as `"cloud"`. The
+/// ledger (`bootstrap-state.json`) must carry the real provider through a round trip.
 class FloatingIpProviderRoundTripTest {
     private static final ClusterName CLUSTER = ClusterName.clusterName("fip-round-trip").unwrap();
     private static final List<String> PROVIDERS = List.of("hetzner", "aws", "azure", "gcp", "docker");
@@ -39,18 +39,6 @@ class FloatingIpProviderRoundTripTest {
                           .onFailure(cause -> fail(cause.message()))
                           .onSuccess(restored -> assertThat(restored.createdResources()).as("provider " + provider)
                                                                                          .containsExactly(floatingIp(provider)));
-        }
-    }
-
-    @Test
-    void applyState_roundTrip_preservesEachProvider() {
-        for (var provider : PROVIDERS) {
-            var state = ApplyStateFixtures.state(CLUSTER).withResource(floatingIp(provider));
-
-            ApplyState.fromJson(ApplyState.toJson(state))
-                      .onFailure(cause -> fail(cause.message()))
-                      .onSuccess(restored -> assertThat(restored.createdResources()).as("provider " + provider)
-                                                                                     .containsExactly(floatingIp(provider)));
         }
     }
 

@@ -182,6 +182,11 @@ public interface StaticFileRouteSource extends RouteSource {
 
         record ReadFailed(Throwable cause) implements StaticFileError {
             @Override
+            public String clientMessage() {
+                return "Static file could not be read";
+            }
+
+            @Override
             public String message() {
                 return "Failed to read static file: " + cause.getMessage();
             }

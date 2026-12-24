@@ -20,6 +20,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.storage.AppendLog;
 import org.pragmatica.storage.AppendLog.EpochStart;
 
+import static org.pragmatica.aether.stream.GateStampedPublish.publishAt;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -83,10 +84,10 @@ class InventoryProvenanceTest {
         manager = streamPartitionManager(Long.MAX_VALUE, Option.some(walDir));
         manager.ensureStreamMaterialized(aged()).onFailure(cause -> fail(cause.message()));
         for (var i = 0; i < 3; i++) {
-            manager.publishLocal(STREAM, PARTITION, PAYLOAD, System.currentTimeMillis() - 2 * HOUR_MS, E1).onFailure(cause -> fail(cause.message()));
+            publishAt(manager, STREAM, PARTITION, PAYLOAD, System.currentTimeMillis() - 2 * HOUR_MS, E1).onFailure(cause -> fail(cause.message()));
         }
         for (var i = 0; i < 4; i++) {
-            manager.publishLocal(STREAM, PARTITION, PAYLOAD, System.currentTimeMillis(), E2).onFailure(cause -> fail(cause.message()));
+            publishAt(manager, STREAM, PARTITION, PAYLOAD, System.currentTimeMillis(), E2).onFailure(cause -> fail(cause.message()));
         }
         manager.evictRingsByAge();
 
@@ -122,7 +123,7 @@ class InventoryProvenanceTest {
 
     private void publish(Epoch epoch, int count) {
         for (var i = 0; i < count; i++) {
-            manager.publishLocal(STREAM, PARTITION, PAYLOAD, 1L, epoch).onFailure(cause -> fail(cause.message()));
+            publishAt(manager, STREAM, PARTITION, PAYLOAD, 1L, epoch).onFailure(cause -> fail(cause.message()));
         }
     }
 }

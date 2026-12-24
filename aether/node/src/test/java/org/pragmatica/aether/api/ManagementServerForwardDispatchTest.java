@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.api;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +47,7 @@ import org.pragmatica.http.Headers;
 import org.pragmatica.http.HttpMethod;
 import org.pragmatica.http.HttpRequest;
 import org.pragmatica.http.HttpStatus;
+import org.pragmatica.http.ProblemDetailJson;
 import org.pragmatica.http.QueryParams;
 import org.pragmatica.http.server.ResponseWriter;
 import org.pragmatica.lang.Cause;
@@ -230,6 +232,17 @@ class ManagementServerForwardDispatchTest {
         assertThat(writer.writes()).containsExactly(HttpStatus.SERVICE_UNAVAILABLE);
     }
 
+    /// #2791 site `sendForwardError`: the 503 for an owner that cannot be resolved is a problem whose `type` is the URN derived from the
+    /// forwarder's cause, `ManagementRouteError.PartitionOwnerUnresolved`.
+    @Test
+    void dispatchManagementRequest_ownerUnresolvable_answersTheTypeDerivedFromTheForwardersCause() {
+        dispatch(server(Option.none()), REPLICAS_PATH);
+
+        assertThat(writer.writes()).containsExactly(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(ProblemDetailJson.CODEC.decode(writer.bodies().getFirst().getBytes(StandardCharsets.UTF_8)).unwrap().type())
+                .isEqualTo("urn:pragmatica:problem:management-route-error.partition-owner-unresolved");
+    }
+
     /// #2310: the request a management forward carries keeps the trailers the client sent.
     @Test
     void dispatchManagementRequest_forwardCarriesTheRequestsTrailers() {
@@ -324,13 +337,19 @@ class ManagementServerForwardDispatchTest {
 
     private static final class RecordingResponseWriter implements ResponseWriter {
         private final List<HttpStatus> writes = new ArrayList<>();
+        private final List<String> bodies = new ArrayList<>();
 
         synchronized List<HttpStatus> writes() {
             return List.copyOf(writes);
         }
 
+        synchronized List<String> bodies() {
+            return List.copyOf(bodies);
+        }
+
         @Override public synchronized void write(HttpStatus status, byte[] body, ContentType contentType) {
             writes.add(status);
+            bodies.add(new String(body, StandardCharsets.UTF_8));
         }
 
         @Override public ResponseWriter header(String name, String value) {return this;}

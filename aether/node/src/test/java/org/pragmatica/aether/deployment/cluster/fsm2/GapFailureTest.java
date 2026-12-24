@@ -31,6 +31,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
 import static org.pragmatica.aether.deployment.cluster.fsm2.LcSupport.ATTEMPT;
+import static org.pragmatica.aether.deployment.cluster.fsm2.LcSupport.publish;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
@@ -267,5 +268,28 @@ class GapFailureTest {
         assertThat(h.mutations(SliceDesiredKey.class)).as("one UNLOADED goal").hasSize(1);
         assertThat(h.model().desired(SlicePair.slicePair(CORE_1, ORDERS)).map(value -> value.goal())).as("held: not committed")
                   .isEqualTo(Option.some(SliceGoal.ACTIVE));
+    }
+
+    /// #2220 (C-2220-1): a node whose write chain is exhausted reports FAILED non-fatal (NodeFsmWriteTest NT-68: the typed `WriteExhausted`
+    /// is the reason, `fatal` false). Red when: that report leaves the pair stuck at goal UNLOADED, so the slice is not driven again once
+    /// the retry delay (`Failures.transientFailure`, retry timer; 2 s, well before the 30 s tick that would also reconcile) has passed, or the retry is not counted in the durable judgment.
+    @Test
+    void nonFatalFailed_afterTheRetryDelay_isDrivenToLoadedAgain() {
+        var h = LcSupport.leader(DeploymentAtomicity.BEST_EFFORT, 0.5d, CORE_1);
+        var node = node(h, CORE_1, 11L);
+
+        h.activate();
+        publish(h, blueprint("org.example:app:1.0.0", false, ATTEMPT, slice(ORDERS, 1, 1, Set.of())));
+        h.advance(30_000L);
+        node.writes(ORDERS, SliceObservedState.LOADING).fails(ORDERS, false);
+        h.drain();
+        node.follows(ORDERS);
+        h.drain();
+        h.advance(2_000L);
+        h.drain();
+        assertThat(h.model().desired(SlicePair.slicePair(CORE_1, ORDERS)).map(value -> value.goal())).as("re-driven after the retry delay")
+                  .isEqualTo(Option.some(SliceGoal.LOADED));
+        assertThat(h.store.get(new ArtifactJudgmentKey(ORDERS)).map(v -> ((ArtifactJudgmentValue) v).retries().get(CORE_1))).as("the retry is counted")
+                  .isEqualTo(Option.some(1));
     }
 }

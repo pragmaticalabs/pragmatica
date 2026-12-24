@@ -33,6 +33,11 @@ import tools.jackson.databind.exc.MismatchedInputException;
 public sealed interface XmlError extends Cause {
     /// Serialization failed (converting object to XML).
     record SerializationFailed(String details, Option<Throwable> cause) implements XmlError {
+        @Override
+        public String clientMessage() {
+            return "XML serialization failed";
+        }
+
         public static SerializationFailed serializationFailed(String details) {
             return new SerializationFailed(details, Option.none());
         }
@@ -49,6 +54,11 @@ public sealed interface XmlError extends Cause {
 
     /// Deserialization failed (converting XML to object).
     record DeserializationFailed(String details, Option<Throwable> cause) implements XmlError {
+        @Override
+        public String clientMessage() {
+            return "XML deserialization failed";
+        }
+
         public static DeserializationFailed deserializationFailed(String details) {
             return new DeserializationFailed(details, Option.none());
         }
@@ -65,6 +75,11 @@ public sealed interface XmlError extends Cause {
 
     /// Invalid XML syntax (parse error).
     record InvalidXml(String details, Option<String> locationInfo) implements XmlError {
+        @Override
+        public String clientMessage() {
+            return "Invalid XML";
+        }
+
         public static InvalidXml invalidXml(String details) {
             return new InvalidXml(details, Option.none());
         }

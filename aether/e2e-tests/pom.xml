@@ -15,7 +15,6 @@
 
     <properties>
         <testcontainers.version>1.21.4</testcontainers.version>
-        <awaitility.version>4.2.2</awaitility.version>
         <skipE2ETests>true</skipE2ETests>
     </properties>
 

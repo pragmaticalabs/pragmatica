@@ -28,16 +28,16 @@ import java.util.concurrent.atomic.AtomicLong;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
-/// #1468 — the two accessor hops between the engine's `ownRestoreFailure()` and the `Main` watchdog:
-/// `RabiaNode` over its engine, and `AetherNode` over its `RabiaNode`. Both interfaces default to `Option.none()`,
-/// so a missing or wrong override compiles and silently disables the whole feature.
+/// #4115, ruling C-RHa-2 (a): the accessor hop between the engine's `restoredStateSaveFailure()` and the `Main`
+/// watchdog: `AetherNode` over its `RabiaNode`. The `ManageableNode` interface defaults to `Option.none()`, so a
+/// missing or wrong override compiles and silently disables the whole arm. Deleted with the re-persist fence in RHc.
 ///
 /// The failure is injected into the REAL engine of an assembled (not started) node by writing its private field,
-/// because producing a genuine own-restore failure needs a persisted snapshot and a failing state machine that the
-/// assembly does not expose. The engine's own recording of the failure is pinned by `RabiaOwnRestoreFailureTest`;
-/// this test pins only that each hop reads it. The control (empty before the write) shows the accessors are live.
+/// because producing a genuine failed snapshot needs a failing `KVStore.makeSnapshot` that the assembly does not
+/// expose. The engine's own recording of the failure is pinned in the consensus module; this test pins only that the
+/// hop reads it. The control (empty before the write) shows the accessor is live.
 class AetherNodeOwnRestoreFailureAccessorTest {
-    private static final Cause UNREADABLE = Causes.cause("snapshot is corrupt and cannot be decoded");
+    private static final Cause SNAPSHOT_FAILED = Causes.cause("KVStore snapshot encode failed: Java heap space");
 
     @TempDir Path storageRoot;
     private AetherNode node;
@@ -49,23 +49,10 @@ class AetherNodeOwnRestoreFailureAccessorTest {
     }
 
     @Test
-    void ownRestoreFailure_isEmpty_onAFreshAssembledNode() throws ReflectiveOperationException {
+    void restoredStateSaveFailure_isEmpty_onAFreshAssembledNode() {
         node = AetherNode.aetherNode(coreConfig(), () -> {}).unwrap();
 
-        assertThat(rabiaNode(node).ownRestoreFailure()).isEqualTo(Option.none());
-        assertThat(node.ownRestoreFailure()).isEqualTo(Option.none());
-        assertThat(rabiaNode(node).restoredStateSaveFailure()).isEqualTo(Option.none());
         assertThat(node.restoredStateSaveFailure()).isEqualTo(Option.none());
-    }
-
-    @Test
-    void rabiaNode_reportsTheEnginesRestoredStateSaveFailure() throws ReflectiveOperationException {
-        node = AetherNode.aetherNode(coreConfig(), () -> {}).unwrap();
-
-        failEngineField(rabiaNode(node), "restoredStateSaveFailure");
-
-        assertThat(rabiaNode(node).restoredStateSaveFailure()).isEqualTo(Option.some(UNREADABLE));
-        assertThat(rabiaNode(node).ownRestoreFailure()).as("the two fences are separate accessors").isEqualTo(Option.none());
     }
 
     @Test
@@ -74,51 +61,23 @@ class AetherNodeOwnRestoreFailureAccessorTest {
 
         failEngineField(rabiaNode(node), "restoredStateSaveFailure");
 
-        assertThat(node.restoredStateSaveFailure()).isEqualTo(Option.some(UNREADABLE));
-        assertThat(node.ownRestoreFailure()).isEqualTo(Option.none());
+        assertThat(node.restoredStateSaveFailure()).isEqualTo(Option.some(SNAPSHOT_FAILED));
     }
 
+    /// The watchdog over a real node's accessor: a failed re-persist on the engine reaches the exit once the bound
+    /// has passed on an injected clock. Dropping the override leaves the default `Option.none()` and this red.
     @Test
-    void rabiaNode_reportsTheEnginesOwnRestoreFailure() throws ReflectiveOperationException {
-        node = AetherNode.aetherNode(coreConfig(), () -> {}).unwrap();
-
-        failEnginesOwnRestore(rabiaNode(node));
-
-        assertThat(rabiaNode(node).ownRestoreFailure()).isEqualTo(Option.some(UNREADABLE));
-    }
-
-    @Test
-    void aetherNode_reportsTheClusterNodesOwnRestoreFailure() throws ReflectiveOperationException {
-        node = AetherNode.aetherNode(coreConfig(), () -> {}).unwrap();
-
-        failEnginesOwnRestore(rabiaNode(node));
-
-        assertThat(node.ownRestoreFailure()).isEqualTo(Option.some(UNREADABLE));
-    }
-
-    /// The watchdog over a real node's accessors: a re-persist failure on the engine reaches the exit, tagged as the
-    /// re-persist fence, once the bound has passed on an injected clock; an own-restore failure reaches it as the
-    /// own-restore fence. Two arms, two types: dropping either source from the combined supplier leaves one red.
-    @Test
-    void watchdog_overARealNode_exitsWithTheRepersistFence_whenOnlyTheRepersistFailureIsSet() throws ReflectiveOperationException {
+    void watchdog_overARealNode_exits_whenTheRepersistFailureIsSet() throws ReflectiveOperationException {
         node = AetherNode.aetherNode(coreConfig(), () -> {}).unwrap();
         failEngineField(rabiaNode(node), "restoredStateSaveFailure");
 
-        assertThat(exitCauseAfterTheBound()).isInstanceOf(OwnRestoreWatchdog.Fence.StatePersistFailed.class);
-    }
-
-    @Test
-    void watchdog_overARealNode_exitsWithTheOwnRestoreFence_whenTheOwnRestoreFailureIsSet() throws ReflectiveOperationException {
-        node = AetherNode.aetherNode(coreConfig(), () -> {}).unwrap();
-        failEngineField(rabiaNode(node), "ownRestoreFailure");
-
-        assertThat(exitCauseAfterTheBound()).isInstanceOf(OwnRestoreWatchdog.Fence.OwnRestoreUnreadable.class);
+        assertThat(exitCauseAfterTheBound()).isEqualTo(SNAPSHOT_FAILED);
     }
 
     private Object exitCauseAfterTheBound() {
         var now = new AtomicLong(1_000);
         var exits = new CopyOnWriteArrayList<Cause>();
-        var watchdog = OwnRestoreWatchdog.ownRestoreWatchdog(OwnRestoreWatchdog.fence(node::ownRestoreFailure, node::restoredStateSaveFailure),
+        var watchdog = OwnRestoreWatchdog.ownRestoreWatchdog(node::restoredStateSaveFailure,
                                                              now::get,
                                                              OwnRestoreWatchdog.BOUND,
                                                              exits::add);
@@ -151,10 +110,6 @@ class AetherNodeOwnRestoreFailureAccessorTest {
         return (RabiaNode<?>) method.invoke(node);
     }
 
-    private static void failEnginesOwnRestore(RabiaNode<?> rabiaNode) throws ReflectiveOperationException {
-        failEngineField(rabiaNode, "ownRestoreFailure");
-    }
-
     private static void failEngineField(RabiaNode<?> rabiaNode, String fieldName) throws ReflectiveOperationException {
         var accessor = rabiaNode.getClass().getDeclaredMethod("consensus");
 
@@ -164,6 +119,6 @@ class AetherNodeOwnRestoreFailureAccessorTest {
         var field = engine.getClass().getDeclaredField(fieldName);
 
         field.setAccessible(true);
-        field.set(engine, Option.some(UNREADABLE));
+        field.set(engine, Option.some(SNAPSHOT_FAILED));
     }
 }

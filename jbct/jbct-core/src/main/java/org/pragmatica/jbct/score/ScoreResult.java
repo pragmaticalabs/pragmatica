@@ -19,17 +19,28 @@ import org.pragmatica.jbct.shared.AnalysisCoverage;
 /// [#filesUnanalyzed] is part of the result for the same reason the denominators are: a density
 /// measured over 1 of 2 files is not the density of 2 files, and a consumer that cannot see the
 /// difference will read a clean number as a clean verdict (#977).
+/// `filesCrashed` is the part of [#filesUnanalyzed] that the tool itself failed on (#4392).
 public record ScoreResult(double totalDensityPerKloc,
                           Map<ScoreCategory, CategoryScore> breakdown,
                           int filesAnalyzed,
                           int linesOfCode,
-                          int filesUnanalyzed) {
+                          int filesUnanalyzed,
+                          int filesCrashed) {
+    public static ScoreResult scoreResult(double totalDensityPerKloc,
+                                          Map<ScoreCategory, CategoryScore> breakdown,
+                                          int filesAnalyzed,
+                                          int linesOfCode,
+                                          int filesUnanalyzed,
+                                          int filesCrashed) {
+        return new ScoreResult(totalDensityPerKloc, breakdown, filesAnalyzed, linesOfCode, filesUnanalyzed, filesCrashed);
+    }
+
     public static ScoreResult scoreResult(double totalDensityPerKloc,
                                           Map<ScoreCategory, CategoryScore> breakdown,
                                           int filesAnalyzed,
                                           int linesOfCode,
                                           int filesUnanalyzed) {
-        return new ScoreResult(totalDensityPerKloc, breakdown, filesAnalyzed, linesOfCode, filesUnanalyzed);
+        return scoreResult(totalDensityPerKloc, breakdown, filesAnalyzed, linesOfCode, filesUnanalyzed, 0);
     }
 
     /// A measurement over a fully-analysed file set. Asserts complete coverage by construction —
@@ -43,7 +54,9 @@ public record ScoreResult(double totalDensityPerKloc,
 
     /// What this measurement can and cannot speak for.
     public AnalysisCoverage coverage() {
-        return AnalysisCoverage.analysisCoverage(filesAnalyzed + filesUnanalyzed, filesUnanalyzed);
+        return AnalysisCoverage.analysisCoverage(filesAnalyzed + filesUnanalyzed,
+                                                 filesUnanalyzed - filesCrashed,
+                                                 filesCrashed);
     }
 
     /// Violations behind [#totalDensityPerKloc]: counted categories only, advisory excluded.

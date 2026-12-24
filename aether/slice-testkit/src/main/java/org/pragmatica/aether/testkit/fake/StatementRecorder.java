@@ -40,7 +40,6 @@ final class StatementRecorder {
                                                                                            PoolConfig.DEFAULT,
                                                                                            Map.of(),
                                                                                            none(),
-                                                                                           none(),
                                                                                            some("postgresql://localhost:5432/testkit"));
 
     private final Map<String, List<Map<String, Object>>> rowScripts = new ConcurrentHashMap<>();

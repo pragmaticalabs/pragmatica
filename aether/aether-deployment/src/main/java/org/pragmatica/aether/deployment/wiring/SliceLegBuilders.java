@@ -670,14 +670,14 @@ final class SliceLegBuilders {
                                                                                                      config.executionMode()))
                                                                .mapError(cause -> INVALID_SCHEDULE_STRING.apply(taskName,
                                                                                                                 config.cron(),
-                                                                                                                cause.message()))
+                                                                                                                cause.clientMessage()))
                                                : ScheduledTaskManager.IntervalParser.parse(config.interval())
                                                                                     .map(_ -> ScheduledTaskValue.intervalTask(sources.self(),
                                                                                                                               config.interval(),
                                                                                                                               config.executionMode()))
                                                                                     .mapError(cause -> INVALID_SCHEDULE_STRING.apply(taskName,
                                                                                                                                      config.interval(),
-                                                                                                                                     cause.message()));
+                                                                                                                                     cause.clientMessage()));
 
         return validated.map(value -> LegCommand.legCommand(LegKind.SCHEDULED_TASK, new KVCommand.Put<>(key, value)));
     }

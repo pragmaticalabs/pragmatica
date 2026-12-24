@@ -18,7 +18,7 @@ public sealed interface FormattingError extends Cause {
         }
     }
 
-    record IoFailed(String file, Throwable exception) implements FormattingError {
+    record IoFailed(String file, Throwable exception) implements FormattingError, Cause.HoldsThrowable {
         @Override
         public String message() {
             return "I/O error for %s: %s".formatted(file, exception.getMessage());

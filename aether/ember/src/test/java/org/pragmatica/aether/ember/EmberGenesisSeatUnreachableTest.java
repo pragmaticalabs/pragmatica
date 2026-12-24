@@ -114,10 +114,11 @@ class EmberGenesisSeatUnreachableTest {
         awaitCondition("the warning is closed because the seat left the roster", () -> closedSubjects().contains(DEAD_SEAT));
     }
 
-    /// `killNode(.., false)` bounds the stop at one second and swallows the bound's expiry, so under load it returns success while the killed
-    /// core is still stopping and the survivor still holds a live link to it (#3774, second mode: in a loaded suite run the roster installed
-    /// with `-1` still CONNECTED, so no seat was unreachable and no warning could be raised). The seat is dead for this test once the survivor's
-    /// link to it is gone: before the late core starts, `-2`'s only peer is `-1`.
+    /// `killNode(.., false)` resolves only once the killed core has stopped (#3791; it used to swallow the one-second bound's expiry and
+    /// return success while the core was still stopping, the cause of #3774's second mode). The survivor's link to the stopped core still
+    /// drops on its own schedule (in a loaded suite run the roster installed with `-1` still CONNECTED, so no seat was unreachable and no
+    /// warning could be raised), so the seat is dead for this test once the survivor's link to it is gone: before the late core starts,
+    /// `-2`'s only peer is `-1`.
     private void killDeadSeatAndAwaitItsLinkDrop() {
         assertThat(cluster.killNode(DEAD_SEAT, false).await(STOP_BOUND).isSuccess()).as("the seat's process is killed while pending").isTrue();
         awaitCondition("the surviving started core's link to the killed seat is gone", this::survivorHoldsNoLink);

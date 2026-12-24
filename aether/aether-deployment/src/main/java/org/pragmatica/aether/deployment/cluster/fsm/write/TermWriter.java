@@ -16,6 +16,7 @@ import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.lang.Functions.Fn0;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
@@ -58,6 +59,12 @@ public final class TermWriter {
     /// own; the site attaches its existing success and failure handling to it.
     public <R> Promise<List<R>> write(WriteSite site, Fn0<List<KVCommand<AetherKey>>> build) {
         return writeUnder(site, _ -> build.apply());
+    }
+
+    /// As [#write], for a write that is repeated (#4333): every attempt passes the same `submissionId` and the same `commands`,
+    /// so a repeat takes no second slot while the committed-batch ledger still holds the first. The commands are built once, by the caller.
+    public <R> Promise<List<R>> write(WriteSite site, CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+        return issuingLeader().fold(() -> notLeader(site), _ -> cluster.apply(submissionId, commands));
     }
 
     /// As [#write], for a site whose commands carry the leader record they are issued under (a [KVCommand.LeaderTransaction]).

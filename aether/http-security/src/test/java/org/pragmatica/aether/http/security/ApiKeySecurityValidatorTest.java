@@ -280,9 +280,9 @@ class ApiKeySecurityValidatorTest {
             VALID_KEY, ApiKeyEntry.apiKeyEntry("admin-svc", Set.of("service"), "ADMIN")));
         var anonymous = createRequest(Map.of());
 
-        assertThat(validator.authenticate(anonymous, SecurityPolicy.publicRoute()).map(Authenticated::grant).or(Option.none()).isPresent())
+        assertThat(validator.authenticate(anonymous, SecurityPolicy.publicRoute()).map(Authenticated::mintedGrant).or(Option.none()).isPresent())
             .as("the Public path is anonymous: it mints no grant").isFalse();
-        assertThat(validator.authenticate(anonymous, SecurityPolicy.optional()).map(Authenticated::grant).or(Option.none()).isPresent())
+        assertThat(validator.authenticate(anonymous, SecurityPolicy.optional()).map(Authenticated::mintedGrant).or(Option.none()).isPresent())
             .as("the OptionalAuth path with no key is anonymous: it mints no grant").isFalse();
     }
 
@@ -292,7 +292,7 @@ class ApiKeySecurityValidatorTest {
 
         return validator.authenticate(request, SecurityPolicy.authenticated())
                         .onFailureRun(() -> fail("Expected success"))
-                        .map(Authenticated::grant)
+                        .map(Authenticated::mintedGrant)
                         .or(Option.none());
     }
 

@@ -1,0 +1,3 @@
+### Fixed (2026-12-14 — #3991: AppHttpServer.start() resolved before its first route-table publish)
+- **`AppHttpServer.start()` published its first route table from an `onSuccess` observer**, so a caller that registered a route the moment `start()` resolved could have the start's own publish install a snapshot already holding that route (503 "HTTP forwarding not available" instead of "Route table propagating").
+- The first publish is now a stage of the start promise: "start() resolved" implies "the first route-table publish has happened" `[verified: aether/node/src/test/java/org/pragmatica/aether/http/DeclaredRoutePropagatingRaceTest.java]`. Tests that republished in a loop to survive the race now publish once.

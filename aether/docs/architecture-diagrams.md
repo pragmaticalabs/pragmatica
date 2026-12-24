@@ -77,7 +77,7 @@ graph TB
     subgraph Deploy["Deployment"]
         CDM["ClusterDeploymentManager<br/>LEADER ONLY<br/>Blueprint allocation,<br/>auto-healing"]
         NDM["NodeDeploymentManager<br/>Local lifecycle execution"]
-        RUM["RollingUpdateManager<br/>Version traffic shifting,<br/>health guardrails"]
+        RUM["RollingUpdateManager<br/>Rollout state,<br/>recorded routing value"]
         RBM["RollbackManager<br/>Auto-rollback on failure"]
     end
 
@@ -233,7 +233,7 @@ sequenceDiagram
 **Key Points:**
 - **Any node** can receive external HTTP requests
 - **EndpointRegistry** provides service discovery with load balancing
-- **Local preference** - route to local slice if available
+- **In-process when selected** - a call runs without a network hop only when the selected endpoint is on the caller's node
 - **Transparent remoting** - caller doesn't know if slice is local or remote
 
 ---

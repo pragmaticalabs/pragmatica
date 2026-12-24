@@ -128,7 +128,8 @@ class TopologyDrainsLedgerTest {
                                                                      : h.applier()
                                                                         .apply(commands),
                                                          h.tokens,
-                                                         h.registry);
+                                                         h.registry,
+                                                         h.membership());
         var topology = h.topologyDrainsOver(writer);
 
         h.admitted(A, TOKEN);
@@ -229,7 +230,8 @@ class TopologyDrainsLedgerTest {
                                                                      : h.applier()
                                                                         .apply(commands),
                                                          h.tokens,
-                                                         h.registry);
+                                                         h.registry,
+                                                         h.membership());
         var topology = h.topologyDrainsOver(writer);
 
         h.admitted(A, TOKEN);
@@ -293,7 +295,8 @@ class TopologyDrainsLedgerTest {
                                                                : h.applier()
                                                                   .apply(commands),
                                                    h.tokens,
-                                                   h.registry);
+                                                   h.registry,
+                                                   h.membership());
     }
 
     private static void asWorker(LedgerIssuerHarness h, NodeId node) {

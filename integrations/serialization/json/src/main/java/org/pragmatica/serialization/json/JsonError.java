@@ -74,7 +74,7 @@ public sealed interface JsonError extends Cause {
                                                                                              DuplicateKey::new);
     }
 
-    /// A string, an object key, or a number's text (see [JsonOptions#maxStringLength]) longer than the limit
+    /// A string, an object key, or an integer's text (see [JsonOptions#maxStringLength]) longer than the limit
     /// characters; `position` is the offset where it starts.
     record StringTooLong(int limit, int position, String message) implements JsonError {
         public static final Fn2<StringTooLong, Integer, Integer> FACTORY = Causes.forTwoValues("String longer than %d characters at offset %d",

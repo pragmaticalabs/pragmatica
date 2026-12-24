@@ -20,6 +20,7 @@ Business Source License 1.1 (full text in each module's own LICENSE file), these
     aether/forge/forge-core/
     aether/forge/forge-tests/
     aether/aether-stream/
+    aether/aether-stream-benchmark/
     aether/aether-invoke/
 
 The modules listed above are licensed under the Business Source License 1.1, with the parameters
@@ -28,7 +29,8 @@ repository root for full terms" refers to; each BSL module's own LICENSE file ho
 
 The list is kept in tools/license/bsl-modules.txt; tools/check-licence-closure.py fails the build
 if that file and this section disagree. aether/forge/forge-tests is a test harness outside the
-default reactor; it depends on forge-core and is BSL for that reason.
+default reactor; it depends on forge-core and is BSL for that reason. aether/aether-stream-benchmark is a
+JMH harness outside the default reactor (benchmark profile); it depends on aether-stream and is BSL for that reason.
 
 BSL 1.1 parameters (apply to all BSL-licensed modules above)
 ------------------------------------------------------------

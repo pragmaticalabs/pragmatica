@@ -12,6 +12,11 @@ package org.pragmatica.storage;
 /// @param droppedInFlight hints ignored because the in-flight cap was reached (never queued: hints go stale quickly)
 /// @param droppedUntracked accesses not observed because the observation table was full
 /// @param droppedDormant hints that arrived while the manager was dormant (the node not yet ready, or stopping)
+/// @param failed started prefetches whose warm resolved as a failure (including an expiry); started = warmed + notCopied + failed + running
+/// @param notCopied started prefetches whose warm resolved without making a copy (a node-private tier held the block, the block was
+///                  not found, or the copy could not be tracked)
+/// @param expired started prefetches that did not finish inside the slot bound (or failed with a timeout of their own): their slot
+///                was given back; also counted in `failed`
 public record PrefetchStats(boolean active,
                             int tracked,
                             long hintsSent,
@@ -21,7 +26,10 @@ public record PrefetchStats(boolean active,
                             long droppedCooldown,
                             long droppedInFlight,
                             long droppedUntracked,
-                            long droppedDormant) {
+                            long droppedDormant,
+                            long failed,
+                            long notCopied,
+                            long expired) {
     public static PrefetchStats prefetchStats(boolean active,
                                               int tracked,
                                               long hintsSent,
@@ -31,7 +39,10 @@ public record PrefetchStats(boolean active,
                                               long droppedCooldown,
                                               long droppedInFlight,
                                               long droppedUntracked,
-                                              long droppedDormant) {
+                                              long droppedDormant,
+                                              long failed,
+                                              long notCopied,
+                                              long expired) {
         return new PrefetchStats(active,
                                  tracked,
                                  hintsSent,
@@ -41,11 +52,14 @@ public record PrefetchStats(boolean active,
                                  droppedCooldown,
                                  droppedInFlight,
                                  droppedUntracked,
-                                 droppedDormant);
+                                 droppedDormant,
+                                 failed,
+                                 notCopied,
+                                 expired);
     }
 
     /// A manager that does nothing: inactive, with nothing counted.
     public static PrefetchStats empty() {
-        return new PrefetchStats(false, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        return new PrefetchStats(false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     }
 }

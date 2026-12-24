@@ -270,6 +270,7 @@ class EmberMinorityOwnerIsrTest {
         }
     }
 
+    /// Poll interval of the bounded await loops above: each exits on its condition, not on elapsed time.
     @SuppressWarnings("JBCT-EX-01")
     private static void sleepQuietly(long millis) {
         try {

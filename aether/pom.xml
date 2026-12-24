@@ -232,17 +232,7 @@
             </dependency>
             <dependency>
                 <groupId>org.pragmatica-lite.aether</groupId>
-                <artifactId>resource-db-r2dbc</artifactId>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>org.pragmatica-lite.aether</groupId>
                 <artifactId>resource-db-jooq</artifactId>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>org.pragmatica-lite.aether</groupId>
-                <artifactId>resource-db-jooq-r2dbc</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
@@ -266,6 +256,11 @@
             <dependency>
                 <groupId>org.pragmatica-lite.aether</groupId>
                 <artifactId>resource-http</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.pragmatica-lite.aether</groupId>
+                <artifactId>resource-jwt</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
@@ -449,13 +444,6 @@
                 <artifactId>netty-codec-http3</artifactId>
                 <version>${netty.version}</version>
             </dependency>
-
-            <!-- CLI -->
-            <dependency>
-                <groupId>info.picocli</groupId>
-                <artifactId>picocli</artifactId>
-                <version>4.7.6</version>
-            </dependency>
         </dependencies>
     </dependencyManagement>
 
@@ -628,6 +616,12 @@
             <id>with-e2e</id>
             <modules>
                 <module>e2e-tests</module>
+            </modules>
+        </profile>
+        <profile>
+            <id>benchmark</id>
+            <modules>
+                <module>aether-stream-benchmark</module>
             </modules>
         </profile>
         <profile>

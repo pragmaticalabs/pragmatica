@@ -9,7 +9,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.api.routes.ManagementRouter.GrantedHandler;
-import org.pragmatica.aether.http.security.AdminGrant;
 import org.pragmatica.aether.http.security.Authenticated;
 import org.pragmatica.http.routing.RequestContext;
 import org.pragmatica.http.routing.Route;
@@ -28,6 +27,7 @@ public final class GrantedRouteProbe implements RouteSource {
     private final boolean throwing;
     private final AtomicReference<Authenticated> received = new AtomicReference<>();
     private final AtomicBoolean liveAtCall = new AtomicBoolean();
+    private final AtomicReference<String> grantedByAtCall = new AtomicReference<>("");
 
     private GrantedRouteProbe(boolean throwing) {
         this.throwing = throwing;
@@ -64,11 +64,21 @@ public final class GrantedRouteProbe implements RouteSource {
         return liveAtCall.get();
     }
 
+    /// The principal named on the grant the route saw while it ran, empty if it saw none (or the route never ran).
+    public String grantedByAtCall() {
+        return grantedByAtCall.get();
+    }
+
     private Promise<String> handle(RequestContext request, Authenticated authenticated) {
         received.set(authenticated);
-        liveAtCall.set(authenticated.grant()
-                                    .map(AdminGrant::live)
+        liveAtCall.set(authenticated.liveGrant()
+                                    .map(Option::isPresent)
                                     .or(false));
+
+        grantedByAtCall.set(authenticated.liveGrant()
+                                         .unwrap()
+                                         .map(grant -> grant.grantedBy().value())
+                                         .or(""));
 
         if (throwing) {
             throw new IllegalStateException("The granted probe route throws");

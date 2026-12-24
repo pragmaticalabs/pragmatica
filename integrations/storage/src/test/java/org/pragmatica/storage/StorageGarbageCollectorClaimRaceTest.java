@@ -421,6 +421,21 @@ class StorageGarbageCollectorClaimRaceTest {
         }
 
         @Override
+        public Option<Long> bytesInDoubt(BlockId blockId) {
+            return delegate.bytesInDoubt(blockId);
+        }
+
+        @Override
+        public void doubtBytes(BlockId blockId) {
+            delegate.doubtBytes(blockId);
+        }
+
+        @Override
+        public void confirmBytes(BlockId blockId, long doubt) {
+            delegate.confirmBytes(blockId, doubt);
+        }
+
+        @Override
         public AccessTracker accessTracker() {
             return delegate.accessTracker();
         }

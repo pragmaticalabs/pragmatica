@@ -198,6 +198,12 @@ class CapacityLifecycleGoldenTest {
         assertThat(rows.size()).as("row count").isGreaterThan(300);
     }
 
+    /// A slice of a concurrently appended list is cut from one snapshot: a live subList view throws on the next append.
+    private static <T> List<T> sliceFrom(List<T> live, int from) {
+        var snapshot = List.copyOf(live);
+        return snapshot.subList(from, snapshot.size());
+    }
+
     private String render() {
         return "# CapacityControlledLifecycle golden transition table (O3-0); node x unless stated; R=reservation, L=ledger, A=admission marker, P=node placement\n"
                + "# id | leader | start | step | result | x (phase before->after) | ledger delta | deleted | written | warnings | provider calls\n"
@@ -539,10 +545,6 @@ class CapacityLifecycleGoldenTest {
                 r.listed = List.of("x");
                 r.step("terminateNode(node)", () -> r.lc.terminateNode(X));
             });
-            run("executeAction/StopNode/OBSERVED", lead, r -> {
-                r.start(Start.OBSERVED);
-                r.step("executeAction(StopNode)", () -> r.lc.executeAction(new NodeAction.StopNode(X)));
-            });
             run("executeAction/StartNode/ABSENT", lead, r -> {
                 r.create = Create.SUCCESS;
                 r.step("executeAction(StartNode)", () -> r.lc.executeAction(new NodeAction.StartNode(r.spec(X, "worker"))));
@@ -741,6 +743,10 @@ class CapacityLifecycleGoldenTest {
                     r.start(start);
                     r.step("externalNode(node)", () -> r.lc.externalNode(X));
                 });
+                run("holdsReservation/" + start, lead, r -> {
+                    r.start(start);
+                    r.step("holdsReservation(node)", () -> r.lc.holdsReservation(X));
+                });
                 run("sourceOf/" + start, lead, r -> {
                     r.start(start);
                     r.step("sourceOf(node)", () -> r.lc.sourceOf(X));
@@ -898,12 +904,21 @@ class CapacityLifecycleGoldenTest {
             }
         }
 
+        /// The reservation of `X`. An observed one names its instance, except an external node's: the operator started it (#2146).
         CapacityReservationValue reservation(String source, String binding, String role, CapacityReservationPhase phase) {
-            return new CapacityReservationValue(source, binding, role, phase);
+            return reservation(X, source, binding, role, phase);
+        }
+
+        private static CapacityReservationValue reservation(NodeId node, String source, String binding, String role, CapacityReservationPhase phase) {
+            var value = new CapacityReservationValue(source, binding, role, phase);
+
+            return phase == CapacityReservationPhase.OBSERVED && !CapacityControlledLifecycle.isExternalBinding(binding)
+                   ? value.withInstanceId("instance-" + node.id())
+                   : value;
         }
 
         void seedReservation(NodeId node, String source, String binding, String role, CapacityReservationPhase phase) {
-            put(new AetherKey.CapacityReservationKey(node), reservation(source, binding, role, phase));
+            put(new AetherKey.CapacityReservationKey(node), reservation(node, source, binding, role, phase));
         }
 
         void deleteReservation(NodeId node) {
@@ -1094,7 +1109,7 @@ class CapacityLifecycleGoldenTest {
                 @Override public boolean isCloudManaged() { return true; }
                 @Override public Promise<InstanceInfo> instanceStatus(InstanceId instanceId, SourceName source) {
                     calls.add("status(" + instanceId.value() + ")");
-                    return Promise.success(instance("status"));
+                    return instanceId.value().startsWith("instance-") ? recorded(instanceId) : Promise.success(instance("status"));
                 }
                 @Override public void resetProvisionerState(Option<ClusterName> name) { calls.add("reset"); }
                 @Override public Promise<List<InstanceInfo>> listInstances(Map<String, String> tagFilter) {
@@ -1105,6 +1120,15 @@ class CapacityLifecycleGoldenTest {
                     calls.add("list(" + source.value() + ")");
                     return listing();
                 }
+            };
+        }
+
+        /// The by-id read agrees with the label lookup: an unlisted machine is gone.
+        private Promise<InstanceInfo> recorded(InstanceId instanceId) {
+            return switch (answer) {
+                case EMPTY -> EnvironmentError.instanceNotFound(instanceId).promise();
+                case FOUND -> Promise.success(instance(instanceId.value().substring("instance-".length())));
+                case FAIL -> Causes.<InstanceInfo>cause("transient inventory failure").promise();
             };
         }
 
@@ -1145,7 +1169,7 @@ class CapacityLifecycleGoldenTest {
                                  "del=" + deleted(before, after),
                                  "wrote=" + written(before, after),
                                  "warn=" + flushed,
-                                 "calls=" + calls.subList(callsFrom, calls.size())));
+                                 "calls=" + sliceFrom(calls, callsFrom)));
         }
 
         private String flush(int warningsFrom) {
@@ -1160,7 +1184,7 @@ class CapacityLifecycleGoldenTest {
             }
             var mine = new ArrayList<String>();
 
-            for (var warning : warnings.subList(warningsFrom, warnings.size())) {
+            for (var warning : sliceFrom(warnings, warningsFrom)) {
                 if (!warning.contains("@flush-marker")) {
                     mine.add(warning);
                 }
@@ -1184,7 +1208,6 @@ class CapacityLifecycleGoldenTest {
                 case Unit _ -> "";
                 case InstanceInfo info -> "(" + info.nodeId().or("?") + ")";
                 case ActionResult.NodeStarted started -> "(NodeStarted:" + started.instance().nodeId().or("?") + ")";
-                case ActionResult.NodeStopped stopped -> "(NodeStopped:" + stopped.nodeId().id() + ")";
                 case List<?> list -> list.stream().map(Rig::describe).toList().toString();
                 case Map<?, ?> map -> new TreeMap<>(map.entrySet().stream().collect(java.util.stream.Collectors.toMap(e -> String.valueOf(e.getKey()), e -> String.valueOf(e.getValue())))).toString();
                 case Option<?> option -> option.fold(() -> "(none)", inner -> "(some " + describe(inner) + ")");

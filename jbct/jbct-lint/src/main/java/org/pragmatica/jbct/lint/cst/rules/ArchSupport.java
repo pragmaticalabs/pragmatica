@@ -146,7 +146,7 @@ sealed interface ArchSupport permits ArchSupport.unused {
     /// The import node's text also carries the trivia after its terminating `;` (a following `///` block, #3065), so comments are
     /// stripped first (a `;` inside one must not end the body) and the body then ends at the first `;`; whitespace inside the
     /// qualified name (an import split over lines) is dropped.
-    private static String importBody(String importText) {
+    static String importBody(String importText) {
         var declaration = IMPORT_COMMENT.matcher(importText)
                                         .replaceAll(" ")
                                         .trim()
@@ -182,7 +182,7 @@ sealed interface ArchSupport permits ArchSupport.unused {
 
     /// Leading type name of a `Type` / `RefType` node: everything before the first generic `<` or
     /// array `[`, reduced to its last whitespace-delimited token (drops annotations / modifiers).
-    private static String typeHead(String typeText) {
+    static String typeHead(String typeText) {
         var head = typeText.trim();
         var lt = head.indexOf('<');
 

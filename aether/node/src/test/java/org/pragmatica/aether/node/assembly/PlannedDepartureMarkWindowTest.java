@@ -24,7 +24,7 @@ import org.pragmatica.aether.api.NodeDepartureNotifier;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.utility.warning.OperatorWarningSink;
@@ -104,7 +104,7 @@ class PlannedDepartureMarkWindowTest {
 
     @SuppressWarnings("unchecked")
     private static AlertManager alertManager() {
-        return AlertManager.alertManager(Mockito.mock(RabiaNode.class), (KVStore<AetherKey, AetherValue>) Mockito.mock(KVStore.class));
+        return AlertManager.alertManager(Mockito.mock(ClusterNode.class), (KVStore<AetherKey, AetherValue>) Mockito.mock(KVStore.class));
     }
 
     // ---- W1 (sites S1, D1, A1, A2, R-a): a directory scope change inside the DEAD window drops the mark ----

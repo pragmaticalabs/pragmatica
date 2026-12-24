@@ -1,0 +1,3 @@
+### Fixed (2026-12-23 — #4356: a node stop waited 2 s for an HTTP server that had already stopped)
+- **The app HTTP server stopped its listeners twice, and the second stop could time out although the server had stopped.** The first stop terminates the event loop; the second then waited its full 2 s bound for a notification that loop could no longer deliver, and the node's stop report named a failed step. A node stop could take 2 s longer for the same reason.
+- An HTTP/1.1 or HTTP/3 server is now stopped once: every later `HttpServer.stop()` call, concurrent or not, returns the outcome of the first, a failure included. A stop that failed is therefore not retried by calling `stop()` again. [verified: `HttpServerStopTest`, `StopOnceTest`]

@@ -42,22 +42,19 @@ class TextTest {
     @Test
     void testParseEnumFailure() {
         Text.parseEnum(TestEnum.class, "INVALID_VALUE")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testParseEnumNull() {
         Text.parseEnum(TestEnum.class, null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testParseEnumEmpty() {
         Text.parseEnum(TestEnum.class, "")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -73,15 +70,13 @@ class TextTest {
     @Test
     void testCompilePatternFailure() {
         Text.compilePattern("[invalid(")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testCompilePatternNull() {
         Text.compilePattern(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -97,8 +92,7 @@ class TextTest {
     @Test
     void testCompilePatternWithFlagsFailure() {
         Text.compilePattern("[invalid(", Pattern.CASE_INSENSITIVE)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -114,15 +108,13 @@ class TextTest {
     @Test
     void testDecodeBase64Failure() {
         Text.decodeBase64("not-valid-base64!!!")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testDecodeBase64Null() {
         Text.decodeBase64(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -146,15 +138,13 @@ class TextTest {
     void testDecodeBase64URLFailure() {
         // Use truly invalid base64 (invalid padding)
         Text.decodeBase64URL("!!!invalid!!!")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testDecodeBase64URLNull() {
         Text.decodeBase64URL(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -180,15 +170,13 @@ class TextTest {
     @Test
     void testDecodeBase64MIMEFailure() {
         Text.decodeBase64MIME("invalid!!!base64")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testDecodeBase64MIMENull() {
         Text.decodeBase64MIME(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     // Edge cases
@@ -197,16 +185,14 @@ class TextTest {
     void testParseEnumCaseSensitive() {
         // Lowercase should fail - enums are case-sensitive
         Text.parseEnum(TestEnum.class, "value_one")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testParseEnumWithWhitespace() {
         // Whitespace should cause failure
         Text.parseEnum(TestEnum.class, " VALUE_ONE ")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test

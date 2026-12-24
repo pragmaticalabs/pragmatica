@@ -135,6 +135,21 @@ public record EmberPortAllocator(Path lockDir,
         return PortBlock.checkSlots(slots).flatMap(checked -> scan(checked, excludedBases, deadline()));
     }
 
+    /// Claims exactly `ports`, all or none, without probing: `none` when any is held in this JVM's registry or by another process's
+    /// byte-range lock. The caller keeps the claim from the moment it selects the ports until its cluster no longer needs them, so a
+    /// port is never "probed free, then released" (#4121, #4122, #4139). A lock file that cannot be opened REFUSES the claim; it never
+    /// proceeds unlocked. Always claims through the registry and the locks: `claims(OFF)` is a seam of the block scan only.
+    public Result<Option<PortSetClaim>> tryClaim(List<Integer> ports) {
+        var owner = new Object();
+
+        return ClaimRegistry.take(ports, owner)
+               ? PortLockFile.lockAll(lockDir, ports)
+                             .onFailureRun(() -> ClaimRegistry.release(ports, owner))
+                             .onSuccess(locks -> locks.onEmpty(() -> ClaimRegistry.release(ports, owner)))
+                             .map(locks -> locks.map(held -> PortSetClaim.portSetClaim(ports, owner, held)))
+               : success(none());
+    }
+
     /// The start loop: a claim per attempt; a bind collision stops the cluster, releases the claim, counts a retry and moves
     /// to a fresh block; any other start failure fails at once; a cluster that cannot be stopped keeps its claim until JVM
     /// exit (M15).

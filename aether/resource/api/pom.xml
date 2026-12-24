@@ -57,6 +57,12 @@
             <groupId>org.pragmatica-lite</groupId>
             <artifactId>http-client</artifactId>
         </dependency>
+        <!-- HttpStatusAware: a claims refusal declares the 401 the SliceRouter answers (ruling C-4040-2) -->
+        <dependency>
+            <groupId>org.pragmatica-lite</groupId>
+            <artifactId>http-types</artifactId>
+            <version>${project.version}</version>
+        </dependency>
 
         <!-- Test dependencies -->
         <dependency>

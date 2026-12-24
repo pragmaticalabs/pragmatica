@@ -22,6 +22,11 @@ public sealed interface SheetError extends Cause {
         public String message() {
             return "Failed to read sheet '" + path + "': " + detail;
         }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to read the sheet file";
+        }
     }
 
     /// The TOML document itself is malformed (syntax, duplicate keys, unsupported feature).
@@ -29,6 +34,11 @@ public sealed interface SheetError extends Cause {
         @Override
         public String message() {
             return "Malformed sheet: " + detail;
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Malformed sheet";
         }
     }
 
@@ -72,6 +82,11 @@ public sealed interface SheetError extends Cause {
         @Override
         public String message() {
             return "Malformed [[" + table + "]] row #" + (index + 1) + ": " + detail;
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Malformed sheet row";
         }
     }
 

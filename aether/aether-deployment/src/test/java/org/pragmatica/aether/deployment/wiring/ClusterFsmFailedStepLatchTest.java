@@ -8,6 +8,7 @@ import java.util.List;
 
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.deployment.cluster.fsm2.Timing;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterEffect;
 import org.pragmatica.aether.deployment.cluster.fsm2.RoutedEvent;
 import org.pragmatica.utility.warning.OperatorWarningCode;
@@ -31,6 +32,10 @@ import static org.pragmatica.aether.deployment.wiring.WiringFixtures.ORDERS;
 /// The M1 throw lands at the first line of `ClusterFsm#step` (the clock read): `ClusterFsm` is final and no seam reaches the inside of a pass
 /// (`Settings#jitter` is read only from an input step). The kept state is the same wherever the throw lands, because the step's copy is discarded.
 class ClusterFsmFailedStepLatchTest {
+    /// Lane L7h: the leader heartbeat timer (1 s) is a step of its own; this test's controls count steps and injected failures under the
+    /// manual clock, so its heartbeat interval lies far beyond every advance it makes.
+    private static final Timing QUIET_HEARTBEAT = Timing.DEFAULT.withHeartbeatInterval(3_600_000L);
+
     private static final String PASSES = "aether_deployment_fsm_reconcile_passes_total";
     private static final String STEP_FAILED_LOG = "failed on an input and continues";
     private static final String FAILED = OperatorWarningCode.DEPLOYMENT_FSM_STEP_FAILED.code();
@@ -210,7 +215,7 @@ class ClusterFsmFailedStepLatchTest {
     @Test
     void aTickStepThrows_thenTwoTickPeriods_theTickFiresAgain() {
         try (var logs = LogCapture.capture(FsmRuntime.class, Level.ALL, false);
-             var rig = new ClusterRig()) {
+             var rig = new ClusterRig(QUIET_HEARTBEAT)) {
             assertThat(aTickStepThrows_thenTwoTickPeriods(rig, logs)).as("the new incarnation fires its POST_ACTIVATION and its TICK").isGreaterThanOrEqualTo(2);
         }
     }

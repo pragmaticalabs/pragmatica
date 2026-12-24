@@ -259,7 +259,7 @@ public interface SliceRouter {
                              ? HttpStatus.BAD_REQUEST
                              : HttpStatus.NOT_FOUND;
 
-                return problemResponse(status, HttpError.clientMessage(cause), request);
+                return problemResponse(cause, status, HttpError.clientMessage(cause), request);
             }
 
             private Promise<HttpResponseData> handleVersionedRoute(Route<?> route, HttpRequestContext request) {
@@ -397,9 +397,10 @@ public interface SliceRouter {
 
                 return ResponseSerializer.serialize(value, contentType, jsonCodec)
                                          .onFailure(cause -> logSerializationFailure(cause, request))
-                                         .fold(_ -> problemResponse(HttpStatus.INTERNAL_SERVER_ERROR,
-                                                                    "Serialization failed",
-                                                                    request),
+                                         .fold(cause -> problemResponse(cause,
+                                                                        HttpStatus.INTERNAL_SERVER_ERROR,
+                                                                        "Serialization failed",
+                                                                        request),
                                                body -> HttpResponseData.httpResponseData(status, headers, body));
             }
 
@@ -534,6 +535,20 @@ public interface SliceRouter {
 
             private HttpResponseData problemResponse(HttpStatus status, String detail, HttpRequestContext request) {
                 var problemDetail = ProblemDetail.problemDetail(status, detail, request.path(), request.requestId());
+
+                return HttpResponseData.httpResponseData(status.code(), PROBLEM_HEADERS, encodeProblem(problemDetail));
+            }
+
+            /// The answer for a failure with a cause behind it: the `type` is derived from that cause (`ProblemType` in http-types).
+            private HttpResponseData problemResponse(Cause cause,
+                                                     HttpStatus status,
+                                                     String detail,
+                                                     HttpRequestContext request) {
+                var problemDetail = ProblemDetail.problemDetail(cause,
+                                                                status,
+                                                                detail,
+                                                                request.path(),
+                                                                request.requestId());
 
                 return HttpResponseData.httpResponseData(status.code(), PROBLEM_HEADERS, encodeProblem(problemDetail));
             }

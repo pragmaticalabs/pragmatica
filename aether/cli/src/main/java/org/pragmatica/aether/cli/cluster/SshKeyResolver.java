@@ -128,7 +128,7 @@ public sealed interface SshKeyResolver {
         return path;
     }
 
-    record ReadFailed(String path, Throwable cause) implements Cause {
+    record ReadFailed(String path, Throwable cause) implements Cause.HoldsThrowable {
         @Override
         public String message() {
             return "Failed to read SSH public key file '" + path + "': " + cause.getMessage();

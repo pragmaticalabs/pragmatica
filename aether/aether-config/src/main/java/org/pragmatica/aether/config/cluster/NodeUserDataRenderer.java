@@ -5,7 +5,7 @@ package org.pragmatica.aether.config.cluster;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Pattern;
+import java.util.Locale;
 
 import org.pragmatica.aether.environment.ClusterSecretSource;
 import org.pragmatica.aether.environment.ClusterIdentityEnv;
@@ -41,7 +41,6 @@ import org.pragmatica.lang.Verify;
 public sealed interface NodeUserDataRenderer {
     record unused() implements NodeUserDataRenderer {}
 
-    Pattern PLAIN_SEMVER = Pattern.compile("^[0-9]+\\.[0-9]+\\.[0-9]+$");
     String JAR_REPO_PATH = "pragmaticalabs/pragmatica";
     /// #1021 — the JVM-mode launch surface. Shared with `BootstrapPhaseDeploy`, whose finalized-PEERS
     /// start rewrites [#JVM_ENV_FILE_PATH] and starts [#JVM_UNIT_NAME] rather than pattern-matching
@@ -60,18 +59,15 @@ public sealed interface NodeUserDataRenderer {
     String JVM_SECRET_FILE = ClusterSecretSource.jvmFile(ClusterSecretSource.SECRET_ENV);
     String JVM_LAUNCHER_PATH = "/opt/aether/run-node.sh";
 
-    /// A non-`X.Y.Z` version maps to its moving `-candidate` tag (what release.yml publishes while a release is under test); a RELEASED rc is tagged
-    /// without the suffix, so pin `jar_url = ".../v{version}/aether-node.jar"` for it (derivation vs release tagging is filed for rc5).
+    /// The release tag whose `aether-node.jar` a node of `version` downloads (#2093). The invariant: it equals the tag
+    /// release.yml publishes for that version. Every release, an rc included, is published under `v<version>`; a candidate
+    /// under `v<version>-candidate`, whose version string already ends in `-candidate`, so no suffix is ever appended. To follow
+    /// a candidate, set `[cluster] version` to the candidate version (or pin `jar_url`). The shell twin `derive_jar_tag` in
+    /// `tools/build-aether-vm-snapshot.sh` follows the same rule; `JarTagDerivationTest` runs both over one fixture list.
     static String deriveJarTag(String version) {
-        if (!Verify.Is.present(version)) {
-            return "vunknown";
-        }
-
-        if (PLAIN_SEMVER.matcher(version).matches()) {
-            return "v" + version;
-        }
-
-        return "v" + version + "-candidate";
+        return Verify.Is.present(version)
+               ? "v" + version
+               : "vunknown";
     }
 
     /// Placeholder a runtime profile's `image` / `jar_url` may carry to follow `[cluster] version` (#1543 part C).
@@ -225,7 +221,8 @@ public sealed interface NodeUserDataRenderer {
         } else {
             appendJvmInstall(sb,
                              resolveJarUrl(runtimeProfile,
-                                           config.cluster().version()));
+                                           config.cluster().version()),
+                             runtimeProfile.flatMap(RuntimeProfile::jarSha256));
             appendComposedConfig(sb, composedConfig);
             appendBackupDirectory(sb, backupPath, false);
             appendJvmRun(sb,
@@ -633,7 +630,7 @@ public sealed interface NodeUserDataRenderer {
         return Unit.unit();
     }
 
-    private static void appendJvmInstall(StringBuilder sb, String jarUrl) {
+    private static void appendJvmInstall(StringBuilder sb, String jarUrl, Option<String> jarSha256) {
         sb.append("# --- Install Java and Aether ---\n");
         sb.append("# JVM-mode jar URL: ").append(jarUrl).append('\n');
         sb.append("# Override via [runtime.<name>] jar_url = \"...\" for prereleases or private mirrors.\n");
@@ -654,11 +651,68 @@ public sealed interface NodeUserDataRenderer {
         sb.append("    apt-get update -qq\n");
         sb.append("    apt-get install -y -qq --no-install-recommends git\n");
         sb.append("fi\n");
+        appendVerifiedJarDownload(sb, jarUrl, jarSha256);
+    }
+
+    /// The JAR is downloaded aside and moved into place only after it passed every check that applies: a JAR of our
+    /// releases against the `SHA256SUMS` next to it, any JAR against a configured `jar_sha256`. The sums come from the
+    /// same release as the JAR, so they do not prove who published it.
+    private static void appendVerifiedJarDownload(StringBuilder sb, String jarUrl, Option<String> jarSha256) {
         sb.append("mkdir -p /opt/aether\n");
         sb.append("if [ ! -s /opt/aether/aether-node.jar ]; then\n");
-        sb.append("    curl -fsSL -o /opt/aether/aether-node.jar \\\n");
-        sb.append("        \"").append(jarUrl).append("\"\n");
+        sb.append("    refuse_jar() {\n");
+        sb.append("        rm -f /opt/aether/aether-node.jar.unverified\n");
+        sb.append("        echo \"ERROR: aether-node.jar refused: $1\" >&2\n");
+        sb.append("        exit 1\n");
+        sb.append("    }\n");
+        if (isReleaseAsset(jarUrl)) {
+            appendReleaseSumsFetch(sb, jarUrl);
+        }
+
+        sb.append("    curl -fsSL -o /opt/aether/aether-node.jar.unverified \\\n");
+        sb.append("        \"").append(jarUrl).append("\" || refuse_jar \"download failed\"\n");
+        sb.append("    actual=$(sha256sum /opt/aether/aether-node.jar.unverified | cut -d' ' -f1)\n");
+        if (isReleaseAsset(jarUrl)) {
+            appendMismatchRefusal(sb, "\"$expected\"", "");
+        }
+
+        jarSha256.onPresent(hash -> appendMismatchRefusal(sb,
+                                                          shellQuote(hash.strip().toLowerCase(Locale.ROOT)),
+                                                          " (jar_sha256)"));
+        if (!isReleaseAsset(jarUrl) && jarSha256.isEmpty()) {
+            sb.append("    echo \"WARNING: aether-node.jar was NOT verified: no SHA256SUMS for this URL and no jar_sha256 configured\" >&2\n");
+        }
+
+        sb.append("    mv /opt/aether/aether-node.jar.unverified /opt/aether/aether-node.jar\n");
         sb.append("fi\n\n");
+    }
+
+    private static boolean isReleaseAsset(String jarUrl) {
+        return jarUrl.toLowerCase(Locale.ROOT)
+                     .startsWith("https://github.com/" + JAR_REPO_PATH + "/releases/");
+    }
+
+    /// Leaves the listed hash in `$expected`; an entry matches on the last segment of its path.
+    private static void appendReleaseSumsFetch(StringBuilder sb, String jarUrl) {
+        var assetStart = jarUrl.lastIndexOf('/') + 1;
+        var asset = jarUrl.substring(assetStart);
+
+        sb.append("    curl -fsSL -o /opt/aether/SHA256SUMS \\\n");
+        sb.append("        \"")
+          .append(jarUrl, 0, assetStart)
+          .append("SHA256SUMS\" || refuse_jar \"could not download SHA256SUMS\"\n");
+        sb.append("    expected=$(awk -v name=\"")
+          .append(asset)
+          .append("\" '{ n = $2; sub(/^\\*/, \"\", n); sub(/.*\\//, \"\", n); if (n == name) print $1 }' /opt/aether/SHA256SUMS)\n");
+        sb.append("    [ -n \"$expected\" ] || refuse_jar \"SHA256SUMS has no entry for ").append(asset).append("\"\n");
+    }
+
+    private static void appendMismatchRefusal(StringBuilder sb, String expectedWord, String origin) {
+        sb.append("    [ \"$actual\" = ")
+          .append(expectedWord)
+          .append(" ] || refuse_jar \"checksum mismatch for aether-node.jar")
+          .append(origin)
+          .append("\"\n");
     }
 
     /// #1021 — a JVM-mode node is started BY SYSTEMD, not as a bare backgrounded `java -jar … &`.
@@ -758,7 +812,7 @@ public sealed interface NodeUserDataRenderer {
         sb.append("set -euo pipefail\n");
         sb.append("PEERS_ARG=\"\"\n");
         sb.append("if [ -n \"${AETHER_PEERS:-}\" ]; then PEERS_ARG=\"--peers=${AETHER_PEERS}\"; fi\n");
-        sb.append("exec java -XX:+ExitOnOutOfMemoryError ");
+        sb.append("exec java -XX:+ExitOnOutOfMemoryError -XX:+UseCompactObjectHeaders ");
         if (!jvmArgs.isEmpty()) {
             sb.append(jvmArgs).append(' ');
         }

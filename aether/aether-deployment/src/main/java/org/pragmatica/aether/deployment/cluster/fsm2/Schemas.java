@@ -12,10 +12,7 @@ import java.util.stream.Collectors;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.TxDraft;
-import org.pragmatica.aether.slice.blueprint.Blueprint;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
-import org.pragmatica.aether.slice.blueprint.BlueprintParser;
-import org.pragmatica.aether.slice.blueprint.DeploymentConfig;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -353,14 +350,11 @@ public sealed interface Schemas {
                         .flatMap(target -> target.owningBlueprint());
     }
 
-    /// The blueprint's declared `schema_required`, from its resources config; true when it cannot be resolved.
+    /// The blueprint's `schema_required` as resolved at publish; true when there is no blueprint entry.
     static boolean schemaRequired(ClusterModel m, BlueprintId owner) {
         return m.blueprints.get(owner)
-                           .flatMap(value -> value.blueprint()
-                                                  .resourcesConfig())
-                           .flatMap(toml -> BlueprintParser.parse(toml).option())
-                           .flatMap(Blueprint::deploymentConfig)
-                           .map(DeploymentConfig::schemaRequired)
+                           .map(value -> value.blueprint()
+                                              .schemaRequired())
                            .or(true);
     }
 

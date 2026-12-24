@@ -116,7 +116,7 @@ public final class SuppressionExtractor {
     /// Position of the last non-whitespace character within [start, end). Used to
     /// compute a scope's effective end line, excluding trailing whitespace that
     /// would otherwise spill into the next sibling's line.
-    private static int lastContentOffset(String source, int start, int end) {
+    public static int lastContentOffset(String source, int start, int end) {
         int i = Math.min(end, source.length()) - 1;
 
         while (i > start && Character.isWhitespace(source.charAt(i))) {

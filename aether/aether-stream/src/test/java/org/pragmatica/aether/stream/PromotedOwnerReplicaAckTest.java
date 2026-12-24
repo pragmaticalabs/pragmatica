@@ -45,12 +45,18 @@ import static org.pragmatica.aether.stream.StreamPartitionManager.streamPartitio
 /// This is the verifier's ms2 wedge in miniature: without the catch-up `X` appends at offset 20, `R` refuses the
 /// conflicting offset, no ack arrives and every publish times out "outcome unknown". With the promotion gate `X`
 /// first pulls 20..24 from `R`, appends at 25, and `R` acks.
+///
+/// C-4110-1 (#4110): the append stamps the epoch the gate admitted under, the committed record's [#OWNER_EPOCH], and the
+/// owner counts an ack only under the epoch its epoch source answers (B11). As in production (`StreamAssembly`: one committed
+/// epoch source for the manager and its replication manager, over the records the gate reads), the record, the manager's
+/// epoch source and the replication manager's epoch source agree.
 class PromotedOwnerReplicaAckTest {
     private static final String STREAM = "orders";
     private static final int PARTITION = 0;
     private static final NodeId X = new NodeId("x");
     private static final NodeId R = new NodeId("r");
     private static final TimeSpan ACK_BOUND = TimeSpan.timeSpan(3).seconds();
+    private static final Epoch OWNER_EPOCH = Epoch.epoch(0L, 3, 0);
 
     private final AtomicReference<ReplicationManager> ownerReplication = new AtomicReference<>();
     private StreamPartitionManager owner;
@@ -69,7 +75,10 @@ class PromotedOwnerReplicaAckTest {
         registry.registerReplica(STREAM, PARTITION, X);
         registry.registerReplica(STREAM, PARTITION, R);
         ownerReplication.set(ReplicationManager.replicationManager(X, registry, AcceptingReplicationTransport.accepting((target, message) -> deliver(receiver, message))));
+        ownerReplication.get()
+                        .ownerEpochs((_, _) -> OWNER_EPOCH);
         owner = streamPartitionManager(Long.MAX_VALUE, EvictionListener.NOOP, ownerReplication.get());
+        owner.ownerEpochSource((_, _) -> OWNER_EPOCH);
         assertThat(owner.createStream(config()).isSuccess()).isTrue();
         assertThat(replica.createStream(config()).isSuccess()).isTrue();
         seed(owner, "pre", 20);
@@ -115,7 +124,7 @@ class PromotedOwnerReplicaAckTest {
 
     private OwnerActivation gate() {
         var record = Option.some(StreamPartitionOwnershipValue.streamPartitionOwnershipValue(X,
-                                                                                             Epoch.epoch(0L, 3, 0),
+                                                                                             OWNER_EPOCH,
                                                                                              3,
                                                                                              HlcTimestamp.ZERO));
 

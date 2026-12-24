@@ -82,15 +82,15 @@ class ValueObjectModuleTest {
     void valueObjectDocument_refusesTheBareForm_aMissingOrNullComponent_andWhatTheFactoryRefuses() {
         assertRefused("\"a@b.c\"", new TypeToken<Email>() {}, "");
         assertRefused("[\"a@b.c\"]", new TypeToken<Email>() {}, "");
-        assertRefused("{}", new TypeToken<Email>() {}, "Email");
-        assertRefused("{\"value\":null}", new TypeToken<Email>() {}, "Email");
+        assertRefused("{}", new TypeToken<Email>() {}, "Missing member 'value' of value object Email");
+        assertRefused("{\"value\":null}", new TypeToken<Email>() {}, "Null member 'value' of value object Email");
         assertRefused("{\"value\":\"nope\"}", new TypeToken<Email>() {}, "not an email: nope");
     }
 
     @Test
     void valueObjectDocument_refusesANullComponent_evenWhereTheFactoryWouldAcceptIt() {
         assertThat(read("{\"value\":3}", new TypeToken<Count>() {})).isEqualTo(new Count(3));
-        assertRefused("{\"value\":null}", new TypeToken<Count>() {}, "expected Count");
+        assertRefused("{\"value\":null}", new TypeToken<Count>() {}, "Null member 'value' of value object Count");
     }
 
     // Nested is decided by the value's own position, so a value object stays bare as a map value or an element of a

@@ -1,5 +1,6 @@
 package org.pragmatica.jbct.format;
 
+import org.pragmatica.jbct.format.flow.FlowFormatter;
 import org.pragmatica.jbct.shared.SourceFile;
 
 import java.nio.file.Path;
@@ -8,7 +9,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.pragmatica.jbct.format.JbctFormatter.jbctFormatter;
+import static org.pragmatica.jbct.format.flow.FlowFormatter.flowFormatter;
 
 /// `new Class<?>[0]` was reformatted to `new Class< ?>[0]` (#621).
 ///
@@ -21,7 +22,7 @@ import static org.pragmatica.jbct.format.JbctFormatter.jbctFormatter;
 /// The output still compiled (Java permits whitespace inside type arguments) and was idempotent, so
 /// nothing caught it until a full build reformatted the one file in the corpus that uses the shape.
 class WildcardSpacingTest {
-    private final JbctFormatter formatter = jbctFormatter();
+    private final FlowFormatter formatter = flowFormatter();
 
     @Test
     void format_keepsWildcardGlued_inArrayCreation() {

@@ -65,6 +65,7 @@ class KillReclaimTest {
     private Process spawnHolder() throws Exception {
         var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         var command = List.of(java,
+                              "-XX:+UseCompactObjectHeaders",
                               "-cp",
                               System.getProperty("java.class.path"),
                               HoldChild.class.getName(),

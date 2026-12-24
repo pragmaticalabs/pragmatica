@@ -178,6 +178,7 @@ class EmberWorkerQuorumLossTest {
                 throw new AssertionError("timed out waiting: " + what);
             }
 
+            // Poll interval of the bounded await: the loop exits on the condition, not on elapsed time.
             sleep(250);
         }
     }

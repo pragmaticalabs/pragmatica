@@ -73,9 +73,11 @@ import org.slf4j.LoggerFactory;
 /// **Every step is wired.** The switch over `LocalStep` is exhaustive, so a step added to the enum is a compile error here and not a step that
 /// fails at run time. A step handed no artifact (or `NOTIFY_CONFIG` handed no key) fails loudly rather than being skipped.
 ///
-/// **`UNLOAD` and the store.** `SliceStore.unloadSlice` takes the entry out of its map before it stops and cleans up, so an unload that fails
-/// leaves a leaked class loader but never a slice the store still lists. That is what makes the node FSM's "not loaded" after any UNLOAD true of
-/// the store (pinned by `SliceStoreTest`).
+/// **`UNLOAD` and the store.** `SliceStore.unloadSlice` takes the entry out of its map, then releases the config watches, stops the slice and
+/// cleans up (unregister, close the class loader) whatever the earlier steps did, and returns the first failure (#3933). So an unload that
+/// fails (a failed or timed-out `stop()`, a failed release) leaves neither a registered slice nor an open class loader, and never a slice the
+/// store still lists. That is what makes the node FSM's "not loaded" after any UNLOAD true of the store (pinned by `SliceStoreTest` and
+/// `SliceStoreUnloadFailureTest`).
 ///
 /// **`EVICT` and the store.** `SliceStore.loadSlice` removes its own entry when the load fails (`SliceStore.java:254`), but the removal is a
 /// promise callback and may trail the FSM's `EVICT` by a moment, so a failed entry can still be there when `EVICT` arrives. `unloadSlice`

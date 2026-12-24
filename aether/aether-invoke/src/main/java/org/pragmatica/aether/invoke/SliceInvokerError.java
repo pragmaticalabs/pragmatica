@@ -20,7 +20,16 @@ public sealed interface SliceInvokerError extends Cause {
 
         @Override
         public String message() {
-            return "Invocation failed for " + artifact + ":" + method + ": " + cause.message();
+            return describe(cause.message());
+        }
+
+        @Override
+        public String clientMessage() {
+            return describe(cause.clientMessage());
+        }
+
+        private String describe(String reason) {
+            return "Invocation failed for " + artifact + ":" + method + ": " + reason;
         }
     }
 
@@ -47,9 +56,18 @@ public sealed interface SliceInvokerError extends Cause {
 
         @Override
         public String message() {
+            return describe(timeout.message());
+        }
+
+        @Override
+        public String clientMessage() {
+            return describe(timeout.clientMessage());
+        }
+
+        private String describe(String reason) {
             return "Outcome unknown for " + artifact
                  + ":" + method
-                 + ": no response within the invocation timeout (" + timeout.message()
+                 + ": no response within the invocation timeout (" + reason
                  + ")";
         }
     }
@@ -79,7 +97,16 @@ public sealed interface SliceInvokerError extends Cause {
 
         @Override
         public String message() {
-            return "No instance of " + artifact + ":" + method + " accepted the request: " + refusal.message();
+            return describe(refusal.message());
+        }
+
+        @Override
+        public String clientMessage() {
+            return describe(refusal.clientMessage());
+        }
+
+        private String describe(String reason) {
+            return "No instance of " + artifact + ":" + method + " accepted the request: " + reason;
         }
     }
 

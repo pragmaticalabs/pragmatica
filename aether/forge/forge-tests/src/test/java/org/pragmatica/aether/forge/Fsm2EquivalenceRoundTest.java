@@ -275,7 +275,7 @@ class Fsm2EquivalenceRoundTest {
                 // whether the dead leader held a share of the placement is the allocator's choice, not a race between the kill and the engine's
                 // first batch (dev12: LEGACY had committed a LOAD on its leader before the kill, FSM2 had committed nothing: 4 vs 3 nodes).
                 awaitTrue("the first placement put committed", WAIT, () -> recorder.placed(echo));
-                cluster.killNode(leader, false).await(TimeSpan.timeSpan(60).seconds());
+                LifecycleAwait.nodeSettled("kill leader " + leader, cluster, cluster.killNode(leader, false));
                 awaitTrue("a new leader",
                           WAIT,
                           () -> cluster.currentLeader()
@@ -288,7 +288,7 @@ class Fsm2EquivalenceRoundTest {
                 var placement = publishAndPlace(cluster, recorder, echo, 3);
                 var victim = hostOfAnInstance(cluster, echo);
 
-                cluster.killNode(victim, scenario == Scenario.E07).await(TimeSpan.timeSpan(60).seconds());
+                LifecycleAwait.nodeSettled("kill " + victim, cluster, cluster.killNode(victim, scenario == Scenario.E07));
                 awaitTrue("3 ACTIVE after losing " + victim, WAIT, () -> active(cluster, echo) == 3);
                 yield placement;
             }

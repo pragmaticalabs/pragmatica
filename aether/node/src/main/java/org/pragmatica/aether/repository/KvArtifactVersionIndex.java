@@ -5,6 +5,7 @@
 package org.pragmatica.aether.repository;
 
 import java.util.List;
+import java.util.Map;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
@@ -16,14 +17,17 @@ import org.pragmatica.aether.resource.artifact.ArtifactStore;
 import org.pragmatica.aether.resource.artifact.ArtifactVersionIndex;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactContentKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactPointerKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactVersionsKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactContentValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactPointerValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactVersionsValue;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Put;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 
@@ -115,6 +119,39 @@ public final class KvArtifactVersionIndex implements ArtifactVersionIndex {
     public Promise<Boolean> isArchived(Artifact artifact) {
         return Promise.success(committed(ArtifactBase.artifactBase(artifact)).isArchived(artifact.version()
                                                                                                  .withQualifier()));
+    }
+
+    /// The local committed pointer, like every read of this index.
+    @Override
+    public Promise<Option<ArtifactPointerValue>> pointer(ArtifactFile file) {
+        return ArtifactVersionIndex.pointerKey(file).map(key -> store.get(key)
+                                                                     .filter(ArtifactPointerValue.class::isInstance)
+                                                                     .map(ArtifactPointerValue.class::cast));
+    }
+
+    /// The version's file list: its pointers in the local committed state, read under one store monitor hold.
+    @Override
+    public Promise<Map<String, ArtifactPointerValue>> pointers(Artifact artifact) {
+        return Promise.success(ArtifactVersionIndex.pointersOf(store.snapshotWithRevision(ArtifactPointerKey.class::isInstance)
+                                                                    .entries(),
+                                                               artifact));
+    }
+
+    /// ONE apply of the whole batch; the applier merges each `Put` into the committed pointer ([ArtifactPointerValue#mergeInto]).
+    @Override
+    public Promise<Unit> commitPointers(Artifact artifact, Map<String, ArtifactPointerValue> byFileName) {
+        return ArtifactVersionIndex.keyed(artifact, byFileName)
+                                   .async()
+                                   .flatMap(this::applyPointers);
+    }
+
+    private Promise<Unit> applyPointers(Map<ArtifactPointerKey, ArtifactPointerValue> batch) {
+        return cluster.apply(batch.entrySet()
+                                  .stream()
+                                  .<KVCommand<AetherKey>> map(entry -> new Put<>(entry.getKey(),
+                                                                                 entry.getValue()))
+                                  .toList())
+                      .mapToUnit();
     }
 
     private Promise<Unit> submit(Artifact artifact, ArtifactVersionsValue value) {

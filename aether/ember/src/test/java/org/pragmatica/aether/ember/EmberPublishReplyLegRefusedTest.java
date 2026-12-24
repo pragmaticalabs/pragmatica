@@ -36,7 +36,7 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 /// #2569: the governor's management-forward REPLY to the entry node is refused by the transport (as a backpressured FORWARD
 /// lane refuses it). Before the fix `ManagementServer` ignored the send outcome, so the entry never received the reply, its
 /// forward timed out at 2.5 s and the client got 503 "outcome unknown" for an acknowledged publish. Now the reply is re-sent
-/// (`ForwardReplyResender`).
+/// (`ForwardReplySender`).
 @PortBudget
 class EmberPublishReplyLegRefusedTest {
     private static final int CLUSTER_SIZE = 3;
@@ -56,6 +56,7 @@ class EmberPublishReplyLegRefusedTest {
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
     private static final long LEADER_BUDGET_MS = 90_000L;
     private static final long ISR_BUDGET_MS = 60_000L;
+    private static final long PROMOTION_BUDGET_MS = 60_000L;
     private static final String NAMESPACE = "ember";
     private static final String NAME = "refusedcatchup0";
     private static final String VERSION = "1.0.0";
@@ -111,6 +112,9 @@ class EmberPublishReplyLegRefusedTest {
             .as("create %s", NAME)
             .startsWith("2");
         var owner = awaitFullIsr().owner().id();
+
+        awaitOwnerPromoted(owner);
+
         var governor = streamingGovernor();
         var refused = new AtomicInteger();
 
@@ -150,6 +154,23 @@ class EmberPublishReplyLegRefusedTest {
         }
 
         throw new AssertionError("no committed ISR of " + CLUSTER_SIZE + " for " + ENGINE_KEY + " within " + ISR_BUDGET_MS + "ms");
+    }
+
+    /// The owner's serving read refuses (`OwnerNotActivated`) until the owner finished catch-up and promoted the partition; a
+    /// committed full ISR does not imply that, so the first publish must not be sent before this gate opens.
+    private void awaitOwnerPromoted(String ownerId) {
+        var deadline = System.currentTimeMillis() + PROMOTION_BUDGET_MS;
+        var ownerNode = cluster.getNode(ownerId).unwrap();
+
+        while (System.currentTimeMillis() < deadline) {
+            if (ownerNode.streamPartitionManager().readServing(ENGINE_KEY, 0, 0L, 1).isSuccess()) {
+                return;
+            }
+
+            sleepQuietly(50L);
+        }
+
+        throw new AssertionError("owner " + ownerId + " did not promote " + ENGINE_KEY + "[0] within " + PROMOTION_BUDGET_MS + "ms");
     }
 
     /// The record every node agrees on, or none while they differ.

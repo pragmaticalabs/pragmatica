@@ -1,0 +1,2 @@
+### Fixed (2026-12-23 — #4362: a server stop reported a timed-out close when no carrier thread was free)
+- **An HTTP or TCP server stop could report a timeout although the server had closed in time.** The listener for a finished close was attached from a new virtual thread. On a host with every carrier thread busy it was attached too late, or not before the bound expired. It is now attached on the calling thread. No time bound changed: a close or an event loop termination that really does not finish still times out. [verified: `HttpServerStopTest`, `ServerStopTest`]

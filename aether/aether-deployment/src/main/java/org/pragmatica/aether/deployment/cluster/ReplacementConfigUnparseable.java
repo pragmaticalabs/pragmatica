@@ -16,4 +16,9 @@ public record ReplacementConfigUnparseable(String parseFailure) implements Cause
         return "the committed cluster configuration does not parse (" + parseFailure
              + "), so the source of a node whose record carries none cannot be derived; fix the committed configuration";
     }
+
+    @Override
+    public String clientMessage() {
+        return "The committed cluster configuration does not parse";
+    }
 }

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.storage.AppendLog.WalRecord;
 import org.pragmatica.lang.Unit;
@@ -127,56 +128,70 @@ class AppendLogTest {
         }
     }
 
-    /// The bounded `replay` scan keeps recovery's validity rules (#2201 C-02): it stops cleanly at the first record whose
-    /// CRC or length frame is wrong, whether that record is delivered or skipped, returns the valid prefix, and never
-    /// buffers the rest of the file for a length that runs past it. The file is corrupted under the open log, as a bad
+    /// The bounded `replay` scan keeps recovery's validity rules (#2201 C-02, outcome amended by C-A2-1): it delivers
+    /// nothing at or after the first record whose CRC or length frame is wrong, whether that record is delivered or skipped,
+    /// fails with `LogDamaged` naming its byte position instead of returning the prefix as a success, and never buffers the
+    /// rest of the file for a length that runs past it. The file is corrupted under the open log, as a bad
     /// sector or a torn write would leave it. Each test names the mutation that reddens it.
     @Nested
     class ReplayValidity {
         private static final int PAYLOAD = 1024;
         private static final int FRAME = 24 + PAYLOAD;
 
-        /// Red under "a delivered record's CRC is not checked".
+        /// Red under "a delivered record's CRC is not checked" and under "a bad frame ends the replay as a success".
         @Test
-        void replay_stopsBeforeADeliveredRecordWhoseCrcIsWrong() throws IOException {
+        void replay_failsLogDamagedAtADeliveredRecordWhoseCrcIsWrong() throws IOException {
             var wal = logOf("crc-delivered.wal", 5);
+            var size = Files.size(dir.resolve("crc-delivered.wal"));
 
             corrupt("crc-delivered.wal", 2L * FRAME + 24, (byte) 0x5A);
 
-            assertThat(offsetsOf(replayAll(wal, -1L))).containsExactly(0L, 1L);
+            var delivered = new ArrayList<WalRecord>();
+
+            assertThat(replayFailure(wal, -1L, delivered)).isEqualTo(new AppendLog.WalError.LogDamaged(dir.resolve("crc-delivered.wal"), 2L * FRAME, size));
+            assertThat(offsetsOf(delivered)).containsExactly(0L, 1L);
             wal.close();
         }
 
-        /// A skipped record is still validated: the scan stops at it, so nothing after it is delivered. Red under "a
+        /// A skipped record is still validated: the replay fails at it, so nothing after it is delivered. Red under "a
         /// skipped record's CRC is not checked".
         @Test
-        void replay_stopsAtASkippedRecordWhoseCrcIsWrong() throws IOException {
+        void replay_failsLogDamagedAtASkippedRecordWhoseCrcIsWrong() throws IOException {
             var wal = logOf("crc-skipped.wal", 5);
+            var size = Files.size(dir.resolve("crc-skipped.wal"));
 
             corrupt("crc-skipped.wal", 1L * FRAME + 24, (byte) 0x5A);
 
-            assertThat(replayAll(wal, 2L)).isEmpty();
+            var delivered = new ArrayList<WalRecord>();
+
+            assertThat(replayFailure(wal, 2L, delivered)).isEqualTo(new AppendLog.WalError.LogDamaged(dir.resolve("crc-skipped.wal"), 1L * FRAME, size));
+            assertThat(delivered).isEmpty();
             wal.close();
         }
 
-        /// A negative length ends the valid prefix; the replay succeeds with it. Red under "a negative length is not
-        /// refused" (the scan then fails instead of returning the prefix).
+        /// A negative length is damage: the records before it are delivered, then the replay fails. Red under "a negative
+        /// length is not refused" and under "a bad frame ends the replay as a success".
         @Test
-        void replay_stopsAtANegativeLength_andReturnsThePrefix() throws IOException {
+        void replay_failsLogDamagedAtANegativeLength_afterDeliveringThePrefix() throws IOException {
             var wal = logOf("negative.wal", 5);
+            var size = Files.size(dir.resolve("negative.wal"));
 
             writeLength("negative.wal", 3L * FRAME, -1);
 
-            assertThat(offsetsOf(replayAll(wal, -1L))).containsExactly(0L, 1L, 2L);
+            var delivered = new ArrayList<WalRecord>();
+
+            assertThat(replayFailure(wal, -1L, delivered)).isEqualTo(new AppendLog.WalError.LogDamaged(dir.resolve("negative.wal"), 3L * FRAME, size));
+            assertThat(offsetsOf(delivered)).containsExactly(0L, 1L, 2L);
             wal.close();
         }
 
-        /// A delivered record whose length runs past the end of the file stops the scan without buffering what remains:
-        /// a replay of the second half of a ~4 MiB log, whose first delivered record claims one byte more than the file
-        /// holds after its header, allocates far less than the 2 MiB after it. Red under "no length bound" and under "the
-        /// bound does not advance with the scan".
+        /// A delivered record whose length runs past the end of the file is damage below the written position: the replay
+        /// fails `LogDamaged` at it without buffering what remains (C-A2-1). A replay of the second half of a ~4 MiB log,
+        /// whose first delivered record claims one byte more than the file holds after its header, delivers nothing and
+        /// allocates far less than the 2 MiB after it. Red under "no length bound", under "the bound does not advance
+        /// with the scan" and under "a scan that stops below the written position succeeds".
         @Test
-        void replay_aLengthPastTheEnd_stopsWithoutBufferingTheRest() throws IOException {
+        void replay_aLengthPastTheEnd_failsLogDamagedWithoutBufferingTheRest() throws IOException {
             var wal = logOf("past-end.wal", 4_096);
             var size = Files.size(dir.resolve("past-end.wal"));
 
@@ -185,21 +200,23 @@ class AppendLogTest {
             var threads = (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
             var thread = Thread.currentThread().threadId();
             var before = threads.getThreadAllocatedBytes(thread);
-            var records = replayAll(wal, 2_047L);
+            var records = new ArrayList<WalRecord>();
+            var failure = replayFailure(wal, 2_047L, records);
             var allocated = threads.getThreadAllocatedBytes(thread) - before;
 
+            assertThat(failure).isEqualTo(new AppendLog.WalError.LogDamaged(dir.resolve("past-end.wal"), 2_048L * FRAME, size));
             assertThat(records).isEmpty();
             assertThat(allocated).as("bytes allocated by a replay stopped at a length past the end").isLessThan(1024L * 1024);
             wal.close();
         }
 
         /// A length that FITS the file but is corrupt (a flipped header: record 0 of a ~34 MiB log claims the rest of the
-        /// file, so its CRC is wrong) ends the valid prefix as recovery's rules do, without buffering what it claims: the
-        /// replay succeeds with nothing delivered and allocates far less than the file (v-2520 H3, know 73fd8d9759). Red
+        /// file, so its CRC is wrong) is damage at byte 0, without buffering what it claims: the
+        /// replay fails `LogDamaged` with nothing delivered and allocates far less than the file (v-2520 H3, know 73fd8d9759). Red
         /// under "a delivered record is read whole before its CRC is checked", which allocates the claimed length and on a
         /// small heap dies with `OutOfMemoryError`.
         @Test
-        void replay_aCorruptLengthThatFitsTheFile_stopsWithoutBufferingIt() throws IOException {
+        void replay_aCorruptLengthThatFitsTheFile_failsLogDamagedWithoutBufferingIt() throws IOException {
             var wal = logOf("in-bounds.wal", 32_768);
             var size = Files.size(dir.resolve("in-bounds.wal"));
 
@@ -208,10 +225,12 @@ class AppendLogTest {
             var threads = (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
             var thread = Thread.currentThread().threadId();
             var before = threads.getThreadAllocatedBytes(thread);
-            var records = replayAll(wal, -1L);
+            var records = new ArrayList<WalRecord>();
+            var failure = replayFailure(wal, -1L, records);
             var allocated = threads.getThreadAllocatedBytes(thread) - before;
 
             assertThat(size).isGreaterThan(32L * 1024 * 1024);
+            assertThat(failure).isEqualTo(new AppendLog.WalError.LogDamaged(dir.resolve("in-bounds.wal"), 0L, size));
             assertThat(records).isEmpty();
             assertThat(allocated).as("bytes allocated by a replay stopped at a corrupt length inside a %d byte log", size)
                                  .isLessThan(1024L * 1024);
@@ -1120,6 +1139,12 @@ class AppendLogTest {
         var records = new ArrayList<WalRecord>();
         wal.replay(afterOffset, records::add).onFailure(c -> fail(c.message()));
         return records;
+    }
+
+    private static Cause replayFailure(AppendLog wal, long afterOffset, List<WalRecord> delivered) {
+        Cause failure = wal.replay(afterOffset, delivered::add).fold(cause -> cause, unit -> null);
+
+        return failure;
     }
 
     private static List<Long> offsetsOf(List<WalRecord> records) {

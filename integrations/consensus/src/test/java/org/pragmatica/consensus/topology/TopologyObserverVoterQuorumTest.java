@@ -103,7 +103,7 @@ class TopologyObserverVoterQuorumTest {
             sleepBriefly(deliveryDelayMillis);
             notifications.add(notification);
         });
-        var observer = TopologyObserver.topologyObserver(fiveCoreConfig(), router, source).unwrap();
+        var observer = TopologyObserver.topologyObserver(fiveCoreConfig(), router, source, TopologyObserver.NEVER_DECOMMISSIONED, router).unwrap();
 
         observer.installVoterConfiguration(FIVE_VOTERS);
         source.show(Set.of(SELF, A, B, C, D));

@@ -25,7 +25,6 @@ import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.MembershipDecision;
-import org.pragmatica.consensus.topology.TransportObservation;
 
 
 public interface ClusterDeploymentEvents extends ClusterFsmEvent {
@@ -57,8 +56,6 @@ public interface ClusterDeploymentEvents extends ClusterFsmEvent {
     /// baseline), so without this arm `handleNodeRemoval` was unreachable for a dead worker and its
     /// allocation-pool slot and KV footprint lingered forever.
     record WorkerLeaveReceived(WorkerLeaveDecision decision) implements ClusterDeploymentEvents {}
-
-    record SelfShutdownReceived(TransportObservation.SelfShutdown selfShutdown) implements ClusterDeploymentEvents {}
 
     /// #688 — the leader recorded a DRAINING readiness report from `nodeId` (the pong fan's
     /// `onDrainingReported`). This is the production entry to the leader-side drain eviction; the

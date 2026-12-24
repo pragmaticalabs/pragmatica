@@ -101,7 +101,7 @@ DEGRADED has a concrete, measurable trigger (`< RF`) because RF is the floor of 
 
 ### 3.4 Governor
 
-**Election: unchanged mechanics, new read source.** Incumbent-sticky, lowest-alive-NodeId among community members (`GovernorElection.java:16-47`), reading the **FSM projection scoped to the community** (the unification-spec read-source swap deferred to #241 — delivered here) instead of raw SWIM state. Re-election bumps `communityTerm`; the new governor re-announces and reconciles community membership against the DHT (Option E governor-death rule).
+**Election: unchanged mechanics, new read source.** Incumbent-sticky, lowest-alive-NodeId among community members (`GovernorElection.java:16-47`), reading the **FSM projection scoped to the community** (the unification-spec read-source swap deferred to #241 — delivered here) instead of raw SWIM state. A nomination replaces the incumbent only after it has left the roster; a rostered incumbent is replaced only by core recovery (`hierarchical-cluster-contract-spec.md` §8, with the times). Re-election bumps `communityTerm`; the new governor re-announces and reconciles community membership against the DHT (Option E governor-death rule).
 
 **Duties:** (a) announce (30 s, the liveness signal); (b) reconcile members vs `CommunityValue.targetSize` — report deficit/surplus to the leader as evidence (the leader provisions/drains; the governor never provisions); (c) relay the scoped watch stream to followers (§6); (d) aggregate Tier-3 telemetry (heartbeat 500 ms, metrics 5 s — `WorkerConfig.java:36-39`, finally wired) and push compact evidence to the leader `ControlLoop` (existing route, `AetherNode.java:3533`); (e) curate the community sample for joiner seeding (§5); (f) drive intra-community DHT re-replication on member death (§7); (g) participate in the governor mesh for cross-community DHT relay (§7).
 
@@ -131,7 +131,7 @@ Registered with the per-node `MembershipFsm` as the worker-case projection; the 
 
 ### 4.2 Worker departure / death
 
-Per-node FSM mechanics are unchanged (SWIM-FAULTY ∧ liveness-gone → DEAD). Scoped consequences: the governor observes the death (community SWIM/heartbeat), removes the member from its next announcement, triggers DHT re-replication (§7), and reports the deficit; the **leader** provisions a replacement targeted at the **same `(source, role)` pool** (the FSM descriptor of the dead node carries `source` into DEAD — source-aware replacement, #241 comment 3), assigned by the growth comparator (usually the same community). A dead governor → re-election (§3.4) → announcement with bumped term; the leader sees continuity, not death of the community.
+Per-node FSM mechanics are unchanged (SWIM-FAULTY ∧ liveness-gone → DEAD). Scoped consequences: the governor observes the death (community SWIM/heartbeat), removes the member from its next announcement, triggers DHT re-replication (§7), and reports the deficit; the **leader** provisions a replacement targeted at the **same `(source, role)` pool** (the FSM descriptor of the dead node carries `source` into DEAD — source-aware replacement, #241 comment 3), assigned by the growth comparator (usually the same community). A dead governor → its DEAD edge removes it from the roster → re-election (§3.4) → announcement with bumped term; the leader sees continuity, not death of the community.
 
 ### 4.3 Worker drain & scale-down
 

@@ -1,0 +1,2 @@
+### Added
+- Membership: a joining core now reports that it is up by sending `NodeReady` (wire tag 3152) to every core every 5 s while its record is `ADMITTED`, and the leader activates the node on a report that names its admitted life. A node that sends no valid report within `join_timeout` (default 2 min; after a leader change, never less than two `NodeReady` intervals) is departed as `NONE_NEVER_JOINED`. Such a node cannot rejoin under the same NodeId in this release: restart it under a new NodeId.

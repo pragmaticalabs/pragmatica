@@ -46,6 +46,38 @@ class DrainWireTest {
         assertThat(SystemTags.tagFor(AcceptId.class.getName())).isEqualTo(2969);
     }
 
+    /// #3980 D2 codec verdict: the new cause is appended before the sentinel. Ordinals 0..4 are unchanged (stored records keep their meaning),
+    /// the new cause round-trips, and an OLDER node (the pre-#3980 table, six constants) reads the new ordinal as its own UNKNOWN and the new
+    /// UNKNOWN's ordinal as out of range, also UNKNOWN: it can never read an at-risk end as COMPLETED.
+    @Test
+    void endCauseDataAtRisk_roundTrips_keepsOldOrdinals_andAnOlderNodeReadsItAsUnknown() {
+        var atRisk = end(A, 3, EndCause.COMPLETED_WITH_DATA_AT_RISK, true);
+
+        assertThat((DrainEnd) roundTrip(atRisk)).isEqualTo(atRisk);
+        assertThat(List.of(EndCause.COMPLETED, EndCause.CANCELLED, EndCause.SUPERSEDED, EndCause.TERMINATED, EndCause.ATTESTED))
+            .extracting(Enum::ordinal).containsExactly(0, 1, 2, 3, 4);
+        assertThat(olderNodeReads(EndCause.COMPLETED_WITH_DATA_AT_RISK)).isEqualTo(OlderEndCause.UNKNOWN);
+        assertThat(olderNodeReads(EndCause.UNKNOWN)).isEqualTo(OlderEndCause.UNKNOWN);
+        assertThat(olderNodeReads(EndCause.ATTESTED)).isEqualTo(OlderEndCause.ATTESTED);
+    }
+
+    /// The `EndCause` table before #3980 D2, as an older node holds it.
+    private enum OlderEndCause {
+        COMPLETED,
+        CANCELLED,
+        SUPERSEDED,
+        TERMINATED,
+        ATTESTED,
+        UNKNOWN
+    }
+
+    private static OlderEndCause olderNodeReads(EndCause written) {
+        ByteBuf buf = Unpooled.buffer();
+        SliceCodec.writeCompact(buf, written.ordinal());
+
+        return SliceCodec.readEnum(buf, OlderEndCause.values(), OlderEndCause.UNKNOWN);
+    }
+
     @Test
     void drainView_roundTripsWithEveryFieldOfItsEntries() {
         var instance = ReportedInstance.reportedInstance("aws", "i-1").unwrap();

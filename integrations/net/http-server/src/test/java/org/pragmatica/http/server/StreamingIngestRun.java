@@ -40,6 +40,7 @@ final class StreamingIngestRun {
     static Outcome run(String protocol, long size, long timeoutMinutes) throws Exception {
         var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         var process = new ProcessBuilder(java,
+                                         "-XX:+UseCompactObjectHeaders",
                                          "-Xmx" + HEAP_MB + "m",
                                          "-XX:MaxDirectMemorySize=" + HEAP_MB + "m",
                                          "-cp",

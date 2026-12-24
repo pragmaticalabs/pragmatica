@@ -15,6 +15,8 @@ import java.util.Random;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
@@ -38,9 +40,20 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.storage.Anchor;
+import org.pragmatica.storage.AnchorName;
+import org.pragmatica.storage.BlockId;
+import org.pragmatica.storage.BlockStat;
 import org.pragmatica.storage.ByteRange;
 import org.pragmatica.storage.ContentStore;
+import org.pragmatica.storage.ContentStoreConfig;
+import org.pragmatica.storage.Cursor;
+import org.pragmatica.storage.DegradeReporter;
+import org.pragmatica.storage.KeyShard;
 import org.pragmatica.storage.ObjectRef;
+import org.pragmatica.storage.Page;
+import org.pragmatica.storage.StorageTier;
+import org.pragmatica.storage.TierLevel;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -59,6 +72,11 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     @Override
     boolean streamingIngest() {
         return true;
+    }
+
+    @Override
+    String maxFilesRefusalType() {
+        return "urn:pragmatica:problem:upload-ingest-error.limit-exceeded";
     }
 
     private static byte[] random(int size, long seed) {
@@ -510,7 +528,7 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         var entry = org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue.RouteEntry.activeRoute("POST", "/remote/", "create", "UNSPECIFIED", "UNSPECIFIED", 0, List.of(), List.of(), true, 4 * MIB, 0);
 
         registerRoute(node, entry);
-        publishRouteTableUntilServed(Protocol.H1, "/remote/");
+        publishRouteTableOnce(Protocol.H1, "/remote/");
         var reply = client(Protocol.H1).post("/remote/", Option.some(KEY_A), 64 * 1024, Mode.DECLARED);
 
         assertThat(reply.status()).isEqualTo(503);
@@ -649,7 +667,7 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
         var entry = org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue.RouteEntry.activeRoute("POST", "/remote/", "create", "UNSPECIFIED", "UNSPECIFIED", 0, List.of(), List.of(), true, 4 * MIB, 0);
 
         registerRoute(node, entry);
-        publishRouteTableUntilServed(Protocol.H1, "/remote/");
+        publishRouteTableOnce(Protocol.H1, "/remote/");
     }
 
     private record Gated(boolean deleteFinishedAtAnswer, Option<HttpStatus> status) {}
@@ -750,5 +768,239 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
 
         return ((AppHttpServerAdapter) server).classify(new Head("req-u2", HttpMethod.POST, "/api/upload/x", headers,
                                                                  QueryParams.queryParams(Map.of())));
+    }
+
+    // ---- server-side work longer than the QUIC idle timeout (#4072)
+
+    /// How long the first block write stalls: past the QUIC idle timeout, 5 s on both ends (the listener's
+    /// `maxIdleTimeout` and [H3Probe]'s), and well inside the HTTP/1.1 client's 15 s read timeout and the server's own
+    /// stall bound (the 60 s read timeout).
+    private static final TimeSpan PAST_QUIC_IDLE = timeSpan(6).seconds();
+    /// Armed by a test once its server started, so nothing the start writes can take the stall.
+    private final AtomicBoolean stallNextWrite = new AtomicBoolean();
+
+    /// #4072: the 150-file upload of `aRouteMayDeclareMoreFilesThanTheDecodersDefaultCap`, with the disk's first block
+    /// write stalled past the QUIC idle timeout (the first one after the server started), as a slow fsync on a loaded host does. The server holds the request's body
+    /// on its storage the whole time. Over HTTP/1.1 the request is answered once the write lands.
+    @Test
+    void aStorageStallPastTheQuicIdleTimeout_isAnswered_overHttp1() throws Exception {
+        contentTier = _ -> StallingTier.stallingTier(memoryContent(), stallNextWrite, PAST_QUIC_IDLE);
+        start(Protocol.H1, defaults(), 10 * MIB);
+        stallNextWrite.set(true);
+
+        assertThat(statusOf(Protocol.H1, "/api/manyfiles/", multipart(filesOf(150)))).as("control: the server completes the stalled upload").isEqualTo(200);
+        assertThat(served.get()).isEqualTo(1);
+    }
+
+    /// Over HTTP/3 the request is owed a response or a stream reset, never silence: 200 when the connection outlives the
+    /// stall, 503 when the server gives up on its storage before the connection idles out. Red at b9d0e218d5: the server
+    /// sends nothing while it waits, the connection idles out at 5 s, and the exchange reads `closed`.
+    @Test
+    void aStorageStallPastTheQuicIdleTimeout_isAnswered_overHttp3() throws Exception {
+        contentTier = _ -> StallingTier.stallingTier(memoryContent(), stallNextWrite, PAST_QUIC_IDLE);
+        start(Protocol.H3, defaults(), 10 * MIB);
+        stallNextWrite.set(true);
+
+        assertThat(statusOf(Protocol.H3, "/api/manyfiles/", multipart(filesOf(150)))).as("an answer, not an idled-out connection").isIn(200, 503);
+    }
+
+    // ---- the stall bound counts from the last completed block write (#4354)
+
+    /// The configured `idle_timeout`, which is also the bound on an `accept` with no block write completing.
+    private static final TimeSpan SHORT_STALL_BOUND = timeSpan(2).seconds();
+
+    /// Thirty small files arrive in one chunk, two block writes each (block and manifest), each far under the bound and
+    /// their sum far over it: storage is progressing the whole time, so the upload is stored.
+    @Test
+    void manySmallWritesUnderTheStallBound_whoseSumExceedsIt_areNotRefusedAsStalled() throws Exception {
+        contentTier = _ -> StallingTier.slowTier(memoryContent(), stallNextWrite, timeSpan(100).millis());
+        start(Protocol.H1, defaults().withIdleTimeout(SHORT_STALL_BOUND), 10 * MIB);
+        stallNextWrite.set(true);
+        var parts = new Part[30];
+
+        for (var index = 0; index < parts.length; index++) {
+            parts[index] = new Part("f" + index, "f" + index + ".bin", random(64, index));
+        }
+
+        var started = System.nanoTime();
+        var status = statusOf(Protocol.H1, "/api/manyfiles/", multipart(parts));
+
+        assertThat(status).as("every block write completed within the stall bound").isEqualTo(200);
+        assertThat(System.nanoTime() - started).as("control: the writes together outlasted the bound")
+                                               .isGreaterThan(SHORT_STALL_BOUND.nanos());
+        assertThat(served.get()).isEqualTo(1);
+    }
+
+    /// One file of a full write window of blocks, the n-th completing n steps after the start: the commit waits for all of
+    /// them in one `accept`, longer than the bound, while no two completions are further apart than a step.
+    @Test
+    void aMultiBlockCommit_whoseBlocksOutlastTheStallBound_isNotRefusedAsStalled() throws Exception {
+        var blocks = ContentStoreConfig.DEFAULT_WRITE_WINDOW;
+        var fileBytes = blocks * ContentStoreConfig.contentStoreConfig().chunkSizeBytes();
+        contentTier = _ -> StallingTier.staggeredTier(memoryContent(), stallNextWrite, blocks, timeSpan(800).millis());
+        start(Protocol.H1, defaults().withIdleTimeout(SHORT_STALL_BOUND), fileBytes + MIB);
+        stallNextWrite.set(true);
+
+        var started = System.nanoTime();
+        var status = statusOf(Protocol.H1, "/api/manyfiles/", multipart(new Part("big", "big.bin", random(fileBytes, 7))));
+
+        assertThat(status).as("a block completed within every stall bound").isEqualTo(200);
+        assertThat(System.nanoTime() - started).as("control: the blocks together outlasted the bound")
+                                               .isGreaterThan(SHORT_STALL_BOUND.nanos());
+        assertThat(served.get()).isEqualTo(1);
+    }
+
+    /// The other half: a block write that never completes ends the upload at the bound.
+    @Test
+    void aBlockWriteThatNeverCompletes_isRefusedAsStalled() throws Exception {
+        contentTier = _ -> StallingTier.hungTier(memoryContent(), stallNextWrite);
+        start(Protocol.H1, defaults().withIdleTimeout(SHORT_STALL_BOUND), 10 * MIB);
+        stallNextWrite.set(true);
+
+        assertThat(statusOf(Protocol.H1, "/api/manyfiles/", multipart(filesOf(3)))).as("a never-completing block write is answered, not waited on")
+                                                                                   .isEqualTo(503);
+        assertThat(served.get()).isZero();
+    }
+
+    /// A disk whose block writes go through `onPut`, which may delay or swallow them; every other call goes straight
+    /// through.
+    private static final class StallingTier implements StorageTier {
+        private final StorageTier disk;
+        private final Function<Supplier<Promise<Unit>>, Promise<Unit>> onPut;
+
+        private StallingTier(StorageTier disk, Function<Supplier<Promise<Unit>>, Promise<Unit>> onPut) {
+            this.disk = disk;
+            this.onPut = onPut;
+        }
+
+        /// The next block write, once `armed`, is held for `stall` before it reaches the disk.
+        static StallingTier stallingTier(StorageTier disk, AtomicBoolean armed, TimeSpan stall) {
+            return new StallingTier(disk,
+                                    write -> armed.compareAndSet(true, false)
+                                             ? delayed(stall, write)
+                                             : write.get());
+        }
+
+        /// Every block write, once `armed`, is held for `delay`.
+        static StallingTier slowTier(StorageTier disk, AtomicBoolean armed, TimeSpan delay) {
+            return new StallingTier(disk,
+                                    write -> armed.get()
+                                             ? delayed(delay, write)
+                                             : write.get());
+        }
+
+        /// Once `armed`, the n-th of the first `count` block writes is held for n times `step`, so writes issued together
+        /// complete one `step` apart; later writes go straight through.
+        static StallingTier staggeredTier(StorageTier disk, AtomicBoolean armed, int count, TimeSpan step) {
+            var writes = new AtomicInteger();
+
+            return new StallingTier(disk,
+                                    write -> armed.get()
+                                             ? staggered(writes.incrementAndGet(), count, step, write)
+                                             : write.get());
+        }
+
+        private static Promise<Unit> staggered(int ordinal, int count, TimeSpan step, Supplier<Promise<Unit>> write) {
+            return ordinal <= count
+                   ? delayed(timeSpan(ordinal * step.millis()).millis(), write)
+                   : write.get();
+        }
+
+        /// The next block write, once `armed`, never completes.
+        static StallingTier hungTier(StorageTier disk, AtomicBoolean armed) {
+            return new StallingTier(disk,
+                                    write -> armed.compareAndSet(true, false)
+                                             ? Promise.promise()
+                                             : write.get());
+        }
+
+        private static Promise<Unit> delayed(TimeSpan delay, Supplier<Promise<Unit>> write) {
+            return Promise.<Unit>promise(delay, Result::unitResult).flatMap(_ -> write.get());
+        }
+
+        @Override
+        public Promise<Unit> put(BlockId id, byte[] content) {
+            return onPut.apply(() -> disk.put(id, content));
+        }
+
+        @Override
+        public Promise<Option<byte[]>> get(BlockId id) {
+            return disk.get(id);
+        }
+
+        @Override
+        public Promise<Unit> delete(BlockId id) {
+            return disk.delete(id);
+        }
+
+        @Override
+        public Promise<Boolean> exists(BlockId id) {
+            return disk.exists(id);
+        }
+
+        @Override
+        public TierLevel level() {
+            return disk.level();
+        }
+
+        @Override
+        public long usedBytes() {
+            return disk.usedBytes();
+        }
+
+        @Override
+        public long maxBytes() {
+            return disk.maxBytes();
+        }
+
+        @Override
+        public boolean isShared() {
+            return disk.isShared();
+        }
+
+        @Override
+        public boolean isDurable() {
+            return disk.isDurable();
+        }
+
+        @Override
+        public Promise<Option<BlockStat>> stat(BlockId id) {
+            return disk.stat(id);
+        }
+
+        @Override
+        public Promise<Page<BlockStat>> scan(KeyShard shard, Option<Cursor> after, int limit) {
+            return disk.scan(shard, after, limit);
+        }
+
+        @Override
+        public Promise<Boolean> touch(BlockId id) {
+            return disk.touch(id);
+        }
+
+        @Override
+        public Promise<Unit> putAnchor(AnchorName name, long version, byte[] value) {
+            return disk.putAnchor(name, version, value);
+        }
+
+        @Override
+        public Promise<Option<Anchor>> latestAnchor(AnchorName name) {
+            return disk.latestAnchor(name);
+        }
+
+        @Override
+        public Promise<Unit> pruneAnchors(AnchorName name, long below, int scanLimit) {
+            return disk.pruneAnchors(name, below, scanLimit);
+        }
+
+        @Override
+        public Unit release() {
+            return disk.release();
+        }
+
+        @Override
+        public Unit reportTo(DegradeReporter reporter) {
+            return disk.reportTo(reporter);
+        }
     }
 }

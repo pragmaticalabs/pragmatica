@@ -1,6 +1,7 @@
 package org.pragmatica.jbct.parser;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -10,6 +11,7 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.pragmatica.lang.Option;
+import org.pragmatica.peg.cst.CstArray;
 
 
 /// Navigation utilities for the v6-based CST. Takes `Cursor` arguments and `RuleKind`
@@ -21,7 +23,7 @@ public final class CstNodes {
     /// Direct children of the node. Empty for `Leaf` and `ErrorNode`.
     public static List<Cursor> children(Cursor node) {
         return switch (node) {
-            case Cursor.Branch b -> b.children().toList();
+            case Cursor.Branch b -> b.childList();
             case Cursor.Leaf _, Cursor.ErrorNode _ -> List.of();
         };
     }
@@ -59,7 +61,9 @@ public final class CstNodes {
 
     // ===== Search (DFS) =====
     public static List<Cursor> findAll(Cursor root, RuleKind kind) {
-        return findAll(root, n -> n.kindIs(kind));
+        return root.tree()
+                   .findAll(root.idx(),
+                            kind);
     }
 
     public static List<Cursor> findAll(Cursor root, Predicate<Cursor> predicate) {
@@ -68,7 +72,9 @@ public final class CstNodes {
     }
 
     public static Option<Cursor> findFirst(Cursor root, RuleKind kind) {
-        return findFirst(root, n -> n.kindIs(kind));
+        return root.tree()
+                   .findFirst(root.idx(),
+                              kind);
     }
 
     public static Option<Cursor> findFirst(Cursor root, Predicate<Cursor> predicate) {
@@ -118,33 +124,27 @@ public final class CstNodes {
         return Option.none();
     }
 
-    /// Path from `root` to `target` (inclusive). Returns `none` if `target` isn't a
-    /// descendant. Equality uses cursor span (which is unique within one CstArray).
+    /// Path from `root` to `target` (inclusive). Returns `none` if `target` isn't `root` or a
+    /// descendant of it, including a target from another tree. Follows the parent links of the
+    /// CstArray, so the cost is the depth of `target`, not the size of the tree.
     public static Option<List<Cursor>> findAncestorPath(Cursor root, Cursor target) {
+        var cst = target.cst();
         var path = new ArrayList<Cursor>();
 
-        if (findPath(root, target, path)) {
-            return Option.some(path);
+        if (cst != root.cst()) {
+            return Option.none();
         }
 
-        return Option.none();
-    }
+        for (int idx = target.idx(); idx != CstArray.NO_NODE; idx = cst.parentAt(idx)) {
+            path.add(Cursor.wrap(target.tree(), idx));
+            if (idx == root.idx()) {
+                Collections.reverse(path);
 
-    private static boolean findPath(Cursor current, Cursor target, List<Cursor> path) {
-        path.add(current);
-        if (current.idx() == target.idx() && current.cst() == target.cst()) {
-            return true;
-        }
-
-        for (var child : children(current)) {
-            if (findPath(child, target, path)) {
-                return true;
+                return Option.some(path);
             }
         }
 
-        path.removeLast();
-
-        return false;
+        return Option.none();
     }
 
     // ===== Traversal =====
@@ -155,9 +155,17 @@ public final class CstNodes {
         }
     }
 
+    /// `root` and its descendants in preorder. Lazy: nothing past the last consumed node is
+    /// visited. Walks the CstArray by index, so a node costs the same at any depth.
     public static Stream<Cursor> stream(Cursor root) {
-        return Stream.concat(Stream.of(root),
-                             children(root).stream().flatMap(CstNodes::stream));
+        var tree = root.tree();
+        var cst = tree.cst();
+        var start = root.idx();
+        var preorder = IntStream.iterate(start,
+                                         idx -> idx != CstArray.NO_NODE,
+                                         idx -> CstTree.nextPreorder(cst, start, idx));
+
+        return preorder.mapToObj(idx -> Cursor.wrap(tree, idx));
     }
 
     // ===== Children by index/rule =====
@@ -198,13 +206,7 @@ public final class CstNodes {
     }
 
     public static boolean hasChildOfRule(Cursor node, RuleKind kind) {
-        for (var child : children(node)) {
-            if (child.kindIs(kind)) {
-                return true;
-            }
-        }
-
-        return false;
+        return node instanceof Cursor.Branch branch && branch.hasChildOfKind(kind);
     }
 
     public static int count(Cursor root, RuleKind kind) {
@@ -464,7 +466,12 @@ public final class CstNodes {
     }
 
     public static List<Cursor> findAllMethods(Cursor root) {
-        return findAll(root, CstNodes::isMethodMember);
+        return root.tree()
+                   .findAllOf(root.idx(),
+                              METHOD_MEMBER_KINDS)
+                   .stream()
+                   .filter(member -> hasChildOfRule(member, RuleKind.METHOD_DECL))
+                   .toList();
     }
 
     /// Return the `Type` (return-type) node for a method member. Walks

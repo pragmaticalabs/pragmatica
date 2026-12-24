@@ -188,7 +188,7 @@ class HierarchyAuthorityAcceptanceTest {
         receiver.setInboundFaultFilter((peer, message) -> {
             if (peer.equals(sender.self()) && message instanceof ClusterSyncPing ping) {
                 if (!ping.drainNodes()
-                         .contains(receiver.self())) return false;
+                         .containsKey(receiver.self())) return false;
 
                 seen.incrementAndGet();
             }
@@ -205,7 +205,7 @@ class HierarchyAuthorityAcceptanceTest {
                                            term,
                                            1,
                                            Set.of(),
-                                           Set.of(receiver.self()),
+                                           Map.of(receiver.self(), 0L),
                                            Map.of(receiver.self(), "DRAINING"),
                                            Set.of(),
                                            true,
@@ -305,7 +305,7 @@ class HierarchyAuthorityAcceptanceTest {
                                        0,
                                        0,
                                        Set.of(),
-                                       Set.of(),
+                                       Map.of(),
                                        Map.of(),
                                        Set.of(),
                                        false,

@@ -34,9 +34,9 @@ import static org.pragmatica.lang.Promise.unitPromise;
 /// [#get(Object)] and [#get(Object, ReadConsistency)] with [ReadConsistency#BOUNDED_STALE] serve the
 /// local committed-prefix read. [ReadConsistency#LINEARIZABLE] routes through an optional
 /// [LinearizableEntityServe] (committed-owner routing + no-op round + post-round epoch fence); when that
-/// component is absent — the no-arg form, and the single-owner in-memory cut generally — a
-/// `LINEARIZABLE` read degrades to the local read, which on a single owner already reflects every
-/// acknowledged write. The wired form ([#inMemoryDurableEntity(NodeId, EntityPartitionArc,
+/// component is absent — the no-arg form — a `LINEARIZABLE` read refuses with
+/// [EntityError.LinearizableUnavailable] (#3924: no owner proof, never a silent local read), matching the
+/// fenced-log entity's unwired form. The wired form ([#inMemoryDurableEntity(NodeId, EntityPartitionArc,
 /// CommittedPartitionOwnerSource, Option, Option)]) is exercised by tests.
 ///
 /// Neither form reaches a running node: [DurableEntityFactory] provisions only the fenced-log
@@ -97,7 +97,7 @@ final class InMemoryDurableEntity<K, S, C extends Mutator<S>> implements Durable
     }
 
     /// [ReadConsistency#BOUNDED_STALE] serves the local read [#get]; [ReadConsistency#LINEARIZABLE] routes
-    /// through the owner-serve pipeline when wired, else degrades to the local read.
+    /// through the owner-serve pipeline when wired, else refuses with [EntityError.LinearizableUnavailable].
     @Override
     public Promise<Option<S>> get(K key, ReadConsistency consistency) {
         return switch (consistency) {
@@ -107,11 +107,13 @@ final class InMemoryDurableEntity<K, S, C extends Mutator<S>> implements Durable
     }
 
     private Promise<Option<S>> readLinearizable(K key) {
-        // Unwired fold-to-local is honest ONLY while this entity is process-local single-copy (one map,
-        // one serialized writer => a local get is trivially linearizable). The moment the entity gains
-        // cross-node replication (#349 / Phase 3), an unwired LINEARIZABLE read MUST become a named
-        // rejection (LinearizableUnavailable), never a silent local read — revisit this fold there.
-        return linearizableServe.fold(() -> get(key), serve -> serve.serve(key));
+        // Unwired (#3924): no owner proof, so the read refuses with LinearizableUnavailable, as the
+        // fenced-log entity does — the same invariant at every site, never a silent local read.
+        return linearizableServe.fold(() -> linearizableUnavailable(key), serve -> serve.serve(key));
+    }
+
+    private static <S> Promise<Option<S>> linearizableUnavailable(Object key) {
+        return new EntityError.LinearizableUnavailable(String.valueOf(key)).promise();
     }
 
     @Override

@@ -13,6 +13,7 @@ import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 import org.pragmatica.aether.invoke.InvocationAdmission;
@@ -73,7 +74,6 @@ import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.MembershipDecision;
-import org.pragmatica.consensus.topology.TransportObservation;
 import org.pragmatica.http.CommonContentType;
 import org.pragmatica.http.HttpError;
 import org.pragmatica.http.HttpStatus;
@@ -119,6 +119,7 @@ import io.netty.handler.codec.http3.Http3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.aether.http.AppHttpServerAdapter.SecurityStatusMessage.securityStatusMessage;
 import static org.pragmatica.lang.Unit.unit;
 
 
@@ -191,11 +192,6 @@ public interface AppHttpServer {
     @MessageReceiver
     @Contract
     void onNodeDecommissioned(MembershipDecision.NodeDecommissioned nodeDecommissioned);
-
-    // Self-shutdown cleanup hook: kept on TransportObservation stream because self-shutdown is not a cluster decision.
-    @MessageReceiver
-    @Contract
-    void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown);
 
     Option<HttpForwarder> httpForwarder();
     Option<HttpRoutePublisher> httpRoutePublisher();
@@ -335,6 +331,7 @@ class AppHttpServerAdapter implements AppHttpServer {
     private final TlsRotation tlsRotation = TlsRotation.tlsRotation("app-http");
     private final AppHttpConfig config;
     private final NodeId selfNodeId;
+    private final ForwardReplySender replySender;
     private final HttpRouteRegistry routeRegistry;
     private final Option<HttpRoutePublisher> httpRoutePublisher;
     private final Option<ClusterNetwork> clusterNetwork;
@@ -380,6 +377,15 @@ class AppHttpServerAdapter implements AppHttpServer {
     /// here. No-op unless a test installs a hook.
     private volatile Runnable beforePublish = () -> {};
 
+    /// #3952 test seam: runs after a rotation bound its new listeners and before it reports them to the FSM, so a test
+    /// can land `stop()` (or a quorum drop) in that window by program order instead of by a timing guess. No-op unless
+    /// a test installs a hook.
+    private volatile Runnable beforeRotationReport = () -> {};
+
+    /// #3952 test seam: runs after the rotation report was dispatched and before its verdict is read, so a test can
+    /// land a stop and a restart in the window between the two. No-op unless a test installs a hook.
+    private volatile Consumer<AppHttpContext> afterRotationReport = _ -> {};
+
     AppHttpServerAdapter(AppHttpConfig config,
                          ForwardingTimeouts forwardingTimeouts,
                          NodeId selfNodeId,
@@ -398,6 +404,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                          AccessibilityFilter accessibilityFilter) {
         this.config = config;
         this.selfNodeId = selfNodeId;
+        this.replySender = ForwardReplySender.forwardReplySender(() -> selfNodeId);
         this.routeRegistry = routeRegistry;
         this.httpRoutePublisher = httpRoutePublisher;
         this.clusterNetwork = clusterNetwork;
@@ -547,8 +554,11 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                           ? startH3Server()
                                                           : Promise.success(unit()))
                            : startH3Server();
-
-        return startPromise.onSuccess(_ -> onStartCompleted());
+        // #3991: a MAP stage, not an `onSuccess` observer: an observer runs concurrently with whoever awaits this promise, so a caller
+        // registering a route the moment start() resolved raced the start's own first route-table publish and could see it install a
+        // snapshot already holding that route. As a stage, "start() resolved" implies "the first route-table publish has happened"
+        // (the same pattern as AetherNode's #644 stage).
+        return startPromise.map(_ -> onStartCompleted());
     }
 
     @Contract
@@ -564,8 +574,10 @@ class AppHttpServerAdapter implements AppHttpServer {
         }
     }
 
-    private void onStartCompleted() {
+    private Unit onStartCompleted() {
         publishRouteTable();
+
+        return unit();
     }
 
     private Promise<Unit> startH1Server() {
@@ -601,6 +613,18 @@ class AppHttpServerAdapter implements AppHttpServer {
     @Contract
     void beforePublishForTest(Runnable hook) {
         beforePublish = hook;
+    }
+
+    /// #3952 test seam — see [#beforeRotationReport].
+    @Contract
+    void beforeRotationReportForTest(Runnable hook) {
+        beforeRotationReport = hook;
+    }
+
+    /// #3952 test seam — see [#afterRotationReport].
+    @Contract
+    void afterRotationReportForTest(Consumer<AppHttpContext> hook) {
+        afterRotationReport = hook;
     }
 
     private HttpServer holdAtPublishGate(HttpServer server) {
@@ -702,6 +726,8 @@ class AppHttpServerAdapter implements AppHttpServer {
 
     @Override
     public Promise<Unit> stop() {
+        // #4063: ends the lifetime of the reply re-sends, so none armed before this runs after it.
+        replySender.stop();
         var servers = context.currentServers();
 
         context.dispatch(new AppHttpEvents.StopRequested());
@@ -801,10 +827,16 @@ class AppHttpServerAdapter implements AppHttpServer {
     /// "the rotation resolved" implies "the new listeners are recorded".
     private Promise<AppHttpContext.ServerPair> recordRotationApplied(AppHttpContext.ServerPair pair,
                                                                      RouteTable currentRoutes) {
-        context.dispatch(new AppHttpEvents.CertRotationApplied(pair.server(), pair.h3(), currentRoutes));
+        beforeRotationReport.run();
+        var report = new AppHttpEvents.CertRotationApplied(pair.server(), pair.h3(), currentRoutes);
+
+        context.dispatch(report);
+        afterRotationReport.accept(context);
         // A report that Stopped or Starting discarded closed the new pair: the certificate is not applied, so the
         // rotation must not resolve as applied (cert automation would otherwise record a rotation that never took effect).
-        return context.isRotationDiscarded()
+        // The verdict is the report's own mark, written by the handler during the dispatch (#3952): reading the machine's
+        // state here would see a later stop or restart instead of the state that handled this report.
+        return report.wasDiscarded()
                ? AppHttpRotationError.General.ROTATION_DISCARDED.promise()
                : Promise.success(pair);
     }
@@ -1182,7 +1214,7 @@ class AppHttpServerAdapter implements AppHttpServer {
 
     @Contract
     private void refuseUpload(ResponseWriter response, UploadIngestError cause, String path, String requestId) {
-        sendProblem(response, cause.status(), HttpError.clientMessage(cause), path, requestId);
+        sendProblem(response, cause, cause.status(), HttpError.clientMessage(cause), path, requestId);
     }
 
     /// What an upload reserves from the byte budget: its `Content-Length` when it declares one that is a size, else the most
@@ -1243,7 +1275,7 @@ class AppHttpServerAdapter implements AppHttpServer {
 
     private void retryLater(ResponseWriter response, HttpStatus status, Cause cause, String path, String requestId) {
         response.header("Retry-After", String.valueOf(UploadConfig.RETRY_AFTER_SECONDS));
-        sendProblem(response, status, HttpError.clientMessage(cause), path, requestId);
+        sendProblem(response, cause, status, HttpError.clientMessage(cause), path, requestId);
     }
 
     /// Package-private so the gate tests can dispatch a stored upload whose route or security changed after its head.
@@ -1512,6 +1544,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                                      requestId,
                                                                      local))
                        .onPresent(cause -> sendProblem(response,
+                                                       cause,
                                                        cause.httpStatus(),
                                                        HttpError.clientMessage(cause),
                                                        path,
@@ -1793,7 +1826,12 @@ class AppHttpServerAdapter implements AppHttpServer {
 
         recordSecurityDenial(cause, path, requestId, method);
         maybeAddAuthenticateHeader(response, statusAndMessage.status(), cause);
-        sendProblem(response, statusAndMessage.status(), statusAndMessage.clientMessage(), path, requestId);
+        sendProblem(response,
+                    statusAndMessage.clientCause(),
+                    statusAndMessage.status(),
+                    statusAndMessage.clientMessage(),
+                    path,
+                    requestId);
     }
 
     @Contract
@@ -1821,26 +1859,48 @@ class AppHttpServerAdapter implements AppHttpServer {
         };
     }
 
-    record SecurityStatusMessage(HttpStatus status, String clientMessage) {}
+    /// `clientCause` is the cause the client text is taken from: the problem `type` is derived from it, never from the
+    /// refused `cause` behind it, so the type says no more than the text does.
+    record SecurityStatusMessage(HttpStatus status, String clientMessage, Cause clientCause) {
+        static SecurityStatusMessage securityStatusMessage(HttpStatus status, String clientMessage, Cause clientCause) {
+            return new SecurityStatusMessage(status, clientMessage, clientCause);
+        }
+    }
 
     /// #2926: package-visible so the status of every [SecurityError] case can be asserted without the HTTP pipeline.
     /// 503 with no challenge when the key fetch itself failed (the server, not the credential, is at fault), 401 for every
     /// authentication failure (missing, invalid, expired, wrong issuer/audience, unknown key, bad
-    /// signature), 403 only for an authenticated caller lacking a role; the client text never says which check failed.
+    /// signature), 403 only for an authenticated caller lacking a role; the client text never says which check failed,
+    /// and neither does the problem `type` (#2791): a refusal whose text hides the check answers the type of
+    /// [SecurityError#INVALID_TOKEN].
     static SecurityStatusMessage mapSecurityError(Cause cause) {
         return switch (cause) {
-            case SecurityError.MissingCredentials mc -> new SecurityStatusMessage(HttpStatus.UNAUTHORIZED, mc.message());
-            case SecurityError.TokenExpired _ -> new SecurityStatusMessage(HttpStatus.UNAUTHORIZED, "Token expired");
-            case SecurityError.SignatureInvalid _, SecurityError.IssuerMismatch _, SecurityError.AudienceMismatch _, SecurityError.KeyNotFound _ -> new SecurityStatusMessage(HttpStatus.UNAUTHORIZED,
-                                                                                                                                                                              "Invalid token");
-            case SecurityError.InvalidCredentials _ -> new SecurityStatusMessage(HttpStatus.UNAUTHORIZED,
-                                                                                 "Invalid credentials");
-            case SecurityError.InsufficientRole _, SecurityError.AccessDenied _ -> new SecurityStatusMessage(HttpStatus.FORBIDDEN,
-                                                                                                             cause.message());
-            case SecurityError.JwksFetchFailed _ -> new SecurityStatusMessage(HttpStatus.SERVICE_UNAVAILABLE,
-                                                                              "Authentication temporarily unavailable");
-            default -> new SecurityStatusMessage(HttpStatus.UNAUTHORIZED, "Authentication failed");
+            case SecurityError.MissingCredentials mc -> securityStatusMessage(HttpStatus.UNAUTHORIZED,
+                                                                              mc.message(),
+                                                                              cause);
+            case SecurityError.TokenExpired _ -> securityStatusMessage(HttpStatus.UNAUTHORIZED, "Token expired", cause);
+            case SecurityError.SignatureInvalid _, SecurityError.IssuerMismatch _, SecurityError.AudienceMismatch _, SecurityError.KeyNotFound _ -> securityStatusMessage(HttpStatus.UNAUTHORIZED,
+                                                                                                                                                                          "Invalid token",
+                                                                                                                                                                          SecurityError.INVALID_TOKEN);
+            case SecurityError.InvalidCredentials _ -> securityStatusMessage(HttpStatus.UNAUTHORIZED,
+                                                                             "Invalid credentials",
+                                                                             cause);
+            case SecurityError.InsufficientRole _, SecurityError.AccessDenied _ -> securityStatusMessage(HttpStatus.FORBIDDEN,
+                                                                                                         cause.clientMessage(),
+                                                                                                         cause);
+            case SecurityError.JwksFetchFailed _ -> securityStatusMessage(HttpStatus.SERVICE_UNAVAILABLE,
+                                                                          "Authentication temporarily unavailable",
+                                                                          cause);
+            default -> securityStatusMessage(HttpStatus.UNAUTHORIZED, "Authentication failed", hiddenCheck(cause));
         };
+    }
+
+    /// The generic "Authentication failed" text hides which [SecurityError] refused; a cause that is not one keeps its own
+    /// (typed or untyped) derivation.
+    private static Cause hiddenCheck(Cause cause) {
+        return cause instanceof SecurityError
+               ? SecurityError.INVALID_TOKEN
+               : cause;
     }
 
     /// #2156: the JWT challenge names the FIRST configured `auth_schemes` entry. JWT mode without a `JwtConfig` is
@@ -2059,12 +2119,14 @@ class AppHttpServerAdapter implements AppHttpServer {
     private void handleLocalRouteFailure(ResponseWriter response, String path, String requestId, Cause cause) {
         switch (cause) {
             case org.pragmatica.aether.invoke.InvocationAdmission.Error ignored -> sendProblem(response,
+                                                                                               cause,
                                                                                                HttpStatus.SERVICE_UNAVAILABLE,
                                                                                                HttpError.clientMessage(cause),
                                                                                                path,
                                                                                                requestId);
             case RateGuardError.LimitExceeded exceeded -> sendRateLimitResponse(response, path, requestId, exceeded);
             case Cause transientCause when transientCause.isTransient() -> sendProblem(response,
+                                                                                       transientCause,
                                                                                        HttpStatus.SERVICE_UNAVAILABLE,
                                                                                        HttpError.clientMessage(transientCause),
                                                                                        path,
@@ -2072,6 +2134,7 @@ class AppHttpServerAdapter implements AppHttpServer {
             default -> {
                 log.error("Failed to handle local route [{}]: {}", requestId, cause.message());
                 sendProblem(response,
+                            cause,
                             HttpStatus.INTERNAL_SERVER_ERROR,
                             "Request processing failed: " + HttpError.clientMessage(cause),
                             path,
@@ -2093,7 +2156,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                         String.valueOf(exceeded.remaining()));
         response.header("X-RateLimit-Reset",
                         String.valueOf(exceeded.resetAtEpochSeconds()));
-        sendProblem(response, HttpStatus.TOO_MANY_REQUESTS, exceeded.message(), path, requestId);
+        sendProblem(response, exceeded, HttpStatus.TOO_MANY_REQUESTS, exceeded.clientMessage(), path, requestId);
     }
 
     /// #2310: the trailers travel with the request, to a local slice and across a forward alike. U2: so does the handle of
@@ -2142,6 +2205,7 @@ class AppHttpServerAdapter implements AppHttpServer {
     /// objects being gone (#2915).
     private void answerForwardFailure(HttpRequest request, ResponseWriter response, Cause cause, String requestId) {
         discardUnsent(request, cause).onResultRun(() -> sendProblem(response,
+                                                                    cause,
                                                                     forwardFailureStatus(cause),
                                                                     HttpError.clientMessage(cause),
                                                                     request.path(),
@@ -2209,19 +2273,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                   request.requestId(),
                   cause.message(),
                   HttpError.causeChain(cause));
-        sendForwardNotApplied(network, request, NotAppliedReason.UNDECODABLE_REQUEST);
-    }
-
-    private void logAndSendForwardError(ClusterNetwork network,
-                                        HttpForwardRequest request,
-                                        String prefix,
-                                        Cause cause) {
-        log.error("{} [{}]: {} (cause chain: {})",
-                  prefix,
-                  request.requestId(),
-                  cause.message(),
-                  HttpError.causeChain(cause));
-        sendForwardError(network, request, prefix + ": " + HttpError.clientMessage(cause));
+        replySender.sendNotApplied(network, request, NotAppliedReason.UNDECODABLE_REQUEST);
     }
 
     @Contract
@@ -2239,7 +2291,7 @@ class AppHttpServerAdapter implements AppHttpServer {
             log.warn("[{}] Forwarded request arrived with {} budget remaining; refusing without dispatch",
                      request.requestId(),
                      deadline.remaining());
-            sendForwardNotApplied(network, request, NotAppliedReason.BUDGET_EXHAUSTED);
+            replySender.sendNotApplied(network, request, NotAppliedReason.BUDGET_EXHAUSTED);
 
             return;
         }
@@ -2266,7 +2318,7 @@ class AppHttpServerAdapter implements AppHttpServer {
 
         if (routerOpt.isEmpty()) {
             log.warn("No local router for forwarded request {} {} [{}]", method, path, request.requestId());
-            sendForwardNotApplied(network, request, NotAppliedReason.ROUTE_NOT_FOUND);
+            replySender.sendNotApplied(network, request, NotAppliedReason.ROUTE_NOT_FOUND);
 
             return;
         }
@@ -2347,7 +2399,8 @@ class AppHttpServerAdapter implements AppHttpServer {
                                  String method) {
         var statusAndMessage = mapSecurityError(cause);
         var status = statusAndMessage.status();
-        var problem = ProblemDetail.problemDetail(status,
+        var problem = ProblemDetail.problemDetail(statusAndMessage.clientCause(),
+                                                  status,
                                                   statusAndMessage.clientMessage(),
                                                   httpCtx.path(),
                                                   request.requestId());
@@ -2358,12 +2411,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                  httpCtx.path(),
                  cause.message());
         recordSecurityDenial(cause, httpCtx.path(), request.requestId(), method);
-        sendForwardSuccess(network,
-                           request,
-                           ser,
-                           HttpResponseData.httpResponseData(status.code(),
-                                                             refusalHeaders(status, cause),
-                                                             ProblemDetailJson.CODEC.encode(problem)));
+        replySender.sendAnswer(network, request, ser, problemResponseData(problem, refusalHeaders(status, cause)));
     }
 
     private Map<String, String> refusalHeaders(HttpStatus status, Cause cause) {
@@ -2422,7 +2470,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                                    Option<ResolvedRoute> routeInfo,
                                    long startTime,
                                    HttpRequestContext httpCtx) {
-        result.apply(cause -> handleForwardFailure(network, request, cause, routeInfo, startTime, httpCtx),
+        result.apply(cause -> handleForwardFailure(network, request, ser, cause, routeInfo, startTime, httpCtx),
                      data -> handleForwardSuccess(network, request, ser, data, routeInfo, startTime, httpCtx));
     }
 
@@ -2437,103 +2485,19 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                          startTime,
                                                          httpCtx.body().length,
                                                          responseData.body().length));
-        sendForwardSuccess(network, request, ser, responseData);
+        replySender.sendAnswer(network, request, ser, responseData);
     }
 
     private void handleForwardFailure(ClusterNetwork network,
                                       HttpForwardRequest request,
+                                      Serializer ser,
                                       Cause cause,
                                       Option<ResolvedRoute> routeInfo,
                                       long startTime,
                                       HttpRequestContext httpCtx) {
         routeInfo.onPresent(info -> recordMetricsFailure(info, startTime, httpCtx.body().length, cause));
         log.warn("[{}] Forwarded request failed (cause chain: {})", request.requestId(), HttpError.causeChain(cause));
-        sendForwardError(network, request, HttpError.clientMessage(cause));
-    }
-
-    private void sendForwardSuccess(ClusterNetwork network,
-                                    HttpForwardRequest request,
-                                    Serializer ser,
-                                    HttpResponseData responseData) {
-        Result.lift1(ser::encode, responseData)
-              .onSuccess(payload -> sendForwardPayload(network, request, payload))
-              .onFailure(cause -> logAndSendForwardError(network, request, "Response serialization failed", cause));
-    }
-
-    /// #2249 F5: a response that does not fit one cluster frame is never sent. The ingress's frame decoder would
-    /// reject it and close the whole FORWARD lane from this node, failing every other forward on it. The slice has
-    /// already run, so the request is answered, not refused: the ingress receives a small 502 ProblemDetail ("response
-    /// too large to forward") as an ordinary answer, which it neither retries nor re-sends.
-    private void sendForwardPayload(ClusterNetwork network, HttpForwardRequest request, byte[] payload) {
-        var forwardResponse = forwardSuccess(request, payload);
-
-        network.validateOutboundMessage(forwardResponse)
-               .onSuccess(_ -> sendForwardResponse(network, request, forwardResponse))
-               .onFailure(_ -> sendResponseTooLarge(network, request, payload.length));
-    }
-
-    private HttpForwardResponse forwardSuccess(HttpForwardRequest request, byte[] payload) {
-        return new HttpForwardResponse(selfNodeId,
-                                       request.correlationId(),
-                                       request.requestId(),
-                                       true,
-                                       payload,
-                                       request.pipeline());
-    }
-
-    private void sendForwardResponse(ClusterNetwork network, HttpForwardRequest request, HttpForwardResponse response) {
-        network.send(request.sender(), response);
-        log.trace("Sent forward success response [{}]", request.requestId());
-    }
-
-    private void sendResponseTooLarge(ClusterNetwork network, HttpForwardRequest request, int payloadBytes) {
-        log.warn("[{}] Forwarded response encodes to {} bytes, over the cluster frame limit; answering 502 instead",
-                 request.requestId(),
-                 payloadBytes);
-        var problem = ProblemDetail.problemDetail(HttpStatus.BAD_GATEWAY,
-                                                  RESPONSE_TOO_LARGE_DETAIL,
-                                                  "",
-                                                  request.requestId());
-        var response = HttpResponseData.httpResponseData(HttpStatus.BAD_GATEWAY.code(),
-                                                         Map.of("Content-Type", "application/problem+json"),
-                                                         ProblemDetailJson.CODEC.encode(problem));
-
-        Result.lift1(serializer.unwrap()::encode,
-                     response)
-              .onSuccess(encoded -> sendForwardResponse(network,
-                                                        request,
-                                                        forwardSuccess(request, encoded)))
-              .onFailure(cause -> sendForwardError(network, request, RESPONSE_TOO_LARGE_DETAIL));
-    }
-
-    static final String RESPONSE_TOO_LARGE_DETAIL = "Response too large to forward from the node that served it";
-
-    /// #2244 F1: the three refusals this receiver makes BEFORE any router or slice code runs (request undecodable,
-    /// wire budget exhausted on arrival, no local route) prove the request was not applied here, so they are
-    /// answered out of band and the sender may re-send them to another node whatever the method. Everything after
-    /// dispatch (a slice failure, a response that cannot be encoded) goes back as [HttpForwardResponse] with
-    /// `success=false`, which the sender treats as "may have been applied". A host authorization refusal is an
-    /// ordinary 401/403 answer and is not re-sent anyway.
-    private void sendForwardNotApplied(ClusterNetwork network, HttpForwardRequest request, NotAppliedReason reason) {
-        network.send(request.sender(),
-                     new HttpForwardNotApplied(selfNodeId,
-                                               request.correlationId(),
-                                               request.requestId(),
-                                               reason,
-                                               request.pipeline()));
-        log.debug("Sent forward not-applied response [{}]: {}", request.requestId(), reason);
-    }
-
-    private void sendForwardError(ClusterNetwork network, HttpForwardRequest request, String errorMessage) {
-        var forwardResponse = new HttpForwardResponse(selfNodeId,
-                                                      request.correlationId(),
-                                                      request.requestId(),
-                                                      false,
-                                                      errorMessage.getBytes(StandardCharsets.UTF_8),
-                                                      request.pipeline());
-
-        network.send(request.sender(), forwardResponse);
-        log.trace("Sent forward error response [{}]: {}", request.requestId(), errorMessage);
+        replySender.sendFailure(network, request, ser, HttpError.clientMessage(cause));
     }
 
     @Override
@@ -2566,13 +2530,6 @@ class AppHttpServerAdapter implements AppHttpServer {
     @Contract
     public void onNodeDecommissioned(MembershipDecision.NodeDecommissioned nodeDecommissioned) {
         httpForwarder.onPresent(fwd -> fwd.onNodeDecommissioned(nodeDecommissioned));
-    }
-
-    // Self-shutdown cleanup hook: kept on TransportObservation stream because self-shutdown is not a cluster decision.
-    @Override
-    @Contract
-    public void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown) {
-        httpForwarder.onPresent(fwd -> fwd.onSelfShutdown(selfShutdown));
     }
 
     private static final org.pragmatica.http.ContentType CONTENT_TYPE_PROBLEM = org.pragmatica.http.ContentType.contentType("application/problem+json",
@@ -2625,19 +2582,38 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                                                                  Map.entry(504,
                                                                                                            org.pragmatica.http.HttpStatus.GATEWAY_TIMEOUT));
 
+    /// A problem with no cause behind it (route miss, not ready, loading, no forwarding, unexpected exception): `about:blank`.
     private void sendProblem(ResponseWriter response,
                              HttpStatus status,
                              String detail,
                              String instance,
                              String requestId) {
-        var problem = ProblemDetail.problemDetail(status, detail, instance, requestId);
+        writeProblem(response, ProblemDetail.problemDetail(status, detail, instance, requestId), requestId);
+    }
 
+    /// A problem a [Cause] caused: its `type` is derived from that cause (#2791, one function, [ProblemDetail#problemDetail]).
+    private void sendProblem(ResponseWriter response,
+                             Cause cause,
+                             HttpStatus status,
+                             String detail,
+                             String instance,
+                             String requestId) {
+        writeProblem(response, ProblemDetail.problemDetail(cause, status, detail, instance, requestId), requestId);
+    }
+
+    /// The one encoder of a problem for the app listener's own client; the forwarded answers use [#problemResponseData].
+    private void writeProblem(ResponseWriter response, ProblemDetail problem, String requestId) {
         response.header(ResponseWriter.X_REQUEST_ID, requestId)
                 .header("X-Node-Id",
                         selfNodeId.id())
-                .write(toServerStatus(status.code()),
+                .write(toServerStatus(problem.status()),
                        ProblemDetailJson.CODEC.encode(problem),
                        CONTENT_TYPE_PROBLEM);
+    }
+
+    /// The one encoder of a problem answered across a forward: the ingress replays status, headers and body.
+    static HttpResponseData problemResponseData(ProblemDetail problem, Map<String, String> headers) {
+        return HttpResponseData.httpResponseData(problem.status(), headers, ProblemDetailJson.CODEC.encode(problem));
     }
 
     private static final int MAX_WARN_BODY_LENGTH = 200;

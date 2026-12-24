@@ -15,6 +15,11 @@
     <name>E2E Test Slice - Echo Service</name>
     <description>Pure function test slice for E2E testing - no dependencies, no infrastructure</description>
 
+    <properties>
+        <!-- C-4035-4: opt in to the root slice-netty-scope enforcer rule. -->
+        <slice.netty.scope.skip>false</slice.netty.scope.skip>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>org.pragmatica-lite.aether</groupId>

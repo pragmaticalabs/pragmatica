@@ -28,6 +28,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
 
+import static org.pragmatica.aether.stream.GateStampedPublish.publishAt;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -525,7 +526,7 @@ class PartitionProvenanceRecordingTest {
         void walLessPartition_isNeverFlagged_andIsExcludedFromComparison() {
             walless.appendRecovered(STREAM, PARTITION, 0, PAYLOAD, 1L).onFailure(cause -> fail(cause.message()));
             walless.appendRecovered(STREAM, PARTITION, 1, PAYLOAD, 1L, E1).onFailure(cause -> fail(cause.message()));
-            walless.publishLocal(STREAM, PARTITION, PAYLOAD, 1L, E2).onFailure(cause -> fail(cause.message()));
+            publishAt(walless, STREAM, PARTITION, PAYLOAD, 1L, E2).onFailure(cause -> fail(cause.message()));
             walless.installProvenance(STREAM, PARTITION, 3, 9, List.of(at(E2, 0))).onFailure(cause -> fail(cause.message()));
             walless.installUnattributed(STREAM, PARTITION, 20).onFailure(cause -> fail(cause.message()));
 
@@ -578,7 +579,7 @@ class PartitionProvenanceRecordingTest {
 
     private void publish(Epoch epoch, int count) {
         for (var i = 0; i < count; i++) {
-            manager.publishLocal(STREAM, PARTITION, PAYLOAD, 1L, epoch).onFailure(cause -> fail(cause.message()));
+            publishAt(manager, STREAM, PARTITION, PAYLOAD, 1L, epoch).onFailure(cause -> fail(cause.message()));
         }
     }
 

@@ -70,8 +70,14 @@ final class WriteFixture {
     static FsmTestHarness<ClusterDeploymentState, ClusterFsmEvent> activeLeader(ClusterNode<KVCommand<AetherKey>> cluster,
                                                                                KVStore<AetherKey, AetherValue> store,
                                                                                Set<NodeId> seeds) {
+        return activeLeader(cluster, store, seeds, () -> 10_000_000L);
+    }
+
+    static FsmTestHarness<ClusterDeploymentState, ClusterFsmEvent> activeLeader(ClusterNode<KVCommand<AetherKey>> cluster,
+                                                                               KVStore<AetherKey, AetherValue> store,
+                                                                               Set<NodeId> seeds,
+                                                                               LongSupplier clock) {
         var router = MessageRouter.mutable();
-        LongSupplier clock = () -> 10_000_000L;
         Function<Fsm<ClusterDeploymentState, ClusterFsmEvent>, ClusterDeploymentState> factory =
                 fsm -> new ClusterDeploymentContext(fsm,
                                                     SELF,

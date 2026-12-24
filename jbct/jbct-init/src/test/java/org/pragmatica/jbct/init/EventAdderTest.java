@@ -42,10 +42,10 @@ class EventAdderTest {
                              assertThat(files)
                                        .hasSize(2);
                              assertThat(projectDir.resolve(
-                                 "src/main/java/com/example/myslice/shared/resource/ExpensiveOrderPublisher.java"))
+                                 "src/main/java/com/example/myslice/shared/ExpensiveOrderPublisher.java"))
                                        .exists();
                              assertThat(projectDir.resolve(
-                                 "src/main/java/com/example/myslice/shared/resource/ExpensiveOrderSubscription.java"))
+                                 "src/main/java/com/example/myslice/shared/ExpensiveOrderSubscription.java"))
                                        .exists();
                          });
     }
@@ -56,9 +56,9 @@ class EventAdderTest {
         EventAdder.eventAdder(projectDir, "expensive-order")
                    .flatMap(EventAdder::addEvent);
         var content = Files.readString(projectDir.resolve(
-            "src/main/java/com/example/myslice/shared/resource/ExpensiveOrderPublisher.java"));
+            "src/main/java/com/example/myslice/shared/ExpensiveOrderPublisher.java"));
         assertThat(content)
-                  .contains("package com.example.myslice.shared.resource;");
+                  .contains("package com.example.myslice.shared;");
         assertThat(content)
                   .contains("@ResourceQualifier(type = Publisher.class, config = \"messaging.expensive-order\")");
         assertThat(content)
@@ -71,9 +71,9 @@ class EventAdderTest {
         EventAdder.eventAdder(projectDir, "expensive-order")
                    .flatMap(EventAdder::addEvent);
         var content = Files.readString(projectDir.resolve(
-            "src/main/java/com/example/myslice/shared/resource/ExpensiveOrderSubscription.java"));
+            "src/main/java/com/example/myslice/shared/ExpensiveOrderSubscription.java"));
         assertThat(content)
-                  .contains("package com.example.myslice.shared.resource;");
+                  .contains("package com.example.myslice.shared;");
         assertThat(content)
                   .contains("@ResourceQualifier(type = Subscriber.class, config = \"messaging.expensive-order\")");
         assertThat(content)
@@ -156,7 +156,7 @@ class EventAdderTest {
         assertThat(result.isSuccess())
                   .isTrue();
         var content = Files.readString(projectDir.resolve(
-            "src/main/java/com/example/myslice/shared/resource/ClickEventPublisher.java"));
+            "src/main/java/com/example/myslice/shared/ClickEventPublisher.java"));
         assertThat(content)
                   .contains("config = \"custom.key\"");
     }
@@ -170,7 +170,7 @@ class EventAdderTest {
                   .as("addEvent should succeed with pom.xml fallback")
                   .isTrue();
         assertThat(projectDir.resolve(
-            "src/main/java/com/example/myslice/shared/resource/TestEventPublisher.java"))
+            "src/main/java/com/example/myslice/shared/TestEventPublisher.java"))
                   .exists();
     }
 

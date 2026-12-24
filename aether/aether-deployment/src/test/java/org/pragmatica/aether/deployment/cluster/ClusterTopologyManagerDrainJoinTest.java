@@ -123,7 +123,8 @@ class ClusterTopologyManagerDrainJoinTest {
         var self = NodeInfo.nodeInfo(SELF, NodeAddress.nodeAddress("localhost", 5000).unwrap());
         var peer = NodeInfo.nodeInfo(PEER_A, NodeAddress.nodeAddress("localhost", 5001).unwrap());
         var config = new TopologyConfig(SELF, 5, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(self, peer));
-        var observer = monitorProbing(TopologyObserver.topologyObserver(config, quietRouter(), new EmptySnapshotSource()).unwrap());
+        var observerRouter = quietRouter();
+        var observer = monitorProbing(TopologyObserver.topologyObserver(config, observerRouter, new EmptySnapshotSource(), TopologyObserver.NEVER_DECOMMISSIONED, observerRouter).unwrap());
         var autoHeal = AutoHealConfig.autoHealConfig(timeSpan(1).millis(), GRACE).unwrap();
         var liveness = MembershipLiveness.membershipLiveness(() -> Set.of(),
                                                              () -> Set.of(),

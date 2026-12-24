@@ -19,7 +19,6 @@ excludes = [
     "**/pg/codegen/processor/MethodNameParser.java",
     "**/pg/maven/LintMojo.java",
     "**/pg/maven/GenerateMojo.java",
-    "**/aether/pg/parser/PgSqlParser.java",
     "**/jbct/parser/Java25Parser.java",
     "**/src/main/java/org/pragmatica/jbct/parser/v6/**",
     # A java.net.http.HttpClient subclass for tests (#3558): the abstract JDK API mandates the Optional,
@@ -38,3 +37,7 @@ excludes = [
 # CAUSE-04 deliberately carries NO override (zero corpus hits; #713 rider 1).
 JBCT-CAUSE-01 = "warning"
 JBCT-CAUSE-02 = "warning"
+# TODO(#3020): VO-01 pinned to warning at the repository root while the default is ERROR for jbct users. Modules whose
+# gate reports zero VO-01 sites carry a module-level JBCT-VO-01 = "error" (a nearer layer wins, key by key); the
+# modules that still have sites burn down in the rc7 ticket, and each one drops this pin by gaining that line.
+JBCT-VO-01 = "warning"

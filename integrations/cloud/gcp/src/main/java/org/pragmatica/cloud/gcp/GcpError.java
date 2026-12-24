@@ -42,6 +42,12 @@ public sealed interface GcpError extends Cause {
             return "GCP auth error: " + details + cause.map(t -> " - " + Causes.fromThrowable(t).message())
                                                        .or("");
         }
+
+        @Override
+        public String clientMessage() {
+            return "GCP auth error: " + details + cause.map(t -> " - " + Causes.fromThrowable(t).clientMessage())
+                                                       .or("");
+        }
     }
 
     /// Failed to parse API response.
@@ -49,6 +55,12 @@ public sealed interface GcpError extends Cause {
         @Override
         public String message() {
             return "Failed to parse GCP response: " + context + cause.map(t -> " - " + Causes.fromThrowable(t).message())
+                                                                     .or("");
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to parse GCP response: " + context + cause.map(t -> " - " + Causes.fromThrowable(t).clientMessage())
                                                                      .or("");
         }
     }

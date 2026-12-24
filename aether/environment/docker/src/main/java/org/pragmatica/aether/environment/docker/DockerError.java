@@ -12,6 +12,11 @@ public sealed interface DockerError extends Cause {
 
     record CommandExecutionFailed(Throwable cause) implements DockerError {
         @Override
+        public String clientMessage() {
+            return "Docker command failed";
+        }
+
+        @Override
         public String message() {
             return "Docker command execution failed: " + cause.getMessage();
         }

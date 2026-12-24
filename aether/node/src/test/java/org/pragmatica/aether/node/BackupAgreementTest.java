@@ -22,7 +22,6 @@ import org.pragmatica.aether.slice.SliceActionConfig;
 import org.pragmatica.aether.environment.AutoHealConfig;
 import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.consensus.net.ClusterFormationConfig;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.rabia.ProtocolConfig;
 import org.pragmatica.consensus.topology.BackoffConfig;
@@ -122,16 +121,12 @@ class BackupAgreementTest {
 
     @Test
     void nodeConfig_copiesEveryUnstampedFieldVerbatim() {
-        var formation = new ClusterFormationConfig(TimeSpan.timeSpan(7).seconds(),
-                                                   TimeSpan.timeSpan(8).seconds(),
-                                                   TimeSpan.timeSpan(9).seconds());
-        var gated = gatedConfigWith(formation);
+        var gated = gatedConfig();
         var gatedNode = BackupAgreement.nodeConfig(gated);
         var plainNode = BackupAgreement.nodeConfig(configWith(Option.none()));
 
         assertThat(gatedNode.activationGated()).as("activation gating of a gated config").isTrue();
         assertThat(plainNode.activationGated()).as("activation gating of a default config").isFalse();
-        assertThat(gatedNode.clusterFormation()).isEqualTo(formation);
         assertThat(gatedNode.protocol()).isEqualTo(gated.protocol()).isNotEqualTo(ProtocolConfig.defaultConfig());
         assertThat(gatedNode.topology()).isEqualTo(gated.topology());
     }
@@ -157,8 +152,8 @@ class BackupAgreementTest {
                                   2);
     }
 
-    /// A config whose activation gating, protocol and cluster formation differ from the builder defaults.
-    private static AetherNodeConfig gatedConfigWith(ClusterFormationConfig formation) {
+    /// A config whose activation gating and protocol differ from the builder defaults.
+    private static AetherNodeConfig gatedConfig() {
         return baseBuilder(Option.none()).membership(Option.none())
                                          .streaming(StreamingConfig.streamingConfig())
                                          .protocol(ProtocolConfig.testConfig())
@@ -171,8 +166,7 @@ class BackupAgreementTest {
                                          .activationGated(true)
                                          .timeouts(TimeoutsConfig.timeoutsConfig())
                                          .workerConfig(Option.none())
-                                         .deploymentDefaults(AetherNodeConfig.DeploymentDefaults.DEFAULT)
-                                         .clusterFormation(formation);
+                                         .deploymentDefaults(AetherNodeConfig.DeploymentDefaults.DEFAULT);
     }
 
     private static BackupConfig enabledBackup() {

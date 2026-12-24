@@ -60,23 +60,6 @@ public enum DatabaseType {
             default -> "jdbc:" + jdbcProtocol + "://" + host + ":" + actualPort + "/" + database;
         };
     }
-    public String buildR2dbcUrl(String host, int port, String database) {
-        var actualPort = port > 0
-                         ? port
-                         : defaultPort;
-
-        return switch (this) {
-            case H2 -> database.startsWith("mem:")
-                       ? "r2dbc:h2:" + database
-                       : "r2dbc:h2:tcp://" + host + ":" + actualPort + "/" + database;
-            case POSTGRESQL, COCKROACHDB -> "r2dbc:postgresql://" + host + ":" + actualPort + "/" + database;
-            case MYSQL -> "r2dbc:mysql://" + host + ":" + actualPort + "/" + database;
-            case MARIADB -> "r2dbc:mariadb://" + host + ":" + actualPort + "/" + database;
-            case SQLSERVER -> "r2dbc:mssql://" + host + ":" + actualPort + "/" + database;
-            case ORACLE -> "r2dbc:oracle://" + host + ":" + actualPort + "/" + database;
-            default -> "r2dbc:" + name + "://" + host + ":" + actualPort + "/" + database;
-        };
-    }
     public static Result<DatabaseType> databaseType(String name) {
         return option(name).filter(s -> !s.isBlank())
                      .toResult(cause("Database type name is required"))
@@ -97,20 +80,13 @@ public enum DatabaseType {
         return option(jdbcUrl).filter(url -> url.startsWith("jdbc:"))
                      .flatMap(DatabaseType::matchByProtocol);
     }
-    public static Option<DatabaseType> fromR2dbcUrl(String r2dbcUrl) {
-        return option(r2dbcUrl).filter(url -> url.startsWith("r2dbc:"))
-                     .flatMap(DatabaseType::matchByProtocol);
-    }
     public static Option<DatabaseType> fromAsyncUrl(String asyncUrl) {
         return option(asyncUrl).filter(url -> url.contains("://"))
                      .flatMap(DatabaseType::matchByScheme);
     }
-    public static Option<DatabaseType> fromAnyUrl(Option<String> jdbcUrl,
-                                                  Option<String> r2dbcUrl,
-                                                  Option<String> asyncUrl) {
-        // Transport-selection priority (async, r2dbc, jdbc), the same order as the URL-derived values (#784).
+    public static Option<DatabaseType> fromAnyUrl(Option<String> jdbcUrl, Option<String> asyncUrl) {
+        // Transport-selection priority (async, jdbc), the same order as the URL-derived values (#784).
         return asyncUrl.flatMap(DatabaseType::fromAsyncUrl)
-                       .orElse(() -> r2dbcUrl.flatMap(DatabaseType::fromR2dbcUrl))
                        .orElse(() -> jdbcUrl.flatMap(DatabaseType::fromJdbcUrl));
     }
     private static Option<DatabaseType> matchByProtocol(String url) {

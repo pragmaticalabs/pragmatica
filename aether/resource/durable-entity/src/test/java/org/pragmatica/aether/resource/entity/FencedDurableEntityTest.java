@@ -153,6 +153,36 @@ class FencedDurableEntityTest {
         }
     }
 
+    /// [FencedDurableEntity] does not override [DurableEntity#get(Object, ReadConsistency)], so these pin the
+    /// interface default (#3924): no owner proof, so a LINEARIZABLE read refuses and never serves the local copy.
+    @Nested
+    class InterfaceDefaultConsistency {
+        @Test
+        void get_linearizable_refusesLinearizableUnavailable_whenNotOverridden() {
+            var entity = entity();
+
+            entity.create("a", 7).await(AWAIT).onFailure(FencedDurableEntityTest::failCause);
+
+            entity.get("a", ReadConsistency.LINEARIZABLE)
+                  .await(AWAIT)
+                  .onSuccess(state -> fail("an interface-default LINEARIZABLE read must refuse, got " + state))
+                  .onFailure(cause -> assertThat(cause).isInstanceOf(EntityError.LinearizableUnavailable.class))
+                  .onFailure(cause -> assertThat(cause.isTransient()).isTrue());
+        }
+
+        @Test
+        void get_boundedStale_servesLocalRead_whenNotOverridden() {
+            var entity = entity();
+
+            entity.create("a", 7).await(AWAIT).onFailure(FencedDurableEntityTest::failCause);
+
+            entity.get("a", ReadConsistency.BOUNDED_STALE)
+                  .await(AWAIT)
+                  .onFailure(FencedDurableEntityTest::failCause)
+                  .onSuccess(state -> assertThat(state.or(-1)).isEqualTo(7));
+        }
+    }
+
     private static void failCause(Cause cause) {
         fail(cause.message());
     }

@@ -13,7 +13,14 @@
     <packaging>jar</packaging>
 
     <name>Pragmatica Lite Testing</name>
-    <description>Property-based testing library for Pragmatica Lite</description>
+    <description>Test utilities for Pragmatica Lite: PollUntil, Pause, RequiresDocker</description>
+
+    <properties>
+        <!-- #3862: the root sets jbct.skip=true and this module inherited it, so the CI gate (`jbct-maven-plugin:check`) never read
+             these files and a JBCT-EX-01 error sat here unseen. No execution is declared here, so a lifecycle build is unchanged.
+             Main sources only: the fixtures under src/test hold the exception shapes they scan for. -->
+        <jbct.skip>false</jbct.skip>
+    </properties>
 
     <dependencies>
         <dependency>

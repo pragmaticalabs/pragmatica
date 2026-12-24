@@ -28,6 +28,11 @@ public sealed interface ContentStoreError extends Cause {
         public String message() {
             return "Failed to store chunk " + chunkIndex + ": " + cause.message();
         }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to store chunk " + chunkIndex + ": " + cause.clientMessage();
+        }
     }
 
     /// The configured chunk size is not positive: no content can be split into chunks of `chunkSizeBytes`. The instance's

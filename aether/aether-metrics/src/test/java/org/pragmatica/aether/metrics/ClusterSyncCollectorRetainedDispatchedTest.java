@@ -15,7 +15,6 @@ import org.pragmatica.consensus.topology.TransportObservation.PeerDisconnected;
 import org.pragmatica.consensus.topology.TransportObservation.PeerJoined;
 import org.pragmatica.consensus.topology.TransportObservation.PeerObservedFaulty;
 import org.pragmatica.consensus.topology.TransportObservation.PeerReconnected;
-import org.pragmatica.consensus.topology.TransportObservation.SelfShutdown;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
 
@@ -44,7 +43,7 @@ class ClusterSyncCollectorRetainedDispatchedTest {
                                    term,
                                    0L,
                                    Set.of(),
-                                   Set.of(),
+                                   Map.of(),
                                    Map.of(),
                                    dispatched,
                                    true,
@@ -141,7 +140,7 @@ class ClusterSyncCollectorRetainedDispatchedTest {
                                        1L,
                                        0L,
                                        Set.of(),
-                                       Set.of(),
+                                       Map.of(),
                                        Map.of(DISPATCHED_A, "READY"),
                                        Set.of(DISPATCHED_A, DISPATCHED_B),
                                        true,
@@ -196,9 +195,6 @@ class ClusterSyncCollectorRetainedDispatchedTest {
 
         @Override
         public void peerReconnected(PeerReconnected p) {}
-
-        @Override
-        public void selfShutdown(SelfShutdown s) {}
 
         @Override
         public void watchClusterState(ClusterStateNotification q) {}

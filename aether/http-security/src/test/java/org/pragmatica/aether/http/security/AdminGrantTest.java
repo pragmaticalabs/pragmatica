@@ -157,7 +157,7 @@ class AdminGrantTest {
 
     private static boolean hasGrant(HttpAuthenticator authenticator) {
         return authenticator.authenticate(request(Map.of()), SecurityPolicy.authenticated())
-                            .map(Authenticated::grant)
+                            .map(Authenticated::mintedGrant)
                             .map(Option::isPresent)
                             .or(true);
     }
@@ -185,7 +185,7 @@ class AdminGrantTest {
 
     private static Option<AdminGrant> grantFor(String key) {
         return VALIDATOR.authenticate(request(Map.of("X-API-Key", List.of(key))), SecurityPolicy.authenticated())
-                        .map(Authenticated::grant)
+                        .map(Authenticated::mintedGrant)
                         .or(Option.none());
     }
 

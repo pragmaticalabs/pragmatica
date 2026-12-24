@@ -21,6 +21,11 @@ public sealed interface LoadConfigError extends Cause {
         public String message() {
             return "Failed to parse load config: " + details;
         }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to parse the load config";
+        }
     }
 
     record ValidationFailed(List<String> errors) implements LoadConfigError {
@@ -35,6 +40,11 @@ public sealed interface LoadConfigError extends Cause {
     }
 
     record FileReadFailed(String path, Throwable cause) implements LoadConfigError {
+        @Override
+        public String clientMessage() {
+            return "Load configuration file could not be read";
+        }
+
         public static Result<FileReadFailed> fileReadFailed(String path, Throwable cause) {
             return success(new FileReadFailed(path, cause));
         }

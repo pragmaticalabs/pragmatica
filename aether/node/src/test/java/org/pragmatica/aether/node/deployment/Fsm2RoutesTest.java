@@ -28,6 +28,9 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
+import org.pragmatica.aether.deployment.cluster.fsm2.MembershipSlice;
+import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
+import org.pragmatica.aether.deployment.membership.committed.NodeSideHolder;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmInput;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -42,6 +45,10 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
+import org.pragmatica.aether.slice.kvstore.BootToken;
+import org.pragmatica.aether.slice.kvstore.NodePhase;
+import org.pragmatica.aether.slice.kvstore.NodeRecordRole;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.cluster.state.kvstore.IncarnationTag;
@@ -53,6 +60,8 @@ import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.cluster.state.kvstore.ReplicaEntry;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.BootTokens;
+import org.pragmatica.dht.api.CommunityId;
+import org.pragmatica.dht.api.RingId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
@@ -89,6 +98,7 @@ class Fsm2RoutesTest {
         final BootTokens tokens = BootTokens.bootTokens(1L);
         final List<Delivered<NodeFsmInput>> node = Collections.synchronizedList(new ArrayList<>());
         final List<Delivered<ClusterInput>> cluster = Collections.synchronizedList(new ArrayList<>());
+        final NodeSideHolder holder = NodeSideHolder.nodeSideHolder(NodeSide.nodeSide(SELF, MembershipSlice.GLOBAL_RING));
         long slot;
 
         Rig() {
@@ -119,6 +129,7 @@ class Fsm2RoutesTest {
             var builder = KVNotificationRouter.<AetherKey, AetherValue> builder(AetherKey.class);
 
             routes.register(builder);
+            routes.registerNodeRecords(builder, holder);
             builder.build().asRouteEntries().forEach(this::register);
             routes.leaderEntries().forEach(this::register);
         }
@@ -150,7 +161,8 @@ class Fsm2RoutesTest {
         void put(AetherKey key, AetherValue value) {
             var raw = (KVStore) store;
 
-            if (key instanceof AetherKey.DirectiveReceiptKey) {
+            if (key instanceof AetherKey.DirectiveReceiptKey || key instanceof AetherKey.NodeRecordKey || key instanceof AetherKey.RingStateKey
+                || key instanceof AetherKey.AdmissionEpochKey) {
                 plantEffect(new KVCommand.Put(key, value));
                 return;
             }
@@ -236,7 +248,8 @@ class Fsm2RoutesTest {
         void remove(AetherKey key) {
             var raw = (KVStore) store;
 
-            if (key instanceof AetherKey.DirectiveReceiptKey) {
+            if (key instanceof AetherKey.DirectiveReceiptKey || key instanceof AetherKey.NodeRecordKey || key instanceof AetherKey.RingStateKey
+                || key instanceof AetherKey.AdmissionEpochKey) {
                 plantEffect(new KVCommand.Remove(key, raw.get(key).map(v -> (Object) v)));
                 return;
             }
@@ -265,6 +278,10 @@ class Fsm2RoutesTest {
                              Map.entry("CommunityKey", AetherKey.CommunityKey.communityKey("c1")),
                              Map.entry("GovernorAnnouncementKey", AetherKey.GovernorAnnouncementKey.forCommunity("c1")),
                              Map.entry("NodeDepartureKey", AetherKey.NodeDepartureKey.nodeDepartureKey(PEER)),
+                             Map.entry("NodeRecordKey", AetherKey.NodeRecordKey.nodeRecordKey(PEER)),
+                             Map.entry("RingStateKey", AetherKey.RingStateKey.ringStateKey(RingId.Global.global())),
+                             Map.entry("QuorumHeartbeatKey", AetherKey.QuorumHeartbeatKey.INSTANCE),
+                             Map.entry("AdmissionEpochKey", AetherKey.AdmissionEpochKey.INSTANCE),
                              Map.entry("DirectiveReceiptKey", AetherKey.DirectiveReceiptKey.directiveReceiptKey(PEER)),
                              Map.entry("ArtifactJudgmentKey", AetherKey.ArtifactJudgmentKey.artifactJudgmentKey(ORDERS)),
                              Map.entry("DeploymentApplyKey", AetherKey.DeploymentApplyKey.deploymentApplyKey(BLUEPRINT)),
@@ -345,6 +362,24 @@ class Fsm2RoutesTest {
             var rig = new Rig();
             var key = AetherKey.DirectiveReceiptKey.directiveReceiptKey(PEER);
             var value = AetherValue.DirectiveReceiptValue.directiveReceiptValue("WORKER");
+
+            rig.putLeader(new LeaderValue(SELF, 1L));
+            rig.cluster.clear();
+            rig.leaderPut(key, value);
+            rig.leaderRemove(key);
+
+            assertThat(rig.cluster).extracting(Delivered::input).containsExactly(new ClusterInput.KvPut(key, value), new ClusterInput.KvRemove(key));
+            assertThat(rig.node).isEmpty();
+        }
+
+        /// #4226 I-EPOCH: the admission epoch high-water reaches the cluster FSM on a put and on a remove, and not the node FSM. Red when: the family
+        /// is missing from the cluster routes, so the leader's mirror never sees a committed high-water and every next admission draft expects a
+        /// stale value until a refusal re-reads it.
+        @Test
+        void anAdmissionEpochHighWater_isDeliveredToTheClusterFsm_onPutAndOnRemove() {
+            var rig = new Rig();
+            var key = AetherKey.AdmissionEpochKey.INSTANCE;
+            var value = AetherValue.AdmissionEpochValue.admissionEpochValue(4L);
 
             rig.putLeader(new LeaderValue(SELF, 1L));
             rig.cluster.clear();
@@ -513,6 +548,71 @@ class Fsm2RoutesTest {
             }
 
             return holder[0];
+        }
+    }
+
+    /// Lane L7a: the core's one node-side holder is fed by this node's committed `NodeRecordKey` puts as `NodeApplyRecord`.
+    @Nested
+    class NodeRecords {
+        /// Must-fail: this node's record reaches the holder; another node's does not (`m.to = n`), and a remove applies
+        /// nothing (the model has no node action for a removed record).
+        @Test
+        void ownRecordPuts_reachTheHolder_peerRecordsAndRemovesDoNot() {
+            var rig = new Rig();
+
+            rig.put(AetherKey.NodeRecordKey.nodeRecordKey(PEER), nodeRecord(3L, NodePhase.ACTIVE, Option.none()));
+            assertThat(rig.holder.nodeSide().applied().ep()).as("another node's record").isZero();
+
+            rig.put(AetherKey.NodeRecordKey.nodeRecordKey(SELF), nodeRecord(2L, NodePhase.ACTIVE, Option.none()));
+            var applied = rig.holder.nodeSide();
+
+            assertThat(applied.applied().ep()).isEqualTo(2L);
+            assertThat(applied.applied().phase().map(Enum::name)).isEqualTo(Option.some("ACTIVE"));
+
+            rig.remove(AetherKey.NodeRecordKey.nodeRecordKey(SELF));
+            assertThat(rig.holder.nodeSide()).as("a removed record").isEqualTo(applied);
+            assertThat(rig.cluster).as("the cluster routes still see every record").hasSize(3);
+        }
+
+        /// Must-fail: a snapshot install replays the committed record as a replay-flagged put, and the route applies it (the
+        /// FSM interpreters drop replay-flagged inputs; the holder must not, or a node that installed a snapshot never
+        /// learns its own record).
+        @Test
+        void aReplayedRecord_isApplied() {
+            var rig = new Rig(read -> read, () -> true);
+
+            rig.put(AetherKey.NodeRecordKey.nodeRecordKey(SELF), nodeRecord(4L, NodePhase.ACTIVE, Option.none()));
+
+            assertThat(rig.holder.nodeSide().applied().ep()).isEqualTo(4L);
+        }
+
+        /// Design-out pin: a record that does not project (a community record carries a `communityId`) is not a record of
+        /// the model and leaves the holder unchanged; a later projectable one still applies.
+        @Test
+        void anUnprojectableRecord_leavesTheHolderUnchanged() {
+            var rig = new Rig();
+
+            rig.put(AetherKey.NodeRecordKey.nodeRecordKey(SELF), nodeRecord(2L, NodePhase.ACTIVE, Option.some(CommunityId.communityId("c1"))));
+            assertThat(rig.holder.nodeSide()).isEqualTo(NodeSide.nodeSide(SELF, MembershipSlice.GLOBAL_RING));
+
+            rig.put(AetherKey.NodeRecordKey.nodeRecordKey(SELF), nodeRecord(3L, NodePhase.ACTIVE, Option.none()));
+            assertThat(rig.holder.nodeSide().applied().ep()).isEqualTo(3L);
+        }
+
+        private static NodeRecordValue nodeRecord(long epoch, NodePhase phase, Option<CommunityId> community) {
+            return NodeRecordValue.nodeRecordValue(epoch,
+                                                   phase,
+                                                   NodeRecordRole.CORE,
+                                                   community,
+                                                   Option.none(),
+                                                   Option.none(),
+                                                   Option.some(BootToken.bootToken(0xB1L)),
+                                                   Option.none(),
+                                                   Option.none(),
+                                                   Option.none(),
+                                                   0L,
+                                                   0,
+                                                   Option.none());
         }
     }
 }

@@ -65,8 +65,12 @@ import org.slf4j.LoggerFactory;
 /// caller returns with the status it entered with, so that interrupt is lost, by design (#3605 round-4 ruling 4, not
 /// pinned). No leader task blocks or reads the status. The rest is pinned by `SerialExecutorInterruptTest`.
 ///
-/// The same mechanism as SWIM's `org.pragmatica.swim.SerialExecutor` (#3529), without its test-only quiescing mode and with
-/// the stop rejection: the two modules share no dependency, and a library-wide executor is a separate design (#3587 ruling).
+/// The same drain mechanism as SWIM's `org.pragmatica.swim.SerialExecutor` (#3529): the same queue, single drainer, FIFO
+/// order and run-to-completion. It differs in behaviour: this one keeps the interrupt policy above and rejects tasks after
+/// [#close]; SWIM's has no interrupt handling, no stop (a task submitted after stop runs like any other), a test-only quiescing
+/// mode and a `call` returning a `Result`. The `swim` module depends on this one (compile scope), so a shared executor is
+/// possible; it is not built because it would have to carry those differences as options. The #3587 ruling only keeps
+/// `Fsm.dispatch` from serialising library-wide; it says nothing about SWIM's executor.
 final class SerialExecutor {
     private static final Logger LOG = LoggerFactory.getLogger(SerialExecutor.class);
 

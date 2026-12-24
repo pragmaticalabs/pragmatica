@@ -97,7 +97,7 @@ class StreamSeamBootCheckTest {
         walManager.operatorWarnings(OperatorWarningSink.logOnly());
         assertThat(walManager.unboundSafetySeamCount()).as("binding a seam that is not safety-relevant changes nothing").isEqualTo(10);
 
-        walManager.ownerServeGate((_, _) -> Result.unitResult());
+        walManager.ownerServeGate((gateStream, gatePartition) -> Result.success(Option.some(walManager.currentOwnerEpoch(gateStream, gatePartition))));
         assertThat(walManager.unboundSafetySeamCount()).as("binding a safety-relevant seam takes it off the count").isEqualTo(9);
     }
 
@@ -169,7 +169,7 @@ class StreamSeamBootCheckTest {
         manager.replicaCatchupSource((_, _) -> new StreamPartitionManager.ReplicaCatchupSource.CatchupView(Integer.MAX_VALUE, true));
         manager.ownerReleaseGuard((_, _) -> true);
         manager.ownerWriteAdmission((_, _) -> Option.none());
-        manager.ownerServeGate((_, _) -> Result.unitResult());
+        manager.ownerServeGate((gateStream, gatePartition) -> Result.success(Option.some(manager.currentOwnerEpoch(gateStream, gatePartition))));
         manager.streamFootprint(org.pragmatica.aether.stream.segment.StreamFootprint.NONE);
     }
 

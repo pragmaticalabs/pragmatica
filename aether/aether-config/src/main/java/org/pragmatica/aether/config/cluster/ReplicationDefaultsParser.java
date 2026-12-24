@@ -65,7 +65,8 @@ public sealed interface ReplicationDefaultsParser {
     static Result<ReplicationDefaultsConfig> fromClusterToml(Option<String> tomlContent) {
         return tomlContent.fold(() -> success(ReplicationDefaultsConfig.BUILT_IN),
                                 toml -> TomlParser.parse(toml)
-                                                  .mapError(cause -> new ClusterConfigError.ParseFailed(cause.message()))
+                                                  .mapError(cause -> ClusterConfigError.ParseFailed.framing(cause,
+                                                                                                            text -> text))
                                                   .flatMap(ReplicationDefaultsParser::parse));
     }
 
@@ -154,9 +155,10 @@ public sealed interface ReplicationDefaultsParser {
     }
 
     private static Result<TimeSpan> parsedRetention(String raw) {
-        return timeSpan(raw).mapError(cause -> new ClusterConfigError.ParseFailed("[replication] tombstone_retention: " + cause.message()
-                                                                                 + " (was '" + raw
-                                                                                 + "')"))
+        return timeSpan(raw).mapError(cause -> ClusterConfigError.ParseFailed.framing(cause,
+                                                                                      text -> "[replication] tombstone_retention: " + text
+                                                                                             + " (was '" + raw
+                                                                                             + "')"))
                        .map(parsed -> TimeSpan.fromDuration(parsed.duration()));
     }
 

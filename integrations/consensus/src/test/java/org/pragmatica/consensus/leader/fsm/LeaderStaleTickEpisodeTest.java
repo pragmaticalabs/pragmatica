@@ -413,7 +413,7 @@ class LeaderStaleTickEpisodeTest {
     /// the queue behind it (the instrument: the exit task and at least one tick are pending), then releases and waits
     /// for the drainer to run everything queued.
     private void staleTickBehind(Runnable exitAndReenter, LeaderElectionState.Led tenureOne) throws InterruptedException {
-        var held = LeaderEntryPointAtomicityTest.holdDrainer(ctx);
+        var held = LeaderFsmFixtures.holdDrainer(ctx);
 
         if (tenureOne != null) {
             tenureOne.consecutiveSilentChecks().set(LeaderElectionDefaults.LEADER_SILENCE_THRESHOLD_INTERVALS - 1);

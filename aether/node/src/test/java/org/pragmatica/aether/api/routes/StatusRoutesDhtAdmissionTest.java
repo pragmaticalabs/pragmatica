@@ -22,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// #1052: the `dht-admission` component of `/health/ready`. A node whose post-formation DHT
 /// encryption-marker check is still retrying stays `JOINING`, and this component is what says why --
 /// "visibly not-ready, not silently half-up". The pending set itself is derived by
-/// `StorageFactory.pendingDhtAdmissions` (pinned in `StorageFactoryDhtMarkerRetryTest`).
+/// `StorageFactory.pendingDhtAdmissions` (pinned in `StorageFactoryKvMarkerRetryTest`).
 class StatusRoutesDhtAdmissionTest {
     private static final NodeId PROXY_SELF = new NodeId("proxy-self");
 

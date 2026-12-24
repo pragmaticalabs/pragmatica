@@ -1,0 +1,6 @@
+### Added (2026-12-21 — streams W1 lane K, the stream control-plane KV keys and their applier fences)
+- **A `Streams` namespace in `AetherKey`** holds the seven keys of the streams redesign (spec 3.2): `StreamNameIndexKey`, `StreamDefKey`, `PartitionMetaKey`, `CursorKey`, `ConsumerGroupKey`, `EntityCheckpointKey` (cluster state, backed up) and `StreamHolderKey` (runtime). Every key text starts `streams/`, and each parser accepts exactly the image of `asString` (canonical uid, no sign or leading zero in a number, `%` and `/` escaped in free text).
+- **Fences are on the keys**: the name index, definition, partition meta and consumer group are `LeaderAuthorizedKey`; `CursorKey` is `AssignmentGuarded` on the `ConsumerGroupKey` of its own uid and group; `StreamHolderKey` is `FencedWriteOnly` and `HolderGuarded` on `NodeRecordKey(node)`.
+- **`StreamHolderValue` gains `boundHolder`** (it is now `HolderBound`; same wire tag 3183, shape change only, C-K-HOLDER), so a holder put bound to a superseded boot token is refused at apply.
+- **One uid text form**: `StreamUid.text()` and `StreamUid.streamUid(String)` replace the private formatter; `StreamNames.uidText` delegates.
+- **Wire tags 3192..3198** pin the seven keys inside the streams-w1 reservation; the baseline change is adds-only plus the one `StreamHolderValue` shape line.

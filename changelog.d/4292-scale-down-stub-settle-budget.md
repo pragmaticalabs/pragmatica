@@ -1,0 +1,2 @@
+### Fixed (2026-12-22 — #4292: scale-down stub suite timed out on a 2 s integer-seconds settle budget)
+- **The settle-expected cases m1 and m4 of `test-scale-down-victims.sh` failed on a loaded runner**: `_seed_membership_settled` counts integer `$SECONDS`, so a budget of 2 was an effective 1-2 s. They now get 30 s (the gate returns as soon as it settles); the expected-not-to-settle cases keep 2 s, and the suite asserts the exact poll counts (m1 2, m4 5) so a wrong consecutive-read count still fails. `[verified: aether/tests/integration/test/test-scale-down-victims.sh]`

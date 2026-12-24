@@ -21,7 +21,6 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 class NonBlankStringTest {
 
@@ -64,28 +63,28 @@ class NonBlankStringTest {
         void nonBlankString_failure_null() {
             NonBlankString.nonBlankString(null)
                           .onSuccessRun(Assertions::fail)
-                          .onFailure(cause -> assertNotNull(cause.message()));
+                          .onFailure(cause -> assertEquals("String must not be null, empty, or blank", cause.message()));
         }
 
         @Test
         void nonBlankString_failure_empty() {
             NonBlankString.nonBlankString("")
                           .onSuccessRun(Assertions::fail)
-                          .onFailure(cause -> assertNotNull(cause.message()));
+                          .onFailure(cause -> assertEquals("String must not be null, empty, or blank", cause.message()));
         }
 
         @Test
         void nonBlankString_failure_blank() {
             NonBlankString.nonBlankString("   ")
                           .onSuccessRun(Assertions::fail)
-                          .onFailure(cause -> assertNotNull(cause.message()));
+                          .onFailure(cause -> assertEquals("String must not be null, empty, or blank", cause.message()));
         }
 
         @Test
         void nonBlankString_failure_tab() {
             NonBlankString.nonBlankString("\t")
                           .onSuccessRun(Assertions::fail)
-                          .onFailure(cause -> assertNotNull(cause.message()));
+                          .onFailure(cause -> assertEquals("String must not be null, empty, or blank", cause.message()));
         }
     }
 }

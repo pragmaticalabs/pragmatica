@@ -197,7 +197,7 @@ class StreamIsrAnnouncerTest {
             assertThat(event.stream()).isEqualTo("orders");
             assertThat(event.requestedConfirmationFactor()).isEqualTo(1);
             assertThat(event.effectiveConfirmationFactor()).isEqualTo(3);
-            assertThat(event.reason()).startsWith("durability only increases online");
+            assertThat(event.reason()).startsWith("replication factors of an existing stream cannot change");
         });
         var again = new ArrayList<OperationalEvent>();
         var later = new ArrayList<OperationalEvent>();
@@ -242,19 +242,30 @@ class StreamIsrAnnouncerTest {
                                       .satisfies(event -> assertThat(event.reason()).startsWith("partition count of an existing stream cannot change"));
     }
 
-    /// The false-alert controls: an adopted change (a replication-factor raise at unchanged confirmation factor), an
-    /// unchanged config, a raise, a new life and a stream not held here announce nothing.
+    /// #3564: a raise of either factor does not take effect either, and is announced like a lowering.
+    @Test
+    void raiseThatIsNotApplied_isAnnounced() {
+        var announced = new ArrayList<OperationalEvent>();
+
+        enforcing(config(3, 3), announced).onConfigPut(configPut(config(5, 3), 1L));
+        enforcing(config(3, 2), announced).onConfigPut(configPut(config(3, 3), 3L));
+
+        assertThat(notApplied(announced)).hasSize(2)
+                                         .allSatisfy(event -> assertThat(event.reason()).startsWith("replication factors of an existing stream cannot change"));
+    }
+
+    /// The false-alert controls: an adopted change (another retention), an unchanged config, a new life and a stream not held
+    /// here announce nothing.
     @Test
     void configChange_thatIsAdoptedOrUnchanged_announcesNoNotApplied() {
         var announced = new ArrayList<OperationalEvent>();
 
-        enforcing(config(3, 3), announced).onConfigPut(configPut(config(5, 3), 1L));
+        enforcing(declaring(2 * GIB), announced).onConfigPut(configPut(declaring(GIB), 1L));
         enforcing(config(3, 3), announced).onConfigPut(configPut(config(3, 3), 2L));
-        enforcing(config(3, 2), announced).onConfigPut(configPut(config(3, 3), 3L));
         enforcing(config(3, 3), announced).onConfigPut(configPut(config(3, 1).withIncarnation(9L), 4L));
         configAnnouncer(0, 0, announced).onConfigPut(configPut(config(3, 1), 5L));
 
-        assertThat(notApplied(announced)).as("adopted with an RF raise; unchanged; a raise; another life; not held").isEmpty();
+        assertThat(notApplied(announced)).as("adopted; unchanged; another life; not held").isEmpty();
     }
 
     private static final long GIB = 1024L * 1024L * 1024L;

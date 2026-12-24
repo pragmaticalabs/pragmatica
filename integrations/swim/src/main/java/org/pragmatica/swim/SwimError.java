@@ -44,6 +44,11 @@ public sealed interface SwimError extends Cause {
         public String message() {
             return "Transport failure: " + Causes.fromThrowable(cause);
         }
+
+        @Override
+        public String clientMessage() {
+            return "SWIM transport failure";
+        }
     }
 
     /// Transport shutdown did not complete within its bound (#929). Distinct from
@@ -77,6 +82,11 @@ public sealed interface SwimError extends Cause {
         public String message() {
             return "SWIM transport " + stage + " failed: " + Causes.fromThrowable(cause);
         }
+
+        @Override
+        public String clientMessage() {
+            return "SWIM transport shutdown failed";
+        }
     }
 
     /// Serialization failure.
@@ -84,6 +94,11 @@ public sealed interface SwimError extends Cause {
         @Override
         public String message() {
             return "Serialization failure: " + Causes.fromThrowable(cause);
+        }
+
+        @Override
+        public String clientMessage() {
+            return "SWIM serialization failure";
         }
     }
 }

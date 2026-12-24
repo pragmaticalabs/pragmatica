@@ -14,6 +14,7 @@ import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.SettleOutcome;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -130,7 +131,7 @@ class DrainLedgerG40MarkerTest {
         var open = produce(Option.none(), acceptOf(A, TOKEN_A, newId()));
         var started = produce(Option.option(open),
                               Input.Authorize.authorize(A, TOKEN_A, false, Option.none()));
-        var settled = produce(Option.option(started), Input.Settled.settled(A, TOKEN_A));
+        var settled = produce(Option.option(started), Input.Settled.settled(A, TOKEN_A, SettleOutcome.ALL_ACKED));
         var marked = produce(Option.option(settled), Input.End.end(A, EndKind.CLEARED, newId(), 0L));
 
         assertThat(marked.ends()).as("ends unchanged by a marker step").isEqualTo(settled.ends());
@@ -223,7 +224,7 @@ class DrainLedgerG40MarkerTest {
         var otherTarget = produce(Option.option(marked), acceptOf(A, TOKEN_A, newId()));
         var started = produce(Option.option(otherTarget),
                               Input.Authorize.authorize(A, TOKEN_A, false, Option.none()));
-        var settled = produce(Option.option(started), Input.Settled.settled(A, TOKEN_A));
+        var settled = produce(Option.option(started), Input.Settled.settled(A, TOKEN_A, SettleOutcome.ALL_ACKED));
 
         assertThat(List.of(sameTarget, otherTarget, started, settled)).as("every step")
                   .allSatisfy(next -> assertThat(next.endedAttempts()).isEqualTo(marked.endedAttempts()));

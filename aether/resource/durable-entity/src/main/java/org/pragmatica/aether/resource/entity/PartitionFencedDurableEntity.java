@@ -210,10 +210,14 @@ final class PartitionFencedDurableEntity<K, S, C extends Mutator<S>> implements 
     }
 
     private Promise<Option<S>> readLinearizable(K key) {
-        // Unwired fallback note (#596 review): with no serve wired this degrades to the bounded-stale
-        // read — which may now FORWARD on a non-holding node. Unreachable in production wiring
-        // (DurableEntityFactory always provisions the serve); recorded, not defended.
-        return linearizableServe.fold(() -> get(key), serve -> serve.serve(key));
+        // Unwired form (#3924): with no serve wired there is no owner proof, so the read refuses rather
+        // than degrading to the bounded-stale read (which may even FORWARD on a non-holding node).
+        // Unreachable in production wiring (DurableEntityFactory always provisions the serve).
+        return linearizableServe.fold(() -> linearizableUnavailable(key), serve -> serve.serve(key));
+    }
+
+    private static <S> Promise<Option<S>> linearizableUnavailable(Object key) {
+        return new EntityError.LinearizableUnavailable(String.valueOf(key)).promise();
     }
 
     @Override
@@ -1323,13 +1327,13 @@ final class PartitionFencedDurableEntity<K, S, C extends Mutator<S>> implements 
                      .async();
     }
 
-    private static final Fn1<Cause, Throwable> FORWARD_KEY_UNDECODABLE = throwable -> Causes.cause("forwarded entity key could not be decoded: " + throwable.getMessage());
+    private static final Fn1<Cause, Throwable> FORWARD_KEY_UNDECODABLE = throwable -> Causes.cause("forwarded entity key could not be decoded");
 
-    private static final Fn1<Cause, Throwable> FORWARD_COMMAND_UNDECODABLE = throwable -> Causes.cause("forwarded entity command could not be decoded: " + throwable.getMessage());
+    private static final Fn1<Cause, Throwable> FORWARD_COMMAND_UNDECODABLE = throwable -> Causes.cause("forwarded entity command could not be decoded");
 
-    private static final Fn1<Cause, Throwable> FORWARD_STATE_UNDECODABLE = throwable -> Causes.cause("forwarded entity initial state could not be decoded: " + throwable.getMessage());
+    private static final Fn1<Cause, Throwable> FORWARD_STATE_UNDECODABLE = throwable -> Causes.cause("forwarded entity initial state could not be decoded");
 
-    private static final Fn1<Cause, Throwable> FORWARD_STATE_UNENCODABLE = throwable -> Causes.cause("forwarded entity result state could not be encoded: " + throwable.getMessage());
+    private static final Fn1<Cause, Throwable> FORWARD_STATE_UNENCODABLE = throwable -> Causes.cause("forwarded entity result state could not be encoded");
 
     private static final Cause FORWARD_UNWIRED = Causes.cause("entity owner-forward transport disappeared between the target check and the send");
 

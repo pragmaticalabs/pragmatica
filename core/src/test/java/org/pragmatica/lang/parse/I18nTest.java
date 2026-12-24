@@ -49,22 +49,19 @@ class I18nTest {
     @Test
     void testParseCurrencyFailure() {
         I18n.parseCurrency("INVALID")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testParseCurrencyNull() {
         I18n.parseCurrency(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testParseCurrencyEmpty() {
         I18n.parseCurrency("")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -98,8 +95,7 @@ class I18nTest {
     void testParseLocaleNull() {
         // null throws NullPointerException in Locale.forLanguageTag
         I18n.parseLocale(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -126,22 +122,19 @@ class I18nTest {
     @Test
     void testParseCharsetFailure() {
         I18n.parseCharset("INVALID-CHARSET")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testParseCharsetNull() {
         I18n.parseCharset(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testParseCharsetEmpty() {
         I18n.parseCharset("")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -175,22 +168,19 @@ class I18nTest {
     @Test
     void testParseZoneIdFailure() {
         I18n.parseZoneId("Invalid/Zone")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testParseZoneIdNull() {
         I18n.parseZoneId(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testParseZoneIdEmpty() {
         I18n.parseZoneId("")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -224,22 +214,19 @@ class I18nTest {
     @Test
     void testParseZoneOffsetFailure() {
         I18n.parseZoneOffset("+25:00")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testParseZoneOffsetNull() {
         I18n.parseZoneOffset(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testParseZoneOffsetEmpty() {
         I18n.parseZoneOffset("")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     // Edge cases
@@ -248,15 +235,13 @@ class I18nTest {
     void testParseCurrencyLowercase() {
         // Currency codes are case-sensitive - lowercase should fail
         I18n.parseCurrency("usd")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testParseCurrencyWithWhitespace() {
         I18n.parseCurrency(" USD ")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -341,7 +326,6 @@ class I18nTest {
     void testParseZoneOffsetInvalidMinutes() {
         // Minutes must be 00-59
         I18n.parseZoneOffset("+01:60")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 }

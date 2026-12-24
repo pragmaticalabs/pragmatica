@@ -28,14 +28,16 @@ import org.pragmatica.lang.Unit;
 /// read-forward transport exists in 1e-b — forwarding is a follow-up) → if SELF is the committed owner,
 /// fast-fail on the pre-round epoch fence, run the no-op round, re-check the POST-round epoch fence (the
 /// decision point, current because the round has applied every ownership change committed before it),
-/// then serve the local value. A fence-free / no-committed-record configuration degrades to a pass or to
-/// the local read, so an un-wired arc keeps serving — which on a single owner already reflects every
-/// acknowledged write. A BARRIER-free configuration does NOT degrade: the round cannot be ordered, so the
+/// then serve the local value. An arc with NO committed owner does NOT degrade: nobody can prove it owns
+/// the arc, so no local copy is fenced and the read is rejected with the transient
+/// [EntityError.OwnershipNotYetCommitted] (#3924 owner ruling, the same absence that already refuses the
+/// write). A BARRIER-free configuration does not degrade either: the round cannot be ordered, so the
 /// requested guarantee cannot be met and the read is rejected with
 /// [EntityError.LinearizableUnavailable] rather than served locally under the stronger name
-/// (#345 I1 owner ruling — the two absences are not equivalent, since a missing barrier costs freshness
-/// on a read the caller explicitly asked to be fresh). Every rejection is a typed [EntityError] so
-/// the caller re-resolves the owner and retries; nothing blocks the thread.
+/// (#345 I1 owner ruling — a missing barrier costs freshness on a read the caller explicitly asked to be
+/// fresh). A fence-free ([Option#none]) epoch configuration passes the epoch guard; it is unreachable in
+/// production, where [DurableEntityFactory] always supplies the high-water. Every rejection is a typed
+/// [EntityError] so the caller re-resolves the owner and retries; nothing blocks the thread.
 ///
 /// Unlike the stream pipeline, there is no replica catch-up gate — the in-memory entity has no replica
 /// registry; the catch-up gate is stream-replication-specific and arrives with the entity's quorum
@@ -78,14 +80,14 @@ final class LinearizableEntityServe<K, S> {
         return new LinearizableEntityServe<>(selfNodeId, arc, committedOwnerSource, epochHighWater, barrier, localReader);
     }
 
-    /// Resolve the key's committed owner and route: no committed record degrades to the local read; a
-    /// remote committed owner rejects; a self committed owner runs the owner-side guards + round.
+    /// Resolve the key's committed owner and route: no committed record rejects (nobody can prove ownership);
+    /// a remote committed owner rejects; a self committed owner runs the owner-side guards + round.
     Promise<Option<S>> serve(K key) {
         var domain = arc.arcOf(String.valueOf(key));
 
         return committedOwnerSource.committedOwner(domain.stream(),
                                                    domain.partition())
-                                   .fold(() -> localReader.read(key),
+                                   .fold(() -> ownershipNotYetCommitted(key, domain),
                                          committed -> serveForCommitted(committed, key, domain));
     }
 
@@ -147,6 +149,10 @@ final class LinearizableEntityServe<K, S> {
 
     private static Result<Unit> staleEpochRead(Object key, Epoch committed, Epoch highWater) {
         return new EntityError.StaleEpochRead(String.valueOf(key), epochText(committed), epochText(highWater)).result();
+    }
+
+    private static <S> Promise<Option<S>> ownershipNotYetCommitted(Object key, StreamPartition domain) {
+        return new EntityError.OwnershipNotYetCommitted(String.valueOf(key), domain.stream(), domain.partition()).promise();
     }
 
     private static <S> Promise<Option<S>> notCurrentOwner(Object key, NodeId owner) {

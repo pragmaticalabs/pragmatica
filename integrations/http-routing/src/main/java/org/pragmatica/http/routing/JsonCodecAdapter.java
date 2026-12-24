@@ -65,10 +65,15 @@ public record JsonCodecAdapter(JsonMapper mapper) implements JsonCodec {
                      .mapError(cause -> CodecError.serializationFailed(SERIALIZATION_FAILED, cause));
     }
 
+    /// A refused body is held to its client text (#2108): the mapper's failure is typed, so the codec error answers the
+    /// request's own diagnostics (the expected type and field path, a value object's refusal) and never the text of
+    /// Jackson's exception. The failure is wrapped as [JsonBodyRejected] too, so a raw syntax or databind failure, whose
+    /// client text is fixed, still names the target type, as the generated codecs' 400 does.
     @Override
     public <T> Result<T> deserialize(byte[] bytes, TypeToken<T> token) {
         return mapper.readBytes(bytes, token)
-                     .mapError(cause -> CodecError.deserializationFailed(cause.message(),
-                                                                         cause));
+                     .mapError(cause -> JsonBodyRejected.jsonBodyRejected(token,
+                                                                          CodecError.deserializationFailed(cause.message(),
+                                                                                                           cause)));
     }
 }

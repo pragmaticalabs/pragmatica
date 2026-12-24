@@ -266,12 +266,9 @@ public final class NodeReplacementWiring {
             return Option.none();
         }
 
-        return Option.some(new AetherValue.CapacityReservationValue(value.sourceName(),
-                                                                    value.sourceBinding(),
-                                                                    value.intendedRole(),
-                                                                    phase == NodeReplacementPhase.DONE
-                                                                    ? AetherValue.CapacityReservationPhase.OBSERVED
-                                                                    : AetherValue.CapacityReservationPhase.RELEASED));
+        return Option.some(value.withPhase(phase == NodeReplacementPhase.DONE
+                                           ? AetherValue.CapacityReservationPhase.OBSERVED
+                                           : AetherValue.CapacityReservationPhase.RELEASED));
     }
 
     /// Hands the pairings to the two reconcilers that must treat them as capacity on purpose. One call, so that what each receives is
@@ -888,6 +885,9 @@ public final class NodeReplacementWiring {
 
             var record = current.unwrap();
             var now = in.clock().getAsLong();
+            // ROLL_BACK writes REVERTING. For a core pair whose original's seat is already removed the planner refuses it
+            // (C-RV-2, a removed VoterId never returns): the record returns to FAILED_KEPT_BOTH with the refusal as its
+            // reason, and nothing is swapped back or provisioned.
             var next = settlement == Settlement.KEEP_NEW
                        ? record.advanced(NodeReplacementPhase.DRAINING_OLD,
                                          now + in.timings().drainingMs(),

@@ -10,30 +10,19 @@
 
 package org.pragmatica.consensus.leader.fsm;
 
-import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
-import org.pragmatica.consensus.leader.LeaderManager;
-import org.pragmatica.consensus.leader.LeaderManager.FsmBackedLeaderManager;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.ConsensusReady;
-import org.pragmatica.consensus.net.NetworkServiceMessage.Send;
 import org.pragmatica.consensus.topology.TransportObservation.ObservationSource;
 import org.pragmatica.consensus.topology.TransportObservation.PeerDisconnected;
 import org.pragmatica.consensus.topology.TransportObservation.PeerReconnected;
-import org.pragmatica.lang.Option;
-import org.pragmatica.lang.Promise;
-import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
-import org.pragmatica.messaging.MessageRouter;
-import org.pragmatica.statemachine.FsmTestHarness;
 
 import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Consumer;
 
 import static org.pragmatica.consensus.leader.fsm.LeaderCommits.commitLeader;
 import static org.pragmatica.consensus.fsm.Observations.seq;
@@ -58,7 +47,7 @@ class LeaderReconnectTripwireTest {
     private static final List<NodeId> ALL = List.of(N1, N2, N3);
     private static final TimeSpan LONG = TimeSpan.timeSpan(60).seconds();
 
-    private Follower follower;
+    private FollowerNode follower;
 
     @AfterEach
     void tearDown() {
@@ -67,72 +56,26 @@ class LeaderReconnectTripwireTest {
         }
     }
 
-    /// Node 2 following node 1, pre-vote on (as in production), nobody to answer its questions.
-    private static final class Follower {
-        final FsmTestHarness<LeaderElectionState, ClusterFsmEvent> harness;
-        final LeaderElectionContext ctx;
-        final FsmBackedLeaderManager manager;
-        final AtomicInteger sends = new AtomicInteger();
+    /// Node 2 following node 1 (`led`) or electing after the KV-sync grace, pre-vote on (as in production), nobody to
+    /// answer its questions.
+    private static FollowerNode follower(boolean led) {
+        var node = new FollowerNode(LeaderElectionContext::dormant);
 
-        Follower() {
-            this(true);
+        node.harness.dispatch(new ClusterFsmEvent.QuorumEstablished());
+        node.harness.dispatch(new ClusterFsmEvent.NodeAdded(N2, ALL, seq()));
+        node.harness.dispatch(new ConsensusReady());
+        if (led) {
+            commitLeader(node.harness, N1, 1L);
+        } else {
+            node.harness.dispatch(new LeaderElectionEvents.KvSyncGraceTimeout());
         }
 
-        Follower(boolean led) {
-            var router = MessageRouter.mutable();
-            var holder = new java.util.concurrent.atomic.AtomicReference<LeaderElectionContext>();
-
-            LeaderManager.LeaderProposalHandler handler = (candidate, viewSequence) -> Promise.success(Unit.unit());
-            harness = FsmTestHarness.<LeaderElectionState, ClusterFsmEvent>harness("a03-follower", fsm -> {
-                var context = new LeaderElectionContext(fsm,
-                                                        N2,
-                                                        Option.some(handler),
-                                                        ALL,
-                                                        router,
-                                                        LONG,
-                                                        LONG,
-                                                        LONG,
-                                                        LONG,
-                                                        LeaderElectionDefaults.DEFAULT_STUCK_ELECTION_THRESHOLD,
-                                                        LeaderElectionDefaults.DEFAULT_JITTER_SOURCE,
-                                                        LeaderElectionDefaults.DEFAULT_RABIA_TERM_SUPPLIER,
-                                                        () -> true,
-                                                        Option::none,
-                                                        LONG,
-                                                        LONG,
-                                                        LONG,
-                                                        _ -> true,
-                                                        LONG);
-
-                holder.set(context);
-                return context.dormant();
-            });
-            ctx = holder.get();
-            ctx.enablePreVote(LONG);
-            router.addRoute(Send.class, (Consumer<Send>) _ -> sends.incrementAndGet());
-            manager = LeaderInboundForTest.manager(ctx, false);
-            harness.dispatch(new ClusterFsmEvent.QuorumEstablished());
-            harness.dispatch(new ClusterFsmEvent.NodeAdded(N2, ALL, seq()));
-            harness.dispatch(new ConsensusReady());
-            if (led) {
-                commitLeader(harness, N1, 1L);
-            } else {
-                harness.dispatch(new LeaderElectionEvents.KvSyncGraceTimeout());
-            }
-        }
-
-        boolean followsTheLeader() {
-            return harness.state() instanceof LeaderElectionState.Led led && led.leader().equals(N1);
-        }
-
-        boolean suspectsTheLeader() {
-            return harness.state() instanceof LeaderElectionState.Led led && led.isLeaderSuspected();
-        }
+        return node;
     }
 
     /// The follower after its leader link flapped: disconnected (view without the leader), then reconnected.
-    private Follower afterTheLeaderLinkFlapped() {
-        follower = new Follower();
+    private FollowerNode afterTheLeaderLinkFlapped() {
+        follower = follower(true);
         follower.manager.peerDisconnected(new PeerDisconnected(N1, List.of(N2, N3), ObservationSource.QUIC, seq()));
         follower.manager.peerReconnected(new PeerReconnected(N1, ALL, ObservationSource.QUIC, seq()));
 
@@ -141,7 +84,7 @@ class LeaderReconnectTripwireTest {
 
     @Test
     void leaderManager_asksNoPreVoteQuestion_whenAPeerReconnects() {
-        follower = new Follower();
+        follower = follower(true);
 
         follower.manager.peerReconnected(new PeerReconnected(N1, ALL, ObservationSource.QUIC, seq()));
 
@@ -151,7 +94,7 @@ class LeaderReconnectTripwireTest {
 
     @Test
     void leaderManager_storesOnlyEligibleNodes_whenAReconnectRestoresTheView() {
-        follower = new Follower();
+        follower = follower(true);
         follower.ctx.installVoters(List.of(N1, N2));
         follower.manager.peerDisconnected(new PeerDisconnected(N1, List.of(N2, N3), ObservationSource.QUIC, seq()));
 
@@ -197,7 +140,7 @@ class LeaderReconnectTripwireTest {
 
     @Test
     void leaderManager_refreshesTheView_whenAReconnectedPeerIsStillStoredButTheViewChanged() {
-        follower = new Follower();
+        follower = follower(true);
         follower.manager.peerDisconnected(new PeerDisconnected(N3, List.of(N1, N2), ObservationSource.QUIC, seq()));
 
         follower.manager.peerReconnected(new PeerReconnected(N1, ALL, ObservationSource.QUIC, seq()));
@@ -207,7 +150,7 @@ class LeaderReconnectTripwireTest {
 
     /// Node 2, rank 1 of three, driven into `Electing` with a proposal that never settles.
     private LeaderElectionState.Electing anElectingRankTwoNode() {
-        follower = new Follower(false);
+        follower = follower(false);
 
         return (LeaderElectionState.Electing) follower.harness.state();
     }

@@ -9,7 +9,7 @@ mvn -pl terra/example-apps/tests -am install -DskipTests
 mvn -f terra/example-apps/pom.xml clean install
 ```
 
-The second command builds all application archives. Database tests explicitly skip unless `terra.test.jdbcUrl` names a local PostgreSQL administration database with a `user` URL parameter and permission to create test databases:
+The second command builds all application archives. Database tests start their own PostgreSQL 16 with Testcontainers; without Docker they skip, or fail under `-Daether.requireDocker=true`. To use an existing server instead, set `terra.test.jdbcUrl` to a local PostgreSQL administration database with a `user` URL parameter and permission to create test databases:
 
 ```sh
 mvn -f terra/example-apps/pom.xml clean install \

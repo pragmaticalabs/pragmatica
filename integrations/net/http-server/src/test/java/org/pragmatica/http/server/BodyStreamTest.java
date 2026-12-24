@@ -15,6 +15,7 @@
  */
 package org.pragmatica.http.server;
 
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.netty.buffer.ByteBuf;
@@ -43,6 +44,81 @@ class BodyStreamTest {
 
     private static ByteBuf bytes(int size) {
         return Unpooled.buffer(size).writeZero(size);
+    }
+
+    private static final long STALL_BOUND_MILLIS = 1_000;
+
+    private final AtomicInteger stalls = new AtomicInteger();
+
+    /// A stream with a stall bound, on the channel's frozen clock.
+    private BodyStream boundedStream() {
+        channel.freezeTime();
+
+        return BodyStream.bodyStream(channel.eventLoop(),
+                                     channel,
+                                     sink,
+                                     _ -> {},
+                                     BodyStream.Pacing.pacing(holds::incrementAndGet,
+                                                              resumes::incrementAndGet,
+                                                              timeSpan(STALL_BOUND_MILLIS).millis(),
+                                                              stalls::incrementAndGet));
+    }
+
+    private void progress() {
+        sink.progress();
+        channel.runPendingTasks();
+    }
+
+    /// Runs what is due `millis` later; answers the nanos until the next timer, or -1 with none armed.
+    private long after(long millis) {
+        channel.advanceTimeBy(millis, TimeUnit.MILLISECONDS);
+
+        return channel.runScheduledPendingTasks();
+    }
+
+    @Test
+    void progress_afterTheAcceptSettled_armsNoStallBound() {
+        boundedStream().offer(bytes(30));
+        sink.succeedNext();
+        channel.runPendingTasks();
+
+        progress();
+
+        assertThat(after(0)).as("no timer armed").isEqualTo(-1);
+        after(2 * STALL_BOUND_MILLIS);
+        assertThat(stalls.get()).isZero();
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void progress_afterTheAcceptStalled_armsNoSecondStallBound() {
+        boundedStream().offer(bytes(30));
+        after(STALL_BOUND_MILLIS);
+        assertThat(stalls.get()).as("control: the accept stalled").isEqualTo(1);
+
+        progress();
+
+        assertThat(after(0)).as("no timer armed").isEqualTo(-1);
+        after(2 * STALL_BOUND_MILLIS);
+        assertThat(stalls.get()).isEqualTo(1);
+        sink.succeedNext();
+        channel.runPendingTasks();
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void progress_afterTheStreamAborted_armsNoStallBound() {
+        var aborted = boundedStream();
+        aborted.offer(bytes(30));
+        aborted.abort(BodySink.Ended.DISCONNECTED);
+        after(STALL_BOUND_MILLIS / 2);
+
+        progress();
+
+        assertThat(after(STALL_BOUND_MILLIS / 2)).as("the abort deadline ran and left no timer behind").isEqualTo(-1);
+        sink.succeedNext();
+        channel.runPendingTasks();
+        channel.finishAndReleaseAll();
     }
 
     @Test

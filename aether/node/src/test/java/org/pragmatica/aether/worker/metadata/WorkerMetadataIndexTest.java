@@ -4,13 +4,25 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.worker.metadata;
 
+import java.lang.reflect.RecordComponent;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 
 import org.pragmatica.lang.Option;
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.SliceState;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.resource.ResourceAddress;
+import org.pragmatica.aether.slice.stream.ConsumerGroupId;
+import org.pragmatica.aether.slice.stream.StreamUid;
+import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.NodeId;
 
 import org.junit.jupiter.api.Test;
@@ -22,6 +34,7 @@ class WorkerMetadataIndexTest {
     private static final NodeId WORKER = new NodeId("worker");
     private static final NodeId FOREIGN = new NodeId("foreign");
     private static final NodeId CORE = new NodeId("core");
+    private static final Artifact ARTIFACT = Artifact.artifact("org.example:probe:1.0.0").unwrap();
 
     @Test
     void consumerAssignmentTravelsWithItsStreamProjection() {
@@ -190,5 +203,123 @@ class WorkerMetadataIndexTest {
 
         assertThat(index.snapshot(WorkerMetadataIndex.GLOBAL)).containsEntry(key, "restore-value");
         assertThat(index.snapshot("node:core")).doesNotContainKey(key);
+    }
+
+    /// The key classes `scopesFor` files under a node scope, by the name below `AetherKey`, each with whether `selectOwnScope` widens the
+    /// owning worker's subscription from it under a neutral value. `false` rows are reviewed: `NodePlacementKey` and `HttpNodeRouteKey`
+    /// belong to their node alone; `NodeRoutesKey` and `SliceObservedKey` reach the artifact scope through the `SliceNodeKey` and
+    /// `NodeArtifactKey` rows of the same node; `SliceDesiredKey` and `ActivationDirectiveKey` are selected only for an instance goal or a
+    /// directive with a community, which the neutral value is not.
+    private static final Map<String, Boolean> NODE_SCOPED = Map.of("NodeArtifactKey", true,
+                                                                   "SliceNodeKey", true,
+                                                                   "EntityKeyspaceRegistrationKey", true,
+                                                                   "StorageStatusKey", true,
+                                                                   "NodeRoutesKey", false,
+                                                                   "SliceObservedKey", false,
+                                                                   "SliceDesiredKey", false,
+                                                                   "ActivationDirectiveKey", false,
+                                                                   "NodePlacementKey", false,
+                                                                   "HttpNodeRouteKey", false);
+
+    /// Streams Wave 3 tripwire (#4246, #4255). Invariant: every key class `scopesFor` files under a node scope is handled by
+    /// `selectOwnScope`, or is a reviewed node-only row of [#NODE_SCOPED]. Enforcer: this test, over every concrete class of the sealed
+    /// `AetherKey` hierarchy, each probed with its node components set to the worker's id. Failing input: a key class that gains a node
+    /// scope unreviewed (a Streams key, which today enters no scope) fails until it is classified here; a class the probe cannot build
+    /// fails too, so the tripwire cannot go blind. Every `node:*` scope the index holds after the put is checked, not only the worker's
+    /// (v4291b F2), so a node scope built from a `String` component (`node:probe`) is seen too. Out of reach: a scope derived from the VALUE,
+    /// because the probe's value is the String `"probe"`; today only `ActivationDirectiveKey` reads its value, and only for its community and
+    /// global scopes, its node scope coming from the key.
+    @Test
+    void everyKeyClassInANodeScope_isSelectedByTheOwnScope_orReviewedAsNodeOnly() {
+        var nodeScoped = new TreeMap<String, Boolean>();
+        var unprobed = new TreeSet<String>();
+
+        for (var keyClass : concreteKeyClasses(AetherKey.class)) {
+            var name = keyClass.getName().substring(AetherKey.class.getName().length() + 1);
+
+            try {
+                var index = WorkerMetadataIndex.workerMetadataIndex();
+
+                index.put(probe(keyClass), "probe");
+
+                var nodeScopes = nodeScopes(index);
+
+                if (!nodeScopes.isEmpty()) {
+                    nodeScoped.put(name, nodeScopes.stream().anyMatch(scope -> widensItsNode(index, scope)));
+                }
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                unprobed.add(name + " (" + e + ")");
+            }
+        }
+
+        assertThat(unprobed).as("every concrete AetherKey class is probed").isEmpty();
+        assertThat(nodeScoped).as("a key class in a node scope must be handled by selectOwnScope or reviewed into NODE_SCOPED")
+                              .isEqualTo(new TreeMap<>(NODE_SCOPED));
+    }
+
+    /// Whether the node a `node:<id>` scope names has its subscription widened beyond the global scope and that node scope.
+    private static boolean widensItsNode(WorkerMetadataIndex index, String nodeScope) {
+        return index.scopesForWorker(new NodeId(nodeScope.substring("node:".length())))
+                    .stream()
+                    .anyMatch(scope -> !scope.equals(WorkerMetadataIndex.GLOBAL) && !scope.equals(nodeScope));
+    }
+
+    /// Every `node:*` scope the index holds. The index exposes no scope listing, so its private map is read; a rename fails the probe loudly
+    /// (`NoSuchFieldException` lands in the unprobed set).
+    private static List<String> nodeScopes(WorkerMetadataIndex index) throws ReflectiveOperationException {
+        var field = WorkerMetadataIndex.class.getDeclaredField("scopes");
+
+        field.setAccessible(true);
+
+        return ((Map<?, ?>) field.get(index)).keySet()
+                                              .stream()
+                                              .map(String.class::cast)
+                                              .filter(scope -> scope.startsWith("node:"))
+                                              .sorted()
+                                              .toList();
+    }
+
+    private static List<Class<?>> concreteKeyClasses(Class<?> type) {
+        if (!type.isSealed()) {
+            return List.of(type);
+        }
+
+        return Arrays.stream(type.getPermittedSubclasses())
+                     .flatMap(permitted -> concreteKeyClasses(permitted).stream())
+                     .toList();
+    }
+
+    /// An instance of a key class whose every component has a valid value of its type, the node components being the worker's id.
+    private static StructuredKey probe(Class<?> keyClass) throws ReflectiveOperationException {
+        if (keyClass.isEnum()) {
+            return (StructuredKey) keyClass.getEnumConstants()[0];
+        }
+
+        var components = keyClass.getRecordComponents();
+        var types = Arrays.stream(components).map(RecordComponent::getType).toArray(Class<?>[]::new);
+        var constructor = keyClass.getDeclaredConstructor(types);
+
+        constructor.setAccessible(true);
+
+        return (StructuredKey) constructor.newInstance(Arrays.stream(types).map(WorkerMetadataIndexTest::sample).toArray());
+    }
+
+    private static Object sample(Class<?> type) {
+        return switch (type.getSimpleName()) {
+            case "NodeId" -> WORKER;
+            case "String" -> "probe";
+            case "int" -> 1;
+            case "long" -> 1L;
+            case "boolean" -> false;
+            case "Option" -> Option.none();
+            case "Artifact" -> ARTIFACT;
+            case "ArtifactBase" -> ARTIFACT.base();
+            case "BlueprintId" -> BlueprintId.blueprintId("org.example:probe:1.0.0").unwrap();
+            case "StreamUid" -> StreamUid.streamUid(1L, 1L);
+            case "ConsumerGroupId" -> ConsumerGroupId.consumerGroupId("probe", "probe");
+            case "ResourceAddress" -> ResourceAddress.resourceAddress("probe", "probe", "1.0.0").unwrap();
+            case "MethodName" -> MethodName.methodName("probe").unwrap();
+            default -> type.isEnum() ? type.getEnumConstants()[0] : null;
+        };
     }
 }

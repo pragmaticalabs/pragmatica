@@ -69,15 +69,27 @@ done
 [ -z "$JBCT_VERSION" ] && JBCT_VERSION="$VERSION"
 [ -z "$AETHER_VERSION" ] && AETHER_VERSION="$VERSION"
 
+# run_installer <url> [args...]: downloads the whole script before running it. In `curl ... | sh` the status is sh's, and sh
+# succeeds on the empty input a failed download leaves.
+run_installer() {
+    url="$1"
+    shift
+    if ! script=$(curl -fsSL "$url"); then
+        echo "Error: could not download $url"
+        exit 1
+    fi
+    printf '%s\n' "$script" | sh -s -- "$@"
+}
+
 echo "Installing Pragmatica development tools..."
 echo ""
 
 # Install JBCT CLI
 echo "=== Installing JBCT CLI ==="
 if [ -n "$JBCT_VERSION" ]; then
-    curl -fsSL "$REPO_BASE/jbct/install.sh" | sh -s -- --version "$JBCT_VERSION"
+    run_installer "$REPO_BASE/jbct/install.sh" --version "$JBCT_VERSION"
 else
-    curl -fsSL "$REPO_BASE/jbct/install.sh" | sh
+    run_installer "$REPO_BASE/jbct/install.sh"
 fi
 
 echo ""
@@ -85,9 +97,9 @@ echo ""
 # Install Aether tools
 echo "=== Installing Aether tools ==="
 if [ -n "$AETHER_VERSION" ]; then
-    curl -fsSL "$REPO_BASE/aether/install.sh" | sh -s -- --version "$AETHER_VERSION"
+    run_installer "$REPO_BASE/aether/install.sh" --version "$AETHER_VERSION"
 else
-    curl -fsSL "$REPO_BASE/aether/install.sh" | sh
+    run_installer "$REPO_BASE/aether/install.sh"
 fi
 
 echo ""

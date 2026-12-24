@@ -89,7 +89,6 @@ class NodeShareableContractTest {
         var builder = databaseConnectorConfigBuilder().withName(name)
                                                       .withAsyncUrl("postgresql://" + host + ":5432/db")
                                                       .withJdbcUrl("jdbc:postgresql://" + host + ":5432/db")
-                                                      .withR2dbcUrl("r2dbc:postgresql://" + host + ":5432/db")
                                                       .withUsername("u")
                                                       .withPassword(password)
                                                       // explicit: pg-async derives its application name from the

@@ -139,8 +139,8 @@ class ReplicaFeedWireRoundTripTest {
     /// reorder the two components, or make `directory` a non-Option.
     @Test
     void clusterSyncPing_survives_withAndWithoutADirectory() {
-        var without = new ClusterSyncPing(SENDER, Map.of(), 5L, 1L, 5L, 0L, Set.of(), Set.of(), Map.of(), Set.of(), true, true, DirectoryVersion.NONE, Option.none());
-        var with = new ClusterSyncPing(SENDER, Map.of(), 5L, 1L, 5L, 0L, Set.of(), Set.of(), Map.of(), Set.of(), true, true, directory().version(), Option.some(directory()));
+        var without = new ClusterSyncPing(SENDER, Map.of(), 5L, 1L, 5L, 0L, Set.of(), Map.of(), Map.of(), Set.of(), true, true, DirectoryVersion.NONE, Option.none());
+        var with = new ClusterSyncPing(SENDER, Map.of(), 5L, 1L, 5L, 0L, Set.of(), Map.of(), Map.of(), Set.of(), true, true, directory().version(), Option.some(directory()));
 
         assertThat(roundTrip(without)).isEqualTo(without);
         assertThat(roundTrip(with)).isEqualTo(with);
@@ -186,7 +186,7 @@ class ReplicaFeedWireRoundTripTest {
                                             base.nodes(),
                                             base.dhtReplication(),
                                             Option.some(electorate));
-        var ping = new ClusterSyncPing(SENDER, Map.of(), 5L, 1L, 5L, 0L, Set.of(), Set.of(), Map.of(), Set.of(), true, true, carrying.version(), Option.some(carrying));
+        var ping = new ClusterSyncPing(SENDER, Map.of(), 5L, 1L, 5L, 0L, Set.of(), Map.of(), Map.of(), Set.of(), true, true, carrying.version(), Option.some(carrying));
 
         assertThat(roundTrip(ping)).isEqualTo(ping);
         assertThat(roundTrip(ping).directory().flatMap(ClusterDirectory::voters).unwrap()).isEqualTo(electorate);

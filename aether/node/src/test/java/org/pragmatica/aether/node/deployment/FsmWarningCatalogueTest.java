@@ -21,6 +21,7 @@ import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.pragmatica.aether.deployment.cluster.fsm2.MembershipSlice;
 import org.pragmatica.aether.deployment.cluster.fsm2.Warnings;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.WarningLevel;
@@ -46,10 +47,17 @@ class FsmWarningCatalogueTest {
                                                                          "community-growth-resumed", "community-growth",
                                                                          "community-assignment-unplaced", "community-assignment",
                                                                          "community-assignment-placed", "community-assignment");
+    /// C-W1-GENESIS (#4272, genesis-touchpoint addendum 1 §2): membership genesis raises its alarms on the existing `GENESIS_SEAT_UNREACHABLE`
+    /// channel, no new alert family, so this FSM code keeps the consensus subsystem it was catalogued under (code to subsystem).
+    private static final Map<String, String> RAISED_UNDER_CONSENSUS = Map.of("genesis-seat-unreachable", "consensus");
+    /// Subjects, not codes (C-W1-GENESIS F1b/F1d, #4272): the subjects of membership genesis's refuse-and-alarm and liveness alarm. They are kebab
+    /// string constants named at a warn site, so the constant scan reads them as codes; they are removed from the scanned codes. A stale entry,
+    /// or one that names a real code, fails [#genesisSubjects_areDeclaredSubjects_neverCataloguedCodes].
+    private static final Set<String> GENESIS_SUBJECTS = Set.of("membership-genesis-epoch", "membership-genesis-tokens");
     private static final Pattern IDENTIFIER = Pattern.compile("\\b[A-Z][A-Z0-9_]+\\b");
 
-    /// The codes the sources under `roots` raise, and the number of files read.
-    private record Scan(Set<String> codes, long files) {}
+    /// The codes the sources under `roots` raise, the values of their kebab string constants, and the number of files read.
+    private record Scan(Set<String> codes, Set<String> constantValues, long files) {}
 
     private static Scan scan(List<Path> roots) {
         var codes = new TreeSet<String>();
@@ -77,12 +85,13 @@ class FsmWarningCatalogueTest {
         }
         namedAtWarnSites.stream().filter(constants::containsKey).forEach(name -> codes.add(constants.get(name)));
 
-        return new Scan(codes, files);
+        return new Scan(codes, Set.copyOf(constants.values()), files);
     }
 
     @Test
     void everyCodeTheFsmsRaise_isInTheCatalogue_asADeploymentWarning() {
         var scan = scan(FSM_SOURCES);
+        scan.codes().removeAll(GENESIS_SUBJECTS);
         // WARN-V2 (design §0): the 14 leader-local families are raised from the Warnings family table, not from a ctx.warn site, so the source scan
         // cannot see them; their opener codes join the scanned set from that table.
         scan.codes().addAll(Warnings.FAMILIES.keySet());
@@ -94,11 +103,35 @@ class FsmWarningCatalogueTest {
         assertThat(scan.codes()).as("the scan found the codes the FSMs raise").hasSizeGreaterThanOrEqualTo(24);
         assertThat(scan.codes()).as("codes raised by a FSM and missing from OperatorWarningCode").allMatch(catalogue::containsKey);
         scan.codes().forEach(code -> {
-            assertThat(catalogue.get(code).subsystem()).as(code).isEqualTo(SHARED_WITH_LEGACY.getOrDefault(code, "deployment"));
+            assertThat(catalogue.get(code).subsystem()).as(code).isEqualTo(SHARED_WITH_LEGACY.getOrDefault(code, RAISED_UNDER_CONSENSUS.getOrDefault(code, "deployment")));
             // D.6 (know 7cc9e79f61, amending s37): a FSM WARNING is a standing condition and has an INFO recovery; a recovery, a one-shot
             // refusal or a past event is INFO. Never CRITICAL.
             assertThat(catalogue.get(code).level()).as(code).isEqualTo(catalogue.get(code).hasRecovery() ? WarningLevel.WARNING : WarningLevel.INFO);
         });
+    }
+
+    /// The exemption stays honest: each genesis subject is still a kebab string constant in the scanned FSM sources (a stale entry fails), and none
+    /// is an `OperatorWarningCode` (a subject never hides a real code).
+    @Test
+    void genesisSubjects_areDeclaredSubjects_neverCataloguedCodes() {
+        var scan = scan(FSM_SOURCES);
+        var catalogued = Arrays.stream(OperatorWarningCode.values()).map(OperatorWarningCode::code).collect(Collectors.toSet());
+
+        assertThat(scan.constantValues()).as("each genesis subject is still a kebab String constant in the FSM sources").containsAll(GENESIS_SUBJECTS);
+        assertThat(GENESIS_SUBJECTS).as("no genesis subject is an OperatorWarningCode").noneMatch(catalogued::contains);
+    }
+
+    /// The membership genesis alarm code (`MembershipSlice.GENESIS_ALARM_CODE`, addendum 1 §2) is catalogued, under the consensus subsystem of the
+    /// `GENESIS_SEAT_UNREACHABLE` channel it reuses. Read by reflection: the constant is package-private to the FSM.
+    @Test
+    void membershipGenesisAlarmCode_isCatalogued_underConsensus() throws ReflectiveOperationException {
+        var field = MembershipSlice.class.getDeclaredField("GENESIS_ALARM_CODE");
+        field.setAccessible(true);
+        var code = (String) field.get(null);
+        var catalogue = Arrays.stream(OperatorWarningCode.values()).collect(Collectors.toMap(OperatorWarningCode::code, entry -> entry));
+
+        assertThat(catalogue).as("the membership genesis alarm code %s is catalogued", code).containsKey(code);
+        assertThat(catalogue.get(code).subsystem()).as(code).isEqualTo(RAISED_UNDER_CONSENSUS.get(code));
     }
 
     /// The engine marker guard's own warning (design 8.2): not raised by a FSM, so the scan above does not see it, and equally a deployment WARNING

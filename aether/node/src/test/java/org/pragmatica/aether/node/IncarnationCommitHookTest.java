@@ -107,7 +107,6 @@ class IncarnationCommitHookTest {
                                                                    null,
                                                                    null,
                                                                    null,
-                                                                   null,
                                                                    new ArrayList<MessageRouter.Entry<?>>(),
                                                                    null,
                                                                    bootstrapModule,

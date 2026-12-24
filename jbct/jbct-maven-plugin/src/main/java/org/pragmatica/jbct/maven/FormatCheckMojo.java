@@ -12,7 +12,7 @@ import org.apache.maven.plugins.annotations.Parameter;
 
 /// Maven goal for checking if Java source files are formatted according to JBCT style.
 /// Does not modify files - only reports violations.
-@Mojo(name = "format-check", defaultPhase = LifecyclePhase.VERIFY)
+@Mojo(name = "format-check", defaultPhase = LifecyclePhase.VERIFY, threadSafe = true)
 public class FormatCheckMojo extends AbstractJbctMojo {
     /// Whether `src/test/java` is collected alongside `src/main/java`.
     ///

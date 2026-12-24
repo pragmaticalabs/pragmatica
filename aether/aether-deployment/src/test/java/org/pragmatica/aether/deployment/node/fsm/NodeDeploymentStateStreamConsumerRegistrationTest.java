@@ -26,6 +26,7 @@ import org.pragmatica.config.ConfigService;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.config.ProviderBasedConfigService;
 import org.pragmatica.config.source.TomlConfigSource;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
@@ -304,6 +305,11 @@ class NodeDeploymentStateStreamConsumerRegistrationTest {
 
             @Override public Promise<Unit> stop() {
                 return Promise.unitPromise();
+            }
+
+            @Override
+            public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+                return apply(commands);
             }
 
             @Override public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands) {

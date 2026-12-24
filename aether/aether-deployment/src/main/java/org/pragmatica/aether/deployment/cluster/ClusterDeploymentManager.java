@@ -31,7 +31,6 @@ import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.Memb
 import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.WorkerJoinReceived;
 import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.NodeDrainingReported;
 import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.WorkerLeaveReceived;
-import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.SelfShutdownReceived;
 import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.VersionRoutingPutReceived;
 import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentEvents.VersionRoutingRemoveReceived;
 import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentState;
@@ -65,7 +64,6 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.consensus.topology.TopologyManager;
-import org.pragmatica.consensus.topology.TransportObservation;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -158,10 +156,6 @@ public interface ClusterDeploymentManager {
     /// callback that acknowledges the drain to the membership FSM. Default no-op for test fakes.
     @Contract
     default void onNodeDraining(NodeId nodeId) {}
-
-    @Contract
-    @MessageReceiver
-    void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown);
 
     @Contract
     @MessageReceiver
@@ -665,12 +659,6 @@ public interface ClusterDeploymentManager {
         @Override
         public void onNodeDraining(NodeId nodeId) {
             ctx.dispatch(new NodeDrainingReported(nodeId));
-        }
-
-        @Contract
-        @Override
-        public void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown) {
-            ctx.dispatch(new SelfShutdownReceived(selfShutdown));
         }
     }
 }

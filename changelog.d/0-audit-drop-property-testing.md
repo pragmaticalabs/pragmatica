@@ -1,0 +1,2 @@
+### Removed (2026-12-18 — T2: the property-testing framework)
+- **The property-testing framework is removed from the `testing` module**: `PropertyTest`, `Arbitrary`, `Shrinkable`, `Shrinkers`, `RandomSource`, `PropertyResult` and their tests. Nothing in the repository used it. The module keeps `PollUntil`, `Pause`, `RequiresDocker` and the Docker-condition helpers. The work is preserved on branch `historical/property-testing`.

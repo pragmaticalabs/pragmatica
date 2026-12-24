@@ -96,7 +96,7 @@ sealed interface BootstrapPhaseDeploy {
     /// phase-completion save would then write over it. The phase fails instead and the file is untouched.
     private static Result<BootstrapContext> withPersistedLedger(BootstrapContext ctx) {
         return BootstrapStatePersistence.read(ctx.config().cluster().name())
-                                        .mapError(cause -> BootstrapStatePersistence.LEDGER_UNREADABLE.apply(cause.message()))
+                                        .mapError(BootstrapStatePersistence::unreadable)
                                         .map(BootstrapPhaseDeploy::persistedStartedNodes)
                                         .map(persisted -> mergeStartedNodes(ctx, persisted));
     }

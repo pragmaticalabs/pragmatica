@@ -30,6 +30,7 @@
         <module>serialization</module>
         <module>messaging</module>
         <module>utility</module>
+        <module>dht-api</module>
         <module>dht</module>
         <module>consensus</module>
         <module>config</module>

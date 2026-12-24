@@ -47,29 +47,25 @@ class IsoDateTimeTest {
         @Test
         void isoDateTime_failure_dateOnly() {
             IsoDateTime.isoDateTime("2026-03-22")
-                       .onSuccessRun(Assertions::fail)
-                       .onFailure(cause -> assertNotNull(cause.message()));
+                       .onSuccessRun(Assertions::fail);
         }
 
         @Test
         void isoDateTime_failure_invalidString() {
             IsoDateTime.isoDateTime("not-a-date")
-                       .onSuccessRun(Assertions::fail)
-                       .onFailure(cause -> assertNotNull(cause.message()));
+                       .onSuccessRun(Assertions::fail);
         }
 
         @Test
         void isoDateTime_failure_empty() {
             IsoDateTime.isoDateTime("")
-                       .onSuccessRun(Assertions::fail)
-                       .onFailure(cause -> assertNotNull(cause.message()));
+                       .onSuccessRun(Assertions::fail);
         }
 
         @Test
         void isoDateTime_failure_null() {
             IsoDateTime.isoDateTime((String) null)
-                       .onSuccessRun(Assertions::fail)
-                       .onFailure(cause -> assertNotNull(cause.message()));
+                       .onSuccessRun(Assertions::fail);
         }
     }
 

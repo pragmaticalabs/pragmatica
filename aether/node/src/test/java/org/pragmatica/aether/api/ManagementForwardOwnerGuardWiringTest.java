@@ -20,6 +20,7 @@ import org.pragmatica.aether.http.forward.HttpForwardMessage.HttpForwardRequest;
 import org.pragmatica.aether.http.forward.HttpForwardMessage.HttpForwardResponse;
 import org.pragmatica.aether.http.forward.HttpForwardMessage.Pipeline;
 import org.pragmatica.aether.http.handler.HttpRequestContext;
+import org.pragmatica.aether.http.handler.HttpResponseData;
 import org.pragmatica.aether.invoke.InvocationTraceStore;
 import org.pragmatica.aether.invoke.ScheduledTaskManager;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry;
@@ -40,8 +41,11 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
+import org.pragmatica.consensus.net.OutboundMessageLimit;
+import org.pragmatica.http.ProblemDetailJson;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.net.tcp.Server;
 import org.pragmatica.serialization.Deserializer;
@@ -72,9 +76,11 @@ class ManagementForwardOwnerGuardWiringTest {
     private static final NodeId OTHER = NodeId.nodeId("node-other").unwrap();
     private static final String REPLICAS_PATH = "/api/v1/streams/myns/orders/1.0.0/replicas/7";
     private static final long HEALTHY_BUDGET_MILLIS = 30_000;
+    private static final int FRAME_LIMIT = 1024;
 
     private final RecordingClusterNetwork network = new RecordingClusterNetwork();
     private final StreamPartitionManager partitionManager = StreamPartitionManager.streamPartitionManager(Long.MAX_VALUE);
+    private Serializer serializer = new StubSerializer();
 
     @AfterEach
     void tearDown() {
@@ -118,6 +124,19 @@ class ManagementForwardOwnerGuardWiringTest {
                 .isTrue();
     }
 
+    /// The response of a dispatched request cannot be encoded: the requester still gets one answer, a failure.
+    @Test
+    void onHttpForwardRequest_responseEncodingFails_answersOneFailure() {
+        serializer = new UnencodableResponseSerializer();
+
+        server("/api/v1/no/such/route", Option.some(OTHER)).onHttpForwardRequest(forwardRequest());
+
+        var response = soleResponse();
+
+        assertThat(response.success()).isFalse();
+        assertThat(new String(response.payload())).startsWith("Response serialization failed");
+    }
+
     @Test
     void onHttpForwardRequest_dispatchesLocally_whenThisNodeIsTheResolvedOwner() {
         // The owner must still answer. What this pins is the negative: no refusal is emitted for the
@@ -155,6 +174,39 @@ class ManagementForwardOwnerGuardWiringTest {
         Thread.sleep(800);
 
         assertThat(network.sentMessages()).as("one send, no re-send: the window is the request's budget").hasSize(1);
+    }
+
+    /// #4063: a management reply over the cluster frame limit was sent as it was; the receiver's frame decoder closes the whole
+    /// FORWARD lane on such a frame, losing this reply and every later one. The caller gets a 502 and the lane carries on.
+    @Test
+    void onHttpForwardRequest_replyOverTheFrameLimit_answers502_andTheLaneStaysUsable() {
+        network.frameLimit = FRAME_LIMIT;
+
+        server("/api/v1/no/such/" + "x".repeat(2 * FRAME_LIMIT), Option.some(OTHER)).onHttpForwardRequest(forwardRequest());
+
+        assertThat(network.laneClosed()).as("an oversized frame never reaches the lane").isFalse();
+        assertThat(problemStatus(soleResponse())).isEqualTo(502);
+        assertThat(new String(soleResponse().payload())).contains("too large to forward");
+
+        server("/api/v1/no/such/route", Option.some(OTHER)).onHttpForwardRequest(forwardRequest());
+
+        assertThat(network.delivered()).as("the next reply still gets through").hasSize(2);
+        assertThat(problemStatus((HttpForwardResponse) network.delivered().getLast())).isEqualTo(404);
+    }
+
+    /// Control for the oversized reply above: under the same limit, a reply that fits is delivered as it is.
+    @Test
+    void onHttpForwardRequest_replyWithinTheFrameLimit_isDeliveredUnchanged() {
+        network.frameLimit = FRAME_LIMIT;
+
+        server("/api/v1/no/such/route", Option.some(OTHER)).onHttpForwardRequest(forwardRequest());
+
+        assertThat(network.delivered()).hasSize(1);
+        assertThat(problemStatus(soleResponse())).isEqualTo(404);
+    }
+
+    private static int problemStatus(HttpForwardResponse response) {
+        return ProblemDetailJson.CODEC.decode(response.payload()).unwrap().status();
     }
 
     private HttpForwardResponse soleResponse() {
@@ -215,7 +267,7 @@ class ManagementForwardOwnerGuardWiringTest {
                                         HttpProtocol.H1,
                                         ForwardingTimeouts.forwardingTimeouts(),
                                         Option.some(network),
-                                        Option.some(new StubSerializer()),
+                                        Option.some(serializer),
                                         Option.some(new StubDeserializer(HttpRequestContext.httpRequestContext(path,
                                                                                                                 "GET",
                                                                                                                 Map.of(),
@@ -228,7 +280,31 @@ class ManagementForwardOwnerGuardWiringTest {
 
     private static final class RecordingClusterNetwork implements ClusterNetwork {
         private final List<ProtocolMessage> sentMessages = new ArrayList<>();
+        private final List<ProtocolMessage> delivered = new ArrayList<>();
         private volatile boolean refusing;
+        private volatile int frameLimit = Integer.MAX_VALUE;
+        private volatile boolean laneClosed;
+
+        /// The transport's frame check, scaled down to the payload.
+        @Override
+        public Result<Unit> validateOutboundMessage(ProtocolMessage message) {
+            return overTheLimit(message)
+                   ? OutboundMessageLimit.TooLarge.FACTORY.apply(((HttpForwardResponse) message).payload().length).result()
+                   : Result.unitResult();
+        }
+
+        private boolean overTheLimit(ProtocolMessage message) {
+            return message instanceof HttpForwardResponse response && response.payload().length > frameLimit;
+        }
+
+        boolean laneClosed() {
+            return laneClosed;
+        }
+
+        /// What the peer received: a frame over the limit closes the lane, and nothing sent after that arrives.
+        synchronized List<ProtocolMessage> delivered() {
+            return List.copyOf(delivered);
+        }
 
         void refuseAll() {
             refusing = true;
@@ -248,6 +324,11 @@ class ManagementForwardOwnerGuardWiringTest {
 
         @Override public synchronized <M extends ProtocolMessage> Promise<WriteOutcome> send(NodeId nodeId, M message) {
             sentMessages.add(message);
+            laneClosed |= overTheLimit(message);
+
+            if (!refusing && !laneClosed) {
+                delivered.add(message);
+            }
 
             return Promise.success(refusing
                                    ? new WriteOutcome.BackpressureRefused(nodeId)
@@ -268,7 +349,21 @@ class ManagementForwardOwnerGuardWiringTest {
 
     private static final class StubSerializer implements Serializer {
         @Override public <T> void write(ByteBuf byteBuf, T object) {}
-        @Override public <T> byte[] encode(T value) {return new byte[] {2};}
+        /// A response encodes to its body, so the frame check and the assertions see what the caller would.
+        @Override public <T> byte[] encode(T value) {
+            return value instanceof HttpResponseData data ? data.body() : new byte[] {2};
+        }
+    }
+
+    private static final class UnencodableResponseSerializer implements Serializer {
+        @Override public <T> void write(ByteBuf byteBuf, T object) {}
+
+        @Override public <T> byte[] encode(T value) {
+            if (value instanceof HttpResponseData) {
+                throw new IllegalStateException("unencodable response");
+            }
+            return new byte[] {2};
+        }
     }
 
     /// decode() returns the prepared request context regardless of the wire bytes — the codec is not

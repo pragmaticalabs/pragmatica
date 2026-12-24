@@ -10,7 +10,7 @@ import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.lang.Option;
@@ -42,13 +42,19 @@ public interface DeploymentManager {
     Result<Deployment> promote(String deploymentId);
     Result<Deployment> rollback(String deploymentId);
     Result<Deployment> complete(String deploymentId);
-    Option<Deployment> status(String deploymentId);
+    /// Fails with [DeploymentError.DeploymentNotFound] for an id that has no record, and with [DeploymentError.DeploymentUnreadable] for one
+    /// whose record cannot be read.
+    Result<Deployment> status(String deploymentId);
+    /// The active deployments whose record can be read.
     List<Deployment> list();
+    /// The deployments that block a start and are not in [#list]: their record cannot be read, and a rollback still ends them. The
+    /// settings and the routing in the answer are stand-ins where the stored ones cannot be read.
+    List<Deployment> listUnreadable();
     Option<ActiveRouting> activeRouting(ArtifactBase artifactBase);
 
     record ActiveRouting(VersionRouting routing, Version oldVersion, Version newVersion) {}
 
-    static DeploymentManager deploymentManager(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    static DeploymentManager deploymentManager(ClusterNode<KVCommand<AetherKey>> clusterNode,
                                                KVStore<AetherKey, AetherValue> kvStore) {
         return new DeploymentManagerImpl(clusterNode, kvStore);
     }

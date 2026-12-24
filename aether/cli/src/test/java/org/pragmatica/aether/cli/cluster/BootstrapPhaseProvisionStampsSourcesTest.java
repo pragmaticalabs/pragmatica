@@ -121,19 +121,16 @@ class BootstrapPhaseProvisionStampsSourcesTest {
     }
 
     @Test
-    void stampSourceHandle_recordsEnvVarUnderAllAliases_soDownstreamFactoryCanReadAny() {
-        // `ProviderResolver.buildCloudConfig` echoes the credential value under
-        // api_token / access_key / credentials_file because the per-provider factory
-        // picks the alias it expects. The stamped handle must do the same.
+    void stampSourceHandle_recordsEnvVarUnderTheApiTokenKeyOnly() {
+        // #2066: the legacy `access_key` / `credentials_file` aliases were echoed for a factory that reads neither
+        // (the schema's hetzner key is `api_token`; cleanup reads `api_token` only). One credential, one key.
         var initial = BootstrapState.initialState(clusterName("prod").unwrap(), "h", "now");
         var source = cloudHetznerSource();
 
         var stamped = BootstrapPhaseProvision.stampSourceHandle(initial, RAW_TOML, sourceNameOrDefault("hetzner-eu"), source, "hetzner");
         var envVars = stamped.sources().get("hetzner-eu").credentialEnvVars();
 
-        assertEquals("HCLOUD_TOKEN_PROD", envVars.get("api_token"));
-        assertEquals("HCLOUD_TOKEN_PROD", envVars.get("access_key"));
-        assertEquals("HCLOUD_TOKEN_PROD", envVars.get("credentials_file"));
+        assertEquals(Map.of("api_token", "HCLOUD_TOKEN_PROD"), envVars);
     }
 
     @Test

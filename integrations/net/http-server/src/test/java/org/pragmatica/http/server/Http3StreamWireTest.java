@@ -58,6 +58,9 @@ class Http3StreamWireTest {
     private static final long TIMED_BOUND_MS = 300;
     /// A bound's 408 may be late by scheduling and a starved host, never by the 10 s to 25 s the client now waits (#3052, as #2873).
     private static final long MARGIN_MS = 3_000;
+    /// The server's 5 s QUIC idle timeout, one keepalive interval (a third of it) and margin: how long a vanished client may
+    /// take to be noticed while a response is owed (#4072).
+    private static final int DISCONNECT_WAIT_SECONDS = 12;
 
     private final List<RecordingSink> sinks = new CopyOnWriteArrayList<>();
     private volatile Supplier<RecordingSink> nextSink = RecordingSink::new;
@@ -197,6 +200,11 @@ class Http3StreamWireTest {
 
     /// The client's connection goes away while an accept is outstanding: the sink is aborted DISCONNECTED once, and only
     /// after that accept resolved.
+    ///
+    /// #4072: the stream is owed a response, so the server keeps the connection alive with a ping every third of the idle
+    /// timeout. When the client's `CONNECTION_CLOSE` is lost, the transport notices the vanished peer at the idle timeout
+    /// counted from the first ping after the last packet received, up to one ping interval later than without the
+    /// keepalive: [#DISCONNECT_WAIT_SECONDS] covers the idle timeout, that interval and a starved host's margin.
     @Test
     void clientDisconnectMidBody_abortsTheSinkDisconnectedOnce_afterTheOutstandingAccept() throws Exception {
         var held = new AtomicReference<CompletableFuture<Void>>();
@@ -222,7 +230,7 @@ class Http3StreamWireTest {
         settle();
         assertThat(sink.terminals()).as("no terminal call while the accept is outstanding").isEmpty();
         held.get().complete(null);
-        assertThat(sink.awaitTerminal(5)).isEqualTo("abort:DISCONNECTED");
+        assertThat(sink.awaitTerminal(DISCONNECT_WAIT_SECONDS)).isEqualTo("abort:DISCONNECTED");
         settle();
         assertThat(sink.terminals()).containsExactly("abort:DISCONNECTED");
         assertThat(sink.violations()).isEmpty();

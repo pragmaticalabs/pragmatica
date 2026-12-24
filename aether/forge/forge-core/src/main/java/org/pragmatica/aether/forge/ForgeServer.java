@@ -7,11 +7,14 @@ package org.pragmatica.aether.forge;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.Executors;
@@ -35,13 +38,16 @@ import org.pragmatica.aether.forge.load.LoadConfigLoader;
 import org.pragmatica.aether.forge.simulator.EntryPointMetrics;
 import org.pragmatica.http.server.HttpServer;
 import org.pragmatica.http.server.HttpServerConfig;
+import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.http.HttpOperations;
 import org.pragmatica.http.JdkHttpOperations;
+import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.parse.Number;
 import org.pragmatica.http.HttpResult;
 
 import org.slf4j.Logger;
@@ -61,6 +67,9 @@ public final class ForgeServer {
     private volatile Option<ForgeApiHandler> apiHandler = Option.empty();
 
     private static final long EVENT_POLL_WARN_INTERVAL_MS = 60_000;
+    private static final Pattern JSON_STRING = Pattern.compile("\"[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+\"");
+    private static final Pattern EVENT_TIME = Pattern.compile("\"at\":\\{\"packed\":(\\d+)");
+    private static final JsonMapper JSON_MAPPER = JsonMapper.defaultJsonMapper();
 
     private final java.util.concurrent.atomic.AtomicLong lastEventPollWarnMs = new java.util.concurrent.atomic.AtomicLong();
 
@@ -79,7 +88,9 @@ public final class ForgeServer {
     /// One poller, so one `HttpClient`, for the server's lifetime (v1533 C1); the key is read at request time.
     private final NodeEventPoll nodeEventPoll = NodeEventPoll.nodeEventPoll(operatorApiKey::get);
     private final long startTime = System.currentTimeMillis();
-    private volatile String lastEventTimestamp = "";
+    /// The newest node event this Forge has read; the next poll asks for the events strictly after it (#3733). An `Instant`,
+    /// so what is sent is always a value the node accepts.
+    private volatile Option<Instant> newestEventAt = Option.empty();
 
     private ForgeServer(StartupConfig startupConfig, EmberConfig forgeConfig) {
         this(startupConfig, forgeConfig, JdkHttpOperations.jdkHttpOperations());
@@ -569,12 +580,14 @@ public final class ForgeServer {
         metricsScheduler = Option.some(scheduler);
     }
 
+    /// Package-visible so a test can drive consecutive polls against a stub node (#3733).
     @Contract
-    private void pollNodeEvents() {
+    void pollNodeEvents() {
         try {
             var port = cluster.flatMap(EmberCluster::getLeaderManagementPort).or(forgeConfig.managementPort());
 
-            nodeEventPoll.fetch(port, lastEventTimestamp)
+            nodeEventPoll.fetch(port,
+                                newestEventAt.map(Instant::toString).or(""))
                          .onSuccess(this::parseAndMergeEvents)
                          .onFailure(this::warnEventPollFailed);
         } catch (Exception e) {
@@ -615,22 +628,44 @@ public final class ForgeServer {
     }
 
     private void mergeEvent(String eventJson) {
-        extractJsonString(eventJson, "timestamp").onPresent(timestamp -> extractJsonString(eventJson, "type").onPresent(type -> {
-            var severity = extractJsonString(eventJson, "severity").or("INFO");
-            var summary = extractJsonString(eventJson, "summary").or("");
-
-            apiHandler.onPresent(h -> h.addNodeEvent(timestamp, type, severity, summary));
-            lastEventTimestamp = timestamp;
-        }));
+        eventTime(eventJson).onPresent(at -> extractJsonString(eventJson, "type").onPresent(type -> addNodeEvent(at,
+                                                                                                                 type,
+                                                                                                                 eventJson)));
     }
 
+    /// Forge keeps no record of the events it has shown: the node answers strictly after [#newestEventAt], so a redelivered
+    /// copy, which carries the same `at`, is not returned again and adds no second timeline row. It does not overlap its
+    /// polls, so two kinds of event never reach the timeline: one that lands in the log later than a newer one already
+    /// read, and one that shares the newest millisecond and arrives after the poll.
+    @Contract
+    private void addNodeEvent(Instant at, String type, String eventJson) {
+        var severity = extractJsonString(eventJson, "severity").or("INFO");
+        var summary = extractJsonString(eventJson, "summary").or("");
+
+        apiHandler.onPresent(h -> h.addNodeEvent(at.toString(), type, severity, summary));
+        newestEventAt = Option.some(newestEventAt.filter(newest -> newest.isAfter(at)).or(at));
+    }
+
+    /// A node event carries its time in `at` only. `details` is a map of strings, where a quote is escaped, so nothing in
+    /// it can match; an injected alert's or trace's `details.timestamp` is not the event's time.
+    private static Option<Instant> eventTime(String eventJson) {
+        return Option.option(EVENT_TIME.matcher(eventJson))
+                     .filter(Matcher::find)
+                     .flatMap(found -> Number.parseLong(found.group(1)).option())
+                     .map(HlcTimestamp::physicalMillis)
+                     .map(Instant::ofEpochMilli);
+    }
+
+    /// Braces are counted outside string literals only: an alert message is free text, and one unbalanced brace in it
+    /// would otherwise swallow the rest of the batch and hold the poll at the same `since` for good (#3733).
     private static List<String> splitJsonObjects(String content) {
+        var structure = JSON_STRING.matcher(content).replaceAll(found -> "_".repeat(found.end() - found.start()));
         var objects = new ArrayList<String>();
         var depth = 0;
         var start = -1;
 
         for (int i = 0; i < content.length(); i++) {
-            var ch = content.charAt(i);
+            var ch = structure.charAt(i);
 
             if (ch == '{') {
                 if (depth == 0) {
@@ -650,22 +685,16 @@ public final class ForgeServer {
         return objects;
     }
 
+    /// The value is matched as a whole JSON string literal and decoded by the codec, so an escaped quote does not end it
+    /// and the timeline shows the text the node holds.
     private static Option<String> extractJsonString(String json, String key) {
-        var search = "\"" + key + "\":\"";
-        var idx = json.indexOf(search);
+        var field = Pattern.compile("\"" + key + "\":(" + JSON_STRING.pattern() + ")").matcher(json);
 
-        if (idx < 0) {
-            return Option.empty();
-        }
-
-        var valStart = idx + search.length();
-        var valEnd = json.indexOf("\"", valStart);
-
-        if (valEnd < 0) {
-            return Option.empty();
-        }
-
-        return Option.some(json.substring(valStart, valEnd));
+        return Option.option(field)
+                     .filter(Matcher::find)
+                     .flatMap(found -> JSON_MAPPER.readString(found.group(1),
+                                                              String.class)
+                                                  .option());
     }
 
     private void deployAndStartLoad() {

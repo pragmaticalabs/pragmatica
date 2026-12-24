@@ -65,6 +65,12 @@ public sealed interface ClusterReplication {
                  + "), which is system:cluster-events' replication_factor: " + cause.message();
         }
 
+        @Override
+        public String clientMessage() {
+            return "[replication.cluster_events] confirmation_factor must not exceed the desired core count (" + desiredCoreCount
+                 + "), which is system:cluster-events' replication_factor: " + cause.clientMessage();
+        }
+
         /// #686 N3: reachable on the apply route path, so it carries a code like every other definitive refusal there.
         @Override
         public String code() {

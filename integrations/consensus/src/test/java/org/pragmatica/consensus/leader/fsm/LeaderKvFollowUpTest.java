@@ -327,7 +327,7 @@ class LeaderKvFollowUpTest {
                                                          Function<LeaderElectionContext, LeaderElectionState> initial) {
         var router = MessageRouter.mutable();
 
-        router.addRoute(LeaderChange.class, LeaderKvFollowUpTest::ignoreChange);
+        router.addRoute(LeaderChange.class, LeaderFsmFixtures::ignoreChange);
 
         return Fsm.<LeaderElectionState, ClusterFsmEvent> fsm("leader-kv-follow-up",
                                                               f -> initial.apply(context(f, router, proposalHandler)),
@@ -360,8 +360,6 @@ class LeaderKvFollowUpTest {
             }
         };
     }
-
-    private static void ignoreChange(LeaderChange change) {}
 
     private LeaderElectionContext context(Fsm<LeaderElectionState, ClusterFsmEvent> fsm,
                                           MessageRouter router,

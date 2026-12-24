@@ -34,7 +34,7 @@ public sealed interface CoreError extends Cause {
 
     record Fault(String message) implements CoreError {}
 
-    record Exception(String message, Throwable cause) implements CoreError {
+    record Exception(String message, Throwable cause) implements CoreError, Cause.HoldsThrowable {
         public Exception(Throwable cause) {
             this(cause.getMessage(), cause);
         }

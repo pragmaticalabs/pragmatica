@@ -25,19 +25,24 @@ class UserDataTemplateJvmUrlTest {
         }
 
         @Test
-        void deriveJarTag_returnsCandidateTag_forPrereleaseSemver() {
-            assertEquals("v1.2.3-rc1-candidate", UserDataTemplate.deriveJarTag("1.2.3-rc1"),
-                         "Pre-release versions are tracked by moving candidate tags, not immutable v<version> tags");
+        void deriveJarTag_returnsVersionTag_forPrereleaseSemver() {
+            assertEquals("v1.2.3-rc1", UserDataTemplate.deriveJarTag("1.2.3-rc1"),
+                         "#2093: a released pre-release is published under v<version>; only a -candidate version names a candidate tag");
         }
 
         @Test
-        void deriveJarTag_returnsCandidateTag_forAlphaPrerelease() {
-            assertEquals("v1.0.0-alpha.4-candidate", UserDataTemplate.deriveJarTag("1.0.0-alpha.4"));
+        void deriveJarTag_returnsVersionTag_forAlphaPrerelease() {
+            assertEquals("v1.0.0-alpha.4", UserDataTemplate.deriveJarTag("1.0.0-alpha.4"));
         }
 
         @Test
-        void deriveJarTag_returnsCandidateTag_forRcPrerelease() {
-            assertEquals("v1.0.0-rc1-candidate", UserDataTemplate.deriveJarTag("1.0.0-rc1"));
+        void deriveJarTag_returnsVersionTag_forRcPrerelease() {
+            assertEquals("v1.0.0-rc1", UserDataTemplate.deriveJarTag("1.0.0-rc1"));
+        }
+
+        @Test
+        void deriveJarTag_doesNotAppendASecondSuffix_forACandidateVersion() {
+            assertEquals("v1.0.0-rc1-candidate", UserDataTemplate.deriveJarTag("1.0.0-rc1-candidate"));
         }
 
         @Test
@@ -78,14 +83,14 @@ class UserDataTemplateJvmUrlTest {
         }
 
         @Test
-        void resolveJarUrl_derivesCandidateUrl_whenPrereleaseAndNoOverride() {
+        void resolveJarUrl_derivesVersionUrl_whenPrereleaseAndNoOverride() {
             var profile = RuntimeProfile.runtimeProfile(RuntimeType.JVM,
                                                         Option.empty(),
                                                         Option.empty());
 
-            assertEquals("https://github.com/pragmaticalabs/pragmatica/releases/download/v1.0.0-rc1-candidate/aether-node.jar",
+            assertEquals("https://github.com/pragmaticalabs/pragmatica/releases/download/v1.0.0-rc1/aether-node.jar",
                          UserDataTemplate.resolveJarUrl(Option.some(profile), "1.0.0-rc1"),
-                         "Pre-release version must derive the moving candidate tag");
+                         "#2093: a pre-release version derives the tag the release workflow publishes for it, v<version>");
         }
 
         @Test

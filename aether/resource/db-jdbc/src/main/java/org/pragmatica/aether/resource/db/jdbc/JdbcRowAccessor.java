@@ -5,6 +5,10 @@ package org.pragmatica.aether.resource.db.jdbc;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.Calendar;
+import java.util.TimeZone;
 
 import org.pragmatica.aether.resource.db.DatabaseConnectorError;
 import org.pragmatica.aether.resource.db.RowMapper.RowAccessor;
@@ -14,6 +18,8 @@ import static org.pragmatica.lang.Option.option;
 
 
 final class JdbcRowAccessor implements RowAccessor {
+    private static final TimeZone UTC = TimeZone.getTimeZone("UTC");
+
     private final ResultSet rs;
 
     JdbcRowAccessor(ResultSet rs) {
@@ -100,21 +106,34 @@ final class JdbcRowAccessor implements RowAccessor {
 
     @Override
     public <V> Result<V> getObject(String column, Class<V> type) {
-        try {
-            var value = rs.getObject(column, type);
+        var context = "getObject(" + column + ", " + type.getSimpleName() + ")";
 
-            return rs.wasNull()
-                   ? DatabaseConnectorError.queryFailed("getObject(" + column + ", " + type.getSimpleName() + ")",
-                                                        "Column value was NULL")
-                                           .result()
-                   : option(value).toResult(DatabaseConnectorError.queryFailed("getObject(" + column
-                                                                              + ", " + type.getSimpleName()
-                                                                              + ")",
-                                                                               "Column value was NULL"));
+        return type == Instant.class
+               ? readInstant(column, context).map(type::cast)
+               : readValue(column, type, context);
+    }
+
+    /// An `Instant` is read with a UTC-calendar `getTimestamp`, mirroring the UTC-calendar binding of the connector's
+    /// parameter binding: a `timestamptz` and a `timestamp` column both yield the stored UTC instant on every JVM zone.
+    private Result<Instant> readInstant(String column, String context) {
+        try {
+            return option(rs.getTimestamp(column,
+                                          Calendar.getInstance(UTC))).map(Timestamp::toInstant)
+                         .toResult(nullValue(context));
         } catch (SQLException e) {
-            return DatabaseConnectorError.queryFailed("getObject(" + column + ", " + type.getSimpleName() + ")",
-                                                      e)
-                                         .result();
+            return DatabaseConnectorError.queryFailed(context, e).result();
         }
+    }
+
+    private <V> Result<V> readValue(String column, Class<V> type, String context) {
+        try {
+            return option(rs.getObject(column, type)).toResult(nullValue(context));
+        } catch (SQLException e) {
+            return DatabaseConnectorError.queryFailed(context, e).result();
+        }
+    }
+
+    private static DatabaseConnectorError nullValue(String context) {
+        return DatabaseConnectorError.queryFailed(context, "Column value was NULL");
     }
 }

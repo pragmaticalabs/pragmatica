@@ -149,7 +149,16 @@ sealed interface RemoteCommandRunner {
         record CommandException(String command, Throwable cause) implements RemoteCommandError {
             @Override
             public String message() {
-                return "Command failed with exception: " + command + " - " + Causes.fromThrowable(cause).message();
+                return describe(Causes.fromThrowable(cause).message());
+            }
+
+            @Override
+            public String clientMessage() {
+                return describe(Causes.fromThrowable(cause).clientMessage());
+            }
+
+            private String describe(String thrown) {
+                return "Command failed with exception: " + command + " - " + thrown;
             }
         }
     }

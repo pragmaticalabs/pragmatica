@@ -132,11 +132,20 @@ public sealed interface StreamError extends Cause {
     /// The shim forms name no cause and pass [RemovalCause#UNRECORDED]: `(requested, tail, reason)` and `(requested,
     /// tail)` = ([Reason#EXPIRED], `UNRECORDED`), with the empty set. On the forward the reason rides `ReadRefusal`'s `flag`
     /// slot (`false` = [Reason#EXPIRED]), the cause its own `cause` slot and the set its `causes` mask.
+    ///
+    /// `ownerEpoch` is the owner epoch the refused read was ADMITTED under: the lineage the consumer's new position (the
+    /// earliest retained offset it is moved to) belongs to, produced together with that position by the one owner answer
+    /// that moves it, as a delivered read's epoch is. It is attached at one site, after admission, by
+    /// `StreamPartitionManager` (every producer of this error below it leaves it [Epoch#ZERO]), and it rides `ReadRefusal`'s
+    /// `epochFirst` slot. [Epoch#ZERO] means "no lineage": the answering node held no ownership record, so no epoch start was
+    /// judged, and a consumer reads it as an unknown lineage (it may re-read, it never skips). Pre-GA there is no mixed-version
+    /// support for the slot: a refusal from a node that predates it decodes as ZERO, and nothing more is claimed for it.
     record CursorExpired(long requestedOffset,
                          long tailOffset,
                          Reason reason,
                          RemovalCause cause,
-                         Set<RemovalCause> causes) implements StreamError {
+                         Set<RemovalCause> causes,
+                         Epoch ownerEpoch) implements StreamError {
         public enum Reason {
             EXPIRED,
             LOST
@@ -158,6 +167,16 @@ public sealed interface StreamError extends Cause {
             causes = Set.copyOf(causes);
         }
 
+        /// The form that carries no lineage ([Epoch#ZERO]): every producer of the refusal builds it, the one attachment site
+        /// adds the epoch ([#withOwnerEpoch]).
+        public CursorExpired(long requestedOffset,
+                             long tailOffset,
+                             Reason reason,
+                             RemovalCause cause,
+                             Set<RemovalCause> causes) {
+            this(requestedOffset, tailOffset, reason, cause, causes, Epoch.ZERO);
+        }
+
         public CursorExpired(long requestedOffset, long tailOffset, Reason reason, RemovalCause cause) {
             this(requestedOffset, tailOffset, reason, cause, causesNamedBy(cause));
         }
@@ -172,6 +191,11 @@ public sealed interface StreamError extends Cause {
 
         public CursorExpired(long requestedOffset, long tailOffset) {
             this(requestedOffset, tailOffset, Reason.EXPIRED, RemovalCause.UNRECORDED);
+        }
+
+        /// This refusal as answered under `epoch`, the owner epoch the read was admitted under.
+        public CursorExpired withOwnerEpoch(Epoch epoch) {
+            return new CursorExpired(requestedOffset, tailOffset, reason, cause, causes, epoch);
         }
 
         /// The set a shim form derives from the one cause it names: `{cause}`, and the empty set for
@@ -292,6 +316,11 @@ public sealed interface StreamError extends Cause {
                                                                                                           partition,
                                                                                                           reason);
         }
+
+        @Override
+        public String clientMessage() {
+            return "Repair refused: its truncation witness could not be written";
+        }
     }
 
     /// A repair was refused because the records its cut would remove could not be preserved in a recovery segment first (#2080): the
@@ -302,6 +331,11 @@ public sealed interface StreamError extends Cause {
             return "Repair of %s[%d] refused: the records its cut would remove could not be preserved in a recovery segment (%s)".formatted(streamName,
                                                                                                                                             partition,
                                                                                                                                             reason);
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Repair refused: the records its cut would remove could not be preserved in a recovery segment";
         }
     }
 
@@ -589,6 +623,11 @@ public sealed interface StreamError extends Cause {
         public String message() {
             return "Ring index corrupted at %s[%d]: %s".formatted(streamName, partition, detail);
         }
+
+        @Override
+        public String clientMessage() {
+            return "Stream ring index corrupted";
+        }
     }
 
     record EventProcessingFailed(String streamName, int partition, long offset, String reason) implements StreamError {
@@ -679,6 +718,11 @@ public sealed interface StreamError extends Cause {
         public String message() {
             return "Stream '" + streamName + "': " + cause.message();
         }
+
+        @Override
+        public String clientMessage() {
+            return "Stream '" + streamName + "': " + cause.clientMessage();
+        }
     }
 
     /// A stream config whose declared storage mode this build cannot read (#3458 M-1): the config was decoded from a newer
@@ -723,6 +767,20 @@ public sealed interface StreamError extends Cause {
                                                                                                                                                  partition,
                                                                                                                                                  presented,
                                                                                                                                                  current);
+        }
+    }
+
+    /// Presented-epoch refusal (C-4110-1.am5, #4110): a writer presented owner epoch `presented`, which is not stale against the
+    /// partition high-water, but the owner gate admitted this node under the different epoch `admitted`. An append stamps only
+    /// the gate's epoch, and stamping one the writer did not claim would carry an owner life the writer never held, so nothing is
+    /// appended. Like [StaleEpochAppend], the caller re-resolves the owner and its epoch and retries.
+    record PresentedEpochNotAdmitted(String streamName, int partition, Epoch presented, Epoch admitted) implements StreamError {
+        @Override
+        public String message() {
+            return "Stream append refused for %s[%d]: presented owner epoch %s is not the epoch %s this node's owner gate admitted under".formatted(streamName,
+                                                                                                                                                    partition,
+                                                                                                                                                    presented,
+                                                                                                                                                    admitted);
         }
     }
 
@@ -817,6 +875,13 @@ public sealed interface StreamError extends Cause {
             return "Append refused for %s[%d]: the partition's WAL on this node can no longer write (%s); replace the node".formatted(streamName,
                                                                                                                                       partition,
                                                                                                                                       cause.message());
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Append refused for %s[%d]: the partition's WAL on this node can no longer write (%s); replace the node".formatted(streamName,
+                                                                                                                                      partition,
+                                                                                                                                      cause.clientMessage());
         }
 
         @Override

@@ -1019,12 +1019,14 @@ public sealed interface Option<T> permits Some, None {
 
     /// **[Unsafe Extraction]**
     /// This method assumes that some previous code ensures that [Option] we're working with is present
-    /// and allows extracting value from monad. If this is not the case, the method throws [ExpectationMismatchError], which
+    /// and allows extracting value from monad. If this is not the case, the method throws [IllegalStateException], which
     /// most likely will cause application to crash.
     ///
     /// @param message Error message to include if option is empty
     ///
     /// @return value stored inside present instance
+    ///
+    /// @throws IllegalStateException if this Option is empty
     default T expect(String message) {
         return getOrThrow(message);
     }

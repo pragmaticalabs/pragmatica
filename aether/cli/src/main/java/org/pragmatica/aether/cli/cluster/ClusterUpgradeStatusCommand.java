@@ -33,6 +33,9 @@ class ClusterUpgradeStatusCommand implements Callable<Integer> {
     }
 
     private int onSuccess(String json) {
+        // On stderr, so a script that parses the answer on stdout reads the same JSON as before.
+        UpgradeRunWait.MAPPER.readTree(json).option().flatMap(UpgradeRunWait::warning).onPresent(System.err::println);
+
         return OutputFormatter.printQuery(json, parent.outputOptions());
     }
 

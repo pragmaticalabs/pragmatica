@@ -131,18 +131,41 @@ class RequestTargetParityTest {
         assertThat(overH3).isEmpty();
     }
 
-    /// Netty's query decoder keeps at most 1024 parameters and drops the rest without failing. Both transports hand the
-    /// handler the same truncated list (over HTTP/1.1 the 4096-byte request line limit only allows this many with
-    /// near-empty parameters), so a target past the bound is served, not rejected, and identically.
+    /// #2430: a request target carries at most 1024 query values, on both transports. Netty's decoder drops the excess
+    /// without a word, so the server reads one value past the bound to tell a full query from a cut one. Over HTTP/1.1
+    /// the 4096-byte request line only allows this many with near-empty parameters.
     @Test
-    void queryBeyondTheDecodersBound_isTruncatedIdentically_onBothTransports() throws IOException {
-        var target = "/q?" + "a&".repeat(1100);
+    void queryAtTheBound_isServedWhole_onBothTransports() throws IOException {
+        for (var target : List.of("/q?" + "a&".repeat(1024), "/q?" + "a&".repeat(1023) + "a", "/q?" + "a&b&".repeat(512))) {
+            overH1.clear();
+            overH3.clear();
+            sendOverH1(target);
+            sendOverH3(target);
 
-        sendOverH1(target);
-        sendOverH3(target);
+            assertThat(valuesOf(overH1.getFirst())).as("H1 %s", target.length()).isEqualTo(1024);
+            assertThat(overH3.getFirst().queryParams().asMap()).as("H3 %s", target.length())
+                                                               .isEqualTo(overH1.getFirst().queryParams().asMap());
+        }
+    }
 
-        assertThat(overH1.getFirst().queryParams().getAll("a")).hasSize(1024);
-        assertThat(overH3.getFirst().queryParams().asMap()).isEqualTo(overH1.getFirst().queryParams().asMap());
+    /// One value past the bound is refused 400 on both transports and never dispatched, whichever way it is written: a
+    /// trailing `&` or not, one name or two.
+    @Test
+    void queryBeyondTheBound_isRefused400_andNeverDispatched_onBothTransports() throws IOException {
+        for (var target : List.of("/q?" + "a&".repeat(1025),
+                                  "/q?" + "a&".repeat(1024) + "a",
+                                  "/q?" + "a&b&".repeat(512) + "b",
+                                  "/q?" + "a&".repeat(1100))) {
+            assertThat(statusOverH1(target)).as("H1 %d bytes", target.length()).isEqualTo("400");
+            assertThat(statusOverH3(target)).as("H3 %d bytes", target.length()).isEqualTo("400");
+        }
+
+        assertThat(overH1).as("an over-long query never reaches the handler over H1").isEmpty();
+        assertThat(overH3).as("an over-long query never reaches the handler over H3").isEmpty();
+    }
+
+    private static int valuesOf(HttpRequest request) {
+        return request.queryParams().asMap().values().stream().mapToInt(List::size).sum();
     }
 
     @Test

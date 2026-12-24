@@ -75,7 +75,7 @@ public final class IncludeResolver {
         visited.add(resolved);
 
         return TomlParser.parseFile(resolved)
-                         .mapError(cause -> new ClusterConfigError.ParseFailed(cause.message()))
+                         .mapError(cause -> ClusterConfigError.ParseFailed.framing(cause, text -> text))
                          .flatMap(parsed -> resolve(parsed,
                                                     resolved.getParent(),
                                                     visited,

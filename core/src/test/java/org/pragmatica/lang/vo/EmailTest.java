@@ -22,9 +22,14 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 class EmailTest {
+    // Texts of the refusal causes Email defines, one per distinct refusal.
+    private static final String NULL_OR_EMPTY = "Email must not be null or empty";
+    private static final String TOO_LONG = "Email exceeds maximum length of 254 characters";
+    private static final String MISSING_AT = "Email must contain exactly one '@' separator";
+    private static final String INVALID_LOCAL_PART = "Email local part contains invalid characters or structure";
+    private static final String INVALID_DOMAIN = "Email domain is invalid";
 
     @Nested
     class ValidEmails {
@@ -120,98 +125,98 @@ class EmailTest {
         void email_failure_null() {
             Email.email(null)
                  .onSuccessRun(Assertions::fail)
-                 .onFailure(cause -> assertNotNull(cause.message()));
+                 .onFailure(cause -> assertEquals(NULL_OR_EMPTY, cause.message()));
         }
 
         @Test
         void email_failure_empty() {
             Email.email("")
                  .onSuccessRun(Assertions::fail)
-                 .onFailure(cause -> assertNotNull(cause.message()));
+                 .onFailure(cause -> assertEquals(NULL_OR_EMPTY, cause.message()));
         }
 
         @Test
         void email_failure_blank() {
             Email.email("   ")
                  .onSuccessRun(Assertions::fail)
-                 .onFailure(cause -> assertNotNull(cause.message()));
+                 .onFailure(cause -> assertEquals(NULL_OR_EMPTY, cause.message()));
         }
 
         @Test
         void email_failure_noAtSign() {
             Email.email("userexample.com")
                  .onSuccessRun(Assertions::fail)
-                 .onFailure(cause -> assertNotNull(cause.message()));
+                 .onFailure(cause -> assertEquals(MISSING_AT, cause.message()));
         }
 
         @Test
         void email_failure_noLocalPart() {
             Email.email("@example.com")
                  .onSuccessRun(Assertions::fail)
-                 .onFailure(cause -> assertNotNull(cause.message()));
+                 .onFailure(cause -> assertEquals(MISSING_AT, cause.message()));
         }
 
         @Test
         void email_failure_noDomain() {
             Email.email("user@")
                  .onSuccessRun(Assertions::fail)
-                 .onFailure(cause -> assertNotNull(cause.message()));
+                 .onFailure(cause -> assertEquals(MISSING_AT, cause.message()));
         }
 
         @Test
         void email_failure_doubleAtSign() {
             Email.email("user@@example.com")
                  .onSuccessRun(Assertions::fail)
-                 .onFailure(cause -> assertNotNull(cause.message()));
+                 .onFailure(cause -> assertEquals(MISSING_AT, cause.message()));
         }
 
         @Test
         void email_failure_domainStartsWithDot() {
             Email.email("user@.com")
                  .onSuccessRun(Assertions::fail)
-                 .onFailure(cause -> assertNotNull(cause.message()));
+                 .onFailure(cause -> assertEquals(INVALID_DOMAIN, cause.message()));
         }
 
         @Test
         void email_failure_singleLabelDomain() {
             Email.email("user@com")
                  .onSuccessRun(Assertions::fail)
-                 .onFailure(cause -> assertNotNull(cause.message()));
+                 .onFailure(cause -> assertEquals(INVALID_DOMAIN, cause.message()));
         }
 
         @Test
         void email_failure_consecutiveDotsInLocal() {
             Email.email("user..name@example.com")
                  .onSuccessRun(Assertions::fail)
-                 .onFailure(cause -> assertNotNull(cause.message()));
+                 .onFailure(cause -> assertEquals(INVALID_LOCAL_PART, cause.message()));
         }
 
         @Test
         void email_failure_localStartsWithDot() {
             Email.email(".user@example.com")
                  .onSuccessRun(Assertions::fail)
-                 .onFailure(cause -> assertNotNull(cause.message()));
+                 .onFailure(cause -> assertEquals(INVALID_LOCAL_PART, cause.message()));
         }
 
         @Test
         void email_failure_localEndsWithDot() {
             Email.email("user.@example.com")
                  .onSuccessRun(Assertions::fail)
-                 .onFailure(cause -> assertNotNull(cause.message()));
+                 .onFailure(cause -> assertEquals(INVALID_LOCAL_PART, cause.message()));
         }
 
         @Test
         void email_failure_domainLabelStartsWithHyphen() {
             Email.email("user@-example.com")
                  .onSuccessRun(Assertions::fail)
-                 .onFailure(cause -> assertNotNull(cause.message()));
+                 .onFailure(cause -> assertEquals(INVALID_DOMAIN, cause.message()));
         }
 
         @Test
         void email_failure_domainLabelEndsWithHyphen() {
             Email.email("user@example-.com")
                  .onSuccessRun(Assertions::fail)
-                 .onFailure(cause -> assertNotNull(cause.message()));
+                 .onFailure(cause -> assertEquals(INVALID_DOMAIN, cause.message()));
         }
 
         @Test
@@ -219,7 +224,7 @@ class EmailTest {
             var longLocal = "a".repeat(250);
             Email.email(longLocal + "@example.com")
                  .onSuccessRun(Assertions::fail)
-                 .onFailure(cause -> assertNotNull(cause.message()));
+                 .onFailure(cause -> assertEquals(TOO_LONG, cause.message()));
         }
     }
 

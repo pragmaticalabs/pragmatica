@@ -76,7 +76,8 @@ class DHTDeposedWriterSameEpochTest {
         Thread.sleep(5);
         var w = cluster.clients.get(A).put(KEY, "W".getBytes(StandardCharsets.UTF_8));
         cluster.holding = false;
-        Thread.sleep(600);
+        // the evidence timer's consequence, not a duration: both writers applied their own slot on silence
+        EventWait.until(() -> cluster.entry(A).startsWith("W@") && cluster.entry(R).startsWith("X@"));
 
         assertThat(cluster.entry(A)).as("arming: A applied W on silence").startsWith("W@");
         assertThat(cluster.entry(R)).as("arming: R applied X on silence").startsWith("X@");

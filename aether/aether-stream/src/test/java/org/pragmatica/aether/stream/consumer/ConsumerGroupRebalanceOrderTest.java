@@ -45,7 +45,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// #2626 (ordering census D1): Rabia commits pending batches in content-hash order, not submission order, so two
+/// #2626 (ordering census D1): Rabia does not guarantee to commit pending batches in submission order, so two
 /// rebalances submitted within one commit latency can commit the OLDER assignment last. These tests hold the
 /// coordinator's submissions un-committed and then commit them against a REAL [KVStore] in a chosen — reversed —
 /// order, so the commit order is under the test's control and no sleep is involved. The assertion is on the

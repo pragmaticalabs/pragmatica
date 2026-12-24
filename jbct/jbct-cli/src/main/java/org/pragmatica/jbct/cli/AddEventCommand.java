@@ -17,7 +17,7 @@ public class AddEventCommand implements Callable<Integer> {
     @Parameters(paramLabel = "<event-name>", description = "Event name in kebab-case (e.g., expensive-order)")
     String eventName;
 
-    @Option(names = {"--package", "-p"}, description = "Package for annotations. Starts with '.' = relative to basePackage. Default: .shared.resource")
+    @Option(names = {"--package", "-p"}, description = "Package for annotations. Starts with '.' = relative to basePackage. Default: .shared")
     String packageOverride;
 
     @Option(names = {"--dir", "-d"}, description = "Project directory (default: current directory)")

@@ -21,17 +21,23 @@ import org.pragmatica.lang.utils.Causes;
 /// the whole state, so a new leader resumes from it and re-derives the rest from the observation.
 ///
 /// ## Phases (core)
-/// `PROVISIONING` → `JOINING` → `SWAPPING` → `CANARY` → `DRAINING_OLD` → `RETIRING_OLD` → `DONE`, with `REVERTING` after a
-/// failed canary and `ROLLED_BACK` / `FAILED_KEPT_BOTH` as the other terminal outcomes. A dead original skips
-/// `DRAINING_OLD`: a corpse is never drained, it is retired.
+/// `PROVISIONING` → `JOINING` → `SWAPPING` → `CANARY` → `DRAINING_OLD` → `RETIRING_OLD` → `DONE`, with `ROLLED_BACK` /
+/// `FAILED_KEPT_BOTH` as the other terminal outcomes. A dead original skips `DRAINING_OLD`: a corpse is never drained, it is
+/// retired. `REVERTING` gives a worker's replacement up after a failed canary; a core revert exists only before the
+/// original's removal (C-RV-2), which is the swap's own rollback, so after the removal a failing core replacement is an
+/// ordinary dead voter: the voter reconciler heals it, the record surfaces it as kept both, and nothing is swapped back.
 ///
 /// ## The caught-up gate
 /// `JOINING → SWAPPING` is committed only on `caughtUp`, and only `SWAPPING` authorizes the voter swap
 /// ([NodeReplacementIndex#voterSwaps]). `caughtUp` is the SAME predicate the voter reconciler uses to admit a candidate:
-/// the replacement is a core member, ON_DUTY, and passes core admission. Consensus-state catch-up past the swap slot is
-/// then enforced by `SWAPPING` itself, which leaves only when the engine reports the new roster settled. DHT replicas and
-/// stream partitions the old node held are NOT waited for before the swap: they move with the drain that follows, and
-/// `RETIRING_OLD` is not `DONE` until the hand-off reports settled.
+/// the replacement is a core member, ON_DUTY, and passes core admission. The swap is two reconfigurations, one voter each
+/// (C-RPLAN-2): the replacement is added, and the original is removed only once the add's epoch is installed and settled,
+/// so consensus-state catch-up past the add's slot is enforced by the voter reconciler's serial gate. `SWAPPING` leaves
+/// for `CANARY` only when the engine reports the roster after the removal settled. Its deadline bounds only the wait
+/// before the add (C-RV-1): once both seats are held only state ends the swap, either the removal applied or a dead
+/// replacement healed out of the N+1 roster, after which the swap rolls back. DHT replicas and stream partitions the old
+/// node held are NOT waited for before the swap: they move with the drain that follows, and `RETIRING_OLD` is not `DONE`
+/// until the hand-off reports settled.
 public final class NodeReplacementPlanner {
     private NodeReplacementPlanner() {}
 
@@ -219,22 +225,40 @@ public final class NodeReplacementPlanner {
         }
 
         if (o.replacementKnown() && !o.replacementAlive()) {
-            return o.oldIsVoter() && !o.replacementIsVoter()
-                   ? rollBackWhenSettled(r, o, "replacement died before the swap")
-                   : Plan.commit(r.advanced(NodeReplacementPhase.FAILED_KEPT_BOTH,
-                                            o.now(),
-                                            "replacement died after the swap"));
+            return replacementDiedWhileSwapping(r, o);
         }
 
         if (o.now() > r.phaseDeadlineMs()) {
-            return o.oldIsVoter() && !o.replacementIsVoter()
-                   ? rollBackWhenSettled(r, o, "swap deadline")
-                   : Plan.commit(r.advanced(NodeReplacementPhase.FAILED_KEPT_BOTH,
-                                            o.now(),
-                                            "swap applied but not settled"));
+            return swapDeadline(r, o);
         }
 
         return Plan.hold();
+    }
+
+    /// Before the add the dead replacement is rolled back. With both seats held (C-RV-1, rulings :401) the voter reconciler
+    /// heals the N+1 roster by removing the dead replacement, and the row before the add then rolls back: no verdict in
+    /// between. After the removal it is an ordinary dead voter (C-RV-2): surfaced, never reverted.
+    private static Plan replacementDiedWhileSwapping(NodeReplacementValue r, Observation o) {
+        if (o.oldIsVoter()) {
+            return o.replacementIsVoter()
+                   ? Plan.hold()
+                   : rollBackWhenSettled(r, o, "replacement died before the swap");
+        }
+
+        return Plan.commit(r.advanced(NodeReplacementPhase.FAILED_KEPT_BOTH, o.now(), "replacement died after the swap"));
+    }
+
+    /// C-RV-1: the deadline bounds only the wait before the add. Once the replacement holds a seat only state ends the swap.
+    private static Plan swapDeadline(NodeReplacementValue r, Observation o) {
+        if (o.replacementIsVoter()) {
+            return Plan.hold();
+        }
+
+        return o.oldIsVoter()
+               ? rollBackWhenSettled(r, o, "swap deadline")
+               : Plan.commit(r.advanced(NodeReplacementPhase.FAILED_KEPT_BOTH,
+                                        o.now(),
+                                        "swap deadline: neither node holds a seat"));
     }
 
     private static Plan canary(NodeReplacementValue r, Observation o, Timings t) {
@@ -254,7 +278,6 @@ public final class NodeReplacementPlanner {
         if (!o.replacementAlive() || o.now() > r.phaseDeadlineMs()) {
             return revertOrKeep(r,
                                 o,
-                                t,
                                 o.replacementAlive()
                                 ? "canary deadline"
                                 : "replacement died in canary");
@@ -276,9 +299,10 @@ public final class NodeReplacementPlanner {
         return Long.parseLong(reason.substring(CANARY_OK_SINCE.length()));
     }
 
-    /// A failed canary swaps the original back when the original is still alive: the pairing keeps it protected until it
-    /// holds its seat again. When it is gone there is nothing to go back to, and the replacement is kept.
-    private static Plan revertOrKeep(NodeReplacementValue r, Observation o, Timings t, String why) {
+    /// A failed worker canary gives the replacement up while the original still serves. A core canary runs after the
+    /// original's removal, and a removed VoterId never returns (C-RV-2, rabia.md:434): the failure is surfaced and both nodes
+    /// are kept, nothing is swapped back, and a dead replacement is healed by the voter reconciler like any dead voter.
+    private static Plan revertOrKeep(NodeReplacementValue r, Observation o, String why) {
         if (!isCore(r)) {
             // Nothing was swapped, so there is no seat to give back: give the replacement up while the original still serves.
             return o.oldAlive()
@@ -288,11 +312,11 @@ public final class NodeReplacementPlanner {
                                             why + "; the original is gone"));
         }
 
-        return o.oldAlive()
-               ? Plan.commit(r.advanced(NodeReplacementPhase.REVERTING,
-                                        o.now() + t.swappingMs(),
-                                        why))
-               : Plan.commit(r.advanced(NodeReplacementPhase.FAILED_KEPT_BOTH, o.now(), why + "; the original is gone"));
+        return Plan.commit(r.advanced(NodeReplacementPhase.FAILED_KEPT_BOTH,
+                                      o.now(),
+                                      o.oldAlive()
+                                      ? why + "; the original's seat is removed and never returns"
+                                      : why + "; the original is gone"));
     }
 
     private static Plan reverting(NodeReplacementValue r, Observation o, Timings t) {
@@ -309,6 +333,13 @@ public final class NodeReplacementPlanner {
             return Plan.act(Effect.TERMINATE_REPLACEMENT,
                             r.advanced(NodeReplacementPhase.ROLLED_BACK, o.now(), r.reason()),
                             replacementNotTerminated(r, o));
+        }
+        // C-RV-2: a core revert exists only before the original's removal. Once it holds no seat there is nothing to swap
+        // back (a removed VoterId never returns), so the request is refused at once and the pair is kept, not reverted.
+        if (!o.oldIsVoter()) {
+            return Plan.commit(r.advanced(NodeReplacementPhase.FAILED_KEPT_BOTH,
+                                          o.now(),
+                                          "revert refused: the original's seat is removed and never returns"));
         }
 
         if (o.now() > r.phaseDeadlineMs()) {
@@ -333,7 +364,7 @@ public final class NodeReplacementPlanner {
 
         if (replacementLost(o)) {
             return o.oldDrain() == DrainState.NOT_REQUESTED
-                   ? revertOrKeep(r, o, t, "replacement died before the old node was drained")
+                   ? revertOrKeep(r, o, "replacement died before the old node was drained")
                    : Plan.commit(r.advanced(NodeReplacementPhase.FAILED_KEPT_BOTH,
                                             o.now(),
                                             "replacement died while the old node drains"));

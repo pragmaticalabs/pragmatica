@@ -1,0 +1,2 @@
+### Fixed (2026-12-22 — #1655: a dead DHT core owner was reported as staying recorded until a later leader gain)
+- **Two tests pin that the committed `core` ownership record moves off a removed owner.** One covers an owner removed after the leader gain (the membership decision rewrites the record); the other kills the node that is both core owner and leader in a five-node Ember cluster. Test-only; no product change.

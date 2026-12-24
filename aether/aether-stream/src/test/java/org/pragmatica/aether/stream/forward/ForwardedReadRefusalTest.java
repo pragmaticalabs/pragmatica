@@ -232,7 +232,7 @@ class ForwardedReadRefusalTest {
     void ownerNotActivated_whenTheOwnerHasNotCompletedPromotion_arrivesAsOwnerNotActivated() {
         owner.createStream(config(STREAM, 1)).onFailure(cause -> fail(cause.message()));
         owner.placementRoleSupplier((_, _) -> Role.OWNER);
-        owner.ownerServeGate((stream, partition) -> new StreamError.OwnerNotActivated(stream, partition).<Unit> result());
+        owner.ownerServeGate((stream, partition) -> new StreamError.OwnerNotActivated(stream, partition).result());
         callerHoldsOnlyTheConfig(config(STREAM, 1));
         connect();
         var expected = new StreamError.OwnerNotActivated(STREAM, PARTITION);
@@ -430,7 +430,7 @@ class ForwardedReadRefusalTest {
     void outsideTheCarriedSet_aFailureTravelsAsTextAndIsRebuiltAsReadForwardFailed() {
         owner.createStream(config(STREAM, 1)).onFailure(cause -> fail(cause.message()));
         owner.placementRoleSupplier((_, _) -> Role.OWNER);
-        owner.ownerServeGate((_, _) -> StreamError.General.STREAM_CONFIG_COMMIT_FAILED.<Unit> result());
+        owner.ownerServeGate((_, _) -> StreamError.General.STREAM_CONFIG_COMMIT_FAILED.result());
         callerHoldsOnlyTheConfig(config(STREAM, 1));
         connect();
 
@@ -514,7 +514,7 @@ class ForwardedReadRefusalTest {
         owner.createStream(config(STREAM, 1)).onFailure(cause -> fail(cause.message()));
         owner.placementRoleSupplier((_, _) -> Role.OWNER);
         owner.ownerServeGate((_, _) -> HttpError.httpError(HttpStatus.BAD_GATEWAY, new Chained("top-level failure", Causes.cause("deep internal detail")))
-                                                .<Unit> result());
+                                                .result());
         callerHoldsOnlyTheConfig(config(STREAM, 1));
         connect();
 

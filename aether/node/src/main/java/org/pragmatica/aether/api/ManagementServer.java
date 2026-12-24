@@ -19,6 +19,7 @@ import java.util.function.ToLongFunction;
 import java.util.stream.Collectors;
 import java.util.function.LongSupplier;
 
+import org.pragmatica.aether.http.ForwardReplySender;
 import org.pragmatica.aether.http.ListenerStops;
 import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -65,7 +66,6 @@ import org.pragmatica.aether.api.routes.UpgradeRunRoutes;
 import org.pragmatica.aether.api.routes.CommunityPlacementRoutes;
 import org.pragmatica.aether.api.routes.UnconfirmedMarkRoutes;
 import org.pragmatica.aether.api.routes.ObservabilityRoutes;
-import org.pragmatica.aether.api.routes.AbTestRoutes;
 import org.pragmatica.aether.api.routes.RouteHandler;
 import org.pragmatica.aether.api.routes.ScheduledTaskRoutes;
 import org.pragmatica.aether.api.routes.SchemaRoutes;
@@ -79,7 +79,6 @@ import org.pragmatica.aether.api.routes.StreamRoutes;
 import org.pragmatica.aether.api.routes.TopicRoutes;
 import org.pragmatica.aether.http.forward.HttpForwardMessage.HttpForwardRequest;
 import org.pragmatica.aether.http.forward.HttpForwardMessage.HttpForwardResponse;
-import org.pragmatica.aether.http.forward.HttpForwardMessage.Pipeline;
 import org.pragmatica.aether.http.handler.HttpRequestContext;
 import org.pragmatica.aether.http.handler.HttpResponseData;
 import org.pragmatica.consensus.net.ClusterNetwork;
@@ -147,6 +146,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.TimeSource;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.utils.Deadline;
 import org.pragmatica.net.tcp.TlsConfig;
@@ -290,11 +290,11 @@ class ManagementServerImpl implements ManagementServer {
     /// Below this much remaining wire budget a forwarded management request is refused instead of
     /// dispatched: the answer cannot reach the sender before its hop timeout fires.
     private static final TimeSpan RECEIVER_BUDGET_FLOOR = TimeSpan.timeSpan(50).millis();
-    /// Re-send window of a management reply whose request carried no budget (`Deadline.NO_BUDGET`): the request budget a
-    /// client's management call gets by default.
-    private static final TimeSpan UNBUDGETED_REPLY_WINDOW = TimeSpan.timeSpan(10).seconds();
 
-    private final ForwardReplyResender replyResender = ForwardReplyResender.forwardReplyResender();
+    private final ForwardReplySender replySender;
+
+    private final ForwardedKeyRefusals forwardedKeyRefusals = ForwardedKeyRefusals.forwardedKeyRefusals(TimeSource.system());
+
     private final NodeLifecycleRoutes.SliceFloor sliceFloor;
     private final NodeLifecycleRoutes nodeLifecycleRoutes;
 
@@ -408,6 +408,8 @@ class ManagementServerImpl implements ManagementServer {
         this.sliceFloor = sliceFloor;
         this.port = port;
         this.nodeSupplier = nodeSupplier;
+        this.replySender = ForwardReplySender.forwardReplySender(() -> nodeSupplier.get()
+                                                                                   .self());
         this.alertManager = alertManager;
         this.configRegistry = configRegistry;
         this.traceStore = traceStore;
@@ -452,7 +454,6 @@ class ManagementServerImpl implements ManagementServer {
         routeSources.add(SliceRoutes.sliceRoutes(nodeSupplier));
         routeSources.add(MetricsRoutes.metricsRoutes(nodeSupplier, observability));
         routeSources.add(DeployRoutes.deployRoutes(nodeSupplier));
-        routeSources.add(AbTestRoutes.abTestRoutes(nodeSupplier));
         this.nodeLifecycleRoutes = NodeLifecycleRoutes.withDrainPort(nodeSupplier, drainPort, sliceFloor);
         routeSources.add(nodeLifecycleRoutes);
         routeSources.add(NodeReplacementRoutes.nodeReplacementRoutes(nodeSupplier));
@@ -656,9 +657,9 @@ class ManagementServerImpl implements ManagementServer {
         beforePublish = hook;
     }
 
-    /// #3754 test seam: the resender [#stop()] must end.
-    ForwardReplyResender replyResenderForTest() {
-        return replyResender;
+    /// #3754 test seam: the reply sender [#stop()] must end.
+    ForwardReplySender replySenderForTest() {
+        return replySender;
     }
 
     private Promise<Unit> activateH1Server(HttpServer server) {
@@ -694,7 +695,7 @@ class ManagementServerImpl implements ManagementServer {
     @Override
     public Promise<Unit> stop() {
         // #3754: ends the lifetime of the reply re-sends, so none armed before this runs after it.
-        replyResender.stop();
+        replySender.stop();
         thresholdEvaluator.stop();
         statusWsPublisher.stop();
         eventWsPublisher.stop();
@@ -1946,6 +1947,7 @@ class ManagementServerImpl implements ManagementServer {
     private void sendForwardError(InstrumentedResponseWriter response, String path, String requestId, Cause cause) {
         log.warn("Management forward failed [{}] {}: {}", requestId, path, cause.message());
         ProblemResponses.writeProblem(response,
+                                      cause,
                                       managementForwardFailureStatus(cause),
                                       "Management forward failed: " + HttpError.clientMessage(cause),
                                       path,
@@ -2012,6 +2014,7 @@ class ManagementServerImpl implements ManagementServer {
     @SuppressWarnings("JBCT-RET-01")
     public void onMemberDeparted(NodeId node) {
         nodeLifecycleRoutes.onMemberDeparted(node);
+        forwardedKeyRefusals.forget(node);
     }
 
     @SuppressWarnings({"JBCT-RET-01", "JBCT-PAT-01"})
@@ -2032,7 +2035,7 @@ class ManagementServerImpl implements ManagementServer {
 
         Result.<HttpRequestContext, byte[]> lift1(des::decode,
                                                   request.requestData())
-              .onFailure(cause -> sendManagementForwardFailure(network, request, "Deserialization failed: ", cause))
+              .onFailure(cause -> sendManagementForwardFailure(network, request, ser, "Deserialization failed: ", cause))
               .onSuccess(context -> dispatchManagementForward(context, request, network, ser));
     }
 
@@ -2051,7 +2054,7 @@ class ManagementServerImpl implements ManagementServer {
             log.warn("[{}] Management forward arrived with {} budget remaining; refusing without dispatch",
                      request.requestId(),
                      deadline.remaining());
-            sendManagementForwardError(network, request, "Sender request budget exhausted before dispatch");
+            sendManagementForwardError(network, request, ser, "Sender request budget exhausted before dispatch");
 
             return;
         }
@@ -2067,6 +2070,7 @@ class ManagementServerImpl implements ManagementServer {
         ForwardedRequestContext.forwardedRequestContext(context)
                                .onEmpty(() -> sendManagementForwardError(network,
                                                                          request,
+                                                                         ser,
                                                                          "Unsupported HTTP method: " + context.method()))
                                .onPresent(serverCtx -> dispatchScopedManagementForward(context,
                                                                                        request,
@@ -2102,10 +2106,11 @@ class ManagementServerImpl implements ManagementServer {
                                                   ForwardedResponseWriter responseCapture) {
         var validated = validateRequestSecurity(serverCtx, responseCapture, context.path(), serverCtx.method());
 
+        validated.onFailure(cause -> forwardedKeyRefusals.report(cause, request.sender(), request.requestId()));
         if (validated.isFailure()) {
             responseCapture.completion()
-                           .onSuccess(responseData -> sendManagementForwardSuccess(network, request, ser, responseData))
-                           .onFailure(cause -> sendManagementForwardFailure(network, request, "", cause));
+                           .onSuccess(responseData -> replySender.sendAnswer(network, request, ser, responseData))
+                           .onFailure(cause -> sendManagementForwardFailure(network, request, ser, "", cause));
 
             return;
         }
@@ -2167,15 +2172,15 @@ class ManagementServerImpl implements ManagementServer {
                                                                                                                                  .self(),
                                                                                                                      request.sender(),
                                                                                                                      this::resolvePartitionOwner))
-                             .onFailure(cause -> sendManagementForwardFailure(network, request, "", cause))
+                             .onFailure(cause -> sendManagementForwardFailure(network, request, ser, "", cause))
                              .isFailure()) {
             return;
         }
 
         if (router.map(table -> table.handle(serverCtx, responseCapture, authenticated)).or(false)) {
             responseCapture.completion()
-                           .onSuccess(responseData -> sendManagementForwardSuccess(network, request, ser, responseData))
-                           .onFailure(cause -> sendManagementForwardFailure(network, request, "", cause));
+                           .onSuccess(responseData -> replySender.sendAnswer(network, request, ser, responseData))
+                           .onFailure(cause -> sendManagementForwardFailure(network, request, ser, "", cause));
 
             return;
         }
@@ -2183,11 +2188,8 @@ class ManagementServerImpl implements ManagementServer {
         for (var handler : legacyRoutes) {
             if (handler.handle(serverCtx, responseCapture)) {
                 responseCapture.completion()
-                               .onSuccess(responseData -> sendManagementForwardSuccess(network,
-                                                                                       request,
-                                                                                       ser,
-                                                                                       responseData))
-                               .onFailure(cause -> sendManagementForwardFailure(network, request, "", cause));
+                               .onSuccess(responseData -> replySender.sendAnswer(network, request, ser, responseData))
+                               .onFailure(cause -> sendManagementForwardFailure(network, request, ser, "", cause));
 
                 return;
             }
@@ -2202,7 +2204,7 @@ class ManagementServerImpl implements ManagementServer {
                                             Map.of("Content-Type", ProblemResponses.problemContentType()),
                                             notFoundBody);
 
-        sendManagementForwardSuccess(network, request, ser, notFound);
+        replySender.sendAnswer(network, request, ser, notFound);
     }
 
     /// Does this node accept a request that reached it by owner forwarding (#1039)?
@@ -2290,62 +2292,23 @@ class ManagementServerImpl implements ManagementServer {
                                    .result();
     }
 
-    private void sendManagementForwardSuccess(ClusterNetwork network,
-                                              HttpForwardRequest request,
-                                              Serializer ser,
-                                              HttpResponseData responseData) {
-        Result.lift1(ser::encode, responseData)
-              .onSuccess(payload -> sendManagementForwardPayload(network, request, payload))
-              .onFailure(cause -> sendManagementForwardFailure(network,
-                                                               request,
-                                                               "Response serialization failed: ",
-                                                               cause));
-    }
-
-    private void sendManagementForwardPayload(ClusterNetwork network, HttpForwardRequest request, byte[] payload) {
-        var forwardResponse = new HttpForwardResponse(nodeSupplier.get().self(),
-                                                      request.correlationId(),
-                                                      request.requestId(),
-                                                      true,
-                                                      payload,
-                                                      Pipeline.MANAGEMENT);
-
-        sendManagementForwardReply(network, request, forwardResponse);
-        log.trace("Sent management forward success response [{}]", request.requestId());
-    }
-
     private void sendManagementForwardFailure(ClusterNetwork network,
                                               HttpForwardRequest request,
+                                              Serializer ser,
                                               String prefix,
                                               Cause cause) {
         log.warn("[{}] Management forward request failed (cause chain: {})",
                  request.requestId(),
                  HttpError.causeChain(cause));
-        sendManagementForwardError(network, request, prefix + HttpError.clientMessage(cause));
+        sendManagementForwardError(network, request, ser, prefix + HttpError.clientMessage(cause));
     }
 
-    private void sendManagementForwardError(ClusterNetwork network, HttpForwardRequest request, String errorMessage) {
-        log.warn("Management forward error [{}]: {}", request.requestId(), errorMessage);
-        var forwardResponse = new HttpForwardResponse(nodeSupplier.get().self(),
-                                                      request.correlationId(),
-                                                      request.requestId(),
-                                                      false,
-                                                      errorMessage.getBytes(StandardCharsets.UTF_8),
-                                                      Pipeline.MANAGEMENT);
-
-        sendManagementForwardReply(network, request, forwardResponse);
-    }
-
-    /// #2569 / #2583 P2: the reply is re-sent while the transport proves it did not write it (see [ForwardReplyResender]),
-    /// for as long as the requester can still be waiting. The window is the budget the request arrived with, measured from
-    /// this first reply send: it can only overstate what is left, and a reply that outlives its requester is ignored there.
-    private void sendManagementForwardReply(ClusterNetwork network,
+    private void sendManagementForwardError(ClusterNetwork network,
                                             HttpForwardRequest request,
-                                            HttpForwardResponse reply) {
-        replyResender.deliver(network,
-                              request.sender(),
-                              reply,
-                              Deadline.fromWireMillis(request.remainingMillis()).bounded(UNBUDGETED_REPLY_WINDOW));
+                                            Serializer ser,
+                                            String errorMessage) {
+        log.warn("Management forward error [{}]: {}", request.requestId(), errorMessage);
+        replySender.sendFailure(network, request, ser, errorMessage);
     }
 
     @SuppressWarnings("JBCT-PAT-01")
@@ -2379,6 +2342,7 @@ class ManagementServerImpl implements ManagementServer {
         probeJsonMapper.writeAsString(value)
                        .onSuccess(json -> response.respond(httpStatus, json))
                        .onFailure(cause -> ProblemResponses.writeProblem(response,
+                                                                         cause,
                                                                          org.pragmatica.http.HttpStatus.INTERNAL_SERVER_ERROR,
                                                                          HttpError.clientMessage(cause),
                                                                          "/health",
@@ -2516,7 +2480,8 @@ class ManagementServerImpl implements ManagementServer {
                                                                                     ctx.requestId()))
                                 .onSuccess(authenticated -> logManagementAccess(authenticated.context(),
                                                                                 methodName,
-                                                                                path));
+                                                                                path,
+                                                                                ctx.requestId()));
     }
 
     /// #299: per-operation authorization. Resolve the minimum role by EXACT route match
@@ -2613,12 +2578,15 @@ class ManagementServerImpl implements ManagementServer {
                     .route(OperationalEvent.AccessDenied.accessDenied(principal, method, path, actualRole, requiredRole));
     }
 
-    private static void logManagementAccess(SecurityContext securityContext, String method, String path) {
+    private static void logManagementAccess(SecurityContext securityContext,
+                                            String method,
+                                            String path,
+                                            String requestId) {
         var principal = securityContext.isAuthenticated()
                         ? securityContext.principal().value()
                         : "anonymous";
 
-        AuditLog.managementAccess("mgmt", principal, method, path);
+        AuditLog.managementAccess(requestId, principal, method, path);
     }
 
     private static HttpRequestContext toManagementRequestContext(HttpRequest ctx, String path) {
@@ -2628,7 +2596,7 @@ class ManagementServerImpl implements ManagementServer {
                                                      ctx.headers().asMap(),
                                                      ctx.body(),
                                                      ctx.trailers().asMap(),
-                                                     "mgmt",
+                                                     ctx.requestId(),
                                                      SecurityContext.securityContext());
     }
 
@@ -2638,7 +2606,7 @@ class ManagementServerImpl implements ManagementServer {
                                                  String path,
                                                  String method,
                                                  String requestId) {
-        AuditLog.authFailure("mgmt", cause.message(), method, path);
+        AuditLog.authFailure(requestId, cause.message(), method, path);
         var status = resolveSecurityErrorStatus(cause);
 
         requestObserver.recordSecurityDenial(classifyDenialType(cause), method, path);
@@ -2646,7 +2614,7 @@ class ManagementServerImpl implements ManagementServer {
             response.header("WWW-Authenticate", authenticateChallenge(cause));
         }
 
-        ProblemResponses.writeProblem(response, toRoutingStatus(status), denialDetail(cause), path, requestId);
+        ProblemResponses.writeProblem(response, cause, toRoutingStatus(status), denialDetail(cause), path, requestId);
     }
 
     /// #2926: `ApiKey realm="Aether"`, plus the RFC 6750 section 3.1 `error` auth-param when a credential was

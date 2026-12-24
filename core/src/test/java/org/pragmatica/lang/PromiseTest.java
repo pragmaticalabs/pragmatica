@@ -61,7 +61,8 @@ public class PromiseTest {
         Promise.<Integer>promise()
                .succeedAsync(() -> 1)
                .await()
-               .onSuccess(v -> assertEquals(1, v));
+               .onSuccess(v -> assertEquals(1, v))
+               .onFailureRun(Assertions::fail);
     }
 
     @Test
@@ -74,21 +75,28 @@ public class PromiseTest {
 
     @Test
     void multipleAsyncResolutionsAreIgnored() throws InterruptedException {
+        var attempts = 1000;
         var successCounter = new AtomicInteger(0);
+        var failureCounter = new AtomicInteger(0);
         var latch = new CountDownLatch(1);
+        var attemptsDone = new CountDownLatch(attempts);
         var promise = Promise.<Integer>promise().onSuccess(_ -> {
-                                 if (successCounter.getAndIncrement() > 0) {
-                                     fail("Promise must be resolved only once");
-                                 }
+                                 successCounter.incrementAndGet();
                                  latch.countDown();
                              })
-                             .onFailure(_ -> fail("Promise must be resolved successfully"));
+                             .onFailure(_ -> failureCounter.incrementAndGet());
 
-        for (int i = 0; i < 1000; i++) {
-            promise.succeedAsync(() -> 123);
+        for (int i = 0; i < attempts; i++) {
+            promise.async(p -> {
+                p.succeed(123);
+                attemptsDone.countDown();
+            });
         }
 
         assertTrue(latch.await(5, TimeUnit.SECONDS), "Success handler was not invoked in time");
+        assertTrue(attemptsDone.await(5, TimeUnit.SECONDS), "Not all resolution attempts completed in time");
+        assertEquals(1, successCounter.get(), "Promise must be resolved only once");
+        assertEquals(0, failureCounter.get(), "Promise must be resolved successfully");
     }
 
     @Test
@@ -208,11 +216,16 @@ public class PromiseTest {
         promise.resolve(Result.success(1));
 
         Promise.all(integerPromise, booleanPromise)
-               .map((integer, bool) -> {
-                   assertEquals(1, integer);
-                   assertTrue(bool);
-                   return unit();
-               }).await();
+               .id()
+               .await()
+               .onFailureRun(Assertions::fail);
+
+        integerPromise.await()
+                      .onSuccess(integer -> assertEquals(1, integer))
+                      .onFailureRun(Assertions::fail);
+        booleanPromise.await()
+                      .onSuccess(Assertions::assertTrue)
+                      .onFailureRun(Assertions::fail);
     }
 
     @Test
@@ -240,19 +253,22 @@ public class PromiseTest {
 
     @Test
     void promiseCanBeRecovered() {
-        Promise.<Integer>err(Causes.cause("Test cause"))
-               .onSuccess(_ -> fail("Promise should be failed"))
+        Promise.<Integer>failure(Causes.cause("Test cause"))
                .recover(_ -> 1)
                .await()
-               .onSuccess(v -> assertEquals(1, v));
+               .onSuccess(v -> assertEquals(1, v))
+               .onFailureRun(Assertions::fail);
     }
 
     @Test
     void promiseResultCanBeMapped() {
         Promise.success(123)
-               .onSuccess(v -> assertEquals(123, v))
                .mapResult(value -> Result.success(value + 1))
+               .await()
                .onSuccess(v -> assertEquals(124, v))
+               .onFailureRun(Assertions::fail);
+
+        Promise.success(123)
                .mapResult(_ -> Result.failure(Causes.cause("Test cause")))
                .await()
                .onSuccessRun(Assertions::fail);
@@ -613,14 +629,18 @@ public class PromiseTest {
         promise.resolve(Result.success(1));
 
         Promise.all(integerPromise, stringPromise, longPromise, counterPromise, replacementPromise)
-               .map((integer, string, aLong, counter, increment) -> {
-                   assertEquals(1, integer);
-                   assertEquals("1", string);
-                   assertEquals(1L, aLong);
-                   assertEquals(1, counter);
-                   assertEquals(123L, increment);
-                   return unit();
-               })
+               .id()
+               .await()
+               .onFailureRun(Assertions::fail);
+
+        integerPromise.await().onSuccess(v -> assertEquals(1, v)).onFailureRun(Assertions::fail);
+        stringPromise.await().onSuccess(v -> assertEquals("1", v)).onFailureRun(Assertions::fail);
+        longPromise.await().onSuccess(v -> assertEquals(1L, v)).onFailureRun(Assertions::fail);
+        counterPromise.await().onSuccess(v -> assertEquals(1, v)).onFailureRun(Assertions::fail);
+        replacementPromise.await().onSuccess(v -> assertEquals(123L, v)).onFailureRun(Assertions::fail);
+
+        Promise.all(integerPromise, stringPromise, longPromise, counterPromise, replacementPromise)
+               .map((_, _, _, _, _) -> unit())
                .flatMap(() -> Promise.failure(Causes.cause("Test cause")))
                .trace()
                .await()

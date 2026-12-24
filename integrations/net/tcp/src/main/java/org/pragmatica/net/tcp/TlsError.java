@@ -25,6 +25,11 @@ public sealed interface TlsError extends Cause {
     /// Failed to load certificate from file.
     record CertificateLoadFailed(Path path, Throwable cause) implements TlsError {
         @Override
+        public String clientMessage() {
+            return "TLS certificate could not be loaded";
+        }
+
+        @Override
         public String message() {
             return "Failed to load certificate from " + path + ": " + cause.getMessage();
         }
@@ -32,6 +37,11 @@ public sealed interface TlsError extends Cause {
 
     /// Failed to load private key from file.
     record PrivateKeyLoadFailed(Path path, Throwable cause) implements TlsError {
+        @Override
+        public String clientMessage() {
+            return "TLS private key could not be loaded";
+        }
+
         @Override
         public String message() {
             return "Failed to load private key from " + path + ": " + cause.getMessage();
@@ -41,6 +51,11 @@ public sealed interface TlsError extends Cause {
     /// Failed to load CA certificate (trust store) from file.
     record TrustStoreLoadFailed(Path path, Throwable cause) implements TlsError {
         @Override
+        public String clientMessage() {
+            return "TLS trust store could not be loaded";
+        }
+
+        @Override
         public String message() {
             return "Failed to load CA certificate from " + path + ": " + cause.getMessage();
         }
@@ -49,6 +64,11 @@ public sealed interface TlsError extends Cause {
     /// Failed to generate self-signed certificate.
     record SelfSignedGenerationFailed(Throwable cause) implements TlsError {
         @Override
+        public String clientMessage() {
+            return "Self-signed certificate generation failed";
+        }
+
+        @Override
         public String message() {
             return "Failed to generate self-signed certificate: " + cause.getMessage();
         }
@@ -56,6 +76,11 @@ public sealed interface TlsError extends Cause {
 
     /// Failed to build SSL context.
     record ContextBuildFailed(Throwable cause) implements TlsError {
+        @Override
+        public String clientMessage() {
+            return "TLS context could not be built";
+        }
+
         @Override
         public String message() {
             return "Failed to build SSL context: " + cause.getMessage();
@@ -83,6 +108,14 @@ public sealed interface TlsError extends Cause {
             return "TLS (" + side
                  + ") configuration of server '" + serverName
                  + "' failed to build: " + cause.message()
+                 + "; refusing to start without TLS";
+        }
+
+        @Override
+        public String clientMessage() {
+            return "TLS (" + side
+                 + ") configuration of server '" + serverName
+                 + "' failed to build: " + cause.clientMessage()
                  + "; refusing to start without TLS";
         }
     }

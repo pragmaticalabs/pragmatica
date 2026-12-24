@@ -43,11 +43,11 @@ import org.pragmatica.serialization.json.spi.JsonReader;
 ///                        ([JsonError.NestingTooDeep])
 /// @param maxStringLength longest string accepted, in UTF-16 characters as Jackson counts them; applies where Jackson
 ///                        applies it: to string values that are read, to every object key (Jackson's name limit is
-///                        set to the same value), and to the whole text of an integer or of a skipped number (not of a
-///                        floating-point number that is read: Jackson does not measure that one). A skipped string
-///                        value is not measured: Jackson measures one only when its text buffer grows, so it refuses
-///                        some long skipped strings (from 200 characters) that the generated codecs accept
-///                        ([JsonError.StringTooLong])
+///                        set to the same value), and to the whole text of an integer that is read (not of a
+///                        floating-point number that is read: Jackson does not measure that one). The text of a
+///                        skipped string value or number is not measured: Jackson measures a skipped number's only
+///                        when its text buffer grows, so it refuses some long skipped numbers (from 200 characters)
+///                        that the generated codecs accept ([JsonError.StringTooLong])
 /// @param maxNumberLength most digits a number may have, sign, point and exponent marker not counted
 ///                        ([JsonError.NumberTooLong])
 /// @param maxDocumentSize largest document accepted, in bytes ([JsonError.DocumentTooLarge])

@@ -8,8 +8,8 @@ import org.pragmatica.consensus.NodeId;
 
 /// Names one drain of one node (#2315): the target and the registry's sequence number for the drain that set the entry.
 ///
-/// A clear carries the id of the drain it ends, and [DrainCommandRegistry#clearDrain] refuses an id that is not the entry's
-/// current one. A completion that arrives after a newer drain of the same node began therefore ends nothing.
+/// A pin carries the id of the drain that set it: a new pin of the same node (the ledger head moved to another life) is a new drain with a
+/// new id, so a completion that names an older id ends nothing.
 public record DrainId(NodeId node, long sequence) {
     public static DrainId drainId(NodeId node, long sequence) {
         return new DrainId(node, sequence);

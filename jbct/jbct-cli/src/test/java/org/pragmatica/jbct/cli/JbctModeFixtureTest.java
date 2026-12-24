@@ -25,9 +25,10 @@ class JbctModeFixtureTest {
     private static final String USER_HOME_PROPERTY = "user.home";
     private static final String ARCH_02 = "JBCT-ARCH-02";
     private static final String RET_03 = "JBCT-RET-03";
-    /// A rule ID anywhere but in a TREE coverage line (`JBCT-TREE-01: judged 0 of 2 file(s)`): the coverage line is printed
-    /// for every run, a skipped root's `0 of N` included (#2526), so "no rule ran" is "no finding", not "no rule ID".
-    private static final String NO_RULE_FINDING = "JBCT-(?!TREE-0\\d: judged \\d+ of \\d+ file\\(s\\))";
+    /// A rule ID anywhere but in a structure-rule coverage line (`JBCT-TREE-01: judged 0 of 2 file(s)`, `JBCT-ANC-05: ...`): the
+    /// coverage line is printed for every registered structure rule on every run, a skipped root's `0 of N`
+    /// included (#2526, #2528), so "no rule ran" is "no finding", not "no rule ID".
+    private static final String NO_RULE_FINDING = "JBCT-(?![A-Z]+-\\d+: judged \\d+ of \\d+ file\\(s\\))";
     private static final String NEEDS_FORMAT = "Files not properly formatted:";
 
     private static final String UNFORMATTED = """

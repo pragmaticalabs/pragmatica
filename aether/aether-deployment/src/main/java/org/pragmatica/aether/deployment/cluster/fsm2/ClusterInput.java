@@ -8,6 +8,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.pragmatica.aether.deployment.membership.committed.NodeReadyMessage;
+import org.pragmatica.aether.deployment.membership.committed.RingId;
+import org.pragmatica.aether.deployment.membership.committed.SuspicionReportMessage;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
@@ -63,6 +66,36 @@ public sealed interface ClusterInput {
 
     /// CI-10: a DRAINING pong report.
     record NodeDraining(NodeId node) implements ClusterInput {}
+
+    /// Lane L5a: a node's `NodeReady` message `[from, boot, ep]`, the membership step's `ADMITTED -> ACTIVE` input. Lane L7c
+    /// (ruling C-L5A-1): the node's `NodeReadySender` sends it as a [NodeReadyMessage], and the leader's route delivers it here.
+    record NodeReady(NodeId from, long boot, long ep) implements ClusterInput {
+        /// The input a received `message` delivers: the reporting node is the message's authenticated sender.
+        public static NodeReady nodeReady(NodeReadyMessage message) {
+            return new NodeReady(message.sender(), message.boot(), message.ep());
+        }
+    }
+
+    /// Lane L5a: a static seed offers its boot token for `ring` (`AdmitBootOffer`, membership spec 7.2.1 row `∅ -> ADMITTED`), the
+    /// membership step's `AdmitStatic` input. Nothing in production constructs it until lane L7 (ruling C-L5A-1).
+    record AdmitBootOffer(NodeId node, long boot, RingId ring) implements ClusterInput {}
+
+    /// One suspicion report as it reached the leader: `voter`'s whole set of cores it holds failed, empty when it holds none; `seq` orders the
+    /// reports of one voter. `voter` is the message's authenticated sender.
+    record SuspicionReported(NodeId voter, long seq, Set<NodeId> suspected) implements ClusterInput {
+        public SuspicionReported {
+            suspected = Set.copyOf(suspected);
+        }
+
+        public static SuspicionReported suspicionReported(NodeId voter, long seq, Set<NodeId> suspected) {
+            return new SuspicionReported(voter, seq, suspected);
+        }
+
+        /// The input a report on the wire becomes, under the sender the transport authenticated.
+        public static SuspicionReported suspicionReported(SuspicionReportMessage message) {
+            return new SuspicionReported(message.sender(), message.seq(), message.suspected());
+        }
+    }
 
     /// CI-15, CI-15c: a fresh sample of the read seams; delivered on every tick and whenever a seam changes.
     record SeamsRefreshed(Seams seams) implements ClusterInput {}

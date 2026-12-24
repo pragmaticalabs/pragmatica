@@ -1,5 +1,8 @@
 package org.pragmatica.jbct.format.flow;
 
+import java.util.stream.IntStream;
+
+import org.pragmatica.peg.token.TokenArray;
 import org.pragmatica.jbct.format.ContentGuard;
 import org.pragmatica.jbct.format.FormatterConfig;
 import org.pragmatica.jbct.format.FormattingError;
@@ -54,6 +57,19 @@ public class FlowFormatter {
     /// The one place every formatted text passes before it is returned: [ContentGuard] compares its comments and
     /// tokens with the input's and refuses the file ([FormattingError.ContentChanged]) on the first difference.
     public Result<SourceFile> formatParsed(Cursor tree, SourceFile source) {
+        // No code token (empty, blank, comments only): there is no layout to apply, and the file stays as it is (#4392).
+        return hasCode(tree.cst().tokens())
+               ? printed(tree, source)
+               : Result.success(source);
+    }
+
+    private static boolean hasCode(TokenArray tokens) {
+        return IntStream.range(0,
+                               tokens.count())
+                        .anyMatch(index -> !tokens.isTrivia(index));
+    }
+
+    private Result<SourceFile> printed(Cursor tree, SourceFile source) {
         var printed = new FlowPrinter(config, source.content()).print(tree);
 
         return printed.commentOrder()

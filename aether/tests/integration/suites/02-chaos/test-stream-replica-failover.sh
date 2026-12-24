@@ -68,7 +68,7 @@ CAUGHT_UP_REPLICA_WAIT_S=60
 # distinct and never a substring of a sibling's (verified: no collisions across indices).
 # The publish path stores `data` RAW (StreamRoutes.publishToPartition →
 # request.data().getBytes(UTF_8)) and the READ path returns it RAW — so we publish the raw
-# marker and grep for that same raw token on read-back. (The CLI `streams publish` base64s
+# marker and grep for that same raw token on read-back. (The CLI `stream publish` base64s
 # its arg, so we deliberately publish via the raw-HTTP stream_publish helper instead.)
 #
 # CORRECTED 2026-09-13: this header previously asserted that "the READ path Base64-ENCODES it
@@ -85,7 +85,7 @@ marker_for() {
 # 2026-09-13 at BOTH layers:
 #   GET /api/v1/streams/{ns}/{stream}/{version}/read/0
 #     -> {"events":[{"offset":0,"data":"FLVR-FAILOVER-MARKER-0000-Z",...}]}
-#   aether streams read <identity> 0 --format json   -> same, raw.
+#   aether stream read <identity> 0 --format json   -> same, raw.
 # Occurrences of the raw marker: 1; of its Base64 (`RkxWUi1GQUlMT1ZFUi1NQVJLRVItMDAwMC1a`): 0.
 #
 # This helper previously returned `marker_for "$1" | base64`, on the premise (stated in this
@@ -124,14 +124,14 @@ count_markers_present() {
     local start_idx="$1" count="$2"
     local body i idx wire found=0
     # --limit must exceed the full tail (N + K) so a single read returns everything.
-    body=$(aether_failover streams read "$(stream_identity "$STREAM_NAME")" "$PARTITION" \
+    body=$(aether_failover stream read "$(stream_identity "$STREAM_NAME")" "$PARTITION" \
                 --limit $(( (N_EVENTS + K_EVENTS) * 2 + 10 )) --format json 2>/dev/null) || {
-        log_warn "count_markers_present: 'streams read' exited non-zero"
+        log_warn "count_markers_present: 'stream read' exited non-zero"
         printf '%s' 0
         return 0
     }
     if [ -z "$body" ]; then
-        log_warn "count_markers_present: 'streams read' returned empty body"
+        log_warn "count_markers_present: 'stream read' returned empty body"
         printf '%s' 0
         return 0
     fi
@@ -159,13 +159,13 @@ count_markers_present() {
 count_inorder_offsets() {
     local upto="$1"
     local body i obj data_wire expect matched=0
-    body=$(aether_failover streams read "$(stream_identity "$STREAM_NAME")" "$PARTITION" \
+    body=$(aether_failover stream read "$(stream_identity "$STREAM_NAME")" "$PARTITION" \
                 --limit $(( (N_EVENTS + K_EVENTS) * 2 + 10 )) --format json 2>/dev/null) || {
         printf '%s' 0
         return 0
     }
     [ -n "$body" ] || { printf '%s' 0; return 0; }
-    # `streams read --format json` emits PRETTY-PRINTED multi-line event objects; grep is
+    # `stream read --format json` emits PRETTY-PRINTED multi-line event objects; grep is
     # line-oriented, so flatten newlines to spaces first — otherwise the per-offset object
     # regex (single-line, [^{}]*) can never match across an object's lines and every
     # offset silently misses (returns 0 despite the data being present + correctly ordered).

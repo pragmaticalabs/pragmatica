@@ -187,6 +187,12 @@ re-raise as WARNING. A WARNING alert needs no clamp because there is no lower ru
 
 `margin` defaults to 5% and is configurable as `hysteresis_margin` in the `[alerts]` section. A
 `THRESHOLD_CLEARED` event is written to the cluster event log and the alert leaves `GET /alerts/active`.
+Removing a metric's threshold ends its active alerts the same way, and so does the death of the alert's node
+as the evaluating node's membership sees it; missing or stale metrics alone end nothing.
+
+The all-instances-failed alert leaves `GET /alerts/active` when the failed method records a success again (on the
+failed version or, once that has no instance left, on another version of the slice), when the slice's deployment
+target is removed, or when the leader that holds it loses leadership. A method that gets no traffic stays listed.
 
 Operator-injected alerts (`POST /alerts/inject`) currently have **no supported dismissal path**. That
 was also true before #957 — clearing them appeared to work but did not, since they were re-read from
@@ -306,16 +312,15 @@ Alert: cpu.usage CRITICAL (0.92 > 0.9)
   → If CPU high for sustained period, scale up
 ```
 
-Configure controller thresholds separately from alert thresholds:
+Controller thresholds are separate from alert thresholds. Alert thresholds are set through the API (for notification):
 
 ```bash
-# Alert thresholds (for notification)
 aether thresholds set cpu.usage 0.7 0.9
-
-# Controller config (for scaling)
-curl -X POST http://localhost:8080/api/v1/controller/config \
-  -d '{"cpuScaleUpThreshold": 0.8, "cpuScaleDownThreshold": 0.2}'
 ```
+
+The controller's scaling thresholds are not set through the management API: `POST /api/v1/controller/config` refuses
+`cpuScaleUpThreshold`, `cpuScaleDownThreshold`, `callRateScaleUpThreshold` and `evaluationIntervalMs` with a 400, because the
+control loop reads none of them. See `ScalingConfig` (`scaleUpThreshold`, `scaleDownThreshold`, `weights`, `evaluationInterval`).
 
 ## Best Practices
 

@@ -83,7 +83,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 ///
 /// Red-before (recorded per the review's Process section): reverting `SchemaOrchestratorService
 /// .undoTo` to a no-op stub (`return Promise.unitPromise();`, skipping the call into
-/// `schemaManager.undo`) fails this test — `executedSql()` and `deletedVersions()` are both
+/// `schemaManager.undo`) fails this test — `executedSql()` and `deletedKeys()` are both
 /// empty because nothing ever reaches the connector. Restoring the real body turns it green
 /// again. See PR #832 for the verified revert transcript.
 class SchemaRoutesUndoRealManagerTest {
@@ -102,7 +102,6 @@ class SchemaRoutesUndoRealManagerTest {
                                                                                             PoolConfig.DEFAULT,
                                                                                             Map.of(),
                                                                                             Option.none(),
-                                                                                            Option.none(),
                                                                                             Option.none());
 
     /// Mirrors `SchemaHistoryRepository`'s private `QUERY_APPLIED_SQL`/`DELETE_SQL` literals —
@@ -111,7 +110,7 @@ class SchemaRoutesUndoRealManagerTest {
     /// into that class's internals.
     private static final String QUERY_APPLIED_SQL = "SELECT version, type, description, script, checksum, applied_by, applied_at, execution_ms "
                                                    + "FROM aether_schema_history WHERE status = 'SUCCESS' ORDER BY version";
-    private static final String DELETE_SQL = "DELETE FROM aether_schema_history WHERE version = ? AND type = ?";
+    private static final String DELETE_SQL = "DELETE FROM aether_schema_history WHERE version = ? AND type = ? AND script_key = ?";
 
     private static final String UNDO_V3_SQL = "DROP INDEX idx_orders_v3;";
     private static final String UNDO_V2_SQL = "DROP INDEX idx_orders_v2;";
@@ -155,8 +154,11 @@ class SchemaRoutesUndoRealManagerTest {
               .await()
               .onFailure(SchemaRoutesUndoRealManagerTest::failOnUnexpectedFailure);
 
-        assertThat(connector.deletedVersions).as("one DELETE per undone version, descending — mirrors the undo script order")
-                                             .containsExactly(3, 2, 1);
+        assertThat(connector.deletedKeys).as("one DELETE per undone version, descending — mirrors the undo script order —"
+                                             + " each bound to the full key (version, type, script_key) of that version's row")
+                                         .containsExactly(List.of(3, "VERSIONED", "-"),
+                                                          List.of(2, "VERSIONED", "-"),
+                                                          List.of(1, "VERSIONED", "-"));
     }
 
     // --- helpers ---
@@ -287,8 +289,8 @@ class SchemaRoutesUndoRealManagerTest {
     }
 
     /// Records every `update` statement in execution order (`executedSql`) and every
-    /// `DELETE FROM aether_schema_history` call's version parameter, in order
-    /// (`deletedVersions`) — the two observables review round 1 BLOCKING 1 requires. `queryList`
+    /// `DELETE FROM aether_schema_history` call's key parameters, in order
+    /// (`deletedKeys`) — the two observables review round 1 BLOCKING 1 requires. `queryList`
     /// answers `QUERY_APPLIED_SQL` with three already-applied VERSIONED migrations (versions
     /// 1-3), matching the KV record seeded at version 3 in [#setUp]; every other query returns
     /// empty, so `claimOwnership`/`bootstrap` take their fresh-database branch (insert, not
@@ -304,7 +306,7 @@ class SchemaRoutesUndoRealManagerTest {
         }
 
         private final List<String> executedSql = new ArrayList<>();
-        private final List<Integer> deletedVersions = new ArrayList<>();
+        private final List<List<Object>> deletedKeys = new ArrayList<>();
 
         private static List<AppliedMigration> seededApplied() {
             return List.of(AppliedMigration.appliedMigration(1, MigrationType.VERSIONED, "init", "V001__init.sql", 1L, "node-a", 1L, 1),
@@ -339,7 +341,7 @@ class SchemaRoutesUndoRealManagerTest {
             executedSql.add(sql);
 
             if (sql.equals(DELETE_SQL)) {
-                deletedVersions.add((Integer) params[0]);
+                deletedKeys.add(List.of(params));
             }
 
             return Promise.success(1);

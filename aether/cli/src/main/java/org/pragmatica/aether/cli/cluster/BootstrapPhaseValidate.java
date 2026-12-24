@@ -25,11 +25,8 @@ import static org.pragmatica.aether.cli.cluster.BootstrapPhase.VALIDATE;
 sealed interface BootstrapPhaseValidate {
     record unused() implements BootstrapPhaseValidate {}
 
-    static Result<BootstrapContext> execute(ClusterBootstrapConfig config) {
-        return execute(config, false);
-    }
-
-    static Result<BootstrapContext> execute(ClusterBootstrapConfig config, boolean fullCheck) {
+    /// `rawTomlContent` is the committed config text; the ledger records its [ConfigDigest] (R-BOOT).
+    static Result<BootstrapContext> execute(ClusterBootstrapConfig config, boolean fullCheck, String rawTomlContent) {
         ClusterBootstrapOrchestrator.logPhase(VALIDATE, "Validating bootstrap configuration");
 
         return ClusterBootstrapConfigValidator.validate(config)
@@ -37,7 +34,7 @@ sealed interface BootstrapPhaseValidate {
                                               .flatMap(validated -> refuseDockerCoresBesideOtherCores(validated))
                                               .map(BootstrapPhaseValidate::emitWarnings)
                                               .flatMap(validated -> runPreflightChecks(validated, fullCheck))
-                                              .map(BootstrapPhaseValidate::buildContext);
+                                              .map(validated -> buildContext(validated, rawTomlContent));
     }
 
     /// #2089: HTTP is used only when the config explicitly disables TLS, never inferred from the source type. A docker source cannot serve
@@ -112,9 +109,9 @@ sealed interface BootstrapPhaseValidate {
         return PreflightChecker.runDefault(config);
     }
 
-    private static BootstrapContext buildContext(ClusterBootstrapConfig validated) {
+    private static BootstrapContext buildContext(ClusterBootstrapConfig validated, String rawTomlContent) {
         var clusterName = validated.cluster().name();
-        var configHash = ClusterBootstrapOrchestrator.computeConfigHash(validated);
+        var configHash = ConfigDigest.configDigest(rawTomlContent);
         var clusterSecret = ClusterBootstrapOrchestrator.generateClusterSecret();
         var state = BootstrapState.initialState(clusterName,
                                                 configHash,
@@ -125,6 +122,7 @@ sealed interface BootstrapPhaseValidate {
                                                  state,
                                                  List.of(),
                                                  List.of())
-                               .withClusterSecret(clusterSecret);
+                               .withClusterSecret(clusterSecret)
+                               .withRawTomlContent(rawTomlContent);
     }
 }

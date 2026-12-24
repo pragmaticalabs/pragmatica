@@ -51,7 +51,7 @@ class NodeLifecycleRoutesPromoteTest {
     }
 
     /// No-op serializer: this test seeds the KV store directly (not via consensus dedup), so
-    /// the content-based batch id is irrelevant — an empty encoding satisfies `createBatch`.
+    /// the batch id is irrelevant — an empty encoding satisfies `createBatch`.
     private static org.pragmatica.serialization.Serializer noopSerializer() {
         return new org.pragmatica.serialization.Serializer() {
             @Override

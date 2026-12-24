@@ -1,0 +1,2 @@
+### Changed
+- Membership Wave 1 (L8a, C-L8-1): `LeaderReconciler` reads membership through the narrow `CoreMembershipSource` seam (core members, all counted members, member age) instead of naming `MembershipFsm`. Production behaviour is unchanged: the node assembly builds one FSM-backed instance and hands it to both the reconciler and the CTM drain-grace liveness, so lane L7 swaps one object. `ReconcilerMembershipSourceScanTest` keeps the reconciler, the seam, the CTM and `MembershipLiveness` free of `MembershipFsm`.

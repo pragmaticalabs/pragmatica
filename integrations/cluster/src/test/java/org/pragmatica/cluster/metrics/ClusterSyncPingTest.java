@@ -3,7 +3,7 @@
 package org.pragmatica.cluster.metrics;
 
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -45,24 +45,24 @@ class ClusterSyncPingTest {
                                        1L,
                                        0L,
                                        Set.of(),
-                                       Set.of(PEER_A, PEER_B),
+                                       Map.of(PEER_A, 11L, PEER_B, 12L),
                                        Map.of(),
                                        Set.of(),
                                        true,
                                        true);
 
-        assertThat(ping.drainNodes()).containsExactlyInAnyOrder(PEER_A, PEER_B);
+        assertThat(ping.drainNodes()).containsExactlyInAnyOrderEntriesOf(Map.of(PEER_A, 11L, PEER_B, 12L));
     }
 
     @Test
     void constructor_drainNodes_isDefensivelyCopied() {
-        var mutable = new HashSet<NodeId>();
+        var mutable = new HashMap<NodeId, Long>();
 
-        mutable.add(PEER_A);
+        mutable.put(PEER_A, 0L);
         var ping = new ClusterSyncPing(SENDER, Map.of(), 1L, 0L, 1L, 0L, Set.of(), mutable, Map.of(), Set.of(), true, true);
 
-        mutable.add(PEER_B);
-        assertThat(ping.drainNodes()).containsExactly(PEER_A);
+        mutable.put(PEER_B, 0L);
+        assertThat(ping.drainNodes()).containsOnlyKeys(PEER_A);
     }
 
     @Test
@@ -74,14 +74,14 @@ class ClusterSyncPingTest {
                                        1L,
                                        0L,
                                        Set.of(),
-                                       Set.of(PEER_A),
+                                       Map.of(PEER_A, 0L),
                                        Map.of(),
                                        Set.of(),
                                        true,
                                        true);
 
         assertThatThrownBy(() -> ping.drainNodes()
-                                     .add(PEER_B)).isInstanceOf(UnsupportedOperationException.class);
+                                     .put(PEER_B, 0L)).isInstanceOf(UnsupportedOperationException.class);
     }
 
     /// Codec round-trip: a `ClusterSyncPing` carrying a non-empty `dispatchedNodes` set serializes
@@ -98,7 +98,7 @@ class ClusterSyncPingTest {
                                            7L,
                                            3L,
                                            Set.of(PEER_A),
-                                           Set.of(PEER_B),
+                                           Map.of(PEER_B, 0L),
                                            Map.of(),
                                            Set.of(PEER_A, PEER_B),
                                            true,
@@ -124,7 +124,7 @@ class ClusterSyncPingTest {
                                            2L,
                                            0L,
                                            Set.of(),
-                                           Set.of(),
+                                           Map.of(),
                                            Map.of(),
                                            Set.of(),
                                            true,
@@ -152,7 +152,7 @@ class ClusterSyncPingTest {
                                            2L,
                                            0L,
                                            Set.of(),
-                                           Set.of(PEER_B),
+                                           Map.of(PEER_B, 0L),
                                            Map.of(),
                                            Set.of(),
                                            true,
@@ -171,7 +171,7 @@ class ClusterSyncPingTest {
 
     @Test
     void constructor_withoutDrainView_carriesNone() {
-        var ping = new ClusterSyncPing(SENDER, Map.of(), 2L, 0L, 2L, 0L, Set.of(), Set.of(), Map.of(), Set.of(), true, true);
+        var ping = new ClusterSyncPing(SENDER, Map.of(), 2L, 0L, 2L, 0L, Set.of(), Map.of(), Map.of(), Set.of(), true, true);
 
         assertThat(ping.drainView()).isEqualTo(Option.none());
     }

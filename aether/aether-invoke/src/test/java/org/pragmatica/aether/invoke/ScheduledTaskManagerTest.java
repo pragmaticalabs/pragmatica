@@ -545,6 +545,19 @@ class ScheduledTaskManagerTest {
             assertThat(manager.schedulerPhase()).isEqualTo(ScheduledTaskManager.SchedulerPhase.LEADING);
         }
 
+        /// #2319 — the SINGLE-mode side of the diagnosis: this node leads, the task is eligible, and arming its timer
+        /// fails (the interval does not parse), so nothing will fire it.
+        @Test
+        void aLeaderWhoseSingleModeTimerCannotBeArmed_isTimerArmFailed() {
+            putTask("cleanup", artifact, method, self, "not-an-interval", ExecutionMode.SINGLE);
+            becomeLeader();
+            establishQuorum();
+
+            assertThat(manager.schedulerPhase()).isEqualTo(ScheduledTaskManager.SchedulerPhase.LEADING);
+            assertThat(manager.activeTimerCount()).isZero();
+            assertThat(reasonOf()).isEqualTo(Option.some(ScheduledTaskManager.Ineligibility.TIMER_ARM_FAILED));
+        }
+
         @Test
         void lostQuorum_returnsToSchedulerDormant() {
             putTask("cache", artifact, method, self, "30s", ExecutionMode.ALL);
@@ -1350,9 +1363,6 @@ class ScheduledTaskManagerTest {
         public void onNodeDecommissioned(org.pragmatica.consensus.topology.MembershipDecision.NodeDecommissioned event) {}
 
         @Override
-        public void onSelfShutdown(org.pragmatica.consensus.topology.TransportObservation.SelfShutdown event) {}
-
-        @Override
         public Promise<Unit> stop() {
             return Promise.unitPromise();
         }
@@ -1424,9 +1434,6 @@ class ScheduledTaskManagerTest {
 
         @Override
         public void peerReconnected(org.pragmatica.consensus.topology.TransportObservation.PeerReconnected p) {}
-
-        @Override
-        public void selfShutdown(org.pragmatica.consensus.topology.TransportObservation.SelfShutdown s) {}
 
         @Override
         public void watchClusterState(ClusterStateNotification q) {}

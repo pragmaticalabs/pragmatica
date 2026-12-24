@@ -25,6 +25,7 @@ import org.pragmatica.aether.deployment.schema.SchemaOrchestratorService;
 import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
+import org.pragmatica.aether.slice.blueprint.SecurityOverrides;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeArtifactKey;
@@ -604,26 +605,15 @@ class SchemaActivationGateTest {
                      .put(SLICE, Blueprint.blueprint(SLICE, 1, 1, owner, schemaRequired));
     }
 
-    /// Declares `schema_required` for `owner` in the COMMITTED blueprint record — the only source
-    /// [ClusterDeploymentState#resolveSchemaRequired(KVStore, BlueprintId)] reads. Mirrors
-    /// `SchemaRouteStatusTest.seedOwningBlueprintWithoutSchemaRequirement`: a non-empty `[[slices]]`
-    /// and a `[deployment].strategy` are both required before `schema_required` is read at all.
+    /// Declares `schemaRequired` for `owner` in the COMMITTED blueprint record — the only source
+    /// [ClusterDeploymentState#resolveSchemaRequired(KVStore, BlueprintId)] reads.
     private void seedOwningBlueprintSchemaRequired(BlueprintId owner, boolean schemaRequired) {
-        var resourcesToml = """
-                             id = "%s"
-
-                             [[slices]]
-                             artifact = "org.example:seed-slice:1.0.0"
-
-                             [deployment]
-                             strategy = "rolling"
-                             schema_required = %s
-                             """.formatted(owner.asString(), schemaRequired);
-
         kvStore.put(AppBlueprintKey.appBlueprintKey(owner),
                     AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(owner,
                                                                                             List.of(),
-                                                                                            Option.some(resourcesToml))));
+                                                                                            Option.none(),
+                                                                                            SecurityOverrides.EMPTY,
+                                                                                            schemaRequired)));
     }
 
     private void seedSchema(String datasource, SchemaStatus status, BlueprintId owner) {

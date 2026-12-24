@@ -88,12 +88,26 @@ class NodeUserDataRendererTest {
             var script = renderJvm("jvm_args = \"-Xmx2g -XX:+UseZGC\"");
 
             assertExitOnOomIsOnTheJavaToken(script);
-            assertTrue(script.contains("exec java -XX:+ExitOnOutOfMemoryError -Xmx2g -XX:+UseZGC -jar"),
+            assertTrue(script.contains("exec java -XX:+ExitOnOutOfMemoryError -XX:+UseCompactObjectHeaders -Xmx2g -XX:+UseZGC -jar"),
                        () -> "operator jvm_args must come AFTER the flag, on the same exec line. Got:\n" + script);
         }
 
+        /// JEP 519: the flag sits on the java token before the operator's `jvm_args`, so the operator's
+        /// `-XX:-UseCompactObjectHeaders` comes later and wins (HotSpot takes the last occurrence).
+        @Test
+        void render_jvmLauncher_carriesCompactObjectHeadersBeforeOperatorJvmArgs() {
+            var script = renderJvm("jvm_args = \"-XX:-UseCompactObjectHeaders -Xmx2g\"");
+            var flag = script.indexOf("exec java -XX:+ExitOnOutOfMemoryError -XX:+UseCompactObjectHeaders ");
+            var operator = script.indexOf("-XX:-UseCompactObjectHeaders -Xmx2g");
+            var jar = script.indexOf("-jar /opt/aether/aether-node.jar");
+
+            assertTrue(jar >= 0, () -> "control: the script carries the launcher line. Got:\n" + script);
+            assertTrue(flag >= 0 && operator > flag && operator < jar,
+                       () -> "JEP 519: compact headers on the java token, ahead of the operator's jvm_args. Got:\n" + script);
+        }
+
         private void assertExitOnOomIsOnTheJavaToken(String script) {
-            var launcher = script.indexOf("exec java -XX:+ExitOnOutOfMemoryError ");
+            var launcher = script.indexOf("exec java -XX:+ExitOnOutOfMemoryError -XX:+UseCompactObjectHeaders ");
             var jar = script.indexOf("-jar /opt/aether/aether-node.jar");
 
             assertTrue(jar >= 0,

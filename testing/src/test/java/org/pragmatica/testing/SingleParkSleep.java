@@ -17,12 +17,14 @@
 package org.pragmatica.testing;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -34,26 +36,33 @@ import java.util.regex.Pattern;
 /// for a state waits for THAT state ([PollUntil]); a test that means a pause calls [Pause], which parks to a deadline and keeps the flag. A hit
 /// is fixed, never listed.
 ///
-/// What it SEES, in the file with comments, string literals, char literals and text blocks blanked: every `parkNanos(` call, qualified or
-/// not (a Unicode letter before the name makes it another identifier). The NEAREST enclosing loop decides, a `while`, `for` or `do` whose body
-/// is a braced block that contains the call or is the call's own statement, with no method, lambda, anonymous class or class boundary between
-/// the loop and the call (a `case` arm whose body is a lambda is such a boundary). A park no loop encloses is a hit. A loop accepts its park
-/// when it is one of:
+/// What it SEES, in the file with Unicode escapes decoded (JLS 3.3, so `par\u006bNanos` is the call it spells) and then comments, string
+/// literals, char literals and text blocks blanked: every `parkNanos(` call, qualified or not (a Unicode letter before the name makes it
+/// another identifier). The NEAREST enclosing loop decides, a `while`, `for` or `do` whose body is a braced block that contains the call or is
+/// the call's own statement, with no method, lambda, anonymous class or class boundary between the loop and the call (a `case` arm whose body
+/// is a lambda is such a boundary). A park no loop encloses is a hit. A loop accepts its park when it is one of:
 ///  - a DEADLINE loop: the loop condition, or a guard `if (...) return|break|throw|fail(...)` of the loop body (the exit at the top level of the guard's own block) that is reached before the
 ///    park, reads a clock (`nanoTime`, `currentTimeMillis`, `now`);
-///  - a STATE loop: the loop condition, or such a guard, reads a name that is not a counter. A counter is a name declared in a `for`
-///    initialiser, stepped in a `for` update, or incremented or decremented anywhere in the body. Upper-case names, type names, literals and
-///    members after a `.` are not state. A guard counts only when it stands at the top level of the loop body (not inside another block)
-///    and its block closes before the park, so a guard after the park, or one whose block holds the park, is not one.
+///  - a STATE loop: the loop condition, or such a guard, reads a CLAUSE that mentions no counter and reads a name. The condition is split into
+///    clauses at `&&` and `||` outside call parentheses (grouping parentheses are transparent); a clause that mentions a counter IS the
+///    loop's count, whatever else it reads (`i < items.size()`, `i < arr.length`, `i < retries()`, `i < 2 * frames`, `n-- > 0`), so a bound is
+///    never state and only a clause without a counter can be. A counter is a name the loop itself advances: declared in a `for` initialiser,
+///    in a `for` update, stepped by `++`, `--`, `+=` or `-=`, or assigned an arithmetic expression of itself (`n = n + 1`), in the condition or
+///    anywhere in the body. Upper-case names, type names, literals and members after a `.` are not state. A guard counts only when it stands at
+///    the top level of the loop body (not inside another block) and its block closes before the park, so a guard after the park, or one whose
+///    block holds the park, is not one;
+///  - a TRY loop: a `try` block at the top level of the loop body that closes before the park and holds a top-level `return` or `break`
+///    statement, so a pass either ends the loop or throws to the park: the attempt IS the re-checked state (`try { return fetch(); } catch (...) { park }`).
 ///
-/// A loop that is neither (`for (int i = 0; i < 5; i++)`, `while (true)` with no guard, a guard that reads only the counter) is a hit: it
+/// A loop that is none of these (`for (int i = 0; i < 5; i++)`, `while (true)` with no guard, a guard that reads only the counter) is a hit: it
 /// repeats a pause a counted number of times, and under a set flag it spins through the count at once.
 ///
 /// What it does NOT see, and review must: a negative observation. A loop that waits to show something does NOT happen and also exits on
 /// the state it must not reach (`for (...) { if (stream.isWritable()) return false; park }`) looks like a wait for state and is accepted;
 /// under a set flag it burns its whole count at once and passes vacuously. This is a NAMED LIMIT, NOT COVERAGE (CTO ruling 11-27): such a
-/// wait needs real elapsed time and goes through [Pause], and the enforcer is the conversion of the sites, not this scan. A bound read
-/// from a non-counter variable (`i < attempts`) reads as state. A park reached through a method reference (`LockSupport::parkNanos` handed
+/// wait needs real elapsed time and goes through [Pause], and the enforcer is the conversion of the sites, not this scan. A count and the state
+/// it waits for written in ONE clause (`while (items.size() < wanted + n)` with `n` stepped in the body) reads as count and is refused: split
+/// the clauses. A park reached through a method reference (`LockSupport::parkNanos` handed
 /// to a helper) or another wrapper, an expression lambda (no braces) inside a loop, which has no block to be a boundary and so counts as the
 /// loop's own statement, and `parkUntil`/`park()`. `Thread.sleep` has its own pattern (`SLEEP`). Test-support code that ships in a main tree
 /// is out of scope, like the rest of the scan; [Pause] is the one place that owns the call.
@@ -75,6 +84,13 @@ final class SingleParkSleep {
     private static final Pattern CLOCK = Pattern.compile("(?<![" + ID + "])(?:nanoTime|currentTimeMillis|now)\\s*\\(");
     private static final Pattern NAME = Pattern.compile("(?<![" + ID + ".])[\\p{L}_$][" + ID + "]*");
     private static final Pattern DECLARED = Pattern.compile("(?<![" + ID + ".])([\\p{L}_$][" + ID + "]*)\\s*=(?!=)");
+    /// An assignment `name = rhs` with no call, block or statement end in `rhs`: a counter when `rhs` is an arithmetic expression of `name`.
+    private static final Pattern ASSIGNED = Pattern.compile("(?<![" + ID + ".])([\\p{L}_$][" + ID + "]*)\\s*=(?!=)([^;(){}]*)");
+    private static final Pattern ARITHMETIC = Pattern.compile("[-+*/%]");
+    private static final Pattern RETURN_OR_BREAK = Pattern.compile("\\s*(?:return|break)(?![" + ID + "])");
+    private static final Pattern TRY_KEYWORD = Pattern.compile("^try\\s*[({]");
+    /// A Unicode escape (JLS 3.3): its backslash is preceded by an even number of backslashes, and it may repeat the `u`.
+    private static final Pattern UNICODE_ESCAPE = Pattern.compile("(?<!\\\\)((?:\\\\\\\\)*)\\\\u+([0-9a-fA-F]{4})");
     private static final Pattern STEPPED = Pattern.compile("(?<![" + ID + ".])([\\p{L}_$][" + ID + "]*)\\s*(?:\\+\\+|--|[-+]=)|(?:\\+\\+|--)\\s*([\\p{L}_$][" + ID + "]*)");
     private static final Set<String> KEYWORDS = Set.of("true", "false", "null", "new", "this", "super", "instanceof", "var", "int", "long", "short", "byte", "char",
                                                        "boolean", "float", "double", "final");
@@ -188,7 +204,7 @@ final class SingleParkSleep {
     /// NUL, and the text after the loop's closing brace.
     private static boolean accepts(String header, String beforePark, String wholeBody) {
         var parts = conditionOf(header, wholeBody);
-        var counters = counters(parts.init(), parts.step(), wholeBody.replace('\u0000', ' ') + " " + beforePark);
+        var counters = counters(parts.init(), parts.step(), parts.test() + " " + wholeBody.replace('\u0000', ' ') + " " + beforePark);
 
         return waitsOn(parts.test(), counters) || readsClock(parts) || guardedBeforePark(beforePark, counters);
     }
@@ -248,7 +264,8 @@ final class SingleParkSleep {
                : Parts.parts(inside.substring(0, first), inside.substring(first + 1, second), inside.substring(second + 1));
     }
 
-    /// Counter names: declared in the `for` initialiser, any name in its update, and any name incremented or decremented in the body.
+    /// Counter names: declared in the `for` initialiser, any name in its update, and any name the loop steps (`++`, `--`, `+=`, `-=`, or `n = n + 1`)
+    /// in its condition or body.
     private static Set<String> counters(String init, String step, String body) {
         var counters = new TreeSet<String>();
         var declared = DECLARED.matcher(init);
@@ -263,7 +280,21 @@ final class SingleParkSleep {
         while (stepped.find()) {
             counters.add(stepped.group(1) != null ? stepped.group(1) : stepped.group(2));
         }
+
+        var assigned = ASSIGNED.matcher(body);
+
+        while (assigned.find()) {
+            if (stepsItself(assigned.group(1), assigned.group(2))) {
+                counters.add(assigned.group(1));
+            }
+        }
         return counters;
+    }
+
+    /// Whether `rhs`, an assignment to `name` with no call in it, is arithmetic on `name` itself: `n = n + 1`, `n = 2 * n`. A flag assigned a
+    /// state read (`ready = poll()`) is not one.
+    private static boolean stepsItself(String name, String rhs) {
+        return ARITHMETIC.matcher(rhs).find() && names(rhs).contains(name);
     }
 
     private static Set<String> names(String expression) {
@@ -280,27 +311,57 @@ final class SingleParkSleep {
         return names;
     }
 
-    /// Whether `expression` reads a clock or any name that is not a counter. A bare name compared with a counter is that counter's bound
-    /// (`i < frames`), not state, and is not read.
+    /// Whether `expression` reads a clock, or has a clause that mentions no counter and reads a name. A clause that mentions a counter is the
+    /// loop's count, whatever else it reads: its other side (`items.size()`, `arr.length`, `retries()`, `2 * frames`) is the bound, not state.
     private static boolean waitsOn(String expression, Set<String> counters) {
-        return CLOCK.matcher(expression).find() || names(withoutBounds(expression, counters)).stream().anyMatch(name -> !counters.contains(name));
+        return CLOCK.matcher(expression).find() || clauses(expression).stream().anyMatch(clause -> readsState(clause, counters));
     }
 
-    private static String withoutBounds(String expression, Set<String> counters) {
-        if (counters.isEmpty()) {
-            return expression;
+    private static boolean readsState(String clause, Set<String> counters) {
+        var names = names(clause);
+
+        return !names.isEmpty() && names.stream().noneMatch(counters::contains);
+    }
+
+    /// `expression` split at `&&` and `||` outside call parentheses; grouping parentheses are transparent, so `(i < n && !done())` is two clauses.
+    private static List<String> clauses(String expression) {
+        var clauses = new ArrayList<String>();
+        var parens = new ArrayDeque<Boolean>();
+        var calls = 0;
+        var from = 0;
+
+        for (var at = 0; at < expression.length(); at++) {
+            var c = expression.charAt(at);
+
+            if (c == '(') {
+                var call = isCallParenthesis(expression, at);
+
+                parens.push(call);
+                calls += call ? 1 : 0;
+            } else if (c == ')' && !parens.isEmpty()) {
+                calls -= parens.pop() ? 1 : 0;
+            } else if (calls == 0 && (expression.startsWith("&&", at) || expression.startsWith("||", at))) {
+                clauses.add(expression.substring(from, at));
+                from = at + 2;
+                at++;
+            }
         }
+        clauses.add(expression.substring(from));
+        return clauses;
+    }
 
-        var counter = "(?:" + String.join("|", counters.stream().map(Pattern::quote).toList()) + ")";
-        var bare = "[\\p{L}_$][" + ID + "]*(?![" + ID + "])(?!\\s*[.(\\[])";
-        var compare = "\\s*(?:<=|>=|<|>|!=|==)\\s*";
+    /// The `(` at `at` opens call arguments when an identifier character stands right before it.
+    private static boolean isCallParenthesis(String text, int at) {
+        var before = at - 1;
 
-        return expression.replaceAll("(?<![" + ID + ".])" + counter + "(?![" + ID + "])" + compare + bare, " ")
-                         .replaceAll("(?<![" + ID + ".])" + bare + compare + counter + "(?![" + ID + "])", " ");
+        while (before >= 0 && Character.isWhitespace(text.charAt(before))) {
+            before--;
+        }
+        return before >= 0 && isIdentifierChar(text.charAt(before));
     }
 
     /// Whether the top level of the loop body, before the park, holds `if (cond) exit` with a `cond` that waits on a clock or state, whose block
-    /// closes before the park.
+    /// closes before the park, or a `try` block that closes before the park and returns or breaks at its own top level.
     private static boolean guardedBeforePark(String beforePark, Set<String> counters) {
         var depth = 0;
 
@@ -311,7 +372,7 @@ final class SingleParkSleep {
                 depth++;
             } else if (c == '}') {
                 depth = Math.max(0, depth - 1);
-            } else if (depth == 0 && startsIf(beforePark, at) && guardAt(beforePark, at, counters)) {
+            } else if (depth == 0 && (startsIf(beforePark, at) && guardAt(beforePark, at, counters) || startsTry(beforePark, at) && returnsFromTry(beforePark, at))) {
                 return true;
             }
         }
@@ -320,6 +381,49 @@ final class SingleParkSleep {
 
     private static boolean startsIf(String text, int at) {
         return (at == 0 || !isIdentifierChar(text.charAt(at - 1))) && IF_KEYWORD.matcher(text.substring(at)).find();
+    }
+
+    private static boolean startsTry(String text, int at) {
+        return (at == 0 || !isIdentifierChar(text.charAt(at - 1))) && TRY_KEYWORD.matcher(text.substring(at)).find();
+    }
+
+    /// The `try` at `at` (resources skipped) has a braced block, closed within `text`, with a top-level `return` or `break` statement: a pass
+    /// that does not throw leaves the loop.
+    private static boolean returnsFromTry(String text, int at) {
+        var open = tryBlockOpen(text, skipBlank(text, at + 3));
+        var close = open < 0 ? -1 : closing(text, open, '{', '}');
+
+        return close >= 0 && Arrays.stream(statementsOf(text.substring(open + 1, close)).split(";")).anyMatch(SingleParkSleep::exitsLoop);
+    }
+
+    /// The offset of the `{` of a `try` block whose keyword is followed at `afterKeyword` by that brace or by resources `(...)`, or -1.
+    private static int tryBlockOpen(String text, int afterKeyword) {
+        var from = text.charAt(afterKeyword) == '(' ? closing(text, afterKeyword, '(', ')') + 1 : afterKeyword;
+        var open = from <= 0 ? -1 : skipBlank(text, from);
+
+        return open >= 0 && open < text.length() && text.charAt(open) == '{' ? open : -1;
+    }
+
+    private static boolean exitsLoop(String statement) {
+        return RETURN_OR_BREAK.matcher(statement).lookingAt();
+    }
+
+    /// `text` with each nested block replaced by a `;`, so a block ends its statement and the text after it stands alone.
+    private static String statementsOf(String text) {
+        var kept = new StringBuilder();
+        var depth = 0;
+
+        for (var c : text.toCharArray()) {
+            if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth = Math.max(0, depth - 1);
+                kept.append(depth == 0 ? ";" : "");
+            } else if (depth == 0) {
+                kept.append(c);
+            }
+        }
+        return kept.toString();
     }
 
     private static boolean isIdentifierChar(char c) {
@@ -419,8 +523,20 @@ final class SingleParkSleep {
         }
     }
 
-    /// `text` with comments, string literals, char literals and text blocks replaced by spaces, line breaks kept, so offsets and lines hold.
+    /// `text` with Unicode escapes decoded (JLS 3.3: before anything else is read, so `par\u006bNanos` is the call it spells), then comments,
+    /// string literals, char literals and text blocks replaced by spaces, line breaks kept, so lines hold. An escape of a line break stays
+    /// as written: decoding it would add a line the file's own lines do not have.
     private static String blank(String text) {
-        return NOISE.matcher(text).replaceAll(noise -> Matcher.quoteReplacement(noise.group().replaceAll("[^\\n]", " ")));
+        return NOISE.matcher(decoded(text)).replaceAll(noise -> Matcher.quoteReplacement(noise.group().replaceAll("[^\\n]", " ")));
+    }
+
+    private static String decoded(String text) {
+        return UNICODE_ESCAPE.matcher(text).replaceAll(SingleParkSleep::decodedEscape);
+    }
+
+    private static String decodedEscape(MatchResult escape) {
+        var character = (char) Integer.parseInt(escape.group(2), 16);
+
+        return Matcher.quoteReplacement(character == '\n' || character == '\r' ? escape.group() : escape.group(1) + character);
     }
 }

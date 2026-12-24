@@ -4,7 +4,14 @@ global:
 
 scrape_configs:
   - job_name: 'aether-core'
-    metrics_path: '/api/metrics/prometheus'
+    metrics_path: '/api/v1/metrics/prometheus'
+    # The management API is TLS with an auto-generated self-signed certificate and fail-closed on X-API-Key.
+    scheme: https
+    tls_config:
+      insecure_skip_verify: true
+    http_headers:
+      X-API-Key:
+        files: ['/run/secrets/soak-api-key']
     static_configs:
       - targets:
           - 'aether-node-1:8080'
@@ -14,7 +21,14 @@ scrape_configs:
           - 'aether-node-5:8080'
 
   - job_name: 'aether-worker'
-    metrics_path: '/api/metrics/prometheus'
+    metrics_path: '/api/v1/metrics/prometheus'
+    # The management API is TLS with an auto-generated self-signed certificate and fail-closed on X-API-Key.
+    scheme: https
+    tls_config:
+      insecure_skip_verify: true
+    http_headers:
+      X-API-Key:
+        files: ['/run/secrets/soak-api-key']
     static_configs:
       - targets:
           - 'aether-worker-6:8080'

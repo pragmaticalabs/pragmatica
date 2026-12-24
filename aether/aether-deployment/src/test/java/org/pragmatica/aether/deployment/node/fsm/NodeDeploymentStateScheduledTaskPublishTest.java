@@ -49,6 +49,7 @@ import org.pragmatica.consensus.fsm.ClusterFsmEvent;
 import org.pragmatica.consensus.fsm.ClusterFsmEvent.QuorumEstablished;
 import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.MembershipDecision.NodeDecommissioned;
 import org.pragmatica.consensus.topology.MembershipDecision.NodeRemoved;
@@ -58,7 +59,6 @@ import org.pragmatica.consensus.topology.TransportObservation.PeerDisconnected;
 import org.pragmatica.consensus.topology.TransportObservation.PeerJoined;
 import org.pragmatica.consensus.topology.TransportObservation.PeerObservedFaulty;
 import org.pragmatica.consensus.topology.TransportObservation.PeerReconnected;
-import org.pragmatica.consensus.topology.TransportObservation.SelfShutdown;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -443,6 +443,11 @@ class NodeDeploymentStateScheduledTaskPublishTest {
         }
 
         @Override
+        public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> batch) {
+            return apply(batch);
+        }
+
+        @Override
         public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> batch) {
             commands.addAll(batch);
 
@@ -499,9 +504,6 @@ class NodeDeploymentStateScheduledTaskPublishTest {
         public void peerReconnected(PeerReconnected peerReconnected) {}
 
         @Override
-        public void selfShutdown(SelfShutdown selfShutdown) {}
-
-        @Override
         public void watchClusterState(ClusterStateNotification clusterState) {}
     }
 
@@ -539,9 +541,6 @@ class NodeDeploymentStateScheduledTaskPublishTest {
 
         @Override
         public void onNodeDecommissioned(NodeDecommissioned event) {}
-
-        @Override
-        public void onSelfShutdown(SelfShutdown event) {}
 
         @Override
         public Unit onNodeDeparture(NodeId node) {

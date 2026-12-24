@@ -4,7 +4,13 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.http.fsm;
 
-import org.junit.jupiter.api.Test;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import org.pragmatica.aether.http.RouteTable;
 import org.pragmatica.aether.slice.kvstore.AetherKey.HttpNodeRouteKey;
 import org.pragmatica.consensus.NodeId;
@@ -16,21 +22,16 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.net.tcp.security.CertificateBundle;
 import org.pragmatica.statemachine.FsmTestHarness;
 
-import java.time.Instant;
-import java.time.temporal.ChronoUnit;
-import java.util.List;
-import java.util.Set;
-import java.util.function.Function;
-import java.util.concurrent.atomic.AtomicBoolean;
+import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #2418 — a certificate rotation stops the previous listeners and binds new ones, then reports them with
 /// `CertRotationApplied`. Whatever state the FSM is in when the report arrives (the rotation can be overtaken by a
 /// quorum drop, a quorum return or a stop), the new listeners must end up owned by the FSM, so that a later stop closes
 /// them, or be closed on the spot when no state can own them.
 class AppHttpStateRotationAppliedTest {
-
     private static final class FakeServer implements HttpServer {
         private final int port;
         private final AtomicBoolean stopped = new AtomicBoolean();
@@ -47,6 +48,7 @@ class AppHttpStateRotationAppliedTest {
         @Override
         public Promise<Unit> stop() {
             stopped.set(true);
+
             return Promise.success(Unit.unit());
         }
 
@@ -56,7 +58,7 @@ class AppHttpStateRotationAppliedTest {
     }
 
     private static FsmTestHarness<AppHttpState, ClusterFsmEvent> newHarness() {
-        return FsmTestHarness.<AppHttpState, ClusterFsmEvent>harness("app-http-rotation-applied-test",
+        return FsmTestHarness.<AppHttpState, ClusterFsmEvent> harness("app-http-rotation-applied-test",
                                                                       fsm -> new AppHttpContext(fsm).stopped());
     }
 
@@ -89,15 +91,12 @@ class AppHttpStateRotationAppliedTest {
         runningThenRotationRequested(harness, oldH1, oldH3);
         harness.dispatch(new ClusterFsmEvent.QuorumDisappeared());
         assertThat(harness.state()).isInstanceOf(AppHttpState.Quiesced.class);
-
         harness.dispatch(applied(newH1, newH3));
-
         var quiesced = (AppHttpState.Quiesced) harness.state();
+
         assertThat(quiesced.server().unwrap()).isSameAs(newH1);
         assertThat(quiesced.h3().unwrap()).isSameAs(newH3);
-
         harness.dispatch(new AppHttpEvents.StopRequested());
-
         assertThat(newH1.isStopped()).as("new H1 listener (bound by the rotation) closed by stop()").isTrue();
         assertThat(newH3.isStopped()).as("new H3 listener (bound by the rotation) closed by stop()").isTrue();
     }
@@ -111,7 +110,6 @@ class AppHttpStateRotationAppliedTest {
         runningThenRotationRequested(harness, new FakeServer(1), new FakeServer(2));
         harness.dispatch(applied(newH1, newH3));
         harness.dispatch(new AppHttpEvents.StopRequested());
-
         assertThat(newH1.isStopped()).as("control: new H1 closed").isTrue();
         assertThat(newH3.isStopped()).as("control: new H3 closed").isTrue();
     }
@@ -131,14 +129,12 @@ class AppHttpStateRotationAppliedTest {
 
         harness.dispatch(new AppHttpEvents.RouteTablePublished(current));
         harness.dispatch(applied(newH1, newH3));
-
         var routeReady = (AppHttpState.RouteReady) harness.state();
+
         assertThat(routeReady.server().unwrap()).isSameAs(newH1);
         assertThat(routeReady.h3().unwrap()).isSameAs(newH3);
         assertThat(routeReady.routes()).isSameAs(current);
-
         harness.dispatch(new AppHttpEvents.StopRequested());
-
         assertThat(newH1.isStopped()).isTrue();
         assertThat(newH3.isStopped()).isTrue();
     }
@@ -153,9 +149,7 @@ class AppHttpStateRotationAppliedTest {
         harness.dispatch(new AppHttpEvents.StopRequested());
         assertThat(harness.state()).isInstanceOf(AppHttpState.Stopped.class);
         assertThat(newH1.isStopped()).isFalse();
-
         harness.dispatch(applied(newH1, newH3));
-
         assertThat(harness.state()).isInstanceOf(AppHttpState.Stopped.class);
         assertThat(newH1.isStopped()).as("orphaned new H1 listener closed").isTrue();
         assertThat(newH3.isStopped()).as("orphaned new H3 listener closed").isTrue();
@@ -165,7 +159,7 @@ class AppHttpStateRotationAppliedTest {
     /// A rotation report that reaches a state before its route table (the previous pair already stopped by the adapter)
     /// is adopted into the pair shape it reports; the republish after the adoption then lands it in `RouteReady`.
     private static FsmTestHarness<AppHttpState, ClusterFsmEvent> harnessIn(Function<AppHttpContext, AppHttpState> state) {
-        return FsmTestHarness.<AppHttpState, ClusterFsmEvent>harness("app-http-rotation-adopt-test",
+        return FsmTestHarness.<AppHttpState, ClusterFsmEvent> harness("app-http-rotation-adopt-test",
                                                                       fsm -> state.apply(new AppHttpContext(fsm)));
     }
 
@@ -175,8 +169,8 @@ class AppHttpStateRotationAppliedTest {
         var harness = harnessIn(ctx -> new AppHttpState.H1Only(ctx, new FakeServer(1)));
 
         harness.dispatch(new AppHttpEvents.CertRotationApplied(Option.some(newH1), Option.none(), RouteTable.empty()));
-
         var routeReady = (AppHttpState.RouteReady) harness.state();
+
         assertThat(routeReady.server().unwrap()).isSameAs(newH1);
         assertThat(routeReady.h3().isEmpty()).isTrue();
     }
@@ -187,8 +181,8 @@ class AppHttpStateRotationAppliedTest {
         var harness = harnessIn(ctx -> new AppHttpState.H1Only(ctx, new FakeServer(1)));
 
         harness.dispatch(new AppHttpEvents.CertRotationApplied(Option.none(), Option.some(newH3), RouteTable.empty()));
-
         var routeReady = (AppHttpState.RouteReady) harness.state();
+
         assertThat(routeReady.server().isEmpty()).isTrue();
         assertThat(routeReady.h3().unwrap()).isSameAs(newH3);
     }
@@ -199,8 +193,8 @@ class AppHttpStateRotationAppliedTest {
         var harness = harnessIn(ctx -> new AppHttpState.H3Only(ctx, new FakeServer(2)));
 
         harness.dispatch(new AppHttpEvents.CertRotationApplied(Option.none(), Option.some(newH3), RouteTable.empty()));
-
         var routeReady = (AppHttpState.RouteReady) harness.state();
+
         assertThat(routeReady.server().isEmpty()).isTrue();
         assertThat(routeReady.h3().unwrap()).isSameAs(newH3);
     }
@@ -211,29 +205,49 @@ class AppHttpStateRotationAppliedTest {
         var harness = harnessIn(ctx -> new AppHttpState.H3Only(ctx, new FakeServer(2)));
 
         harness.dispatch(new AppHttpEvents.CertRotationApplied(Option.some(newH1), Option.none(), RouteTable.empty()));
-
         var routeReady = (AppHttpState.RouteReady) harness.state();
+
         assertThat(routeReady.server().unwrap()).isSameAs(newH1);
         assertThat(routeReady.h3().isEmpty()).isTrue();
     }
 
     @Test
-    void isRotationDiscarded_isTrueWhereTheReportIsClosed_andFalseWhereItIsKept() {
+    void reportIsMarkedDiscarded_whereTheStateClosesIt_andNotWhereItKeepsIt() {
         assertThat(discardedAfterApplied(ctx -> ctx.stopped())).as("Stopped").isTrue();
         assertThat(discardedAfterApplied(ctx -> ctx.starting())).as("Starting").isTrue();
-        assertThat(discardedAfterApplied(ctx -> new AppHttpState.Quiesced(ctx, Option.none(), Option.none()))).as("Quiesced").isFalse();
-        assertThat(discardedAfterApplied(ctx -> new AppHttpState.RouteReady(ctx, Option.none(), Option.none(), RouteTable.empty()))).as("RouteReady").isFalse();
+        assertThat(discardedAfterApplied(ctx -> new AppHttpState.Quiesced(ctx,
+                                                                          Option.none(),
+                                                                          Option.none()))).as("Quiesced")
+                  .isFalse();
+        assertThat(discardedAfterApplied(ctx -> new AppHttpState.RouteReady(ctx,
+                                                                            Option.none(),
+                                                                            Option.none(),
+                                                                            RouteTable.empty()))).as("RouteReady")
+                  .isFalse();
+    }
+
+    /// #3952: the mark belongs to the report that was dispatched. A state change after the dispatch (here a restart out of
+    /// Stopped) must not change what the report says.
+    @Test
+    void reportDiscardedByStopped_staysDiscarded_whenTheMachineRestartsAfterTheDispatch() {
+        var harness = harnessIn(ctx -> ctx.stopped());
+        var report = applied(new FakeServer(3), new FakeServer(4));
+
+        harness.dispatch(report);
+        harness.dispatch(new AppHttpEvents.StartRequested());
+        harness.dispatch(new AppHttpEvents.H1Ready(new FakeServer(5)));
+        assertThat(harness.state()).as("restarted: serving again, in a state that keeps a report")
+                  .isInstanceOf(AppHttpState.RouteReady.class);
+        assertThat(report.wasDiscarded()).as("the report Stopped closed stays discarded").isTrue();
     }
 
     private static boolean discardedAfterApplied(Function<AppHttpContext, AppHttpState> state) {
-        var holder = new java.util.concurrent.atomic.AtomicReference<AppHttpContext>();
-        var harness = harnessIn(ctx -> {
-            holder.set(ctx);
-            return state.apply(ctx);
-        });
+        var harness = harnessIn(state);
+        var report = applied(new FakeServer(3), new FakeServer(4));
 
-        harness.dispatch(applied(new FakeServer(3), new FakeServer(4)));
-        return holder.get().isRotationDiscarded();
+        harness.dispatch(report);
+
+        return report.wasDiscarded();
     }
 
     @Test
@@ -243,8 +257,8 @@ class AppHttpStateRotationAppliedTest {
         var harness = harnessIn(ctx -> new AppHttpState.Dual(ctx, new FakeServer(1), new FakeServer(2)));
 
         harness.dispatch(applied(newH1, newH3));
-
         var routeReady = (AppHttpState.RouteReady) harness.state();
+
         assertThat(routeReady.server().unwrap()).isSameAs(newH1);
         assertThat(routeReady.h3().unwrap()).isSameAs(newH3);
     }
@@ -254,12 +268,13 @@ class AppHttpStateRotationAppliedTest {
         var harness = harnessIn(ctx -> new AppHttpState.Dual(ctx, new FakeServer(1), new FakeServer(2)));
 
         harness.dispatch(new AppHttpEvents.CertRotationApplied(Option.none(), Option.none(), RouteTable.empty()));
-
         assertThat(harness.state()).isInstanceOf(AppHttpState.Starting.class);
     }
 
     private static RouteTable nonEmptyRouteTable() {
-        var route = HttpNodeRouteKey.httpNodeRouteKey("GET", "/rotation/", NodeId.nodeId("rotation-node").unwrap());
+        var route = HttpNodeRouteKey.httpNodeRouteKey("GET",
+                                                      "/rotation/",
+                                                      NodeId.nodeId("rotation-node").unwrap());
 
         return RouteTable.routeTable(Set.of(route), List.of());
     }

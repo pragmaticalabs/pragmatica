@@ -141,7 +141,8 @@ class ClusterTopologyManagerActuatorTest {
                                         timeSpan(60).seconds(),
                                         timeSpan(1).seconds(),
                                         List.of(INFO_SELF, INFO_A, INFO_B, INFO_C, INFO_D));
-        observer = TopologyObserver.topologyObserver(config, quietRouter(), snapshotSource).unwrap();
+        var observerRouter = quietRouter();
+        observer = TopologyObserver.topologyObserver(config, observerRouter, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, observerRouter).unwrap();
         lifecycleManager = new RecordingLifecycleManager();
         clusterStore = new RecordingClusterStore();
         clusterStore.seed(5);
@@ -574,13 +575,16 @@ class ClusterTopologyManagerActuatorTest {
         var whileLeading = ctm.drainNode(SELF, DrainReason.REPLACED).await();
         ctm.deactivate();
 
+        var observerRouter = quietRouter();
         observer = TopologyObserver.topologyObserver(new TopologyConfig(PEER_A,
                                                                         5,
                                                                         timeSpan(60).seconds(),
                                                                         timeSpan(1).seconds(),
                                                                         List.of(INFO_SELF, INFO_A, INFO_B, INFO_C, INFO_D)),
-                                                     quietRouter(),
-                                                     snapshotSource).unwrap();
+                                                     observerRouter,
+                                                     snapshotSource,
+                                                     TopologyObserver.NEVER_DECOMMISSIONED,
+                                                     observerRouter).unwrap();
         var nextLeader = ctmWithDrainGrace(AutoHealConfig.DEFAULT_PROVISIONING_TIMEOUT);
         nextLeader.setRetirementRefusal(_ -> Option.none());
         nextLeader.activate();
@@ -2168,7 +2172,9 @@ class ClusterTopologyManagerActuatorTest {
             sweeper.activate();
             await().atMost(Duration.ofSeconds(5)).until(() -> lifecycleManager.listCalls.get() >= 1);
             lifecycleManager.addInstance(DEAD, CLUSTER, "core");
-            ((ClusterTopologyManagerRecord) sweeper).unconfirmedReaps().add(DEAD);
+            var record = (ClusterTopologyManagerRecord) sweeper;
+
+            record.marks().asked(DEAD, record.tenure().current(), MarkRecord::raised);
             ((ClusterTopologyManagerRecord) sweeper).startWorkerTopologyPolling(timeSpan(20).millis());
             clock.addAndGet(2_000);
 

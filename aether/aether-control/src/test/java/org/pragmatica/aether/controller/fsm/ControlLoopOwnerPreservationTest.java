@@ -37,6 +37,7 @@ import org.pragmatica.aether.deployment.cluster.fsm.ClusterDeploymentState;
 import org.pragmatica.aether.deployment.schema.SchemaOrchestratorService;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
+import org.pragmatica.aether.slice.blueprint.SecurityOverrides;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
@@ -276,21 +277,13 @@ class ControlLoopOwnerPreservationTest {
             return blueprint;
         }
 
-        /// Minimal but complete blueprint document — `id`, a non-empty `[[slices]]` and an explicit
-        /// `[deployment].strategy` are all required before `schema_required` is read at all.
-        /// Mirrors `SchemaRequiredResolutionTest.resourcesToml`, whose javadoc explains each.
+        /// The stored blueprint as a publish leaves it: `schemaRequired` is a field of the record (#4397).
         private void seedOwningBlueprint(BlueprintId owner, boolean schemaRequired) {
-            var toml = """
-                       id = "%s"
-
-                       [[slices]]
-                       artifact = "org.example:seed-slice:1.0.0"
-
-                       [deployment]
-                       strategy = "rolling"
-                       schema_required = %s
-                       """.formatted(owner.asString(), schemaRequired);
-            var expanded = ExpandedBlueprint.expandedBlueprint(owner, List.of(), Option.some(toml));
+            var expanded = ExpandedBlueprint.expandedBlueprint(owner,
+                                                               List.of(),
+                                                               Option.none(),
+                                                               SecurityOverrides.EMPTY,
+                                                               schemaRequired);
 
             kvStore.put(AppBlueprintKey.appBlueprintKey(owner), AppBlueprintValue.appBlueprintValue(expanded));
         }

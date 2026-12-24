@@ -11,7 +11,7 @@ import org.apache.maven.plugins.annotations.Parameter;
 
 
 /// Maven goal for linting Java source files for JBCT compliance.
-@Mojo(name = "lint", defaultPhase = LifecyclePhase.VERIFY)
+@Mojo(name = "lint", defaultPhase = LifecyclePhase.VERIFY, threadSafe = true)
 public class LintMojo extends AbstractJbctMojo {
     /// Whether `src/test/java` is collected alongside `src/main/java`.
     ///

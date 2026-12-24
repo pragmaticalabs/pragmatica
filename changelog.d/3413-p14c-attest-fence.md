@@ -1,0 +1,2 @@
+### Fixed (2026-12-05 — #3413: an E5 attest ends only the entry it was made about)
+- **A `drain-attest` that answers success now means the entry it checked is the entry the ledger ended.** The ledger input carries the entry's attempt and process token, and the ledger refuses a statement about an entry that is no longer the open one (the drain ended and another opened for the same node between the check and the apply); the route answers 409 "the open drain changed", nothing is ended, and no audit warning is raised.

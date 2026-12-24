@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.ember.ports;
 
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -20,22 +21,38 @@ sealed interface ClaimRegistry {
 
     /// All-or-none: a miss on any port leaves nothing of this owner behind.
     static boolean take(PortBlock block, Object owner) {
-        var taken = block.ports().takeWhile(port -> put(port, owner)).count();
+        return take(portsOf(block), owner);
+    }
 
-        return taken == PortBlock.STRIDE || releaseAndFail(block, owner);
+    /// All-or-none over an arbitrary port set (a test pool's blocks, whose offsets differ per test class).
+    static boolean take(List<Integer> ports, Object owner) {
+        var taken = ports.stream().takeWhile(port -> put(port, owner)).count();
+
+        return taken == ports.size() || releaseAndFail(ports, owner);
     }
 
     @Contract
     static void release(PortBlock block, Object owner) {
-        block.ports().forEach(port -> HELD.remove(port, owner));
+        release(portsOf(block), owner);
+    }
+
+    @Contract
+    static void release(List<Integer> ports, Object owner) {
+        ports.forEach(port -> HELD.remove(port, owner));
+    }
+
+    private static List<Integer> portsOf(PortBlock block) {
+        return block.ports()
+                    .boxed()
+                    .toList();
     }
 
     private static boolean put(int port, Object owner) {
         return option(HELD.putIfAbsent(port, owner)).isEmpty();
     }
 
-    private static boolean releaseAndFail(PortBlock block, Object owner) {
-        release(block, owner);
+    private static boolean releaseAndFail(List<Integer> ports, Object owner) {
+        release(ports, owner);
 
         return false;
     }

@@ -17,6 +17,8 @@ import org.pragmatica.aether.config.JwtKeyMode;
 import org.pragmatica.aether.config.JwtSecret;
 import org.pragmatica.aether.http.handler.HttpRequestContext;
 import org.pragmatica.aether.http.handler.security.SecurityPolicy;
+import org.pragmatica.aether.resource.token.JwtClaims;
+import org.pragmatica.aether.resource.token.JwtSigner;
 import org.pragmatica.lang.Option;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -39,7 +41,7 @@ class JwtSignerTest {
     }
 
     private static String issue(JwtConfig config, Clock clock, Duration lifetime) {
-        return JwtSigner.jwtSigner(config, clock).unwrap().sign(claims(lifetime)).unwrap();
+        return JwtSigners.jwtSigner(config, clock).unwrap().sign(claims(lifetime)).unwrap();
     }
 
     private static boolean verifies(JwtConfig config, String token) {
@@ -106,8 +108,8 @@ class JwtSignerTest {
         var noSecret = JwtConfig.jwtConfig("", Option.empty(), Option.empty(), "role", 3600, 30, AuthSchemes.DEFAULT,
                                            JwtKeyMode.HS256, Option.empty()).unwrap();
 
-        assertThat(JwtSigner.jwtSigner(jwks).isFailure()).isTrue();
-        assertThat(JwtSigner.jwtSigner(noSecret).isFailure()).isTrue();
+        assertThat(JwtSigners.jwtSigner(jwks).isFailure()).isTrue();
+        assertThat(JwtSigners.jwtSigner(noSecret).isFailure()).isTrue();
     }
 
     @Test

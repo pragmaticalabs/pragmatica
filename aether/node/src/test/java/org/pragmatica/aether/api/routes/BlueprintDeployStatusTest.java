@@ -66,7 +66,6 @@ import org.pragmatica.aether.stream.StreamPartitionManager;
 import org.pragmatica.aether.stream.StreamReadRouter;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupCoordinator;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupRegistry;
-import org.pragmatica.aether.update.AbTestManager;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -77,7 +76,6 @@ import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.consensus.topology.TopologyManager;
-import org.pragmatica.consensus.topology.TransportObservation;
 import org.pragmatica.dht.DHTClient;
 import org.pragmatica.dht.DHTNode;
 import org.pragmatica.hlc.HlcClock;
@@ -524,8 +522,6 @@ class BlueprintDeployStatusTest {
         @Override
         public DeploymentManager deploymentManager() { return unsupported("deploymentManager"); }
         @Override
-        public AbTestManager abTestManager() { return unsupported("abTestManager"); }
-        @Override
         public HttpRouteRegistry httpRouteRegistry() { return unsupported("httpRouteRegistry"); }
         @Override
         public ComprehensiveSnapshotCollector snapshotCollector() { return unsupported("snapshotCollector"); }
@@ -701,12 +697,6 @@ class BlueprintDeployStatusTest {
         @Contract
         public void onNodeDecommissioned(MembershipDecision.NodeDecommissioned nodeDecommissioned) {
             unsupported("onNodeDecommissioned");
-        }
-
-        @Override
-        @Contract
-        public void onSelfShutdown(TransportObservation.SelfShutdown selfShutdown) {
-            unsupported("onSelfShutdown");
         }
 
         @Override

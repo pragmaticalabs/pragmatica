@@ -339,6 +339,43 @@ class PartitionFencedDurableEntityFenceTest {
                                                                          .onFailure(PartitionFencedDurableEntityFenceTest::assertNotCurrentOwner);
         }
 
+        /// #3924: no committed owner means nobody can prove it is the owner, so a `LINEARIZABLE` read has
+        /// no authority to serve it. The value exists locally (written while SELF owned the arc), so a
+        /// degrade-to-local would answer the stronger guarantee with this node's unfenced copy. Refuses
+        /// with a retryable cause instead; the same absence already refuses the write path.
+        @Test
+        void get_refusesTransiently_whenNoOwnerIsCommitted() {
+            seed();
+
+            entityAs(SELF, CommittedPartitionOwnerSource.none(), Option.some(noOpBarrier())).get("k1", ReadConsistency.LINEARIZABLE)
+                                                                                           .await()
+                                                                                           .onSuccess(state -> fail("a LINEARIZABLE read with no committed owner must refuse, got " + state))
+                                                                                           .onFailure(PartitionFencedDurableEntityFenceTest::assertOwnershipNotYetCommitted);
+        }
+
+        /// #3924 (site: the unwired form): a LINEARIZABLE read on an entity with NO serve wired has no owner
+        /// proof either, so it must refuse rather than fall back to the bounded-stale read of the local
+        /// copy it holds. The node wiring can never take this arm (the factory refuses without the serve),
+        /// so the refusal is the invariant's last line, not a production path.
+        @Test
+        void get_rejectsLinearizableUnavailable_whenNoServeIsWired() {
+            seed();
+
+            unwiredEntity().get("k1", ReadConsistency.LINEARIZABLE)
+                           .await()
+                           .onSuccess(state -> fail("an unwired LINEARIZABLE read must refuse, got " + state))
+                           .onFailure(cause -> assertThat(cause.stream()).hasAtLeastOneElementOfType(EntityError.LinearizableUnavailable.class));
+        }
+
+        /// #3924 control: only LINEARIZABLE refuses on an unowned arc; BOUNDED_STALE promises just this
+        /// node's committed prefix and keeps serving (green at the base and after the fix).
+        @Test
+        void get_servesBoundedStale_whenNoOwnerIsCommitted() {
+            seed();
+
+            assertThat(read(entityAs(SELF, CommittedPartitionOwnerSource.none()), "k1")).isEqualTo(Option.some(1));
+        }
+
         /// Barrier absent: `LINEARIZABLE` refuses per-READ rather than quietly serving the local copy.
         @Test
         void get_rejectsLinearizableUnavailable_whenNoBarrierWired() {
@@ -411,6 +448,12 @@ class PartitionFencedDurableEntityFenceTest {
 
     private static Option<Integer> read(DurableEntity<String, Integer, IntOp> entity, String key) {
         return entity.get(key).await().fold(cause -> fail(cause.message()), value -> value);
+    }
+
+    private static void assertOwnershipNotYetCommitted(Cause cause) {
+        assertThat(cause.stream()).hasAtLeastOneElementOfType(EntityError.OwnershipNotYetCommitted.class);
+        assertThat(cause.isTransient()).isTrue();
+        assertThat(cause.message()).contains("ownership not yet established").doesNotContain("write");
     }
 
     private static void assertNotCurrentOwner(Cause cause) {

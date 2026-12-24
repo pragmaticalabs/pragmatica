@@ -87,7 +87,7 @@ class RingAgeTickBootTest {
         var manager = node.streamPartitionManager();
         // This single-node harness never forms consensus, so the owner promotion gate would refuse every append;
         // the test pins the tick, not ownership, so it admits the owner directly (as the WAL truncation boot test).
-        manager.ownerServeGate((_, _) -> Result.unitResult());
+        manager.ownerServeGate((gateStream, gatePartition) -> Result.success(Option.some(manager.currentOwnerEpoch(gateStream, gatePartition))));
         createStream(manager);
         publish(manager, 1000L);
         publish(manager, System.currentTimeMillis());

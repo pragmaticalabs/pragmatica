@@ -15,6 +15,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.config.AppHttpConfig;
 import org.pragmatica.aether.metrics.DrainCommandRegistry;
+import org.pragmatica.aether.node.assembly.MirrorWriters;
 import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.consensus.NodeId;
@@ -75,7 +76,7 @@ class MemberPingRecipientTripwireTest {
         var predicate = recipientPredicate("core");
 
         assertThat(predicate.test(MEMBER)).as("TW-O17: a plain member is not a ping recipient of a core").isFalse();
-        capturedDrainRegistry(predicate).requestDrain(MEMBER);
+        MirrorWriters.pinned(capturedDrainRegistry(predicate), MEMBER);
         assertThat(predicate.test(MEMBER)).as("control: the predicate is live, a drain request makes the same member a recipient").isTrue();
     }
 
@@ -84,7 +85,7 @@ class MemberPingRecipientTripwireTest {
         var predicate = recipientPredicate("worker");
 
         assertThat(predicate.test(MEMBER)).as("TW-O17: a plain member is not a ping recipient of a worker").isFalse();
-        capturedDrainRegistry(predicate).requestDrain(MEMBER);
+        MirrorWriters.pinned(capturedDrainRegistry(predicate), MEMBER);
         assertThat(predicate.test(MEMBER)).as("control: a drain request makes it one").isTrue();
     }
 

@@ -13,7 +13,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// The CLI keeps its state under `<user.home>/.aether`, resolved once at class load. A test that
 /// resolves that to the real home writes into the developer's (or CI worker's) own ledgers and registry:
-/// a verifier's probe wrote `~/.aether/clusters/x/apply-state.json`, and the real `~/.aether/clusters`
+/// a verifier's probe wrote a ledger under `~/.aether/clusters/x/`, and the real `~/.aether/clusters`
 /// already holds hundreds of leftover test directories. The module's surefire run therefore forks with
 /// `-Duser.home=target/test-home`; this test fails if any state location the CLI resolves is the real one.
 class CliTestHomeIsolationTest {
@@ -36,7 +36,6 @@ class CliTestHomeIsolationTest {
         var testHome = normalized(Path.of(System.getProperty("user.home")));
 
         assertThat(normalized(BootstrapStatePersistence.AETHER_DIR).startsWith(testHome)).isTrue();
-        assertThat(normalized(staticPath(ApplyState.class, "AETHER_DIR")).startsWith(testHome)).isTrue();
         assertThat(normalized(staticPath(ClusterRegistry.class, "DEFAULT_REGISTRY_PATH")).startsWith(testHome)).isTrue();
     }
 

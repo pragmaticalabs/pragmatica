@@ -116,8 +116,8 @@ class RemoteRepositoryTest {
 
     @Test
     void locate_cachedArtifactWithQualifier_resolvesCorrectPath() throws IOException {
-        // Given: a snapshot JAR exists in the local cache
-        var artifact = Artifact.artifact("org.example:test-lib:1.0.0-SNAPSHOT").unwrap();
+        // Given: a qualified-version JAR exists in the local cache
+        var artifact = Artifact.artifact("org.example:test-lib:1.0.0-rc1").unwrap();
         createCachedJar(artifact);
 
         var repository = RemoteRepository.remoteRepository("test", "https://localhost:19999/repo/");
@@ -125,7 +125,7 @@ class RemoteRepositoryTest {
                   .await()
                   .onFailure(cause -> Assertions.fail(cause.message()))
                   .onSuccess(location -> {
-                      assertThat(location.url().getPath()).endsWith("test-lib-1.0.0-SNAPSHOT.jar");
+                      assertThat(location.url().getPath()).endsWith("test-lib-1.0.0-rc1.jar");
                   });
     }
 

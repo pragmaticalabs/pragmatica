@@ -52,7 +52,8 @@ import static org.pragmatica.lang.Unit.unit;
 ///
 /// **Pacing.** Turning reading off and on is reported to the transport ([Pacing#hold], [Pacing#resume]), so the client's
 /// bounds do not run while the server, not the client, is the one waiting. The sink's wait is bounded on its own: an
-/// `accept` outstanding for [Pacing#stallBound] runs [Pacing#onStalled] once; the transport answers and ends the request.
+/// `accept` outstanding for [Pacing#stallBound] since it was called, or since the sink's last progress
+/// ([BodySink#onProgress]), runs [Pacing#onStalled] once; the transport answers and ends the request.
 ///
 /// **Exactly one terminal call**, never overlapping an `accept`: [BodySink#complete] once the body ended ([#end]) and
 /// every chunk was accepted; [BodySink#fail] (through the transport's `onFailed`) when an `accept` failed; and
@@ -64,8 +65,8 @@ import static org.pragmatica.lang.Unit.unit;
 /// Per request, not sharable.
 final class BodyStream {
     /// How the transport follows the stream: `hold` runs when the stream turns reading off to wait for its sink, `resume`
-    /// when it turns reading back on; `onStalled` runs once when one `accept` stays outstanding for `stallBound` (zero or
-    /// less: no bound).
+    /// when it turns reading back on; `onStalled` runs once when one `accept` stays outstanding for `stallBound` with no
+    /// progress (zero or less: no bound).
     record Pacing(Runnable hold, Runnable resume, TimeSpan stallBound, Runnable onStalled) {
         static Pacing pacing(Runnable hold, Runnable resume, TimeSpan stallBound, Runnable onStalled) {
             return new Pacing(hold, resume, stallBound, onStalled);
@@ -125,7 +126,11 @@ final class BodyStream {
                                  BodySink sink,
                                  Consumer<Cause> onFailed,
                                  Pacing pacing) {
-        return new BodyStream(executor, channel, sink, onFailed, pacing);
+        var stream = new BodyStream(executor, channel, sink, onFailed, pacing);
+
+        sink.onProgress(() -> executor.execute(stream::progressed));
+
+        return stream;
     }
 
     /// Takes the next chunk of the body, and with it the ownership of `content`: it is released when accepted, or when
@@ -254,8 +259,19 @@ final class BodyStream {
         stallTimer = none();
     }
 
-    /// An `accept` stayed outstanding for the stall bound: the transport answers and ends the request, which aborts the
-    /// sink once that `accept` resolves.
+    /// The sink's storage moved: the bound on the outstanding `accept` starts over. A no-op with no timer armed (nothing
+    /// outstanding, already stalled, ended, or no bound).
+    private void progressed() {
+        stallTimer.onPresent(_ -> rearmStall());
+    }
+
+    private void rearmStall() {
+        cancelStall();
+        armStall();
+    }
+
+    /// An `accept` stayed outstanding for the stall bound with no progress: the transport answers and ends the request,
+    /// which aborts the sink once that `accept` resolves.
     private void stalled() {
         stallTimer = none();
         if (!ended) {

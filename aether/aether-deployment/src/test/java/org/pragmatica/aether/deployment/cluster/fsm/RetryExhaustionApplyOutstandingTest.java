@@ -72,7 +72,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// that could not answer. Round 1 read present-tense liveness, which [Active#handleSliceFailure]
 /// erases before either branch runs. Round 2 added an in-memory `everActiveArtifacts`, empty on a
 /// new leader. Round 3 added a durable SUCCEEDED record reached through `Blueprint::owner` — the
-/// pointer `ControlLoopContext.applyScaling` and `AbTestManager.targetPreservingOverrides` overwrite
+/// pointer `ControlLoopContext.applyScaling` overwrote
 /// with `Option.none()` (#698). Each failure was SILENT, and silence meant CONDEMN.
 ///
 /// [Active#deploymentApplyOutstanding] asks about the OPERATION instead: `AppBlueprintKey(id)`

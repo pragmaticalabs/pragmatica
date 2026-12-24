@@ -184,7 +184,7 @@ class V1873ProbeTest {
 
             @Override
             public Promise<StreamPartitionManager.EpochRead> readFrom(String s, int p, long from, int max, Epoch ce) {
-                if (ce.equals(Epoch.ZERO) && from == 0L) {
+                if (NewGroupFirstRead.isServed(from, ce)) {
                     return Promise.success(new StreamPartitionManager.EpochRead(List.of(new OffHeapRingBuffer.RawEvent(0L, "a".getBytes(UTF_8), 0L)), E1));
                 }
                 if (ce.equals(E1)) {

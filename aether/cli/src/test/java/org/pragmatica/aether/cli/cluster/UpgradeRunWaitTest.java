@@ -42,7 +42,7 @@ class UpgradeRunWaitTest {
                           Result.success(status("RUNNING", 1, "b", "")),
                           Result.success(status("COMPLETED", 3, "", "")));
 
-        assertThat(outcome).isEqualTo(new UpgradeRunWait.Completed("2.0.0"));
+        assertThat(outcome).isEqualTo(new UpgradeRunWait.Completed("2.0.0", ""));
         assertThat(progress).hasSize(3).first().asString().contains("0 of 3").contains("replacing a");
         assertThat(ClusterUpgradeCommand.exitFor(outcome)).isEqualTo(ExitCode.SUCCESS);
     }
@@ -93,5 +93,51 @@ class UpgradeRunWaitTest {
     @Test
     void noRunAtAll_isReportedAsSuch() {
         assertThat(run(5_000L, Result.success("{\"present\":false}"))).isInstanceOf(UpgradeRunWait.NoRun.class);
+    }
+
+    private static String captured(boolean error, Runnable action) {
+        var bytes = new java.io.ByteArrayOutputStream();
+        var original = error ? System.err : System.out;
+        var capture = new java.io.PrintStream(bytes, true);
+
+        if (error) System.setErr(capture); else System.setOut(capture);
+        try {
+            action.run();
+        } finally {
+            if (error) System.setErr(original); else System.setOut(original);
+        }
+
+        return bytes.toString();
+    }
+
+    /// The run ended, so the command succeeds; what it did not see is said, and the claim about every node is not made.
+    @Test
+    void aCompletedRunThatNamesNodes_warns_andDoesNotSayThatEveryNodeReportsTheTarget() {
+        var outcome = run(60_000L, Result.success(status("COMPLETED", 3, "", "core-2 was not seen")));
+
+        assertThat(outcome).isEqualTo(new UpgradeRunWait.Completed("2.0.0", "core-2 was not seen"));
+        assertThat(captured(true, () -> ClusterUpgradeCommand.exitFor(outcome))).contains("Warning").contains("core-2 was not seen");
+        assertThat(captured(false, () -> ClusterUpgradeCommand.exitFor(outcome))).doesNotContain("every node in the leader's view");
+        assertThat(ClusterUpgradeCommand.exitFor(outcome)).isEqualTo(ExitCode.SUCCESS);
+    }
+
+    /// A node absent from the leader's view for the whole run is in no record the run reads, so the claim is about the view.
+    @Test
+    void aCompletedRunThatNamesNobody_claimsOnlyTheLeadersView() {
+        var outcome = run(60_000L, Result.success(status("COMPLETED", 3, "", "")));
+
+        assertThat(captured(false, () -> ClusterUpgradeCommand.exitFor(outcome))).contains("completed: every node in the leader's view reports it.");
+    }
+
+    @Test
+    void aStatusAnswer_deservesAWarning_onlyWhenACompletedRunNamesNodes() {
+        assertThat(warningOf(status("COMPLETED", 3, "", "core-2 was not seen"))).contains("core-2 was not seen");
+        assertThat(warningOf(status("COMPLETED", 3, "", ""))).isEmpty();
+        assertThat(warningOf(status("PAUSED", 1, "", "rolled back"))).isEmpty();
+        assertThat(warningOf("{\"present\":false}")).isEmpty();
+    }
+
+    private static String warningOf(String json) {
+        return UpgradeRunWait.MAPPER.readTree(json).option().flatMap(UpgradeRunWait::warning).or("");
     }
 }

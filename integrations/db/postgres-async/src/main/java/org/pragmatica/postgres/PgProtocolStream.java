@@ -26,6 +26,7 @@ import org.pragmatica.postgres.message.frontend.*;
 import org.pragmatica.postgres.net.NotificationHandler;
 import org.pragmatica.postgres.net.SslConfig;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -221,14 +222,20 @@ public abstract class PgProtocolStream implements ProtocolStream {
     public Runnable subscribe(String channel, Consumer<String> onNotification) {
         subscriptions.computeIfAbsent(channel, _ -> new HashSet<>()).add(onNotification);
 
-        return () -> subscriptions.computeIfPresent(channel,
-                                                    (_, subscription) -> {
-                                                        subscription.remove(onNotification);
+        return () -> unsubscribe(channel, onNotification);
+    }
 
-                                                        return subscription.isEmpty()
-                                                               ? null
-                                                               : subscription;
-                                                    });
+    @Override
+    @Contract
+    public void unsubscribe(String channel, Consumer<String> onNotification) {
+        subscriptions.computeIfPresent(channel,
+                                       (_, subscription) -> {
+                                           subscription.remove(onNotification);
+
+                                           return subscription.isEmpty()
+                                                  ? null
+                                                  : subscription;
+                                       });
     }
 
     @Override

@@ -36,6 +36,38 @@ class EpochValidationTest {
         assertThat(check(E2, List.of(start(E1, 0), start(E2, 5)), Epoch.ZERO, 500L)).isEqualTo(E2);
     }
 
+    /// A-06 (owner ruling Q2 (a)): a consumer positioned from a cursor with no owner epoch reads as UNKNOWN_LINEAGE. It is judged,
+    /// not admitted unchecked: older than every kept start, so a cursor above the lowest start re-reads from it.
+    @Test
+    void unknownLineage_cursorAboveTheLowestStart_resumesAtTheLowestStart() {
+        var diverged = divergence(E2, List.of(start(E1, 0), start(E2, 3)), EpochValidation.UNKNOWN_LINEAGE, 5L);
+
+        assertThat(diverged.resumeAt()).isZero();
+        assertThat(diverged.ownerEpoch()).isEqualTo(E2);
+    }
+
+    /// An unknown lineage proves nothing: the group is told where to re-read, and no loss is claimed (no operator warning).
+    @Test
+    void unknownLineage_neverProvesALoss() {
+        var diverged = divergence(E2, List.of(start(E1, 0), start(E2, 3)), EpochValidation.UNKNOWN_LINEAGE, 5L);
+
+        assertThat(diverged.lossProven()).isFalse();
+    }
+
+    @Test
+    void unknownLineage_cursorAtOrBelowTheLowestStart_isAdmittedAndAdoptsTheOwnersEpoch() {
+        assertThat(check(E2, List.of(start(E1, 0), start(E2, 3)), EpochValidation.UNKNOWN_LINEAGE, 0L)).isEqualTo(E2);
+    }
+
+    /// The sentinel ranks with ZERO: below every epoch an owner can hold, so it never reads as newer than the owner.
+    @Test
+    void unknownLineage_isBelowEveryMintedEpoch_andIsNotZero() {
+        assertThat(EpochValidation.UNKNOWN_LINEAGE).isNotEqualTo(Epoch.ZERO);
+        assertThat(Epoch.ZERO.isStrictlyAfter(EpochValidation.UNKNOWN_LINEAGE)).isFalse();
+        assertThat(E1.isStrictlyAfter(EpochValidation.UNKNOWN_LINEAGE)).isTrue();
+        assertThat(EpochValidation.UNKNOWN_LINEAGE.incarnation()).isEqualTo(Epoch.NO_INCARNATION);
+    }
+
     /// The #1873 case: the consumer read 3 and 4 under E1 (cursor 5), the owner restarted without a WAL and began E2 at 3.
     @Test
     void olderEpoch_cursorPastTheNextEpochsStart_divergesToThatStart() {

@@ -14,6 +14,7 @@ import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Input;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal;
+import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.SettleOutcome;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.TargetRole;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Transition;
 import org.pragmatica.consensus.NodeId;
@@ -328,7 +329,7 @@ class DrainLedgerTransitionsTest {
     @Test
     void settled_atTheStartedHead_endsCompleted_authorized() {
         var expected = startedAThenB();
-        var result = run(expected, Input.Settled.settled(A, TOKEN_A));
+        var result = run(expected, Input.Settled.settled(A, TOKEN_A, SettleOutcome.ALL_ACKED));
         var next = nextOf(result);
 
         assertThat(next.queue()).extracting(OpenDrain::target).containsExactly(B);
@@ -344,7 +345,7 @@ class DrainLedgerTransitionsTest {
     @Test
     void settled_atANonHeadPosition_endsCompleted_notAuthorized_andKeepsTheStartedHead() {
         var expected = startedAThenB();
-        var result = run(expected, Input.Settled.settled(B, TOKEN_B));
+        var result = run(expected, Input.Settled.settled(B, TOKEN_B, SettleOutcome.ALL_ACKED));
         var next = nextOf(result);
 
         assertThat(next.queue()).extracting(OpenDrain::target).containsExactly(A);
@@ -356,26 +357,59 @@ class DrainLedgerTransitionsTest {
                              });
     }
 
+    /// #3980 D2. Mutation: `settle` ignores the outcome (always `COMPLETED`), or `DrainEndTable` lacks the at-risk rows.
+    @Test
+    void settled_dataAtRisk_atTheStartedHead_endsAtRisk_authorized_andTheLedgerAdmitsIt() {
+        var expected = startedAThenB();
+        var result = run(expected, Input.Settled.settled(A, TOKEN_A, SettleOutcome.DATA_AT_RISK));
+
+        assertThat(endsAfter(result, expected)).singleElement()
+                  .satisfies(end -> {
+                                 assertThat(end.cause()).isEqualTo(EndCause.COMPLETED_WITH_DATA_AT_RISK);
+                                 assertThat(end.authorized()).isTrue();
+                             });
+        assertThat(nextOf(result).admits(expected)).isTrue();
+    }
+
+    @Test
+    void settled_dataAtRisk_atANonHeadPosition_endsAtRisk_notAuthorized_andTheLedgerAdmitsIt() {
+        var expected = startedAThenB();
+        var result = run(expected, Input.Settled.settled(B, TOKEN_B, SettleOutcome.DATA_AT_RISK));
+
+        assertThat(endsAfter(result, expected)).singleElement()
+                  .satisfies(end -> {
+                                 assertThat(end.cause()).isEqualTo(EndCause.COMPLETED_WITH_DATA_AT_RISK);
+                                 assertThat(end.authorized()).isFalse();
+                             });
+        assertThat(nextOf(result).admits(expected)).isTrue();
+    }
+
+    @Test
+    void settleOutcome_everyOutcomeNamesItsCause() {
+        assertThat(SettleOutcome.ALL_ACKED.cause()).isEqualTo(EndCause.COMPLETED);
+        assertThat(SettleOutcome.DATA_AT_RISK.cause()).isEqualTo(EndCause.COMPLETED_WITH_DATA_AT_RISK);
+    }
+
     @Test
     void settled_withAKnownDifferentIncarnation_isUnchanged_andAnUnknownOrEqualOneDequeues() {
         var expected = startedAThenB();
 
-        assertThat(isUnchanged(run(expected, Input.Settled.settled(A, OTHER)))).isTrue();
-        assertThat(nextOf(run(expected, Input.Settled.settled(A, 0L))).queue()).hasSize(1);
-        assertThat(nextOf(run(expected, Input.Settled.settled(A, TOKEN_A))).queue()).hasSize(1);
+        assertThat(isUnchanged(run(expected, Input.Settled.settled(A, OTHER, SettleOutcome.ALL_ACKED)))).isTrue();
+        assertThat(nextOf(run(expected, Input.Settled.settled(A, 0L, SettleOutcome.ALL_ACKED))).queue()).hasSize(1);
+        assertThat(nextOf(run(expected, Input.Settled.settled(A, TOKEN_A, SettleOutcome.ALL_ACKED))).queue()).hasSize(1);
     }
 
     @Test
     void settled_ofATargetWithNoOpenEntry_isUnchanged() {
-        assertThat(isUnchanged(run(startedAThenB(), Input.Settled.settled(C, 33L)))).isTrue();
-        assertThat(isUnchanged(DrainLedgerTransitions.apply(Option.none(), Input.Settled.settled(A, TOKEN_A)))).isTrue();
+        assertThat(isUnchanged(run(startedAThenB(), Input.Settled.settled(C, 33L, SettleOutcome.ALL_ACKED)))).isTrue();
+        assertThat(isUnchanged(DrainLedgerTransitions.apply(Option.none(), Input.Settled.settled(A, TOKEN_A, SettleOutcome.ALL_ACKED)))).isTrue();
     }
 
     @Test
     void settled_replacesAnEarlierEndOfTheSameTarget_soTheLedgerStaysValid() {
         var expected = ledger(List.of(open(A, TOKEN_A, true)),
                               List.of(ended(A, EndCause.CANCELLED), ended(B, EndCause.COMPLETED)));
-        var next = nextOf(run(expected, Input.Settled.settled(A, TOKEN_A)));
+        var next = nextOf(run(expected, Input.Settled.settled(A, TOKEN_A, SettleOutcome.ALL_ACKED)));
 
         assertThat(next.ends()).extracting(DrainEnd::target).containsExactlyInAnyOrder(A, B);
         assertThat(next.ends()).filteredOn(end -> end.target()
@@ -389,7 +423,7 @@ class DrainLedgerTransitionsTest {
     @Test
     void attested_atTheStartedHead_endsAttested_authorized() {
         var expected = startedAThenB();
-        var result = run(expected, Input.Attested.attested(A));
+        var result = run(expected, attestedEntry(expected, A));
 
         assertThat(nextOf(result).queue()).extracting(OpenDrain::target).containsExactly(B);
         assertThat(endsAfter(result, expected)).singleElement()
@@ -402,14 +436,59 @@ class DrainLedgerTransitionsTest {
     @Test
     void attested_atAnUnstartedPosition_endsAttested_notAuthorized_andOfAnAbsentTargetIsUnchanged() {
         var expected = startedAThenB();
-        var result = run(expected, Input.Attested.attested(B));
+        var result = run(expected, attestedEntry(expected, B));
 
         assertThat(endsAfter(result, expected)).singleElement()
                   .satisfies(end -> {
                                  assertThat(end.cause()).isEqualTo(EndCause.ATTESTED);
                                  assertThat(end.authorized()).isFalse();
                              });
-        assertThat(isUnchanged(run(expected, Input.Attested.attested(C)))).isTrue();
+        assertThat(isUnchanged(run(expected, Input.Attested.attested(C, AcceptId.acceptId(UUID.randomUUID()), TOKEN_A)))).isTrue();
+    }
+
+    /// P14c (v3898 F3): the statement names the entry it was made about. E1 of A ends and E2 of A opens (another attempt, the SAME process token): the
+    /// statement about E1 is refused and E2 stays open.
+    @Test
+    void attested_namingAnEntryOfAnotherAttempt_isRefused_andTheOpenEntryStays() {
+        var expected = startedAThenB();
+        var e1 = attestedEntry(expected, A);
+        var e2Open = nextOf(run(nextOf(run(expected, Input.Settled.settled(A, TOKEN_A, SettleOutcome.ALL_ACKED))), accept(A, TOKEN_A, TargetRole.WORKER, ALL_THREE)));
+
+        assertThat(refusedWith(run(e2Open, e1), Refusal.EntryReplaced.class)).isTrue();
+        assertThat(e2Open.queue()).extracting(OpenDrain::target).contains(A);
+    }
+
+    /// The same attempt under another process (a known different token) is another statement too: both halves of the identity are compared.
+    @Test
+    void attested_namingTheSameAttemptOfAnotherProcess_isRefused() {
+        var expected = startedAThenB();
+        var entry = entryOf(expected, A);
+        var other = Input.Attested.attested(A, entry.acceptId(), OTHER);
+
+        assertThat(refusedWith(run(expected, other), Refusal.EntryReplaced.class)).isTrue();
+    }
+
+    /// The statement of an entry that is still the open one is not refused: the control of the two refusals above.
+    @Test
+    void attested_namingTheOpenEntry_isNotRefused() {
+        var expected = startedAThenB();
+        var entry = entryOf(expected, A);
+
+        assertThat(run(expected, Input.Attested.attested(A, entry.acceptId(), entry.processToken())).isSuccess()).isTrue();
+    }
+
+    private static OpenDrain entryOf(DrainLedger ledger, NodeId target) {
+        return ledger.queue()
+                     .stream()
+                     .filter(entry -> entry.target().equals(target))
+                     .findFirst()
+                     .orElseThrow();
+    }
+
+    private static Input.Attested attestedEntry(DrainLedger ledger, NodeId target) {
+        var entry = entryOf(ledger, target);
+
+        return Input.Attested.attested(target, entry.acceptId(), entry.processToken());
     }
 
     // ---- END
@@ -502,7 +581,7 @@ class DrainLedgerTransitionsTest {
     /// they were, so `DrainView.plannedGone` stays true. Also pinned in the fence order by `DrainLedgerG40MarkerTest`.
     @Test
     void markerOverACompletedEnd_leavesEndsUntouched_andPlannedGoneStaysTrue() {
-        var settled = nextOf(run(startedAThenB(), Input.Settled.settled(A, TOKEN_A)));
+        var settled = nextOf(run(startedAThenB(), Input.Settled.settled(A, TOKEN_A, SettleOutcome.ALL_ACKED)));
         var marked = nextOf(run(settled,
                                 Input.End.end(A,
                                               EndKind.CLEARED,
@@ -529,7 +608,7 @@ class DrainLedgerTransitionsTest {
             assertThat(isUnchanged(run(expected, Input.End.end(A, kind)))).as("kind %s", kind).isTrue();
         }
 
-        assertThat(nextOf(run(expected, Input.Settled.settled(A, TOKEN_A))).queue().getFirst().target()).isEqualTo(B);
+        assertThat(nextOf(run(expected, Input.Settled.settled(A, TOKEN_A, SettleOutcome.ALL_ACKED))).queue().getFirst().target()).isEqualTo(B);
     }
 
     // ---- r3 red (2), determinism
@@ -567,9 +646,9 @@ class DrainLedgerTransitionsTest {
                               OTHER,
                               TargetRole.WORKER,
                               Budget.budget(Set.of(), Set.of())));
-            inputs.add(Input.Settled.settled(target, TOKEN_A));
-            inputs.add(Input.Settled.settled(target, OTHER));
-            inputs.add(Input.Attested.attested(target));
+            inputs.add(Input.Settled.settled(target, TOKEN_A, SettleOutcome.ALL_ACKED));
+            inputs.add(Input.Settled.settled(target, OTHER, SettleOutcome.ALL_ACKED));
+            inputs.add(Input.Attested.attested(target, AcceptId.acceptId(new UUID(0L, 1L)), TOKEN_A));
             for (var kind : EndKind.values()) {
                 inputs.add(Input.End.end(target, kind));
             }
@@ -638,7 +717,7 @@ class DrainLedgerTransitionsTest {
     @Test
     void theLedgerEntryPoint_delegatesToTheTransitionFunction() {
         var expected = startedAThenB();
-        var input = Input.Settled.settled(A, TOKEN_A);
+        var input = Input.Settled.settled(A, TOKEN_A, SettleOutcome.ALL_ACKED);
 
         assertThat(DrainLedger.apply(Option.some(expected), input)).isEqualTo(DrainLedgerTransitions.apply(Option.some(expected),
                                                                                                            input));

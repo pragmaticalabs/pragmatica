@@ -51,10 +51,14 @@ public record BackupWarning(Code code, String detail) {
         BACKUP_RESTORE_SOURCE_LOCAL,
         /// #1533: the restore withheld the previous cluster's entity checkpoints; entity state restarts empty.
         BACKUP_RESTORE_ENTITY_CHECKPOINTS_DROPPED,
+        /// Ruling C-4291-ORPHAN: the restore withheld a stream cursor whose consumer group the backup does not hold; its position is lost.
+        BACKUP_RESTORE_ORPHAN_CURSOR_DROPPED,
         /// #1968: this node leads without a `[backup]` while the committed state says the backup is in use.
         BACKUP_CONFIG_MISSING,
         /// #1968: this node, which led without a `[backup]`, no longer leads.
         BACKUP_CONFIG_RESTORED,
+        /// #2981: this node's `[backup]` and the committed cluster setting disagree on whether there is a remote backup.
+        BACKUP_REMOTE_SETTING_DIFFERS,
         /// The final flush of a graceful stop failed or overran its deadline: changes inside the debounce window are not in the backup.
         BACKUP_STOP_FLUSH_FAILED,
         /// A flush succeeded on a node whose last stop-time flush had failed: the backup is current again.
@@ -97,6 +101,7 @@ public record BackupWarning(Code code, String detail) {
     static Option<OperatorWarningCode> operatorWarningCode(Code code) {
         return switch (code) {
             case BACKUP_RESTORE_ENTITY_CHECKPOINTS_DROPPED -> Option.some(OperatorWarningCode.BACKUP_RESTORE_ENTITY_CHECKPOINTS_DROPPED);
+            case BACKUP_RESTORE_ORPHAN_CURSOR_DROPPED -> Option.some(OperatorWarningCode.BACKUP_RESTORE_ORPHAN_CURSOR_DROPPED);
             case BACKUP_RESTORE_BLOCKED -> Option.some(OperatorWarningCode.BACKUP_RESTORE_BLOCKED);
             case BACKUP_RESTORE_UNBLOCKED -> Option.some(OperatorWarningCode.BACKUP_RESTORE_UNBLOCKED);
             case BACKUP_RESTORE_REJECTED -> Option.some(OperatorWarningCode.BACKUP_RESTORE_REJECTED);

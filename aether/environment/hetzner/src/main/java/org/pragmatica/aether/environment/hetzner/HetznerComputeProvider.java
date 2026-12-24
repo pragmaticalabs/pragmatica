@@ -747,10 +747,19 @@ public record HetznerComputeProvider(HetznerClient client, HetznerEnvironmentCon
 
         @Override
         public String message() {
+            return describe(lookupCause.message());
+        }
+
+        @Override
+        public String clientMessage() {
+            return describe(lookupCause.clientMessage());
+        }
+
+        private String describe(String lookup) {
             return """
                    Refusing to provision: could not determine the firewall association for cluster '%s', \
                    source '%s' (%s). Creating the server on an UNKNOWN firewall state risks a node that \
-                   accepts ALL inbound traffic.""".formatted(cluster, sourceName, lookupCause.message());
+                   accepts ALL inbound traffic.""".formatted(cluster, sourceName, lookup);
         }
     }
 

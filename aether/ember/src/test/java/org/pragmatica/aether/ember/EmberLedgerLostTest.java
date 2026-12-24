@@ -118,7 +118,11 @@ class EmberLedgerLostTest {
         harness.relaunch(harness.coreA);
         var restartedB = harness.relaunch(harness.observer);
 
-        IdentityRestartHarness.sleep(20_000L);
+        // Absence window: polled for its whole length so a link or a regained retirement ends it at once, then the asserts read the verdict.
+        IdentityRestartHarness.awaitCondition("B links to a peer or regains the retirement (expected to stay unmet for the window)",
+                                              () -> restartedB.connectedNodeCount() > 0 || harness.ledgerRetires(harness.observer, harness.retired),
+                                              20_000L,
+                                              false);
 
         assertThat(restartedB.connectedNodeCount()).as("one peer is no majority without its own offer: B links to nobody").isZero();
         assertThat(harness.ledgerRetires(harness.observer, harness.retired)).as("and its ledger file stays missing").isFalse();

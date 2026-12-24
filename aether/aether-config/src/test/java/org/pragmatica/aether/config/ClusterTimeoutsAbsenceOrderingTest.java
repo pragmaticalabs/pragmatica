@@ -143,16 +143,11 @@ class ClusterTimeoutsAbsenceOrderingTest {
         var timeouts = new TimeoutsConfig(t.invocation(),
                                           t.forwarding(),
                                           t.deployment(),
-                                          t.rollingUpdate(),
                                           cluster,
-                                          t.consensus(),
                                           t.election(),
                                           t.swim(),
                                           t.observability(),
                                           t.dht(),
-                                          t.worker(),
-                                          t.security(),
-                                          t.repository(),
                                           t.scaling(),
                                           t.storageMaintenance());
 

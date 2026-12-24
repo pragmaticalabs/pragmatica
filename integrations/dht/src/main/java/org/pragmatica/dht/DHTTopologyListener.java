@@ -20,7 +20,6 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.MembershipDecision;
-import org.pragmatica.consensus.topology.TransportObservation;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 
@@ -32,9 +31,7 @@ import org.slf4j.LoggerFactory;
 /// Triggers data migration when partitions move between nodes.
 ///
 /// Consumes {@link MembershipDecision} (the cluster-canonical stream) for ring
-/// updates so the DHT view matches consensus-committed membership. Also subscribes
-/// to {@link TransportObservation.SelfShutdown} for self-cleanup, since self-
-/// shutdown is not a cluster decision and never reaches `MembershipDecision`.
+/// updates so the DHT view matches consensus-committed membership.
 public final class DHTTopologyListener {
     private static final Logger log = LoggerFactory.getLogger(DHTTopologyListener.class);
 
@@ -114,7 +111,7 @@ public final class DHTTopologyListener {
     ///     /\ x \notin pruned[o]
     ///     /\ pruned' = [pruned EXCEPT ![o] = @ \cup {x}]
     ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, known, flapped, store, phase, view, leaving, inv, rfAt, pages, claimed,
-    ///                strayNack, deliverers, acked, delivered>>
+    ///                strayNack, deliverers, lost, acked, delivered>>
     /// ```
     @Contract
     public void onNodeRemoved(MembershipDecision.NodeRemoved event) {
@@ -168,12 +165,12 @@ public final class DHTTopologyListener {
     /// DepartingEdge(o, x) ==
     ///     /\ phase[o] # "halted"
     ///     /\ x \notin pruned[o]
-    ///     /\ \/ x \in drainers /\ phase[x] \in {"draining", "pushing"}
+    ///     /\ \/ x \in drainers /\ phase[x] \in {"draining", "listed", "pushing"}
     ///        \/ x \in stale /\ x \notin flapped[o] /\ (Flap = "self" \/ (Flap \in {"peer", "settle"} /\ o # x))
     ///     /\ pruned' = [pruned EXCEPT ![o] = @ \cup {x}]
     ///     /\ flapped' = IF x \in stale THEN [flapped EXCEPT ![o] = @ \cup {x}] ELSE flapped
     ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, known, store, phase, view, leaving, inv, rfAt, pages, claimed,
-    ///                strayNack, deliverers, acked, delivered>>
+    ///                strayNack, deliverers, lost, acked, delivered>>
     /// ```
     @Contract
     public void onNodeDeparting(NodeId departingNodeId) {
@@ -216,7 +213,7 @@ public final class DHTTopologyListener {
     ///     /\ x \in stale /\ x \in pruned[o]
     ///     /\ pruned' = [pruned EXCEPT ![o] = @ \ {x}]
     ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, known, flapped, store, phase, view, leaving, inv, rfAt, pages, claimed,
-    ///                strayNack, deliverers, acked, delivered>>
+    ///                strayNack, deliverers, lost, acked, delivered>>
     /// ```
     @Contract
     public void onNodeRecovered(NodeId recoveredNodeId) {
@@ -241,19 +238,6 @@ public final class DHTTopologyListener {
     /// Whether `nodeId` was seen entering DEPARTING and has not since recovered or rejoined.
     public boolean isDeparting(NodeId nodeId) {
         return departing.contains(nodeId);
-    }
-
-    /// Self-shutdown cleanup hook: kept on TransportObservation stream because self-shutdown
-    /// is not a cluster decision. Mirrors `onNodeRemoved`; today the only `SelfShutdown`
-    /// emitter is QuicClusterNetwork on local-process SHUTDOWN, which is a no-op for the
-    /// local DHT (process is stopping). Required for symmetry with prior NodeDown handling.
-    @Contract
-    public void onSelfShutdown(TransportObservation.SelfShutdown event) {
-        var downNodeId = event.nodeId();
-
-        log.info("DHT: Self shutdown {}, updating ring", downNodeId.id());
-        node.ring().removeNode(downNodeId);
-        rebalancer.onPresent(r -> r.onNodeRemoved(downNodeId));
     }
 
     /// Transport-disconnect ring-prune is intentionally NOT exposed.

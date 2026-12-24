@@ -10,6 +10,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
@@ -63,5 +64,12 @@ record LifetimeGatedCluster(NodeId self, ClusterNode<KVCommand<AetherKey>> deleg
         return lifetime.isEnded()
                ? WriteRefused.writeRefused(self).promise()
                : delegate.apply(commands);
+    }
+
+    @Override
+    public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+        return lifetime.isEnded()
+               ? WriteRefused.writeRefused(self).promise()
+               : delegate.apply(submissionId, commands);
     }
 }

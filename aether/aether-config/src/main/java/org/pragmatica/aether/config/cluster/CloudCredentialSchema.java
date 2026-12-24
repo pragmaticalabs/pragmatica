@@ -7,7 +7,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+
+import static org.pragmatica.lang.Option.option;
 
 
 /// The `[cloud.credentials]` keys each provider's `*EnvironmentIntegrationFactory.validateCredentials`
@@ -40,9 +43,7 @@ public interface CloudCredentialSchema {
     /// The credential map a node of `source` is configured with: the operator's
     /// `node_config` `[cloud.credentials]`, overlaid with the scalar `credentials` and the source location.
     static Map<String, String> credentials(SourceProfile source, String provider) {
-        var credentials = new HashMap<String, String>(source.nodeConfig()
-                                                            .map(config -> config.getSection("cloud.credentials"))
-                                                            .or(Map.of()));
+        var credentials = new HashMap<String, String>(nodeConfigCredentials(source));
 
         if (provider.equals("hetzner")) {
             source.credentials()
@@ -55,7 +56,8 @@ public interface CloudCredentialSchema {
         return Map.copyOf(credentials);
     }
 
-    /// Refuses a cloud source whose credential map lacks a key its provider's factory requires, naming each.
+    /// Refuses a cloud source whose `node_config` names a different location than the source itself (#2066), or whose
+    /// credential map lacks a key its provider's factory requires, naming each.
     static Result<SourceProfile> validate(SourceProfile source) {
         return source.type() == SourceType.CLOUD
                ? source.provider()
@@ -66,6 +68,11 @@ public interface CloudCredentialSchema {
     }
 
     private static Result<SourceProfile> check(SourceProfile source, String provider) {
+        return locationConflict(source, provider).<Result<SourceProfile>> map(ClusterConfigError::result)
+                               .or(() -> checkRequired(source, provider));
+    }
+
+    private static Result<SourceProfile> checkRequired(SourceProfile source, String provider) {
         var credentials = credentials(source, provider);
         var missing = requiredKeys(provider).stream()
                                   .filter(key -> credentials.getOrDefault(key, "")
@@ -79,12 +86,40 @@ public interface CloudCredentialSchema {
                                                               missing).result();
     }
 
+    private static Option<ClusterConfigError> locationConflict(SourceProfile source, String provider) {
+        return sourceLocation(source, provider).flatMap(location -> conflictWith(source, provider, location));
+    }
+
+    private static Option<ClusterConfigError> conflictWith(SourceProfile source,
+                                                           String provider,
+                                                           Map.Entry<String, String> location) {
+        return option(nodeConfigCredentials(source).get(location.getKey())).filter(value -> !value.isBlank() && !value.equals(location.getValue()))
+                     .<ClusterConfigError> map(value -> new ClusterConfigError.CredentialLocationConflict(source.name()
+                                                                                                                .value(),
+                                                                                                          provider,
+                                                                                                          location.getKey(),
+                                                                                                          value,
+                                                                                                          location.getValue()));
+    }
+
+    private static Map<String, String> nodeConfigCredentials(SourceProfile source) {
+        return source.nodeConfig()
+                     .map(config -> config.getSection("cloud.credentials"))
+                     .or(Map.of());
+    }
+
+    /// The credential key a provider reads its location from, with the source's own value for it.
+    private static Option<Map.Entry<String, String>> sourceLocation(SourceProfile source, String provider) {
+        return switch (provider) {
+            case "aws" -> source.region().map(value -> Map.entry("region", value));
+            case "gcp" -> source.zone().map(value -> Map.entry("zone", value));
+            case "azure" -> source.region().map(value -> Map.entry("location", value));
+            default -> Option.empty();
+        };
+    }
+
+    /// Fills the location: [#validate] has already refused a node_config value that disagrees, so this only adds it.
     private static void applyLocation(Map<String, String> credentials, SourceProfile source, String provider) {
-        switch (provider) {
-            case "aws" -> source.region().onPresent(value -> credentials.put("region", value));
-            case "gcp" -> source.zone().onPresent(value -> credentials.put("zone", value));
-            case "azure" -> source.region().onPresent(value -> credentials.put("location", value));
-            default -> {}
-        }
+        sourceLocation(source, provider).onPresent(location -> credentials.put(location.getKey(), location.getValue()));
     }
 }

@@ -1,0 +1,7 @@
+prefix = "/api/bodycodec"
+
+[routes]
+echo = "POST /echo"
+
+[errors]
+default = 500

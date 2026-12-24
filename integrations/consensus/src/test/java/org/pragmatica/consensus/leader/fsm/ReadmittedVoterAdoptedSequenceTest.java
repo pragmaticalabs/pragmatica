@@ -24,7 +24,7 @@ import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCommitted;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderSilent;
 import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.consensus.topology.TransportObservation.ObservationSource;
-import org.pragmatica.consensus.topology.TransportObservation.PeerDisconnected;
+import org.pragmatica.consensus.topology.TransportObservation.PeerObservedFaulty;
 import org.pragmatica.consensus.topology.TransportObservation.PeerJoined;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -148,8 +148,8 @@ class ReadmittedVoterAdoptedSequenceTest {
     @Test
     void electingAfterReadmission_staleThenNewestCommit_newestLeaderWins() {
         passiveCoreThatPulledTheNewerLeader();
-        manager.peerDisconnected(new PeerDisconnected(NEW_LEADER, List.of(SELF, OLD_LEADER), ObservationSource.QUIC, 2));
-        assertThat(manager.leader()).as("instrument: the passive core dropped the leader that left its view")
+        newLeaderNamedFaulty();
+        assertThat(manager.leader()).as("instrument: the passive core dropped the leader named faulty")
                   .isEqualTo(Option.none());
         kvLeader.set(Option.none());
         consensusReady.set(true);
@@ -333,8 +333,8 @@ class ReadmittedVoterAdoptedSequenceTest {
     /// adopted sequence stays at `NEW_SEQUENCE` (it never moves down).
     private void passiveCoreThatDroppedTheNewerLeader() {
         passiveCoreThatPulledTheNewerLeader();
-        manager.peerDisconnected(new PeerDisconnected(NEW_LEADER, List.of(SELF, OLD_LEADER), ObservationSource.QUIC, 2));
-        assertThat(manager.leader()).as("instrument: the passive core dropped the leader that left its view")
+        newLeaderNamedFaulty();
+        assertThat(manager.leader()).as("instrument: the passive core dropped the leader named faulty")
                   .isEqualTo(Option.none());
     }
 
@@ -357,6 +357,13 @@ class ReadmittedVoterAdoptedSequenceTest {
                   .isZero();
     }
 
+    /// What drops a `Passive` core's leader (C-RV-LE-1): a view that merely lacks it does not (the applied roster holds
+    /// it), so the instrument is the production SWIM FAULTY signal, which names the leader failed whatever the roster
+    /// holds.
+    private void newLeaderNamedFaulty() {
+        manager.peerObservedFaulty(new PeerObservedFaulty(NEW_LEADER, List.of(SELF, OLD_LEADER), ObservationSource.SWIM));
+    }
+
     private void readmitAsVoter() {
         manager.installVoterConfiguration(voters(2, CORES_WITH_SELF));
     }
@@ -376,13 +383,11 @@ class ReadmittedVoterAdoptedSequenceTest {
         return VoterConfiguration.voterConfiguration(epoch, members).unwrap();
     }
 
-    private static void ignoreChange(LeaderChange change) {}
-
     private LeaderElectionContext context(Fsm<LeaderElectionState, ClusterFsmEvent> fsm) {
         LeaderProposalHandler neverSettling = (_, _) -> Promise.promise();
         var router = MessageRouter.mutable();
 
-        router.addRoute(LeaderChange.class, ReadmittedVoterAdoptedSequenceTest::ignoreChange);
+        router.addRoute(LeaderChange.class, LeaderFsmFixtures::ignoreChange);
 
         return new LeaderElectionContext(fsm,
                                          SELF,

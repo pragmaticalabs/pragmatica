@@ -133,6 +133,7 @@ class IngestSinkFieldsAboveHeapTest {
     private static HashMap<String, String> runChild(long cap) throws Exception {
         var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         var process = new ProcessBuilder(java,
+                                         "-XX:+UseCompactObjectHeaders",
                                          "-Xmx" + HEAP_MB + "m",
                                          "-cp",
                                          System.getProperty("java.class.path"),

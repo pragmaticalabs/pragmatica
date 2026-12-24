@@ -19,7 +19,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.ConfigValue;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.messaging.MessageReceiver;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
@@ -39,7 +39,7 @@ public class DynamicConfigManager {
     /// The name of a listener registered without one.
     private static final String UNNAMED_LISTENER = "unnamed";
 
-    private final RabiaNode<KVCommand<AetherKey>> clusterNode;
+    private final ClusterNode<KVCommand<AetherKey>> clusterNode;
     private final KVStore<AetherKey, AetherValue> kvStore;
     private final DynamicConfigurationProvider provider;
     private final NodeId self;
@@ -59,7 +59,7 @@ public class DynamicConfigManager {
         }
     }
 
-    private DynamicConfigManager(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    private DynamicConfigManager(ClusterNode<KVCommand<AetherKey>> clusterNode,
                                  KVStore<AetherKey, AetherValue> kvStore,
                                  DynamicConfigurationProvider provider,
                                  NodeId self) {
@@ -69,7 +69,7 @@ public class DynamicConfigManager {
         this.self = self;
     }
 
-    public static DynamicConfigManager dynamicConfigManager(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    public static DynamicConfigManager dynamicConfigManager(ClusterNode<KVCommand<AetherKey>> clusterNode,
                                                             KVStore<AetherKey, AetherValue> kvStore,
                                                             DynamicConfigurationProvider provider,
                                                             NodeId self) {

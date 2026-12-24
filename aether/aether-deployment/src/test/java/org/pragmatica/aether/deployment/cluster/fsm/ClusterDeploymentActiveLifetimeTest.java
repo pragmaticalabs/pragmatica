@@ -4,7 +4,11 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster.fsm;
 
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -41,12 +45,14 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 import org.pragmatica.statemachine.Fsm;
+import org.pragmatica.statemachine.FsmTestHarness;
 
 import java.net.SocketAddress;
 import java.util.Collections;
@@ -123,7 +129,7 @@ class ClusterDeploymentActiveLifetimeTest {
             ctxHolder.set(context);
             return context.dormant();
         };
-        fsm = Fsm.fsm("cluster-deployment", SELF.id(), factory);
+        fsm = FsmTestHarness.harness("cluster-deployment-" + SELF.id(), factory).fsm();
     }
 
     private static void await(CountDownLatch latch) {
@@ -427,6 +433,41 @@ class ClusterDeploymentActiveLifetimeTest {
                 return List.of(self);
             }
         };
+    }
+
+    /// #4046: the end of a test ends the lifetime of every FSM that test created, by the production path (`Shutdown`), so no timer
+    /// the test's FSM armed can fire inside a later test. The pair runs in order: the first leaves a `scheduleInTerm` timer armed on
+    /// its FSM and returns without ending anything; the second runs after the first's end-of-test step and reads that lifetime. The
+    /// observable is the lifetime, not a wait: an ended lifetime holds no armed timer and refuses every later arm, so the task
+    /// cannot run. Red when the end-of-test step is removed: the first test's lifetime is then still live and armed.
+    @Nested
+    @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+    class EndOfTestEndsEveryFsmLifetime {
+        private static final AtomicReference<OwnerLifetime> LEFT_ARMED = new AtomicReference<>();
+
+        @Test
+        @Order(1)
+        void aTimerArmedByThisTestsFsm_isLeftArmedWhenTheTestReturns() {
+            build();
+            var active = enter();
+            var lifetime = fsm.entered().lifetime();
+            var before = lifetime.size();
+
+            trigger(Site.TRANSIENT_FAILURE_RETRY, active);
+
+            assertThat(lifetime.size()).as("precondition: the scheduleInTerm timer is armed on the entry's lifetime").isGreaterThan(before);
+            LEFT_ARMED.set(lifetime);
+        }
+
+        @Test
+        @Order(2)
+        void theFsmTimerLeftArmedByThePreviousTest_wasEndedWithThatTest() {
+            var lifetime = LEFT_ARMED.get();
+
+            assertThat(lifetime).as("precondition: the previous test ran").isNotNull();
+            assertThat(lifetime.isEnded()).as("#4046: the end of the test ended its FSM's lifetime").isTrue();
+            assertThat(lifetime.size()).as("and cancelled every timer armed on it, so none can fire in this test").isZero();
+        }
     }
 
     private static Serializer stubSerializer() {

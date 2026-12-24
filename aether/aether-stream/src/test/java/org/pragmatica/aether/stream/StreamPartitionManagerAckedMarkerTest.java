@@ -500,7 +500,7 @@ class StreamPartitionManagerAckedMarkerTest {
         manager.ownerLease(leaseValid::get);
         manager.ownershipRecords((_, _) -> Option.option(committed.get()));
         manager.ownerWriteAdmission((_, _) -> remoteOwner.get());
-        manager.ownerServeGate((_, _) -> gate.get());
+        manager.ownerServeGate((gateStream, gatePartition) -> gate.get().map(_ -> Option.some(manager.currentOwnerEpoch(gateStream, gatePartition))));
         manager.placementRoleSupplier((_, _) -> role.get());
         manager.createStream(config()).onFailure(cause -> fail(cause.message()));
     }

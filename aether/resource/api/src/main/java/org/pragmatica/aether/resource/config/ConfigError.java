@@ -19,6 +19,11 @@ public sealed interface ConfigError extends Cause {
         public String message() {
             return "Failed to parse configuration from " + location + ": " + reason;
         }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to parse configuration";
+        }
     }
 
     /// #1455: a key that is present but not of the requested type is a failed read, not an absent key.

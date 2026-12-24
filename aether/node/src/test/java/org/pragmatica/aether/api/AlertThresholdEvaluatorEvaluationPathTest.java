@@ -14,6 +14,7 @@ import org.pragmatica.aether.metrics.ClusterSyncCollector;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.hlc.HlcClock;
@@ -53,7 +54,7 @@ class AlertThresholdEvaluatorEvaluationPathTest {
 
     @SuppressWarnings("unchecked")
     private static AlertManager manager() {
-        return AlertManager.alertManager(Mockito.mock(org.pragmatica.cluster.node.rabia.RabiaNode.class),
+        return AlertManager.alertManager(Mockito.mock(ClusterNode.class),
                                          (KVStore<AetherKey, AetherValue>) Mockito.mock(KVStore.class));
     }
 

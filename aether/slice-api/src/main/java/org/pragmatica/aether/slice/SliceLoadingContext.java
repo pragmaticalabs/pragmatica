@@ -155,7 +155,7 @@ public final class SliceLoadingContext implements SliceCreationContext {
     ///
     /// Read through the [java.util.concurrent.atomic.AtomicReference] on each call for the same
     /// reason: a facade captured at construction time would latch the pre-materialization absence.
-    /// `DependencyResolver#materializeThenResolve` attaches the composite strictly before the
+    /// `DependencyResolver#materializeThenCreate` attaches the composite strictly before the
     /// generated factory runs — synchronously, deliberately — and that factory is the first reader.
     ///
     /// When no composite is attached the result is a REFUSAL that names itself, not a degradation:

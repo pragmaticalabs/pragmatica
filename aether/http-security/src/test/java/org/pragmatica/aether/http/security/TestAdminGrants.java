@@ -14,6 +14,7 @@ import org.pragmatica.aether.http.handler.security.SecurityPolicy;
 import org.pragmatica.aether.http.security.AdminGrant.RequestScope;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Cause;
 
 
 /// The one test-grant fixture: a live [AdminGrant] for a test's write, obtained the way a request obtains it. A test
@@ -40,9 +41,26 @@ public final class TestAdminGrants {
     private static AdminGrant mintedGrant() {
         return ADMIN_AUTHENTICATOR.authenticate(adminRequest(),
                                                 SecurityPolicy.authenticated())
-                                  .map(Authenticated::grant)
+                                  .flatMap(Authenticated::liveGrant)
                                   .or(Option.none())
                                   .or(TestAdminGrants::unminted);
+    }
+
+    /// True when a grant was minted for this request, whether it is still live or its request scope has ended: the
+    /// question a test asks of an `Authenticated` it read after the request returned.
+    public static boolean minted(Authenticated authenticated) {
+        return authenticated.liveGrant()
+                            .fold(TestAdminGrants::isDead, Option::isPresent);
+    }
+
+    /// True when the gated accessor refuses the grant as dead: one was minted and its request scope is not bound here.
+    public static boolean refusedAsDead(Authenticated authenticated) {
+        return authenticated.liveGrant()
+                            .fold(TestAdminGrants::isDead, _ -> false);
+    }
+
+    private static boolean isDead(Cause cause) {
+        return cause == SecurityError.DEAD_GRANT;
     }
 
     // A fixture fault, never a business path: the test ADMIN key always matches, so no grant means the fixture broke.

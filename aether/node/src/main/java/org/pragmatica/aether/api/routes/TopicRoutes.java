@@ -247,7 +247,7 @@ public final class TopicRoutes implements RouteSource {
         }
 
         static Committed unreadable(Cause cause) {
-            return new Committed(Option.none(), "", cause.message());
+            return new Committed(Option.none(), "", cause.clientMessage());
         }
     }
 

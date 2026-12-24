@@ -378,7 +378,7 @@ class JwtSecurityValidatorTest {
 
             return validator.authenticate(requestWithToken(buildToken(claims)), SecurityPolicy.bearerTokenRequired())
                             .onFailure(cause -> fail("Expected success but got: " + cause.message()))
-                            .map(Authenticated::grant)
+                            .map(Authenticated::mintedGrant)
                             .or(Option.none());
         }
     }
@@ -595,9 +595,9 @@ class JwtSecurityValidatorTest {
 
     @Test
     void authenticate_mintsNone_onAnonymousPaths() {
-        assertThat(validator.authenticate(requestWithoutToken(), SecurityPolicy.publicRoute()).map(Authenticated::grant).or(Option.none()).isPresent())
+        assertThat(validator.authenticate(requestWithoutToken(), SecurityPolicy.publicRoute()).map(Authenticated::mintedGrant).or(Option.none()).isPresent())
             .as("the Public path is anonymous: it mints no grant").isFalse();
-        assertThat(validator.authenticate(requestWithoutToken(), SecurityPolicy.optional()).map(Authenticated::grant).or(Option.none()).isPresent())
+        assertThat(validator.authenticate(requestWithoutToken(), SecurityPolicy.optional()).map(Authenticated::mintedGrant).or(Option.none()).isPresent())
             .as("the OptionalAuth path with no token is anonymous: it mints no grant").isFalse();
     }
 

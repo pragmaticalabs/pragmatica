@@ -26,7 +26,7 @@ import org.pragmatica.dht.DHTRebalancerTest.TimedSend;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -47,8 +47,6 @@ class DepartureProbeDeadlineTest {
     private static final DHTConfig RF1 = new DHTConfig(1, 1, 1, DHTConfig.DEFAULT_TIMEOUT);
     private static final long WINDOW_MS = 600;
     private static final long RESEND_MS = 1_000;
-    private static final long DATA_ACK_MS = 400;
-    private static final long PROBE_ANSWER_MS = 300;
 
     @Test
     @Timeout(20)
@@ -59,23 +57,34 @@ class DepartureProbeDeadlineTest {
         node.putLocal(key("late-probe"), value("payload")).await();
         var self = new AtomicReference<ScriptedNetwork>();
         var lateAnswerSent = new AtomicBoolean();
+        var registry = new ConcurrentHashMap<String, DeparturePushRun.Page>();
         var network = ScriptedNetwork.scripted((index, sent) -> index == 0
-                                                                ? answerLater(self, sent, DATA_ACK_MS)
+                                                                ? Reply.ACK
                                                                 : Reply.DROP);
         self.set(network);
         network.probesAnswer(probe -> lateAnswerSent.getAndSet(true)
                                       ? Reply.DROP
-                                      : answerLater(self, probe, PROBE_ANSWER_MS));
-        var run = direct(node, network, WINDOW_MS, RESEND_MS, Set::of);
+                                      : answerAfterRetired(self, registry, probe));
+        var run = direct(node, network, WINDOW_MS, RESEND_MS, Set::of, new AtomicReference<>(), () -> false, registry);
 
         assertThat(lateAnswerSent).as("the pre-exit probe went out").isTrue();
         assertThat(run.report().owed()).as("a probe answer after the attempts deadline covers nothing").isEqualTo(1);
     }
 
-    /// `sent` is acked `delayMs` later, from another thread.
-    private static Reply answerLater(AtomicReference<ScriptedNetwork> self, TimedSend sent, long delayMs) {
-        CompletableFuture.runAsync(() -> self.get().deliver(sent, Reply.ACK),
-                                   CompletableFuture.delayedExecutor(delayMs, TimeUnit.MILLISECONDS));
+    /// The probe is answered (ACK, from another thread) only once the run itself retired its page: the attempts deadline ended the probe's
+    /// wait (the deadline timer fired, a consequence this test observes, not a duration it guesses) and the run took the page out of the
+    /// registry that routes acks. The answer is by construction after the deadline, whatever the timer's lateness.
+    private static Reply answerAfterRetired(AtomicReference<ScriptedNetwork> self,
+                                            ConcurrentHashMap<String, DeparturePushRun.Page> registry,
+                                            TimedSend probe) {
+        CompletableFuture.runAsync(() -> deliverOnceRetired(self.get(), registry, probe));
         return Reply.DROP;
+    }
+
+    private static void deliverOnceRetired(ScriptedNetwork network,
+                                           ConcurrentHashMap<String, DeparturePushRun.Page> registry,
+                                           TimedSend probe) {
+        EventWait.until(() -> !registry.containsKey(probe.response().requestId()));
+        network.deliver(probe, Reply.ACK);
     }
 }

@@ -9,19 +9,22 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
-import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactId;
 import org.pragmatica.aether.artifact.GroupId;
 import org.pragmatica.aether.artifact.Version;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactPointerKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactContentValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactPointerValue;
 import org.pragmatica.dht.DHTConfig;
 import org.pragmatica.dht.DHTConfig.DhtRetryPolicy;
 import org.pragmatica.dht.DHTError;
@@ -48,26 +51,15 @@ import static org.pragmatica.lang.Unit.unit;
 
 
 public interface ArtifactStore {
-    /// Every artifact-store DHT key (metadata, file list, version list) starts with this.
-    String KEY_PREFIX = "artifacts/";
-    /// Only a file's metadata key ends with this. The file-list and version-list keys share [#KEY_PREFIX] but are
-    /// routinely absent (a first deploy reads them before writing), so they must not WARN.
-    String METADATA_KEY_SUFFIX = "/meta";
-
-    /// Whether a hex-encoded DHT key is an artifact's METADATA key: the one key whose absence means "this artifact
-    /// is not deployed". Total on any string: it compares in hex space, never decoding.
-    static boolean isArtifactMetadataKeyHex(String keyHex) {
-        var hex = HexFormat.of();
-
-        return keyHex.startsWith(hex.formatHex(KEY_PREFIX.getBytes(StandardCharsets.UTF_8))) && keyHex.endsWith(hex.formatHex(METADATA_KEY_SUFFIX.getBytes(StandardCharsets.UTF_8)));
-    }
-
     /// The store is keyed per FILE (#281): a coordinate's jar, pom and classified files are
     /// distinct entries. The `Artifact`-typed operations address the coordinate's PRIMARY file
     /// (`<artifactId>-<version>.jar`), which is what slice resolution means by "the artifact".
     Promise<DeployResult> deploy(ArtifactFile file, byte[] content);
     Promise<byte[]> resolve(ArtifactFile file);
     Promise<ResolvedArtifact> resolveWithMetadata(ArtifactFile file);
+    /// Whether the file is deployed and its version is not archived. It answers POINTER presence only (ruling C-D7U2-1.am4 F2): it
+    /// reads the file's committed pointer and the one archived predicate, never the manifest block the pointer names, so a true
+    /// `exists` can still resolve as [ArtifactStoreError.ResolveFailed] when that manifest block is lost.
     Promise<Boolean> exists(ArtifactFile file);
     /// Archives the whole version `artifact` belongs to (#1778): its files stop resolving and the version
     /// leaves the versions list, but every key is KEPT, so "absent" still means "never written" and no
@@ -428,8 +420,8 @@ class ArtifactStoreImpl implements ArtifactStore {
     /// request. The probability of hitting this scales with chunk count, so multi-chunk
     /// artifacts (≥1MB) are especially vulnerable.
     ///
-    /// Applied to writes (`dhtPutWithRetry`, `storagePutWithRetry`) and reads
-    /// (`dhtGetWithRetry`, `storageGetWithRetry`). Attempts and `TimeSpan` backoff come
+    /// Applied to writes (`storagePutWithRetry`) and reads
+    /// (`storageGetWithRetry`). Attempts and `TimeSpan` backoff come
     /// from `DHTConfig.DhtRetryPolicy` (default 3 attempts, 100/250/500ms) — no hardcoded
     /// millis literals here.
     ///
@@ -439,7 +431,6 @@ class ArtifactStoreImpl implements ArtifactStore {
     /// `Option.empty()` (legitimate "not found") is NEVER retried — only a transient
     /// FAILURE triggers a retry.
     private final DhtRetryPolicy retryPolicy;
-    private final DHTClient dht;
     private final StorageInstance storage;
     private final TimeSpan resolveBase;
     private final TimeSpan resolvePerChunk;
@@ -449,7 +440,6 @@ class ArtifactStoreImpl implements ArtifactStore {
     private final LongSupplier clock;
     private final ArtifactVersionIndex versionIndex;
     /// Serializes this node's read-merge-write rewrites of the per-version file list in the DHT.
-    private final KeyedSequencer sequencer = new KeyedSequencer();
     private final AtomicInteger artifactCount = new AtomicInteger(0);
     private final AtomicInteger chunkCount = new AtomicInteger(0);
 
@@ -540,7 +530,6 @@ class ArtifactStoreImpl implements ArtifactStore {
         this.clock = clock;
         this.versionIndex = versionIndex;
         this.readFailureSink = readFailureSink;
-        this.dht = dht;
         this.storage = storage;
         this.retryPolicy = retryPolicy;
         this.resolveBase = resolveBase;
@@ -579,7 +568,7 @@ class ArtifactStoreImpl implements ArtifactStore {
         // failure before the test harness's curl times out.
         return rejectSnapshot(file).async()
                              .flatMap(_ -> rejectIfArchived(file))
-                             .flatMap(_ -> readStoredMetadata(file))
+                             .flatMap(_ -> manifestOf(file))
                              .flatMap(stored -> stored.map(bytes -> acceptIdentical(file, bytes, digest))
                                                       .or(() -> bindThenWrite(file, content, digest)))
                              .timeout(DEPLOY_TIMEOUT);
@@ -601,24 +590,50 @@ class ArtifactStoreImpl implements ArtifactStore {
                : Promise.unitPromise();
     }
 
-    /// Archived when EITHER the consensus-committed flag or the DHT marker says so. The flag is the authority: the
-    /// marker is a DHT key on its own replica set, so a churn that loses it on every replica that answers must not
-    /// resurrect the version. The marker still covers a node whose KV has not yet applied the flag. The flag is
-    /// read first (a local read): a flagged version needs no DHT read, and a failed marker read surfaces with its
-    /// own cause (a transient `NotCaughtUp` stays transient, so it answers 503, not 500).
+    /// The ONE archived predicate (ruling C-D7U2-1.am2 Q-B), called by every reader and by [#rejectIfArchived]: the file's version is
+    /// archived when its versions-index flag is set OR any pointer of the version carries `archivedAt`. Both are local committed reads.
+    /// The pointers make it hold after a restore, where the flag (not backed up) is gone, and for a file whose pointer committed after
+    /// the archive enumerated the version's pointers: the archive stamped at least one other pointer of the version.
     private Promise<Boolean> isArchived(Artifact artifact) {
-        return versionIndex.isArchived(artifact)
-                           .flatMap(flagged -> flagged
-                                               ? Promise.success(true)
-                                               : markerPresent(artifact));
+        return Promise.all(versionIndex.isArchived(artifact),
+                           versionIndex.pointers(artifact))
+                      .map(ArtifactStoreImpl::versionArchived);
     }
 
-    private Promise<Boolean> markerPresent(Artifact artifact) {
-        return dhtGetWithRetry(archivedKey(artifact)).map(Option::isPresent);
+    private static boolean versionArchived(boolean flagged, Map<String, ArtifactPointerValue> pointers) {
+        return flagged || pointers.values()
+                                  .stream()
+                                  .anyMatch(pointer -> pointer.archivedAt()
+                                                              .isPresent());
     }
 
-    private Promise<Option<byte[]>> readStoredMetadata(ArtifactFile file) {
-        return dhtGetWithRetry(metaKey(file));
+    /// The manifest bytes of the file: none when no pointer is committed for it. A committed pointer whose manifest block is
+    /// missing FAILS ([ArtifactStoreError.ResolveFailed]): the pointer commits only after the manifest is durable, so a missing
+    /// manifest is a lost block, never "not deployed".
+    private Promise<Option<byte[]>> manifestOf(ArtifactFile file) {
+        return versionIndex.pointer(file)
+                           .flatMap(pointer -> manifestNamedBy(file, pointer));
+    }
+
+    private Promise<Option<byte[]>> manifestNamedBy(ArtifactFile file, Option<ArtifactPointerValue> pointer) {
+        return pointer.map(value -> readManifest(file, value).map(Option::some))
+                      .or(() -> Promise.success(Option.none()));
+    }
+
+    private Promise<byte[]> readManifest(ArtifactFile file, ArtifactPointerValue pointer) {
+        return ArtifactLiveSet.manifestId(pointer)
+                              .async()
+                              .flatMap(id -> readManifestBlock(file, id));
+    }
+
+    private Promise<byte[]> readManifestBlock(ArtifactFile file, BlockId id) {
+        return storageGetWithRetry(id).flatMap(bytes -> bytes.async(manifestMissing(file, id)));
+    }
+
+    private static ArtifactStoreError manifestMissing(ArtifactFile file, BlockId id) {
+        return new ArtifactStoreError.ResolveFailed(file,
+                                                    "manifest block " + id.hexString()
+                                                   + " named by the pointer is missing");
     }
 
     /// Identical content is idempotent; different content is [ArtifactStoreError.ContentConflict]. Bytes that
@@ -626,7 +641,7 @@ class ArtifactStoreImpl implements ArtifactStore {
     private Promise<DeployResult> acceptIdentical(ArtifactFile file, byte[] storedBytes, ArtifactContentValue offered) {
         return ArtifactMetadata.fromBytes(storedBytes)
                                .async(new ArtifactStoreError.MetadataUnparseable(file,
-                                                                                 keyHex(file)))
+                                                                                 pointerKeyText(file)))
                                .flatMap(stored -> acceptIfSame(file, stored, offered));
     }
 
@@ -656,12 +671,11 @@ class ArtifactStoreImpl implements ArtifactStore {
     }
 
     private Promise<DeployResult> reassertRegistration(ArtifactFile file, ArtifactMetadata stored) {
-        return registerFile(file).flatMap(_ -> publishVersion(file.artifact()))
-                           .map(_ -> new DeployResult(file.artifact(),
-                                                      stored.size(),
-                                                      stored.md5(),
-                                                      stored.sha1(),
-                                                      true));
+        return publishVersion(file.artifact()).map(_ -> new DeployResult(file.artifact(),
+                                                                         stored.size(),
+                                                                         stored.md5(),
+                                                                         stored.sha1(),
+                                                                         true));
     }
 
     /// The coordinate-to-content binding is decided ONCE, by the index (consensus in a cluster): the first digest
@@ -748,28 +762,25 @@ class ArtifactStoreImpl implements ArtifactStore {
         return resolveWithMetadata(file).map(ResolvedArtifact::content);
     }
 
-    /// A version that is archived ([#isArchived]: the consensus flag or the DHT marker) never resolves, whatever
-    /// the metadata key says. The marker is a key of its own, written once and never rewritten or removed, so any
-    /// replica that holds it wins the read ("present beats absent"); the consensus flag covers a marker lost on
-    /// every replica that answers. The check starts together with the metadata read, so a live artifact pays no
-    /// extra round trip, and it is consulted before any chunk is fetched.
+    /// A version that is archived ([#isArchived]: the index flag or any archived pointer of the version) never resolves, whatever
+    /// the file's own pointer says. The check starts together with the manifest read, so a live artifact pays no extra round trip,
+    /// and it is consulted before any chunk is fetched. The read is the file's pointer (local committed KV), then the manifest block
+    /// it names (storage).
     @Override
     public Promise<ResolvedArtifact> resolveWithMetadata(ArtifactFile file) {
         log.debug("Resolving artifact: {}", file.asString());
         var archived = isArchived(file.artifact()).timeout(resolveBase);
-        // Aggregate timeout on the metadata-read leg (chunk count not yet known here, so the
-        // resolveBase floor applies). The block fan-out leg is bounded separately in
-        // resolveChunksFromStorage with a chunk-count-scaled budget. Placed early per
-        // Promise.timeout's contract so a never-resolving dht.get is cancelled rather than a
-        // downstream transformation.
+        // Aggregate timeout on the manifest-read leg (chunk count not yet known here, so the resolveBase floor applies). The block
+        // fan-out leg is bounded separately in resolveChunksFromStorage with a chunk-count-scaled budget. Placed early per
+        // Promise.timeout's contract so a never-resolving storage get is cancelled rather than a downstream transformation.
         var startNanos = System.nanoTime();
 
-        return dhtGetWithRetry(metaKey(file)).timeout(resolveBase)
-                              .withResult(read -> reportReadFailure(file, read, startNanos))
-                              .flatMap(metaOpt -> metadataOf(file,
-                                                             metaOpt,
-                                                             elapsedMillisSince(startNanos)))
-                              .flatMap(meta -> archived.flatMap(retired -> resolveIfLive(file, meta, retired)));
+        return manifestOf(file).timeout(resolveBase)
+                         .withResult(read -> reportReadFailure(file, read, startNanos))
+                         .flatMap(manifest -> metadataOf(file,
+                                                         manifest,
+                                                         elapsedMillisSince(startNanos)))
+                         .flatMap(meta -> archived.flatMap(retired -> resolveIfLive(file, meta, retired)));
     }
 
     private Promise<ResolvedArtifact> resolveIfLive(ArtifactFile file, ArtifactMetadata meta, boolean archived) {
@@ -782,24 +793,26 @@ class ArtifactStoreImpl implements ArtifactStore {
     /// `onFailure` callback is an independent event and a caller awaiting the chain could observe an empty sink.
     @Contract
     private void reportReadFailure(ArtifactFile file, Result<Option<byte[]>> read, long startNanos) {
-        read.onFailure(cause -> readFailureSink.accept(readFailureLine(keyHex(file),
+        read.onFailure(cause -> readFailureSink.accept(readFailureLine(pointerKeyText(file),
                                                                        cause,
                                                                        elapsedMillisSince(startNanos))));
     }
 
-    private String keyHex(ArtifactFile file) {
-        return HexFormat.of().formatHex(metaKey(file));
+    /// The file's pointer key as text, the name a failure line or a cause carries; the file coordinate when no key can name it.
+    private static String pointerKeyText(ArtifactFile file) {
+        return ArtifactVersionIndex.keyOf(file)
+                                   .map(ArtifactPointerKey::asString)
+                                   .or(file.asString());
     }
 
     private static long elapsedMillisSince(long startNanos) {
         return (System.nanoTime() - startNanos) / 1_000_000L;
     }
 
-    /// The line for a metadata read that did not complete. `outcome=timed-out` is a read the aggregate timeout cut
-    /// (a target that departed mid-read never answers, so nothing reports an all-miss for it); any other failure is
-    /// `read-failed`. Joins by key hex to the DHT client's all-miss line, which covers the reads that DID complete.
-    static String readFailureLine(String keyHex, Cause cause, long elapsedMillis) {
-        return "DHT metadata read did not complete key=" + keyHex
+    /// The line for a manifest read that did not complete. `outcome=timed-out` is a read the aggregate timeout cut; any other
+    /// failure is `read-failed`. `key` names the file's pointer key.
+    static String readFailureLine(String key, Cause cause, long elapsedMillis) {
+        return "Artifact manifest read did not complete key=" + key
              + " outcome=" + (cause instanceof CoreError.Timeout
                               ? "timed-out"
                               : "read-failed")
@@ -810,7 +823,7 @@ class ArtifactStoreImpl implements ArtifactStore {
     /// Absent bytes are [ArtifactStoreError.NotFound]; present bytes that do not parse are
     /// [ArtifactStoreError.MetadataUnparseable] — the two are different facts and stay different causes.
     private Promise<ArtifactMetadata> metadataOf(ArtifactFile file, Option<byte[]> metaOpt, long elapsedMillis) {
-        var keyHex = keyHex(file);
+        var keyHex = pointerKeyText(file);
 
         return metaOpt.async(new ArtifactStoreError.NotFound(file, keyHex, elapsedMillis))
                       .flatMap(bytes -> ArtifactMetadata.fromBytes(bytes).async(new ArtifactStoreError.MetadataUnparseable(file,
@@ -819,68 +832,91 @@ class ArtifactStoreImpl implements ArtifactStore {
 
     @Override
     public Promise<Boolean> exists(ArtifactFile file) {
-        return Promise.all(dht.exists(metaKey(file)),
+        return Promise.all(versionIndex.pointer(file),
                            isArchived(file.artifact()))
                       .map(ArtifactStoreImpl::storedAndLive);
     }
 
-    private static boolean storedAndLive(boolean stored, boolean archived) {
-        return stored && !archived;
+    private static boolean storedAndLive(Option<ArtifactPointerValue> pointer, boolean archived) {
+        return pointer.isPresent() && !archived;
     }
 
+    /// The file's stored metadata (its manifest), archived or not.
     @Override
     public Promise<Option<ArtifactMetadata>> metadata(ArtifactFile file) {
-        return dht.get(metaKey(file))
-                  .map(opt -> opt.flatMap(ArtifactMetadata::fromBytes));
+        return manifestOf(file).map(manifest -> manifest.flatMap(ArtifactMetadata::fromBytes));
     }
 
-    /// The versions that are stored and not archived.
+    /// The versions that are stored and not archived by the one archived predicate ([#isArchived], ruling C-D7U2-1.am4 F3): the
+    /// index lists the unflagged versions, and a version whose pointer alone carries `archivedAt` (after a restore the flag, not
+    /// backed up, is gone) is dropped too.
     @Override
     public Promise<List<Version>> versions(GroupId groupId, ArtifactId artifactId) {
-        return versionIndex.versions(groupId, artifactId);
+        return versionIndex.versions(groupId, artifactId)
+                           .flatMap(versions -> unarchived(groupId, artifactId, versions));
     }
 
-    /// Archive is a one-way, version-wide state change (#1778). Order matters: the retention check reads the
-    /// stored files; the MARKER is written first because it is what reads obey; the versions-list flag is
-    /// written second because it only drives listing — a failure between the two leaves a version that does
-    /// not resolve but is still listed, and re-running the archive (idempotent) completes it.
+    private Promise<List<Version>> unarchived(GroupId groupId, ArtifactId artifactId, List<Version> versions) {
+        return boundedFanOut(versions,
+                             MAX_CONCURRENT_CHUNKS,
+                             version -> unlessArchived(Artifact.artifact(groupId, artifactId, version))).map(ArtifactStoreImpl::present);
+    }
+
+    private Promise<Option<Version>> unlessArchived(Artifact artifact) {
+        return isArchived(artifact).map(archived -> listed(artifact.version(), archived));
+    }
+
+    private static Option<Version> listed(Version version, boolean archived) {
+        return archived
+               ? Option.none()
+               : Option.some(version);
+    }
+
+    private static List<Version> present(List<Option<Version>> versions) {
+        return versions.stream()
+                       .flatMap(Option::stream)
+                       .toList();
+    }
+
+    /// Archive is a one-way, version-wide state change (#1778). The version's files are its committed pointers; none is
+    /// [ArtifactStoreError.VersionNotFound]. Order matters: the retention check reads the manifests those pointers name; the
+    /// POINTERS are stamped first (one batch), because they are what reads obey and what a backup carries; the versions-list flag
+    /// is set second, because it drives listing. A failure between the two leaves a version that does not resolve but is still
+    /// listed, and re-running the archive (idempotent: the merge keeps the first archive time) completes it.
     @Override
     public Promise<Unit> archive(Artifact artifact) {
         log.info("Archiving artifact: {}", artifact.asString());
 
-        return oldestDeployTime(artifact).flatMap(oldest -> checkRetention(artifact, oldest))
-                               .flatMap(_ -> writeArchiveMarker(artifact))
+        return versionIndex.pointers(artifact)
+                           .flatMap(pointers -> archiveFiles(artifact, pointers));
+    }
+
+    private Promise<Unit> archiveFiles(Artifact artifact, Map<String, ArtifactPointerValue> pointers) {
+        return oldestDeployTime(artifact, pointers).flatMap(oldest -> checkRetention(artifact, oldest))
+                               .flatMap(_ -> versionIndex.commitPointers(artifact,
+                                                                         stamped(pointers,
+                                                                                 clock.getAsLong())))
                                .flatMap(_ -> flagArchived(artifact));
     }
 
-    private Promise<Long> oldestDeployTime(Artifact artifact) {
-        return dhtGetWithRetry(filesKey(artifact)).map(ArtifactStoreImpl::fileNames)
-                              .flatMap(names -> deployTimes(artifact, names))
-                              .map(ArtifactStoreImpl::oldest);
+    private Promise<Long> oldestDeployTime(Artifact artifact, Map<String, ArtifactPointerValue> pointers) {
+        return boundedFanOut(List.copyOf(pointers.entrySet()),
+                             MAX_CONCURRENT_CHUNKS,
+                             entry -> deployTimeOf(artifact, entry)).map(ArtifactStoreImpl::oldest);
     }
 
-    private static List<String> fileNames(Option<byte[]> stored) {
-        return setOf(stored).live();
+    /// The deploy time the manifest named by the file's pointer records. A missing manifest FAILS the archive
+    /// ([ArtifactStoreError.ResolveFailed], rulings C-D7U2-1.am3 and am4 F1): it is a lost block, never "not deployed". An
+    /// unparseable manifest contributes nothing to the oldest time.
+    private Promise<Long> deployTimeOf(Artifact artifact, Map.Entry<String, ArtifactPointerValue> filePointer) {
+        return readManifest(ArtifactFile.named(artifact, filePointer.getKey()),
+                            filePointer.getValue()).map(ArtifactStoreImpl::deployedAt);
     }
 
-    private static GrowOnlySet setOf(Option<byte[]> stored) {
-        return stored.map(GrowOnlySet::growOnlySet)
-                     .or(GrowOnlySet.empty());
-    }
-
-    private Promise<List<Long>> deployTimes(Artifact artifact, List<String> fileNames) {
-        return boundedFanOut(fileNames, MAX_CONCURRENT_CHUNKS, name -> deployTimeOf(artifact, name));
-    }
-
-    /// An absent or unparseable metadata key contributes nothing to the oldest time.
-    private Promise<Long> deployTimeOf(Artifact artifact, String fileName) {
-        return dhtGetWithRetry(metaKey(artifact, fileName)).map(ArtifactStoreImpl::deployedAt);
-    }
-
-    private static long deployedAt(Option<byte[]> stored) {
-        return stored.flatMap(ArtifactMetadata::fromBytes)
-                     .map(ArtifactMetadata::deployedAt)
-                     .or(NOT_STORED);
+    private static long deployedAt(byte[] manifest) {
+        return ArtifactMetadata.fromBytes(manifest)
+                               .map(ArtifactMetadata::deployedAt)
+                               .or(NOT_STORED);
     }
 
     private static long oldest(List<Long> deployTimes) {
@@ -888,6 +924,17 @@ class ArtifactStoreImpl implements ArtifactStore {
                           .mapToLong(Long::longValue)
                           .min()
                           .orElse(NOT_STORED);
+    }
+
+    /// Every pointer of the version with `archivedAt` set; a pointer already archived keeps its first time on merge.
+    private static Map<String, ArtifactPointerValue> stamped(Map<String, ArtifactPointerValue> pointers,
+                                                             long archivedAt) {
+        return pointers.entrySet()
+                       .stream()
+                       .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey,
+                                                             entry -> ArtifactPointerValue.artifactPointerValue(entry.getValue()
+                                                                                                                     .manifestBlockId(),
+                                                                                                                Option.some(archivedAt))));
     }
 
     private Promise<Unit> checkRetention(Artifact artifact, long oldestDeployTime) {
@@ -901,18 +948,6 @@ class ArtifactStoreImpl implements ArtifactStore {
         return age >= retention
                ? Promise.unitPromise()
                : new ArtifactStoreError.RetentionNotElapsed(artifact, age, retention).promise();
-    }
-
-    /// Written once and never rewritten: an existing marker is left exactly as it is.
-    private Promise<Unit> writeArchiveMarker(Artifact artifact) {
-        return markerPresent(artifact).flatMap(archived -> putMarkerUnlessArchived(artifact, archived));
-    }
-
-    private Promise<Unit> putMarkerUnlessArchived(Artifact artifact, boolean archived) {
-        return archived
-               ? Promise.unitPromise()
-               : dhtPutWithRetry(archivedKey(artifact),
-                                 Long.toString(clock.getAsLong()).getBytes(StandardCharsets.UTF_8));
     }
 
     private Promise<Unit> flagArchived(Artifact artifact) {
@@ -932,14 +967,23 @@ class ArtifactStoreImpl implements ArtifactStore {
                                             digest.deployedAt(),
                                             hexIds);
 
-        return dhtPutWithRetry(metaKey(file),
-                               metadata.toBytes()).flatMap(_ -> publishVersion(file.artifact()))
-                              .flatMap(_ -> registerFile(file))
-                              .map(_ -> recordDeployMetrics(file,
-                                                            (int) digest.size(),
-                                                            chunkCount,
-                                                            digest.md5(),
-                                                            digest.sha1()));
+        return storagePutWithRetry(metadata.toBytes()).flatMap(manifestId -> commitPointer(file, manifestId))
+                                  .flatMap(_ -> publishVersion(file.artifact()))
+                                  .map(_ -> recordDeployMetrics(file,
+                                                                (int) digest.size(),
+                                                                chunkCount,
+                                                                digest.md5(),
+                                                                digest.sha1()));
+    }
+
+    /// THE enforcer of `intent -> bytes -> root` (dht.md U2): the pointer is committed only here, inside the success continuation of
+    /// the manifest put, so a pointer never names a manifest that is not durable. A refused manifest put fails the deploy with no
+    /// pointer; a crash between the two leaves a bound coordinate with no pointer, which an identical retry completes.
+    private Promise<Unit> commitPointer(ArtifactFile file, BlockId manifestId) {
+        return versionIndex.commitPointers(file.artifact(),
+                                           Map.of(file.fileName(),
+                                                  ArtifactPointerValue.artifactPointerValue(manifestId.hash(),
+                                                                                            Option.none())));
     }
 
     private Promise<ResolvedArtifact> resolveChunksFromStorage(ArtifactFile file, ArtifactMetadata meta) {
@@ -1101,61 +1145,6 @@ class ArtifactStoreImpl implements ArtifactStore {
         return versionIndex.publish(artifact);
     }
 
-    private Promise<Unit> registerFile(ArtifactFile file) {
-        return rewriteSet(filesKey(file.artifact()),
-                          files -> files.add(file.fileName()));
-    }
-
-    /// Read-merge-write on the per-version FILE list, a grow-only set in the DHT: `change` can only add an entry, and
-    /// the result is merged with whatever was read, so the write never removes one. Rewrites of one key on THIS node
-    /// run one at a time ([KeyedSequencer]). Across nodes the DHT has no conditional put, so two nodes adding files
-    /// to one version at once can overwrite each other's write; the list only dates the version for the archive
-    /// retention check, and a missing entry can only make that check stricter. The versions of an artifact are NOT
-    /// kept here: they live in the [ArtifactVersionIndex], which a node backs with consensus.
-    private Promise<Unit> rewriteSet(byte[] key, UnaryOperator<GrowOnlySet> change) {
-        return sequencer.sequence(new String(key, StandardCharsets.UTF_8), () -> mergeAndWrite(key, change));
-    }
-
-    private Promise<Unit> mergeAndWrite(byte[] key, UnaryOperator<GrowOnlySet> change) {
-        return dhtGetWithRetry(key).map(ArtifactStoreImpl::setOf)
-                              .map(change::apply)
-                              .flatMap(set -> dhtPutWithRetry(key,
-                                                              set.toBytes()));
-    }
-
-    private Promise<Unit> dhtPutWithRetry(byte[] key, byte[] value) {
-        return dhtPutWithRetry(key, value, 0);
-    }
-
-    private Promise<Unit> dhtPutWithRetry(byte[] key, byte[] value, int attempt) {
-        var result = Promise.<Unit> promise();
-
-        dht.put(key, value)
-           .onResult(r -> r.onSuccess(_ -> result.resolve(r))
-                           .onFailure(cause -> handlePutFailure(key, value, attempt, cause, result)));
-
-        return result;
-    }
-
-    private void handlePutFailure(byte[] key, byte[] value, int attempt, Cause cause, Promise<Unit> result) {
-        var nextAttempt = attempt + 1;
-
-        if (!isTransientDhtFailure(cause) || nextAttempt >= retryPolicy.maxAttempts()) {
-            result.fail(cause);
-
-            return;
-        }
-
-        var backoff = retryPolicy.backoffFor(attempt);
-
-        log.warn("DHT put attempt {} of {} failed (transient): {}; retrying after {}ms",
-                 nextAttempt,
-                 retryPolicy.maxAttempts(),
-                 cause.message(),
-                 backoff.millis());
-        SharedScheduler.schedule(() -> dhtPutWithRetry(key, value, nextAttempt).onResult(result::resolve), backoff);
-    }
-
     /// `NotCaughtUp` (#1777 track 2) is a read that met replicas still filling after a ring change: retried like
     /// an unreachable quorum, and never mistaken for an answer about the artifact. `WriteIndeterminate` (#1818,
     /// the owner's fence ruling) is a put that lost its quorum to owner-epoch fences and may have been applied:
@@ -1166,46 +1155,7 @@ class ArtifactStoreImpl implements ArtifactStore {
         return cause instanceof DHTError.PeerUnreachable || cause instanceof DHTError.QuorumNotReached || cause instanceof DHTError.NotCaughtUp || cause instanceof DHTError.WriteIndeterminate || cause instanceof DHTError.OwnershipNotApplied || cause instanceof DHTError.ReplicationUnresolved;
     }
 
-    /// Bounded retry for the DHT READ/resolve path. Mirrors `dhtPutWithRetry` but guards
-    /// the quorum-read that `DistributedDHTClient.get` performs: a read targeting a
-    /// still-JOINING peer surfaces as a transient `QuorumNotReached`/`PeerUnreachable`
-    /// that otherwise hangs until the 30s `operationTimeout`, manifesting as an HTTP 500
-    /// on `/api/blueprints/deploy`. CRITICAL: a successful `Option.empty()` is a legitimate
-    /// "not found" and is NEVER retried — only a transient FAILURE triggers a retry.
-    private Promise<Option<byte[]>> dhtGetWithRetry(byte[] key) {
-        return dhtGetWithRetry(key, 0);
-    }
-
-    private Promise<Option<byte[]>> dhtGetWithRetry(byte[] key, int attempt) {
-        var result = Promise.<Option<byte[]>> promise();
-
-        dht.get(key)
-           .onResult(r -> r.onSuccess(_ -> result.resolve(r))
-                           .onFailure(cause -> handleGetFailure(key, attempt, cause, result)));
-
-        return result;
-    }
-
-    private void handleGetFailure(byte[] key, int attempt, Cause cause, Promise<Option<byte[]>> result) {
-        var nextAttempt = attempt + 1;
-
-        if (!isTransientDhtFailure(cause) || nextAttempt >= retryPolicy.maxAttempts()) {
-            result.fail(cause);
-
-            return;
-        }
-
-        var backoff = retryPolicy.backoffFor(attempt);
-
-        log.warn("DHT get attempt {} of {} failed (transient): {}; retrying after {}ms",
-                 nextAttempt,
-                 retryPolicy.maxAttempts(),
-                 cause.message(),
-                 backoff.millis());
-        SharedScheduler.schedule(() -> dhtGetWithRetry(key, nextAttempt).onResult(result::resolve), backoff);
-    }
-
-    /// Per-chunk read variant of `dhtGetWithRetry` for the resolve fan-out. The artifact
+    /// Storage block read with retry, for the manifest read and the resolve fan-out. The artifact
     /// `storage` instance's durable tier is the DHT, so `storage.get` propagates the same
     /// transient `PeerUnreachable`/`QuorumNotReached` failures as direct `dht.get`. A
     /// successful `Option.empty()` (chunk genuinely absent) is treated by the caller as a
@@ -1243,7 +1193,7 @@ class ArtifactStoreImpl implements ArtifactStore {
         SharedScheduler.schedule(() -> storageGetWithRetry(id, nextAttempt).onResult(result::resolve), backoff);
     }
 
-    /// Per-chunk variant of `dhtPutWithRetry` for the deploy fan-out. The artifact
+    /// Storage block write with retry, for the deploy fan-out and the manifest put. The artifact
     /// `storage` instance's durable tier is the DHT (see `StorageFactory.createAll`'s synthesized
     /// default `artifacts` instance), so `storage.put` propagates the same transient
     /// `PeerUnreachable`/`QuorumNotReached` failures as direct `dht.put`. Chunk writes are
@@ -1292,46 +1242,6 @@ class ArtifactStoreImpl implements ArtifactStore {
         log.info("Deployed artifact: {} ({} chunks)", file.asString(), chunks);
 
         return new DeployResult(file.artifact(), contentLength, md5, sha1);
-    }
-
-    /// Storage format, pinned by `ArtifactStoreTest.KeyShapeTests`: one metadata key per FILE —
-    /// `artifacts/<group>/<artifact>/<version>/<file name>/meta` with the EXACT file name, the primary jar
-    /// included (`.../lib-1.0.0.jar/meta`). The pre-#281 GAV-only key (`.../<version>/meta`) is NOT read:
-    /// artifact-store contents are cluster DHT state with no pre-GA compatibility promise.
-    private byte[] metaKey(ArtifactFile file) {
-        return metaKey(file.artifact(), file.fileName());
-    }
-
-    private byte[] metaKey(Artifact artifact, String fileName) {
-        var key = KEY_PREFIX + artifact.groupId().id()
-                + "/" + artifact.artifactId().id()
-                + "/" + artifact.version().withQualifier()
-                + "/" + fileName + METADATA_KEY_SUFFIX;
-
-        return key.getBytes(StandardCharsets.UTF_8);
-    }
-
-    /// The version's archive marker — `artifacts/<group>/<artifact>/<version>/archived`. Its mere presence
-    /// is the state `archived`; the value is the archive time in epoch millis. It is not a metadata key
-    /// (no `/meta` suffix), so its routine absence is not reported as a missing artifact.
-    private byte[] archivedKey(Artifact artifact) {
-        var key = KEY_PREFIX + artifact.groupId().id()
-                + "/" + artifact.artifactId().id()
-                + "/" + artifact.version().withQualifier()
-                + "/archived";
-
-        return key.getBytes(StandardCharsets.UTF_8);
-    }
-
-    /// The files deployed for one version — `artifacts/<group>/<artifact>/<version>/files` — a grow-only
-    /// set, so an archive can find every file of the version to date its retention.
-    private byte[] filesKey(Artifact artifact) {
-        var key = KEY_PREFIX + artifact.groupId().id()
-                + "/" + artifact.artifactId().id()
-                + "/" + artifact.version().withQualifier()
-                + "/files";
-
-        return key.getBytes(StandardCharsets.UTF_8);
     }
 
     private List<byte[]> splitIntoChunks(byte[] content) {

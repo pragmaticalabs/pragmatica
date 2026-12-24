@@ -1,0 +1,3 @@
+# VO-01 ratchet (#3020): zero sites at the gate, so a new factory-less record fails jbct:check here.
+[lint.rules]
+JBCT-VO-01 = "error"

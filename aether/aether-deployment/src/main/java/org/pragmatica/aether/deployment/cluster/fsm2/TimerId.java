@@ -18,7 +18,13 @@ public record TimerId(Kind kind, String subject) {
         /// The re-read of an unresolved C17 / C17s (R-4.3.0).
         DEPARTING_REREAD,
         /// One step of a drain loop (C18).
-        DRAIN_STEP
+        DRAIN_STEP,
+        /// Lane L5a: `join_timeout` elapsed for an admitted node (membership spec, membership.md:262-263), the membership step's
+        /// `JoinTimeout` input. Lane L7c arms it on every committed `ADMITTED` record (`Lifecycle.armJoinTimeout`, ruling C-L5A-1).
+        JOIN_TIMEOUT,
+        /// Lane L7h: the leader's quorum heartbeat interval elapsed (membership N-3, `quorum_heartbeat_interval`), the
+        /// membership step's `HeartbeatTick` input. Scheduled at `Rebuild` and again on each firing (ruling C-L9-1).
+        HEARTBEAT
     }
 
     public static TimerId timerId(Kind kind, String subject) {

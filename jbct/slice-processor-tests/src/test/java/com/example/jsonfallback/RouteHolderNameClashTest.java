@@ -73,7 +73,7 @@ class RouteHolderNameClashTest {
             fileManager.setLocationFromPaths(StandardLocation.CLASS_OUTPUT, List.of(classes));
             fileManager.setLocationFromPaths(StandardLocation.SOURCE_OUTPUT, List.of(Files.createDirectories(tempDir.resolve("generated"))));
             fileManager.setLocationFromPaths(StandardLocation.CLASS_PATH, testClasspath());
-            var options = List.of("--release", Integer.toString(Runtime.version().feature()), "--enable-preview");
+            var options = List.of("--release", Integer.toString(Runtime.version().feature()));
             var task = compiler.getTask(null, fileManager, collector, options, null, fileManager.getJavaFileObjectsFromPaths(sources));
 
             task.setProcessors(List.of(new SliceProcessor()));

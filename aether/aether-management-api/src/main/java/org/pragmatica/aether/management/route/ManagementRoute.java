@@ -96,11 +96,6 @@ public enum ManagementRoute {
     DEPLOY_PROMOTE(POST, "/deploy/promote", List.of("id"), taskGroup(STRATEGIES)),
     DEPLOY_ROLLBACK(POST, "/deploy/rollback", List.of("id"), taskGroup(STRATEGIES)),
     DEPLOY_COMPLETE(POST, "/deploy/complete", List.of("id"), taskGroup(STRATEGIES)),
-    AB_TEST_LIST(GET, "/ab-tests", List.of(), taskGroup(STRATEGIES)),
-    AB_TEST_GET(GET, "/ab-tests", List.of("id"), taskGroup(STRATEGIES)),
-    AB_TEST_METRICS(GET, "/ab-tests/metrics", List.of("id"), taskGroup(STRATEGIES)),
-    AB_TEST_CREATE(POST, "/ab-tests/create", List.of(), taskGroup(STRATEGIES)),
-    AB_TEST_CONCLUDE(POST, "/ab-tests/conclude", List.of("id"), taskGroup(STRATEGIES)),
     BLUEPRINT_LIST(GET, "/blueprints", List.of(), taskGroup(DEPLOYMENT)),
     BLUEPRINT_PUBLISH_BODY(POST, "/blueprints", List.of(), taskGroup(DEPLOYMENT)),
     BLUEPRINT_GET(GET, "/blueprints", List.of("id"), taskGroup(DEPLOYMENT)),
@@ -460,7 +455,6 @@ public enum ManagementRoute {
     OBSERVABILITY_CONFIG_GET_ONE(GET, "/observability/config", List.of("artifact", "method"), LEADER),
     OBSERVABILITY_CONFIG_SET(POST, "/observability/config", List.of(), LEADER),
     OBSERVABILITY_CONFIG_DELETE(DELETE, "/observability/config", List.of("artifact", "method"), LEADER),
-    DHT_INJECT(POST, "/dht/inject", List.of(), LOCAL),
     DHT_REPLICATION_MAP(GET, "/dht/replication-map", List.of(), LOCAL);
     /// Composed at this ONE site (management-api-versioning-spec.md §2.1): every entry above whose
     /// second argument is a plain `String` gets `API_BASE` prepended automatically by the canonical

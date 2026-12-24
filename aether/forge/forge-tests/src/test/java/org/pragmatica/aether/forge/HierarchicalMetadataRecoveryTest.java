@@ -148,7 +148,7 @@ class HierarchicalMetadataRecoveryTest {
                                                                                                                                                                                0,
                                                                                                                                                                                0,
                                                                                                                                                                                java.util.Set.of(),
-                                                                                                                                                                               java.util.Set.of(),
+                                                                                                                                                                               Map.of(),
                                                                                                                                                                                Map.of(),
                                                                                                                                                                                java.util.Set.of(),
                                                                                                                                                                                false,

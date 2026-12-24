@@ -43,7 +43,7 @@ import static org.pragmatica.lang.Unit.unit;
 /// Each instance has its own name, tier configuration, and metadata tracking.
 public interface StorageInstance {
     /// The largest block an instance accepts unless built with another limit (`max_block_bytes` in the instance's
-    /// `[storage.<name>]` section). A put, putRef or swapRef of more bytes fails with [StorageError.BlockTooLarge]
+    /// `[storage.<name>]` section). A put, putRef, swapRef or seal of more bytes fails with [StorageError.BlockTooLarge]
     /// before anything is claimed or written. Callers that split larger content (the content store, the artifact
     /// store) cut it into blocks that fit: the content store refuses, when it is provisioned, a chunk size whose
     /// blocks would not ([ContentStoreConfig#validatedAgainst]).
@@ -275,8 +275,16 @@ public interface StorageInstance {
     /// name outside the log-name grammar (segments of letters, digits, `_`, `-`, and `.`, `@`, `:` after the first
     /// character, joined by single `/`), with [StorageError.ReservedLogName] for a name whose first segment is one
     /// the storage keeps for its own files (compared case-insensitively), and with [StorageError.LogsUnsupported] on an
-    /// instance without a log root. See [AppendLog] for what a log is, and what it is never used for.
+    /// instance without a log root. Fails with [WriterGate.Closed], creating nothing, once the instance's [WriterGate] is closed.
+    /// See [AppendLog] for what a log is, and what it is never used for.
     default Result<AppendLog> openLog(String name) {
+        return openLog(name, AppendLog.NO_HELD_BOUND);
+    }
+
+    /// [#openLog(String)] for a caller whose process has published `processPromise`, the highest record offset it has acknowledged
+    /// as durable for the log ([AppendLog#NO_HELD_BOUND] for none): a log that holds less, or is not there, fails
+    /// [AppendLog.WalError.LogDamaged] (C-A2-5).
+    default Result<AppendLog> openLog(String name, long processPromise) {
         return StorageError.LogsUnsupported.logsUnsupported(name()).result();
     }
 
@@ -290,12 +298,22 @@ public interface StorageInstance {
     /// The extent of log `name` -- lowest and highest valid offsets, valid and total bytes -- READ-ONLY
     /// ([AppendLog#inspect]; #1569 A3/A4): a torn tail is reported, never cut.
     default Result<AppendLog.LogExtent> inspectLog(String name) {
+        return inspectLog(name, AppendLog.NO_HELD_BOUND);
+    }
+
+    /// [#inspectLog(String)] for a caller that has published `processPromise` for the log ([AppendLog#inspect(Path, long)]).
+    default Result<AppendLog.LogExtent> inspectLog(String name, long processPromise) {
         return StorageError.LogsUnsupported.logsUnsupported(name()).result();
     }
 
     /// A page of log `name` -- up to `maxRecords` records at or above `fromOffset`, scanned from byte `startPosition` --
-    /// READ-ONLY ([AppendLog#readRange]; #1759): nothing is opened, recovered or cut.
-    default Result<AppendLog.RangePage> readLogRange(String name, long fromOffset, int maxRecords, long startPosition) {
+    /// READ-ONLY ([AppendLog#readRange]; #1759): nothing is opened, recovered or cut. `heldBound` is the highest offset the
+    /// caller has acknowledged as durable ([AppendLog#NO_HELD_BOUND] for none).
+    default Result<AppendLog.RangePage> readLogRange(String name,
+                                                     long fromOffset,
+                                                     int maxRecords,
+                                                     long startPosition,
+                                                     long heldBound) {
         return StorageError.LogsUnsupported.logsUnsupported(name()).result();
     }
 
@@ -315,8 +333,9 @@ public interface StorageInstance {
     ///      existing record may belong to a write still in flight;
     ///   2. `refName` is pointed at the block, with [#putRef]'s counting;
     ///   3. [AppendLog#sealedThrough] advances to `toOffset`, which is what lets [AppendLog#truncate] pass it.
-    /// The maximum block size does not apply to a seal: the sealer chooses the range, and `streams`, the only
-    /// instance that seals, has no cap.
+    /// A block over the instance's maximum block size ([#maxBlockBytes]) is refused with [StorageError.BlockTooLarge]
+    /// before anything is written: the room a disk guard keeps for a seal is one maximum block, so a larger one could find
+    /// the volume too full for good. The sealer cuts its range so that the packed block fits.
     /// A failure at any step leaves the log's seal bound where it was, so its records stay. "Durable" here
     /// means a tier reporting [StorageTier#isDurable] -- the local disk, or an S3 tier built from config (#249): an
     /// in-memory DHT tier never counts (#1544), and an instance with no
@@ -333,7 +352,17 @@ public interface StorageInstance {
     ///
     /// Once the write has succeeded, versions more than the instance's [AnchorRetention] below `version` are pruned in
     /// the background, at most one prune per anchor at a time. A prune failure is logged and counted, never returned.
+    ///
+    /// An ordinary write for the disk guard ([AhseDiskGuard]): refused below the critical watermark.
     default Promise<Unit> putAnchor(AnchorName name, long version, byte[] value) {
+        return AnchorError.NoDurableTier.noDurableTier(name()).promise();
+    }
+
+    /// [#putAnchor] for the anchor that frees space once it is durable: a seal's, after which its log truncates, and
+    /// retention's, after which blocks are deleted (#4212). For the disk guard it is of the same class as [#seal]'s block, so it
+    /// may use the band below the critical watermark: as an ordinary write it would be refused on a full volume, and nothing
+    /// could then free space there again. For no other anchor. Every other guarantee is [#putAnchor]'s.
+    default Promise<Unit> putReclaimAnchor(AnchorName name, long version, byte[] value) {
         return AnchorError.NoDurableTier.noDurableTier(name()).promise();
     }
 
@@ -486,6 +515,30 @@ public interface StorageInstance {
                                            Consumer<BlockId> accessListener,
                                            int maxBlockBytes,
                                            AnchorRetention anchorRetention) {
+        return storageInstance(name,
+                               tiers,
+                               metadataStore,
+                               writePolicy,
+                               logRoot,
+                               tornTailSink,
+                               accessListener,
+                               maxBlockBytes,
+                               anchorRetention,
+                               WriterGate.unguarded());
+    }
+
+    /// As above, with the gate every log this instance opens holds a permit of ([#openLog]). The caller closes the gate; an
+    /// instance built without one has a gate of its own that nobody closes.
+    static StorageInstance storageInstance(String name,
+                                           List<StorageTier> tiers,
+                                           MetadataStore metadataStore,
+                                           WritePolicy writePolicy,
+                                           Option<Path> logRoot,
+                                           AppendLog.TornTailSink tornTailSink,
+                                           Consumer<BlockId> accessListener,
+                                           int maxBlockBytes,
+                                           AnchorRetention anchorRetention,
+                                           WriterGate writerGate) {
         return new DefaultStorageInstance(name,
                                           tiers,
                                           metadataStore,
@@ -496,7 +549,8 @@ public interface StorageInstance {
                                           DefaultStorageInstance.CacheMarkerLimits.DEFAULT,
                                           System::currentTimeMillis,
                                           maxBlockBytes,
-                                          anchorRetention);
+                                          anchorRetention,
+                                          writerGate);
     }
 }
 
@@ -544,6 +598,7 @@ final class DefaultStorageInstance implements StorageInstance {
     private final MetadataStore metadataStore;
     private final WritePolicy writePolicy;
     private final Option<Path> logRoot;
+    private final WriterGate writerGate;
     private final AppendLog.TornTailSink tornTailSink;
     private final Option<WriteBehindQueue> writeBehindQueue;
 
@@ -685,7 +740,8 @@ final class DefaultStorageInstance implements StorageInstance {
              markerLimits,
              clockMillis,
              maxBlockBytes,
-             AnchorRetention.DEFAULT);
+             AnchorRetention.DEFAULT,
+             WriterGate.unguarded());
     }
 
     DefaultStorageInstance(String name,
@@ -698,7 +754,8 @@ final class DefaultStorageInstance implements StorageInstance {
                            CacheMarkerLimits markerLimits,
                            LongSupplier clockMillis,
                            int maxBlockBytes,
-                           AnchorRetention anchorRetention) {
+                           AnchorRetention anchorRetention,
+                           WriterGate writerGate) {
         this.maxBlockBytes = maxBlockBytes;
         this.anchorRetention = anchorRetention;
         this.accessListener = accessListener;
@@ -718,6 +775,7 @@ final class DefaultStorageInstance implements StorageInstance {
                                  ? none()
                                  : some(privateRequiredTiers.getLast().level());
         this.logRoot = logRoot;
+        this.writerGate = writerGate;
         this.tornTailSink = tornTailSink;
         this.writeBehindQueue = writePolicy == WritePolicy.WRITE_BEHIND
                                 ? some(WriteBehindQueue.writeBehindQueue())
@@ -756,11 +814,14 @@ final class DefaultStorageInstance implements StorageInstance {
     /// pointed at may be gone, so a marker does not make the block exist -- the tiers are asked.
     ///
     /// A claim whose write has not reached its ack point is no record of a block either (SB-02): the tiers are
-    /// asked, so `exists` answers what `get` would find.
+    /// asked, so `exists` answers what `get` would find. The same holds for a record whose bytes are in doubt (#4427).
     private boolean holdsOwnedRecord(BlockId id) {
-        return ! metadataStore.isUnacknowledged(id) && metadataStore.getLifecycle(id)
-                                                                    .map(lc -> !lc.cacheOnly())
-                                                                    .or(false);
+        return ! metadataStore.isUnacknowledged(id)
+               && metadataStore.bytesInDoubt(id)
+                               .isEmpty()
+               && metadataStore.getLifecycle(id)
+                               .map(lc -> !lc.cacheOnly())
+                               .or(false);
     }
 
     /// Fetches the block through the read waterfall only when no node-private tier holds it, and copies it
@@ -878,10 +939,11 @@ final class DefaultStorageInstance implements StorageInstance {
     /// BER (compensate by inverse): a delete of this block landed while the warm was fetching it, so what the warm
     /// just stored is the deleted block coming back. The cache copies and the cache marker (the warm's own, or the
     /// one the read made) are taken out again. The delete's own pass may have run before they existed, so it cannot be
-    /// relied on to remove them. Guarantee: a cancelled warm leaves this node holding nothing of the block; the
-    /// mechanism is the ticket [#delete] cancels, checked after the store.
+    /// relied on to remove them. Only the cache tiers are cleared, all a warm writes: a copy on a required tier belongs to a
+    /// store that came after the delete, and that store was confirmed (#4427). Guarantee: a cancelled warm leaves on this
+    /// node nothing that it stored; the mechanism is the ticket [#delete] cancels, checked after the store.
     private Promise<Boolean> takeBackCancelledWarm(BlockId id) {
-        return deleteFromPrivateTiers(id, 0).map(_ -> forgetCancelledMarker(id));
+        return deleteFromPrivateTiers(cacheTiers, id, 0).map(_ -> forgetCancelledMarker(id));
     }
 
     /// Test observation: prefetches that have not finished yet.
@@ -1015,6 +1077,7 @@ final class DefaultStorageInstance implements StorageInstance {
         return Promise.success(id)
                       .map(this::announceDelete)
                       .flatMap(_ -> deleteFromAllTiers(id, 0))
+                      .withFailure(_ -> metadataStore.doubtBytes(id))
                       .withSuccess(_ -> removeLifecycleMetadata(id, "deleted from all tiers"))
                       .withResult(_ -> deletesInFlight.remove(id));
     }
@@ -1051,7 +1114,7 @@ final class DefaultStorageInstance implements StorageInstance {
             return Promise.success(false);
         }
 
-        return deleteFromPrivateTiers(id, 0).fold(result -> collected(orphan, done, result));
+        return deleteFromPrivateTiers(tiers, id, 0).fold(result -> collected(orphan, done, result));
     }
 
     /// #2258: [#deleteFromPrivateTiers]'s claim, then the SHARED tier first and the private tiers after, for an orphan whose
@@ -1082,8 +1145,8 @@ final class DefaultStorageInstance implements StorageInstance {
 
     private Promise<Unit> deleteAuthorised(BlockId id, boolean shared) {
         return shared
-               ? deleteFromSharedTiers(id, 0).flatMap(_ -> deleteFromPrivateTiers(id, 0))
-               : deleteFromPrivateTiers(id, 0);
+               ? deleteFromSharedTiers(id, 0).flatMap(_ -> deleteFromPrivateTiers(tiers, id, 0))
+               : deleteFromPrivateTiers(tiers, id, 0);
     }
 
     private Promise<Boolean> identifiedForSharedDelete(BlockLifecycle orphan) {
@@ -1113,11 +1176,19 @@ final class DefaultStorageInstance implements StorageInstance {
     private Promise<Boolean> collected(BlockLifecycle orphan, Promise<Unit> done, Result<Unit> result) {
         var id = orphan.blockId();
 
-        result.onFailure(_ -> metadataStore.claimBlock(id, orphan));
+        result.onFailure(_ -> putBackInDoubt(orphan));
         finishCollecting(id, done);
         result.onSuccess(_ -> log.debug("Block {} deleted from private tiers; shared copy retained", id));
 
         return resolved(result.map(_ -> true));
+    }
+
+    /// The failed delete may have removed the block from an earlier tier, so the record comes back in doubt (#4427). The doubt
+    /// is raised first: no put can find the record without it.
+    @Contract
+    private void putBackInDoubt(BlockLifecycle orphan) {
+        metadataStore.doubtBytes(orphan.blockId());
+        metadataStore.claimBlock(orphan.blockId(), orphan);
     }
 
     private void finishCollecting(BlockId id, Promise<Unit> done) {
@@ -1147,10 +1218,11 @@ final class DefaultStorageInstance implements StorageInstance {
     }
 
     @Override
-    public Result<AppendLog> openLog(String logName) {
+    public Result<AppendLog> openLog(String logName, long processPromise) {
         return logRoot.toResult(StorageError.LogsUnsupported.logsUnsupported(name))
                       .flatMap(root -> logFileUnlessReserved(root, logName))
-                      .flatMap(file -> AppendLog.open(file, tornTailSink));
+                      .flatMap(file -> writerGate.openLog(file,
+                                                          () -> AppendLog.open(file, tornTailSink, processPromise)));
     }
 
     @Override
@@ -1160,20 +1232,21 @@ final class DefaultStorageInstance implements StorageInstance {
     }
 
     @Override
-    public Result<AppendLog.LogExtent> inspectLog(String logName) {
+    public Result<AppendLog.LogExtent> inspectLog(String logName, long processPromise) {
         return logRoot.toResult(StorageError.LogsUnsupported.logsUnsupported(name))
                       .flatMap(root -> logFile(root, logName))
-                      .flatMap(AppendLog::inspect);
+                      .flatMap(file -> AppendLog.inspect(file, processPromise));
     }
 
     @Override
     public Result<AppendLog.RangePage> readLogRange(String logName,
                                                     long fromOffset,
                                                     int maxRecords,
-                                                    long startPosition) {
+                                                    long startPosition,
+                                                    long heldBound) {
         return logRoot.toResult(StorageError.LogsUnsupported.logsUnsupported(name))
                       .flatMap(root -> logFile(root, logName))
-                      .flatMap(file -> AppendLog.readRange(file, fromOffset, maxRecords, startPosition));
+                      .flatMap(file -> AppendLog.readRange(file, fromOffset, maxRecords, startPosition, heldBound));
     }
 
     @Override
@@ -1184,25 +1257,39 @@ final class DefaultStorageInstance implements StorageInstance {
     }
 
     /// Steps 1-3 of the interface doc, as a data dependency: the ref is repointed only in a continuation
-    /// of the durable write, and the log's bound moves only in a continuation of the repoint.
+    /// of the durable write, and the log's bound moves only in a continuation of the repoint. The block's writes carry
+    /// [AhseDiskGuard.ReclaimProgress] (#4197, C-STR-Q10): a seal is what lets the log truncate, so it may use the disk
+    /// guard's band below the critical watermark. The capability is created here and in [#putReclaimAnchor] only.
     @Override
     public Promise<BlockId> seal(AppendLog log, long fromOffset, long toOffset, String refName, byte[] block) {
-        return checkSealable(fromOffset, toOffset).async()
-                            .flatMap(_ -> storeDurably(block))
+        return checkSealable(fromOffset, toOffset).flatMap(_ -> checkBlockSize(block))
+                            .async()
+                            .flatMap(_ -> storeDurably(block,
+                                                       new AhseDiskGuard.ReclaimProgress()))
                             .map(id -> repointRef(refName, id).current())
                             .map(id -> markSealed(log, toOffset, id));
     }
 
     @Override
     public Promise<Unit> putAnchor(AnchorName name, long version, byte[] value) {
+        return putAnchor(name, version, value, AhseDiskGuard.NORMAL);
+    }
+
+    @Override
+    public Promise<Unit> putReclaimAnchor(AnchorName name, long version, byte[] value) {
+        return putAnchor(name, version, value, new AhseDiskGuard.ReclaimProgress());
+    }
+
+    private Promise<Unit> putAnchor(AnchorName name, long version, byte[] value, AhseDiskGuard.WriteClass writeClass) {
         if (version < 0) {
             return AnchorError.NegativeVersion.negativeVersion(name, version).promise();
         }
 
         return durableTiers.isEmpty()
                ? AnchorError.NoDurableTier.noDurableTier(this.name).promise()
-               : allSucceeded(durableTiers.stream().map(tier -> tier.putAnchor(name, version, value)).toList()).withSuccess(_ -> startAnchorPrune(name,
-                                                                                                                                                  version))
+               : allSucceeded(durableTiers.stream()
+                                          .map(tier -> TierWrites.putAnchor(tier, name, version, value, writeClass))
+                                          .toList()).withSuccess(_ -> startAnchorPrune(name, version))
                              .mapToUnit();
     }
 
@@ -1599,8 +1686,54 @@ final class DefaultStorageInstance implements StorageInstance {
     /// removed it (#801) -- so the id must not be handed out and the put goes round again, where its
     /// claim now succeeds and [#afterCollection] orders its write behind GC's tier deletes.
     private Promise<BlockId> deduplicateBlock(BlockId id, byte[] content) {
-        return creditOwnedBlock(id).fold(() -> handlePut(id, content),
-                                         lc -> Promise.success(deduplicated(lc.blockId())));
+        return creditOwnedBlock(id).fold(() -> handlePut(id, content), _ -> reuseCredited(id, content, requiredTiers));
+    }
+
+    /// #4427: the credited record is reused as it is, unless its bytes are in doubt: then this node's tiers are asked first,
+    /// and a block they do not hold is written to `required`. The credit is already taken, so the collector cannot remove what
+    /// the tiers were found to hold; a write that fails gives it back and leaves the doubt for the next put.
+    private Promise<BlockId> reuseCredited(BlockId id, byte[] content, List<StorageTier> required) {
+        return metadataStore.bytesInDoubt(id)
+                            .fold(() -> Promise.success(id),
+                                  doubt -> heldOrWritten(id, content, required).withSuccess(_ -> metadataStore.confirmBytes(id,
+                                                                                                                            doubt)))
+                            .map(DefaultStorageInstance::deduplicated);
+    }
+
+    private Promise<BlockId> heldOrWritten(BlockId id, byte[] content, List<StorageTier> required) {
+        return heldByEach(id, tiersProvingBytes(), 0).flatMap(held -> writeUnlessHeld(held, id, content, required));
+    }
+
+    private Promise<BlockId> writeUnlessHeld(boolean held, BlockId id, byte[] content, List<StorageTier> required) {
+        return held
+               ? Promise.success(id)
+               : rewriteRequiredTiers(id, content, required, AhseDiskGuard.NORMAL);
+    }
+
+    /// The bytes must be on this node, so the shared tier is asked (a network round trip) only when no other tier is required.
+    private List<StorageTier> tiersProvingBytes() {
+        return privateRequiredTiers.isEmpty()
+               ? requiredTiers
+               : privateRequiredTiers;
+    }
+
+    /// A tier that cannot answer counts as not holding the block. FER toward writing: the write settles it, and fails the put
+    /// if the tier is really down, as it does for a new block.
+    private static Promise<Boolean> heldByEach(BlockId id, List<StorageTier> asked, int index) {
+        if (index >= asked.size()) {
+            return Promise.success(true);
+        }
+
+        return asked.get(index)
+                    .exists(id)
+                    .recover(_ -> false)
+                    .flatMap(held -> heldByRest(held, id, asked, index + 1));
+    }
+
+    private static Promise<Boolean> heldByRest(boolean held, BlockId id, List<StorageTier> asked, int next) {
+        return held
+               ? heldByEach(id, asked, next)
+               : Promise.success(false);
     }
 
     /// Credits a reference to the block's record, but only to a record this node owns. A cache-only marker
@@ -1637,9 +1770,11 @@ final class DefaultStorageInstance implements StorageInstance {
                : claimOrAwait(id,
                               content,
                               BlockLifecycle.blockLifecycle(id, level),
-                              (claimed, bytes) -> writeScoped(claimed, bytes, privateRequiredTiers),
+                              (claimed, bytes) -> writeScoped(claimed, bytes, privateRequiredTiers, AhseDiskGuard.NORMAL),
                               (held, bytes) -> creditOwnedBlock(held).fold(() -> handlePrivatePut(held, bytes),
-                                                                           lc -> Promise.success(deduplicated(lc.blockId()))),
+                                                                           _ -> reuseCredited(held,
+                                                                                              bytes,
+                                                                                              privateRequiredTiers)),
                               this::handlePrivatePut);
     }
 
@@ -1652,17 +1787,21 @@ final class DefaultStorageInstance implements StorageInstance {
     /// The claimant's write: a required tier that fails after earlier ones succeeded undoes those first
     /// ([#undoRequiredWrites]), while the claim is still held.
     private Promise<BlockId> writeToAllTiers(BlockId id, byte[] content) {
-        return writeScoped(id, content, requiredTiers);
+        return writeScoped(id, content, requiredTiers, AhseDiskGuard.NORMAL);
     }
 
-    private Promise<BlockId> writeScoped(BlockId id, byte[] content, List<StorageTier> required) {
+    private Promise<BlockId> writeScoped(BlockId id,
+                                         byte[] content,
+                                         List<StorageTier> required,
+                                         AhseDiskGuard.WriteClass writeClass) {
         var lastLevel = required.getLast().level();
 
         return writeRequiredTiers(id,
                                   content,
                                   required,
                                   0,
-                                  List.of()).fold(result -> undoOnFailure(id, result))
+                                  List.of(),
+                                  writeClass).fold(result -> undoOnFailure(id, result))
                                  .map(_ -> recordRequiredPresence(id, required))
                                  .flatMap(_ -> promoteToCacheTiers(id, content))
                                  .map(_ -> trackNewBlock(id, lastLevel));
@@ -1676,25 +1815,27 @@ final class DefaultStorageInstance implements StorageInstance {
                                              byte[] content,
                                              List<StorageTier> required,
                                              int index,
-                                             List<StorageTier> created) {
+                                             List<StorageTier> created,
+                                             AhseDiskGuard.WriteClass writeClass) {
         if (index >= required.size()) {
             return Promise.success(unit());
         }
 
         var tier = required.get(index);
 
-        return createdByThisWrite(tier, id).flatMap(fresh -> putRequired(tier, id, content, created, fresh))
-                                 .flatMap(next -> writeRequiredTiers(id, content, required, index + 1, next));
+        return createdByThisWrite(tier, id).flatMap(fresh -> putRequired(tier, id, content, created, fresh, writeClass))
+                                 .flatMap(next -> writeRequiredTiers(id, content, required, index + 1, next, writeClass));
     }
 
     private static Promise<List<StorageTier>> putRequired(StorageTier tier,
                                                           BlockId id,
                                                           byte[] content,
                                                           List<StorageTier> created,
-                                                          boolean fresh) {
-        return tier.put(id, content)
-                   .mapError(cause -> RequiredTierFailed.requiredTierFailed(created, cause))
-                   .map(_ -> withCreated(created, tier, fresh));
+                                                          boolean fresh,
+                                                          AhseDiskGuard.WriteClass writeClass) {
+        return TierWrites.put(tier, id, content, writeClass)
+                         .mapError(cause -> RequiredTierFailed.requiredTierFailed(created, cause))
+                         .map(_ -> withCreated(created, tier, fresh));
     }
 
     private static List<StorageTier> withCreated(List<StorageTier> created, StorageTier tier, boolean fresh) {
@@ -1720,7 +1861,7 @@ final class DefaultStorageInstance implements StorageInstance {
 
     /// A required write that failed, and the tiers on which it had already CREATED the block. Internal to
     /// the write path: the caller sees `origin`.
-    record RequiredTierFailed(List<StorageTier> created, Cause origin, String message) implements Cause {
+    record RequiredTierFailed(List<StorageTier> created, Cause origin, String message) implements Cause.Wrapped {
         static RequiredTierFailed requiredTierFailed(List<StorageTier> created, Cause origin) {
             return new RequiredTierFailed(created, origin, origin.message());
         }
@@ -1987,27 +2128,33 @@ final class DefaultStorageInstance implements StorageInstance {
                : StorageError.NoDurableTier.noDurableTier(name).result();
     }
 
+    private Result<Unit> checkBlockSize(byte[] block) {
+        return block.length > maxBlockBytes
+               ? StorageError.BlockTooLarge.blockTooLarge(block.length, maxBlockBytes).result()
+               : Result.unitResult();
+    }
+
     /// A write-through put whatever the instance's policy. A block this instance already holds is
     /// credited and then written to the required tiers again: it may have been written behind
     /// ([WritePolicy#WRITE_BEHIND]) or before its durable tier existed, and a seal must not name a block
     /// it has not itself seen become durable. An in-flight write of the same block is waited for first
     /// ([#claimOrAwait]).
-    private Promise<BlockId> storeDurably(byte[] content) {
+    private Promise<BlockId> storeDurably(byte[] content, AhseDiskGuard.WriteClass writeClass) {
         return BlockId.blockId(content)
                       .async()
-                      .flatMap(id -> handleDurablePut(id, content));
+                      .flatMap(id -> handleDurablePut(id, content, writeClass));
     }
 
-    private Promise<BlockId> handleDurablePut(BlockId id, byte[] content) {
+    private Promise<BlockId> handleDurablePut(BlockId id, byte[] content, AhseDiskGuard.WriteClass writeClass) {
         var sentinel = BlockLifecycle.blockLifecycle(id,
                                                      tiers.getLast().level());
 
         return claimOrAwait(id,
                             content,
                             sentinel,
-                            this::writeToAllTiers,
-                            this::rewriteDeduplicated,
-                            this::handleDurablePut);
+                            (claimed, bytes) -> writeScoped(claimed, bytes, requiredTiers, writeClass),
+                            (held, bytes) -> rewriteDeduplicated(held, bytes, writeClass),
+                            (again, bytes) -> handleDurablePut(again, bytes, writeClass));
     }
 
     /// The credit is taken first so GC cannot collect the block under the rewrite (#801); if the rewrite
@@ -2015,18 +2162,23 @@ final class DefaultStorageInstance implements StorageInstance {
     /// the increment's inverse restores the count, and no ref names the block. An empty increment means
     /// GC removed the record meanwhile; the put goes round again as a fresh claim, as [#deduplicateBlock]
     /// does.
-    private Promise<BlockId> rewriteDeduplicated(BlockId id, byte[] content) {
-        return creditOwnedBlock(id).fold(() -> handleDurablePut(id, content), _ -> rewriteRequiredTiers(id, content));
+    private Promise<BlockId> rewriteDeduplicated(BlockId id, byte[] content, AhseDiskGuard.WriteClass writeClass) {
+        return creditOwnedBlock(id).fold(() -> handleDurablePut(id, content, writeClass),
+                                         _ -> rewriteRequiredTiers(id, content, requiredTiers, writeClass));
     }
 
-    private Promise<BlockId> rewriteRequiredTiers(BlockId id, byte[] content) {
+    private Promise<BlockId> rewriteRequiredTiers(BlockId id,
+                                                  byte[] content,
+                                                  List<StorageTier> required,
+                                                  AhseDiskGuard.WriteClass writeClass) {
         return writeRequiredTiers(id,
                                   content,
-                                  requiredTiers,
+                                  required,
                                   0,
-                                  List.of()).mapError(DefaultStorageInstance::originOf)
+                                  List.of(),
+                                  writeClass).mapError(DefaultStorageInstance::originOf)
                                  .withFailure(_ -> giveBackCredit(id))
-                                 .map(_ -> recordRequiredPresence(id, requiredTiers))
+                                 .map(_ -> recordRequiredPresence(id, required))
                                  .map(_ -> id);
     }
 
@@ -2281,16 +2433,17 @@ final class DefaultStorageInstance implements StorageInstance {
                     .flatMap(_ -> deleteFromAllTiers(id, tierIndex + 1));
     }
 
-    private Promise<Unit> deleteFromPrivateTiers(BlockId id, int tierIndex) {
-        if (tierIndex >= tiers.size()) {
+    /// The tiers of `from` that are not shared, in order, fail-fast.
+    private static Promise<Unit> deleteFromPrivateTiers(List<StorageTier> from, BlockId id, int tierIndex) {
+        if (tierIndex >= from.size()) {
             return Promise.success(unit());
         }
 
-        var tier = tiers.get(tierIndex);
+        var tier = from.get(tierIndex);
 
         return (tier.isShared()
                 ? Promise.<Unit> success(unit())
-                : tier.delete(id)).flatMap(_ -> deleteFromPrivateTiers(id, tierIndex + 1));
+                : tier.delete(id)).flatMap(_ -> deleteFromPrivateTiers(from, id, tierIndex + 1));
     }
 
     /// #2258: only the shared tiers, in tier order, fail-fast: the first half of [#deleteEverywhere].

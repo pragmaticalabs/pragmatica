@@ -5,10 +5,10 @@ build-and-test used to run every module's tests in one reactor, where each modul
 modules' tests (node started 25 min into a 45 min reactor). The test-group-N jobs each install their modules' upstream
 with -DskipTests and test only their own modules, in parallel; the build-and-test job aggregates them.
 
-  ci-test-groups.py check                          every module with tests has exactly one owner; ci.yml agrees; every module with *IT classes binds failsafe
+  ci-test-groups.py check                          every module with tests has exactly one owner; ci.yml agrees; no IT*/*ITCase class names
   ci-test-groups.py modules --group G              G's modules, comma-separated, for `mvn -pl`
   ci-test-groups.py has-examples --group G         `yes` when G runs the standalone examples build, else `no`
-  ci-test-groups.py verify-reports DIR             every grouped module wrote a report under DIR (merged artifacts)
+  ci-test-groups.py verify-reports DIR             every grouped module wrote a report under DIR (merged artifacts), and failsafe every *IT class
   ci-test-groups.py regenerate --dir D --run R [--groups N]   rebalance the groups from run R's reports under D
 
 tools/ci-test-groups.txt has one line per module: `<owner> <module path>`. An owner is a test group (a test-group matrix
@@ -31,6 +31,11 @@ HAS_TESTS = re.compile(r"@(Test|ParameterizedTest|RepeatedTest|TestFactory|TestT
 # A class tagged with an excluded group at class level runs nothing in a required job (the root pom's excludedGroups), so a
 # module whose every test class is tagged so writes no report: it is not a module with tests (ember-shard.py's same rule).
 EXCLUDED_CLASS_TAG = re.compile(r'^@Tag\("(Infinite|Slow|Benchmark|S3|quarantine)"\)', re.MULTILINE)
+QUARANTINED_CLASS = re.compile(r'^@Tag\("quarantine"\)', re.MULTILINE)  # the one tag the root pom's failsafe excludes
+# *IT classes whose every testcase is skipped in CI, with the reason. An entry fails verify-reports once its class runs or is gone.
+SKIPPED_ITS = {
+    "org.pragmatica.aether.environment.hetzner.HetznerCloudIT": "needs a paid Hetzner Cloud account",
+}
 
 
 def _pom_modules(text):
@@ -62,103 +67,18 @@ def modules_with_tests(root=ROOT):
     return sorted(m for m in reactor_modules(root) if has_tests(root / m))
 
 
-def _local(element):
-    return element.tag.rpartition("}")[2]
-
-
-def _children(element, name):
-    return [c for c in element if _local(c) == name]
-
-
-# Elements that switch a failsafe run off: `skip`/`skipITs`/`skipTests` set to true (in the plugin or as a pom property), or an
-# execution moved to `<phase>none</phase>`.
-SKIPS = ("skip", "skipITs", "skipTests")
-
-
-def _text(element):
-    return (element.text or "").strip()
-
-
-def _active_by_default(profile):
-    return any(_text(d) == "true" for a in _children(profile, "activation") for d in _children(a, "activeByDefault"))
-
-
-def _build_plugins(project):
-    """The plugins of <build><plugins> (not pluginManagement) and of activeByDefault profiles' builds. An activeByDefault profile
-    stops being active when another profile of the same pom is activated; the guard cannot know which -Ps a build passes."""
-    scopes = [project] + [p for ps in _children(project, "profiles") for p in _children(ps, "profile") if _active_by_default(p)]
-    return [plugin for scope in scopes for build in _children(scope, "build") for ps in _children(build, "plugins")
-            for plugin in _children(ps, "plugin")]
-
-
-def _failsafe_binding(project, own):
-    """The first failsafe plugin entry in the project's build plugins; a parent's entry counts only when inherited."""
-    for plugin in _build_plugins(project):
-        names = [_text(a) for a in _children(plugin, "artifactId")]
-        inherited = [_text(i) for i in _children(plugin, "inherited")]
-        if "maven-failsafe-plugin" in names and (own or inherited != ["false"]):
-            return plugin
-    return None
-
-
-def _property_skips(project):
-    return any(_local(p) in SKIPS and _text(p) == "true" for ps in _children(project, "properties") for p in ps)
-
-
-def _binding_skips(plugin):
-    return any((_local(e) in SKIPS and _text(e) == "true") or (_local(e) == "phase" and _text(e) == "none") for e in plugin.iter())
-
-
-def _glob(pattern):
-    rx = re.escape(pattern).replace("\\*\\*/", "(?:.*/)?").replace("\\*\\*", ".*").replace("\\*", "[^/]*").replace("\\?", "[^/]")
-    return re.compile(rx)
-
-
-def _includes_match(plugin, classes):
-    """False when the binding lists explicit <include> patterns and none selects any of the IT classes (paths under src/test/java).
-    A %regex[...] or ${property} pattern cannot be evaluated here and counts as matching."""
-    patterns = [_text(i) for i in plugin.iter() if _local(i) == "include" and _text(i)]
-    return not patterns or any(p.startswith("%") or "${" in p or _glob(p).fullmatch(c) or _glob(p).fullmatch(c[:-len(".java")])
-                               for p in patterns for c in classes)
-
-
-def _its(root, module):
-    tests = root / module / "src/test/java"
-    return sorted(p.relative_to(tests).as_posix() for p in tests.rglob("*IT.java")) if tests.is_dir() else []
-
-
-def failsafe_defect(root, module):
-    """Why the module's *IT classes would not run, or None: ("unbound", ...) when neither the module's own <build><plugins> (or an
-    activeByDefault profile's) nor an inherited parent's entry binds failsafe, so only the root's pluginManagement entry exists and its
-    surefire config excludes **/*IT.java; ("disabled", ...) when the nearest binding or a pom property skips it or moves a phase to
-    none; ("includes", patterns) when its explicit includes select none of the module's IT classes (#3506)."""
-    directory, own, binding, skipped = root / module, True, None, False
-    while (directory / "pom.xml").is_file():
-        project = ET.parse(directory / "pom.xml").getroot()
-        skipped = skipped or _property_skips(project)
-        binding = binding if binding is not None else _failsafe_binding(project, own)
-        parent = _children(project, "parent")
-        if not parent:
-            break
-        relative = (_children(parent[0], "relativePath") or [None])[0]
-        if relative is not None and not _text(relative):
-            break  # an empty <relativePath/> tells Maven to resolve the parent from a repository: no local pom to read
-        directory = (directory / (_text(relative) if relative is not None else "..")).resolve()
-        directory = directory.parent if directory.name == "pom.xml" else directory
-        own = False
-    if binding is None:
-        return "unbound", ""
-    if skipped or _binding_skips(binding):
-        return "disabled", ""
-    its = _its(root, module)
-    if not _includes_match(binding, its):
-        return "includes", ", ".join(_text(i) for i in binding.iter() if _local(i) == "include")
-    return None
-
-
-def modules_with_unbound_its(root=ROOT):
-    """Reactor modules with a src/test/java/**/*IT.java class where failsafe will not run (#3506)."""
-    return sorted(m for m in reactor_modules(root) if _its(root, m) and (failsafe_defect(root, m) or ("",))[0] == "unbound")
+def it_classes(root=ROOT):
+    """(module, class name) of every src/test/java/**/*IT.java in the reactor that a CI group must run. A class tagged
+    quarantine at class level is the quarantine job's; every other *IT class counts, whatever its text says. The package is
+    the declared one: javac accepts a source whose directory differs from it, and the report carries the declared name."""
+    found = []
+    for module in reactor_modules(root):
+        for path in sorted((root / module / "src/test/java").rglob("*IT.java")):
+            text = path.read_text(errors="replace")
+            package = re.search(r"^package\s+([\w.]+)\s*;", text, re.MULTILINE)
+            if not QUARANTINED_CLASS.search(text):
+                found.append((module, f"{package.group(1)}.{path.stem}" if package else path.stem))
+    return found
 
 
 def misnamed_its(root=ROOT):
@@ -200,20 +120,8 @@ def ci_jobs(ci_text):
 def check(root=ROOT, groups_file=GROUPS, ci_file=CI):
     """The problems that make the grouping unsound; empty when every module with tests has exactly one owner."""
     rows, ci_text = read_groups(groups_file), ci_file.read_text()
-    problems = []
-    for module in reactor_modules(root):
-        defect = failsafe_defect(root, module) if _its(root, module) else None
-        if defect and defect[0] == "unbound":
-            problems.append(f"{module} has *IT classes and no maven-failsafe-plugin binding in its <build><plugins> or an inherited "
-                            f"parent's: they run in no build (surefire excludes *IT.java)")
-        elif defect and defect[0] == "disabled":
-            problems.append(f"{module} has *IT classes and its maven-failsafe-plugin binding is disabled (skip, skipITs, skipTests "
-                            f"or phase none): they run in no build")
-        elif defect:
-            problems.append(f"{module} has *IT classes and its maven-failsafe-plugin includes [{defect[1]}] select none of them: "
-                            f"they run in no build")
-    problems += [f"{module}/src/test/java/{path} is named IT*/*ITCase, which the failsafe includes (**/*IT.java) never select: "
-                 f"it runs in no build" for module, path in misnamed_its(root)]
+    problems = [f"{module}/src/test/java/{path} is named IT*/*ITCase, which the failsafe includes (**/*IT.java) never select: "
+                f"it runs in no build" for module, path in misnamed_its(root)]
     tested = modules_with_tests(root)
     owners = {}
     for owner, module in rows:
@@ -260,6 +168,38 @@ def verify_reports(report_dir, rows):
         modules, count = totals.get(owner, (0, 0))
         totals[owner] = (modules + 1, count + cases)
     return problems, totals
+
+
+def verify_its(report_dir, rows, root=ROOT, exceptions=SKIPPED_ITS):
+    """(problems, executed, skipped, unjudged) for the reactor's *IT classes against the failsafe reports under report_dir (#3517).
+    The reports say what Maven ran, so no pom is read here: an unbound, skipped or excluded class has no testcase, whatever caused
+    it. The classes come from the sources of the whole reactor, so one in a module that no group tests is a problem too.
+    `skipped`: every testcase skipped, and `exceptions` says why. `unjudged`: the class's group left no plan file
+    (test-group-<group>.txt, in every group's artifact), so the group did not run and its silence says nothing."""
+    owners = {module: owner for owner, module in rows if not owner.startswith("job:")}
+    classes = it_classes(root)
+    problems = [f"{name} is in SKIPPED_ITS and is no *IT class of the reactor: remove its entry"
+                for name in sorted(set(exceptions) - {n for _, n in classes})]
+    executed, skipped, unjudged = [], [], []
+    for module, name in classes:
+        if module in owners and not (Path(report_dir) / f"test-group-{owners[module]}.txt").is_file():
+            unjudged.append(f"{name} ({owners[module]})")
+            continue
+        cases = [c for p in (Path(report_dir) / module / "target/failsafe-reports").glob("TEST-*.xml")
+                 for c in ET.parse(p).getroot().iter("testcase") if c.get("classname", "").split("$")[0] == name]
+        if any(c.find("skipped") is None for c in cases):
+            executed.append(name)
+            if name in exceptions:
+                problems.append(f"{module}: {name} is in SKIPPED_ITS and runs: remove its entry")
+        elif cases and name in exceptions:
+            skipped.append(name)
+        elif cases:
+            problems.append(f"{module}: {name} skipped every testcase: make it run, or add it to SKIPPED_ITS with the reason")
+        else:
+            problems.append(f"{module}: {name} has no testcase in any test group's failsafe reports: it ran nowhere. Give the module a "
+                            f"test group, bind maven-failsafe-plugin in it and check its skip, phase, includes and excludes; rename a "
+                            f"class that is no test; tag the class when all its tests are quarantined")
+    return problems, executed, skipped, unjudged
 
 
 def module_seconds(report_dir):
@@ -332,6 +272,13 @@ def main(argv=None):
         for group, (modules, cases) in sorted(totals.items()):
             print(f"{group}: {modules} module(s), {cases} testcase(s)", file=sys.stderr)
         print(f"total: {sum(c for _, c in totals.values())} testcase(s)", file=sys.stderr)
+        it_problems, executed, skipped, unjudged = verify_its(args.dir, rows)
+        problems += it_problems
+        print(f"*IT classes: {len(executed)} executed, {len(skipped)} skipped as listed, {len(it_problems)} problem(s)\n"
+              + "".join(f"  skipped: {name}: {SKIPPED_ITS[name]}\n" for name in skipped) +
+              f"*IT classes not judged, their group did not run: {', '.join(unjudged) or 'none'}\n"
+              f"not seen here: modules outside the default reactor (profiles), classes tagged quarantine, single skipped tests",
+              file=sys.stderr)
         if problems:
             sys.exit("\n".join(problems))
     else:

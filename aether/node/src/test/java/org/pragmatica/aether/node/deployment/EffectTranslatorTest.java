@@ -144,7 +144,7 @@ class EffectTranslatorTest {
         assertThat(events).containsExactly(DeploymentEvent.DeploymentFailed.deploymentFailed(ORDERS, PEER, SliceState.FAILED, "gave up", 6L));
     }
 
-    /// W-17: it must reach the subscriber `abTestManager::onDeploymentFailed` is bound by: a route on the event's class.
+    /// W-17: it must reach the subscriber `deploymentMetricsCollector::onDeploymentFailed` is bound by: a route on the event's class.
     @Test
     void aDeploymentFailure_reachesARouteOnTheFailureEventClass() {
         var router = MessageRouter.mutable();

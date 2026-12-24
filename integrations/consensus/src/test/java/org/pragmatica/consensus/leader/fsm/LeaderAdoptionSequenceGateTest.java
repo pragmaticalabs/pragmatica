@@ -24,8 +24,10 @@ import org.pragmatica.statemachine.FsmTestHarness;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.pragmatica.consensus.leader.fsm.LeaderCommits.commitLeader;
+import static org.pragmatica.consensus.leader.fsm.LeaderFsmFixtures.noneOnFirstCall;
 import static org.pragmatica.consensus.fsm.Observations.seq;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.consensus.leader.fsm.LeaderElectionEvents.LeaderCommitted.leaderCommitted;
@@ -46,6 +48,10 @@ class LeaderAdoptionSequenceGateTest {
     private static final TimeSpan LONG = TimeSpan.timeSpan(60).seconds();
 
     private FsmTestHarness<LeaderElectionState, ClusterFsmEvent> harness(AtomicReference<Option<NodeId>> kvLeader) {
+        return harness(kvLeader::get);
+    }
+
+    private FsmTestHarness<LeaderElectionState, ClusterFsmEvent> harness(Supplier<Option<NodeId>> kvLeader) {
         return FsmTestHarness.<LeaderElectionState, ClusterFsmEvent>harness(
                 "leader-adoption-sequence-gate-test",
                 fsm -> {
@@ -171,8 +177,9 @@ class LeaderAdoptionSequenceGateTest {
     /// path (never enters Electing). The original FIX-1 stuck-joiner scenario stays fixed.
     @Test
     void awaitingKvSync_committedLeader_adoptedUnconditionally_neverEntersElecting() {
-        var kvLeader = new AtomicReference<>(Option.some(LEADER));
-        var h = harness(kvLeader);
+        // The supplier answers none to the QuorumWaiting entry's read and the leader to AwaitingKvSync's own pull, so
+        // the adoption asserted below can only come from that pull.
+        var h = harness(noneOnFirstCall(() -> Option.some(LEADER)));
 
         // Topology deliberately excludes the healthy LEADER — the transport-absent FIX-1 condition. The view is applied
         // BEFORE the adoption: a view applied after it would lose the absent leader (#3092 I2, ViewApplicationTableTest).

@@ -9,6 +9,8 @@ package org.pragmatica.jbct.parser;
 /// raw `int` switches cannot provide (the `default` arm is still required since UNKNOWN may
 /// surface for out-of-range kind ids).
 ///
+/// Kept in step with the parser by `regen_rulekind.py` (reports the delta) and gated by `RuleKindSyncTest`.
+///
 /// Naming: rule names from the grammar are converted from CamelCase to UPPER_SNAKE_CASE,
 /// except `_ROOT` (synthetic root sentinel) → `ROOT` and `ERROR` (synthetic error sentinel)
 /// which already match the case convention.
@@ -188,21 +190,5 @@ public enum RuleKind {
         return k != null
                ? k
                : UNKNOWN;
-    }
-    /// True for leaves that originate from a `< … >` token-boundary or named-token rule
-    /// (Identifier, Modifier, *KW, PrimType, NumLit, StringLit, CharLit). Used by emit code
-    /// to distinguish token-like leaves from grammar-literal leaves where the difference
-    /// affects spacing or display.
-    public boolean isTokenLike() {
-        return false;  // No grammar rules currently emit leaves with rule kinds matching
-        // token-like categories — tokens surface in TokenArray, not as
-        // CstArray leaves. Kept for forward-compatibility; flip per kind
-        // if Stage 4 discovers leaf nodes that need this distinction.
-    }
-    /// True for grammar-literal leaf rules (specifically the `Literal` rule for numeric,
-    /// string, and character literals). Used by emit code that needs to distinguish a
-    /// generic terminal from a grammar-defined literal node.
-    public boolean isLiteral() {
-        return this == LITERAL;
     }
 }

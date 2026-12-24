@@ -212,6 +212,10 @@ public final class EffectTranslator {
             case ClusterEffect.Metric metric -> counted(metric.name(), metric.tags(), metric.delta());
             case ClusterEffect.Gauge gauge -> gauged(gauge.name(), gauge.tags(), gauge.value());
             case ClusterEffect.DispatchMigration migration -> targets.migrations().accept(migration.datasource());
+            // Lane L6b (C-L6B-1): the DrainCommand transport (DrainCommandSender over the cluster network) is lane L7's to arm;
+            // until then no command is sent. Design-out: nothing commits a DRAINING record in production before L7, so the
+            // FSM projects no command to drop here.
+            case ClusterEffect.SendDrainCommand _ -> {}
             case ClusterEffect.Submit _, ClusterEffect.RequestRebuild _, ClusterEffect.Enqueue _, ClusterEffect.Schedule _, ClusterEffect.Cancel _ -> log.error("The interpreter handed the translator an effect it executes itself: {}",
                                                                                                                                                                 effect);
         }

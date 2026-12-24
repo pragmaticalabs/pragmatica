@@ -8,16 +8,16 @@ import java.util.function.ToLongFunction;
 import org.pragmatica.consensus.NodeId;
 
 
-/// The identity facts of a drain target (#2315), read when a drain is pinned and when an edge asks whether a node is still the
-/// process that was drained: `process` is the boot token of the process the node's id currently names, `incarnation` the
-/// membership view's incarnation high-water mark for it. `0` means unknown and is never taken as evidence of a difference.
-public record DrainSubject(ToLongFunction<NodeId> process, ToLongFunction<NodeId> incarnation) {
-    public static DrainSubject drainSubject(ToLongFunction<NodeId> process, ToLongFunction<NodeId> incarnation) {
-        return new DrainSubject(process, incarnation);
+/// The identity fact of a drain target the registry reads (#2315): `incarnation` is the membership view's incarnation high-water mark for the
+/// node. `0` means unknown and is never taken as evidence of a difference. The boot token of the process a pin is bound to is NOT read here: the
+/// ONE source of a pin's token is the ledger entry's `processToken`, carried by [DrainCommandRegistry.Head] (#3980 D1 round 3b, I1').
+public record DrainSubject(ToLongFunction<NodeId> incarnation) {
+    public static DrainSubject drainSubject(ToLongFunction<NodeId> incarnation) {
+        return new DrainSubject(incarnation);
     }
 
-    /// A subject that knows nothing: every drain is pinned with process and incarnation `0`.
+    /// A subject that knows nothing: every incarnation is `0`.
     public static DrainSubject unknown() {
-        return new DrainSubject(_ -> 0L, _ -> 0L);
+        return new DrainSubject(_ -> 0L);
     }
 }

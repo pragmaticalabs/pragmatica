@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 import io.netty.buffer.Unpooled;
@@ -59,7 +60,9 @@ import org.pragmatica.aether.http.adapter.RouteDecorator;
 import org.pragmatica.aether.http.adapter.SliceRouter;
 import org.pragmatica.aether.http.handler.HttpRequestContext;
 import org.pragmatica.storage.LocalDiskTier;
+import org.pragmatica.storage.MemoryTier;
 import org.pragmatica.storage.StorageInstance;
+import org.pragmatica.storage.StorageTier;
 import org.pragmatica.aether.http.handler.HttpResponseData;
 import org.pragmatica.aether.http.handler.security.SecurityPolicy;
 import org.pragmatica.aether.slice.ObservabilityCellRegistrar;
@@ -135,6 +138,9 @@ class AppHttpServerIngestGateTest {
     /// decides whether upload routes write to it. Bound with the flag off too, so the U1 tests here also pin that the flag,
     /// not the binding, selects the streaming path.
     StorageInstance contentStorage;
+    /// What the content storage's one tier is made of: the local disk itself, unless a test wraps it (#4072: a disk whose
+    /// writes stall). Read when the storage is created, on the test's first start.
+    UnaryOperator<StorageTier> contentTier = UnaryOperator.identity();
     private Path contentDir;
     /// The last request a slice was handed.
     final AtomicReference<HttpRequestContext> lastServed = new AtomicReference<>();
@@ -161,7 +167,7 @@ class AppHttpServerIngestGateTest {
         if (contentStorage == null) {
             contentDir = Files.createTempDirectory("u2-content");
             contentStorage = StorageInstance.storageInstance("content",
-                                                             List.of(LocalDiskTier.localDiskTier(contentDir, 8L * 1024 * MIB).unwrap()));
+                                                             List.of(contentTier.apply(LocalDiskTier.localDiskTier(contentDir, 8L * 1024 * MIB).unwrap())));
         }
         return contentStorage;
     }
@@ -234,21 +240,12 @@ class AppHttpServerIngestGateTest {
         return UploadConfig.DEFAULT;
     }
 
-    /// Republishes the route table until a request for `path` is no longer answered "Route table propagating". The table
-    /// published when the listener bound is read before the routes a test registers and can be installed after the test's
-    /// own publish, replacing it; the server says so (503, "retry after a moment") and the next publish repairs it.
-    void publishRouteTableUntilServed(Protocol protocol, String path) throws Exception {
-        var client = client(protocol);
-        var reply = new Reply(0, "");
+    /// Publishes the route table once, so the route a test registered in the registry reaches the server's snapshot. `start()` resolves only
+    /// after its own first publish (#3991), so no later publish can replace this one with a table read before the route was registered.
+    void publishRouteTableOnce(Protocol protocol, String path) throws Exception {
+        server.rebuildRouter();
+        var reply = client(protocol).post(path, Option.some(KEY_A), 16, Mode.DECLARED);
 
-        for (var attempt = 0; attempt < 100; attempt++) {
-            server.rebuildRouter();
-            reply = client.post(path, Option.some(KEY_A), 16, Mode.DECLARED);
-            if (reply.status() != 503 || !reply.text().contains(ROUTE_TABLE_PROPAGATING)) {
-                return;
-            }
-            Thread.sleep(50);
-        }
         assertThat(reply.text()).as("control: the registered route reaches the server's route table").doesNotContain(ROUTE_TABLE_PROPAGATING);
     }
 
@@ -431,6 +428,19 @@ class AppHttpServerIngestGateTest {
         }
     }
 
+    /// #2791 site `retryLater`: the 429 an admission cap answers carries the `type` of its cause. The admission causes are untyped
+    /// (`Causes.cause`), so the answer stays `about:blank`; the Retry-After header proves the answer came through `retryLater`.
+    @Test
+    void perPrincipalCapRefusal_answersAboutBlankType_untypedAdmissionCause_overHttp1() throws Exception {
+        start(Protocol.H1, defaults().withMaxConcurrentPerPrincipal(1), 10 * MIB);
+
+        var run = client(Protocol.H1).holdOne("/api/upload/", KEY_A, List.of(KEY_A));
+
+        assertThat(run.duringStatuses()).containsExactly(429);
+        assertThat(run.firstRefusalText()).containsIgnoringCase("retry-after: 5");
+        assertProblemType(run.firstRefusalText(), "about:blank");
+    }
+
     @Test
     void nodeCap_refusesAnyPrincipalsUploadPastIt_overHttp1() throws Exception {
         nodeCap_refusesAnyPrincipalsUploadPastIt(Protocol.H1);
@@ -471,7 +481,7 @@ class AppHttpServerIngestGateTest {
         registry.onNodeRoutesPut(new ValuePut<>(new KVCommand.Put<>(NodeRoutesKey.nodeRoutesKey(node, ARTIFACT),
                                                                     NodeRoutesValue.nodeRoutesValue(List.of(entry))),
                                                 Option.none()));
-        publishRouteTableUntilServed(protocol, "/remote/");
+        publishRouteTableOnce(protocol, "/remote/");
         var client = client(protocol);
 
         var within = client.post("/remote/", Option.some(KEY_A), 16 * 1024, Mode.DECLARED);
@@ -609,6 +619,12 @@ class AppHttpServerIngestGateTest {
     }
 
     record Reply(int status, String text) {}
+
+    /// The problem `type` member the wire text carries (whitespace-tolerant), for the sites that answer a problem from a Cause (#2791).
+    static void assertProblemType(String wireText, String expectedType) {
+        assertThat(wireText).as("the problem `type` member of the answer")
+                            .containsPattern(Pattern.compile("\"type\"\\s*:\\s*\"" + Pattern.quote(expectedType) + "\""));
+    }
 
     private record Streamed(int status, long sent) {}
 
@@ -870,6 +886,8 @@ class AppHttpServerIngestGateTest {
         private String readResponse(Socket socket) {
             var out = new ByteArrayOutputStream();
             var buffer = new byte[4096];
+            var started = System.nanoTime();
+            var ending = "end of stream";
 
             try {
                 int read;
@@ -882,9 +900,12 @@ class AppHttpServerIngestGateTest {
                 }
             } catch (IOException e) {
                 // reset after the answer: what arrived is what counts
+                ending = e.toString();
             }
 
-            return out.toString(StandardCharsets.ISO_8859_1);
+            return out.size() > 0
+                   ? out.toString(StandardCharsets.ISO_8859_1)
+                   : "no response: " + ending + " after " + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) + " ms";
         }
 
         private boolean finalResponseComplete(String text) {
@@ -910,12 +931,15 @@ class AppHttpServerIngestGateTest {
             }
         }
 
+        /// The status of the first line. An exchange that produced no status fails here, naming how it ended: a number
+        /// standing for "nothing was answered" would hide the cause.
         private int status(String text) {
             var parts = text.lines().findFirst().orElse("").split(" ");
 
-            return parts.length > 1
-                   ? Integer.parseInt(parts[1])
-                   : -1;
+            assertThat(parts[0]).as("the server answered a status line; the exchange produced: '%s'", text)
+                                .startsWith("HTTP/");
+
+            return Integer.parseInt(parts[1]);
         }
     }
 
@@ -1129,6 +1153,27 @@ class AppHttpServerIngestGateTest {
         assertThat(served.get()).as("the refused request never reached the slice").isEqualTo(1);
     }
 
+    /// The problem `type` the over-limit file count is answered with: the route's part-limit check names a [org.pragmatica.http.routing.MultipartError]
+    /// (site `dispatchWithinPartLimits`); the streaming subclass answers it from the ingest sink (site `refuseUpload`, an `UploadIngestError`).
+    String maxFilesRefusalType() {
+        return "urn:pragmatica:problem:multipart-error.limit-exceeded";
+    }
+
+    /// #2791: the 413 for a third file on a `max_files = 2` route is a problem whose `type` is derived from the Cause that refused it.
+    @Test
+    void maxFilesRefusal_answersTheTypeDerivedFromTheCause_overHttp1() throws Exception {
+        start(Protocol.H1, defaults(), 10 * MIB);
+
+        var reply = client(Protocol.H1).postBody("/api/files/",
+                                                 KEY_A,
+                                                 MULTIPART,
+                                                 multipart(Part.file("a", 10), Part.file("b", 10), Part.file("c", 10)));
+
+        assertThat(reply.status()).isEqualTo(413);
+        assertProblemType(reply.text(), maxFilesRefusalType());
+        assertThat(served.get()).as("the refused request never reached the slice").isZero();
+    }
+
     @Test
     void maxFileSize_allowsTheLimitAndRefuses413OneByteMore_overHttp1() throws Exception {
         maxFileSize_allowsTheLimitAndRefuses413OneByteMore(Protocol.H1);
@@ -1217,6 +1262,7 @@ class AppHttpServerIngestGateTest {
     }
 
     private void aRouteMayDeclareMoreFilesThanTheDecodersDefaultCap(Protocol protocol) throws Exception {
+        contentTier = _ -> memoryContent();
         start(protocol, defaults(), 10 * MIB);
 
         assertThat(statusOf(protocol, "/api/manyfiles/", multipart(filesOf(150)))).as("150 files, limit 200").isEqualTo(200);
@@ -1224,7 +1270,14 @@ class AppHttpServerIngestGateTest {
         assertThat(served.get()).isEqualTo(1);
     }
 
-    private static Part[] filesOf(int count) {
+    /// Content storage held in memory, for a many-file upload whose subject is not the disk. On disk every file of the
+    /// body is a block written and forced on its own, one after another: 150 of them take seconds on a quiet host, and a
+    /// loaded one outlasts the client's read bound.
+    static StorageTier memoryContent() {
+        return MemoryTier.memoryTier(64L * MIB);
+    }
+
+    static Part[] filesOf(int count) {
         var parts = new Part[count];
 
         for (int index = 0; index < count; index++) {
@@ -1299,7 +1352,7 @@ class AppHttpServerIngestGateTest {
         registry.onNodeRoutesPut(new ValuePut<>(new KVCommand.Put<>(NodeRoutesKey.nodeRoutesKey(node, ARTIFACT),
                                                                     NodeRoutesValue.nodeRoutesValue(List.of(entry))),
                                                 Option.none()));
-        publishRouteTableUntilServed(protocol, "/remote/");
+        publishRouteTableOnce(protocol, "/remote/");
 
         assertThat(statusOf(protocol, "/remote/", multipart(Part.file("a", 10)))).as("one file: past the gate, to the absent forwarder").isEqualTo(503);
         assertThat(statusOf(protocol, "/remote/", multipart(Part.file("a", 10), Part.file("b", 10)))).as("two files, the serving node allows one").isEqualTo(413);

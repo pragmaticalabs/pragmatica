@@ -169,4 +169,21 @@ class WiringArchitectureTest {
                                                       .matches("(?s)deploymentWiring\\.activationDriver\\(\\s*\\(\\) -> runtimeReady\\(clusterNode\\),.*");
         assertThat(source.indexOf("deploymentWiring.activationDriver(", call + 1)).as("and only there").isEqualTo(-1);
     }
+
+    /// Text-level by design: the arguments `AetherNode` binds the suspicion reports with. The behaviour behind them is pinned through the
+    /// wiring by `DeploymentWiringSuspicionReportTest`; which of the node's own collaborators are handed over is visible only here.
+    @Test
+    void theSuspicionReports_areBoundToTheNodesOwnCollaborators() throws IOException {
+        var source = Files.readString(MAIN.resolve(Path.of("org", "pragmatica", "aether", "node", "AetherNode.java")), StandardCharsets.UTF_8)
+                          .replaceAll("\\s+", "");
+
+        assertThat(source).as("detector, dead members, connected peers, clock; cores, connected peers, targeted send, own router; timers")
+                          .containsOnlyOnce("deploymentWiring.bindSuspicionReports(")
+                          .contains("deploymentWiring.bindSuspicionReports("
+                                    + "DeploymentWiring.suspicionFacts(quorumLossDetector,membershipFsm::deadMembers,"
+                                    + "clusterNode.network()::connectedPeers,System::nanoTime),"
+                                    + "DeploymentWiring.SuspicionLinks.suspicionLinks(membershipFsm::coreMembers,"
+                                    + "clusterNode.network()::connectedPeers,clusterNode.network()::send,delegateRouter::route),"
+                                    + "FsmTimers.sharedScheduler());");
+    }
 }

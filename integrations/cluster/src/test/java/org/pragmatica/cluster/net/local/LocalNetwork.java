@@ -13,7 +13,6 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.Server;
-import org.pragmatica.utility.Sleep;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -177,7 +176,7 @@ public class LocalNetwork implements ClusterNetwork {
 
         // Check for message delay
         if (faultInjector.shouldDelayMessage()) {
-            Sleep.sleep(faultInjector.messageDelay());
+            faultInjector.messageDelay().sleep();
         }
 
         // Process the message

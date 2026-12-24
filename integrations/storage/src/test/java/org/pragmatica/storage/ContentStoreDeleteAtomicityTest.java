@@ -8,16 +8,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
 import static org.pragmatica.lang.Option.none;
-import static org.pragmatica.storage.ContentFixture.failureOf;
 import static org.pragmatica.storage.ContentFixture.payload;
 import static org.pragmatica.storage.ContentFixture.uploaded;
 
 
-/// Delete in local mode is atomic against the catalog (A3-1 changed it from the pre-seam store, which dropped the entry
-/// first and read the rest after): it reads the object's manifest first, then removes the object from the catalog, which
-/// re-reads the entry. Pinned here: a rename landing inside the delete leaves no name binding behind, and an object whose
-/// name binding is unreadable fails the delete with nothing changed and no manifest credit released.
+/// Delete in local mode removes the object from the catalog first (the entry's drop is the commit point), then releases the
+/// credits its blocks hold. Pinned here: a rename landing before delete reads the entry leaves no name binding behind, and an
+/// object whose name binding is unreadable is removed, its manifest credit released (#1425).
 @Timeout(value = 15, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class ContentStoreDeleteAtomicityTest {
     private static final ObjectName OLD = ObjectName.objectName("old").unwrap();
@@ -32,9 +31,8 @@ class ContentStoreDeleteAtomicityTest {
 
         plain.bind(OLD, info.ref().id(), Precondition.nameFree()).await().unwrap();
 
-        var manifest = info.ref().manifest();
         var fired = new AtomicBoolean();
-        var racing = storeRenamingWhenManifestIsRead(plain, info.ref().id(), manifest, fired);
+        var racing = storeRenamingWhenEntryIsResolved(plain, info.ref().id(), fired);
 
         racing.delete(info.ref().id()).await().unwrap();
 
@@ -45,38 +43,38 @@ class ContentStoreDeleteAtomicityTest {
     }
 
     @Test
-    void delete_ofAnObjectWithAnUnreadableNameBinding_failsAndChangesNothing() {
+    void delete_ofAnObjectWithAnUnreadableNameBinding_removesTheObject() {
         var store = fixture.store("alpha");
         var info = uploaded(store, payload(40, 9));
         var entryRef = "o/alpha/" + info.ref().id().asString();
+        var manifest = info.ref().manifest();
 
         store.bind(ObjectName.objectName("x").unwrap(), info.ref().id(), Precondition.nameFree()).await().unwrap();
         fixture.storage.swapRef("n/alpha/x", ContentEnvelope.wrap(ContentEnvelope.NAME, new byte[3])).await().unwrap();
 
-        var manifest = info.ref().manifest();
         var creditsBefore = fixture.refCountOf(manifest);
-        var entryBefore = fixture.storage.resolveRef(entryRef);
-        var cause = failureOf(store.delete(info.ref().id()));
 
-        assertThat(cause).isEqualTo(ContentStoreError.General.ENTRY_PARSE_FAILED);
-        assertThat(fixture.storage.resolveRef(entryRef)).as("entry untouched").isEqualTo(entryBefore);
-        assertThat(entryBefore).as("entry existed").isNotEqualTo(none());
-        assertThat(fixture.refCountOf(manifest)).as("no manifest credit released").isEqualTo(creditsBefore);
+        store.delete(info.ref().id()).await().onFailure(cause -> fail("delete failed: " + cause.message()));
+
+        assertThat(fixture.storage.resolveRef(entryRef)).as("entry gone").isEqualTo(none());
+        assertThat(fixture.storage.resolveRef("n/alpha/x")).as("the unreadable binding is removed, not consulted").isEqualTo(none());
+        assertThat(fixture.refCountOf(manifest)).as("the manifest credit is released").isLessThan(creditsBefore);
     }
 
-    /// A store over the fixture's instance whose first read of the manifest block first renames the object (binds `NEW`
-    /// unconditionally), the point after delete looked the object up and before it removes it.
-    private ContentStore storeRenamingWhenManifestIsRead(ContentStore plain, ObjectId id, BlockId manifest, AtomicBoolean fired) {
+    /// A store over the fixture's instance whose first resolution of the object's entry first renames the object (binds `NEW`
+    /// unconditionally): the rename lands before delete reads the entry, so delete must see the renamed entry.
+    private ContentStore storeRenamingWhenEntryIsResolved(ContentStore plain, ObjectId id, AtomicBoolean fired) {
+        var entryRef = "o/alpha/" + id.asString();
         var hooked = (StorageInstance) Proxy.newProxyInstance(StorageInstance.class.getClassLoader(),
                                                               new Class<?>[]{StorageInstance.class},
-                                                              (_, method, args) -> invokeRenaming(plain, id, manifest, fired, method, args));
+                                                              (_, method, args) -> invokeRenaming(plain, id, entryRef, fired, method, args));
 
         return ContentStore.contentStore(hooked, ContentStoreConfig.contentStoreConfig(ContentFixture.CHUNK, Compression.NONE, "alpha", 2, 2)).unwrap();
     }
 
-    private Object invokeRenaming(ContentStore plain, ObjectId id, BlockId manifest, AtomicBoolean fired, java.lang.reflect.Method method, Object[] args) throws Throwable {
+    private Object invokeRenaming(ContentStore plain, ObjectId id, String entryRef, AtomicBoolean fired, java.lang.reflect.Method method, Object[] args) throws Throwable {
         try {
-            if (method.getName().equals("get") && manifest.equals(args[0]) && fired.compareAndSet(false, true)) {
+            if (method.getName().equals("resolveRef") && entryRef.equals(args[0]) && fired.compareAndSet(false, true)) {
                 plain.bind(NEW, id, Precondition.unconditional()).await().unwrap();
             }
             return method.invoke(fixture.storage, args);

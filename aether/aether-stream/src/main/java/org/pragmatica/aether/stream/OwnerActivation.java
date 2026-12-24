@@ -85,7 +85,8 @@ import org.slf4j.LoggerFactory;
 ///     (`StreamPartitionManager#repairDivergence`); re-injecting them (follow-up tooling) assigns new offsets, so consumers may see
 ///     duplicates or reordering;
 ///   - with ephemeral storage there is nothing to retain, and the escape changes nothing there except availability;
-///   - `confirmation_factor` 1 acknowledges at the owner alone and keeps its documented loss window.
+///   - `confirmation_factor` 1 acknowledges at the owner alone (one copy, no ack-time re-check of lease or ownership) and keeps
+///     its documented loss window; its appends and owner reads still pass this gate.
 /// A candidate outside the in-sync set, a record with no committed set (`isrVersion` 0) and a first owner with no record at all
 /// keep waiting and raise the unreachable-members block ([ActivationBlock.HoldersUnreachable]) as before.
 ///
@@ -136,7 +137,8 @@ import org.slf4j.LoggerFactory;
 ///
 /// Residual (accepted, #1555 decision c): an append admitted on the previous owner in the instant before the
 /// ownership flip reaches it is not seen by this catch-up, whose probe is a snapshot. At `confirmation_factor` 1 the
-/// acknowledgement is owner-local by definition, so this is part of that documented loss window. At
+/// acknowledgement is owner-local by definition (durability is one copy; the ack skips the lease and the ownership re-check),
+/// so this is part of that documented loss window. At
 /// `confirmation_factor` >= 2 such an append is acknowledged only if the new owner holds it, and only because the new
 /// owner is a member of the ISR the previous owner acknowledges on: the acknowledgement waits for every member of that
 /// ISR (its maximal form, `IsrMonitor`), and a member that has applied the newer record refuses the older owner epoch.
@@ -834,8 +836,12 @@ public final class OwnerActivation {
     /// (owner, epoch, term, transfer stamp) — an ISR change moves no ownership, and re-running the whole gate on every
     /// ISR shrink or expansion would refuse the partition's writes each time for nothing.
     public boolean isActivated(String stream, int partition) {
-        var current = records.committed(stream, partition);
+        return isActivated(stream, partition, records.committed(stream, partition));
+    }
 
+    /// As above, judged against `current`, the committed record the caller read once (C-4110-1, #4110): the caller's snapshot is
+    /// the record judged, never a second read.
+    public boolean isActivated(String stream, int partition, Option<StreamPartitionOwnershipValue> current) {
         return consensusActive.getAsBoolean()
                && claimsOwnership(stream, partition, current)
                && Option.option(activated.get(PartitionKey.partitionKey(stream, partition)))
@@ -869,18 +875,28 @@ public final class OwnerActivation {
     /// The gate every owner action passes: admitted when activated; otherwise an activation is started and the
     /// action is refused with the transient [StreamError.OwnerNotActivated].
     ///
+    /// C-4110-1 (#4110): the committed record is read ONCE; the admission carries that record's `ownerEpoch`, the epoch an owner
+    /// append stamps, or `none` when no record exists (a placement-only first owner), which an append refuses.
+    ///
     /// #2981 step 2 (design §2.2 check 1, F-1a-5, F-1a-8): FIRST, a stream with confirmation factor 2 or more whose node lease is
     /// not valid now is refused with the transient [StreamError.OwnerLeaseLapsed], with NO activation side effect: no gate is
     /// started (a lapse must not send consensus rounds and probes at the quorum whose slowness caused it) and `activated` is left
     /// as it was, so the next renewal restores admission without a re-gate. An ADMISSION check, not a read-freshness guarantee: a
     /// read admitted under a valid lease may be served after the lease lapsed.
-    public Result<Unit> admit(String stream, int partition) {
+    ///
+    /// Confirmation factor 1 keeps the activation gate for appends and owner reads alike: the node must be activated for exactly
+    /// the ownership its applied record names, or the action is refused. It skips the node lease only, so nothing bounds by
+    /// time how long a partitioned deposed owner stays activated: it loses the activation on a PASSIVE quorum notification
+    /// ([#onQuorumStateChange]) or when it applies the new record.
+    public Result<Option<Epoch>> admit(String stream, int partition) {
         if (leaseLapsed(stream)) {
             return new StreamError.OwnerLeaseLapsed(stream, partition).result();
         }
 
-        if (isActivated(stream, partition)) {
-            return Result.unitResult();
+        var current = records.committed(stream, partition);
+
+        if (isActivated(stream, partition, current)) {
+            return Result.success(current.map(StreamPartitionOwnershipValue::ownerEpoch));
         }
 
         attempt(stream, partition, REDRIVE_INITIAL_BACKOFF);

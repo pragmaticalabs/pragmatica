@@ -32,6 +32,7 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 
+import static org.pragmatica.aether.stream.GateStampedPublish.publishAt;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -175,7 +176,7 @@ class CatchUpProvenanceTest {
 
     private void publish(Epoch epoch, int count) {
         for (var i = 0; i < count; i++) {
-            owner.publishLocal(STREAM, PARTITION, "e".getBytes(UTF_8), 1L, epoch).onFailure(cause -> fail(cause.message()));
+            publishAt(owner, STREAM, PARTITION, "e".getBytes(UTF_8), 1L, epoch).onFailure(cause -> fail(cause.message()));
         }
     }
 

@@ -1,0 +1,30 @@
+# Full tier: rows the small profile does not run (models.tsv small column `full`) and twins of rows the small profile runs at cut constants.
+# Columns: module variant constants why.   constants: `-` = the config as written (the full profile always ran every row as written); otherwise TLC_CONST syntax, run only by the full profile.
+# plan-matrix.py refuses a models.tsv row whose small column is `full` and that is not listed here (a row in neither profile); a row may leave both only as `dropped:<reason>`.
+Fsm2Leader	codeA_close	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	codeA_persist	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	codeA_resume_close	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	codeA_resume_persist	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	codeA_resume_show	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	codeA_show	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	code_goals_inv	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	code_inv	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	code_nolate_agree	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	code_nolate_notify	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	code_nolate_persist	-	C-TLA-1: was small MaxCond=2 (559/731 s); the full profile runs it as written, the superset it already ran and pins (13734978 states)
+Fsm2Leader	code_nolate_show	-	C-TLA-1: was small MaxCond=2 (559/731 s); the full profile runs it as written, the superset it already ran and pins (13734978 states)
+Fsm2Leader	late_cand_adopt	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	late_cand_agree	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	late_cand_mirror	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	late_cand_notify	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	late_cand_reopen	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	late_cand_view	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	late_fixed_put	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	late_nostamp_put	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	late_old_agree	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	nolate_old_view	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	pre3085A_close	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	pre3085A_persist	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+Fsm2Leader	pre3085A_show	-	C-TLA-1: pass row over the 25 min small budget; the full profile runs it as written
+DHTDepartureDrain	nocodrain_n4	N=4,RF=2	C-TLA-1: the N=4 twin of nocodrain (isolation proven at N=4), an extra row beside nocodrain, which the full profile still runs as written
+DHTDepartureDrain	waves_n4	N=4,RF=2	C-TLA-1: the N=4 twin of waves (isolation proven at N=4), an extra row beside waves, which the full profile still runs as written

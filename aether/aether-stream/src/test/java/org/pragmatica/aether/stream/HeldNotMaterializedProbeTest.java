@@ -302,7 +302,7 @@ class HeldNotMaterializedProbeTest {
         var proceed = new java.util.concurrent.CountDownLatch(1);
         var armed = new java.util.concurrent.atomic.AtomicBoolean(true);
         var directory = AppendLog.Opener.directory(walDir);
-        AppendLog.Opener slow = AppendLog.Opener.opener(directory::open, name -> slowInspect(directory, name, armed, inspecting, proceed));
+        AppendLog.Opener slow = AppendLog.Opener.opener(directory::open, (name, promise) -> slowInspect(directory, name, promise, armed, inspecting, proceed));
         var slowManager = StreamPartitionManager.streamPartitionManagerOverLogs(Long.MAX_VALUE, Option.some(slow), LastSealedOffsetSource.none());
 
         try {
@@ -342,10 +342,11 @@ class HeldNotMaterializedProbeTest {
     @SuppressWarnings("JBCT-EX-01")
     private static org.pragmatica.lang.Result<AppendLog.LogExtent> slowInspect(AppendLog.Opener directory,
                                                                                String name,
+                                                                               long promise,
                                                                                java.util.concurrent.atomic.AtomicBoolean armed,
                                                                                java.util.concurrent.CountDownLatch inspecting,
                                                                                java.util.concurrent.CountDownLatch proceed) {
-        var extent = directory.inspect(name);
+        var extent = directory.inspect(name, promise);
 
         if (armed.compareAndSet(true, false)) {
             inspecting.countDown();

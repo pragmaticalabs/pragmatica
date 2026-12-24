@@ -23,7 +23,7 @@ import org.pragmatica.aether.slice.ResourceProviderFacade;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.cluster.node.SwitchableClusterNode;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.dht.DistributedDHTClient;
@@ -54,20 +54,14 @@ class SliceInvokerMaxRetriesWiringTest {
         var invocation = defaults.invocation();
         var timeouts = new TimeoutsConfig(new TimeoutsConfig.InvocationTimeouts(invocation.timeout(),
                                                                                invocation.invokerTimeout(),
-                                                                               invocation.retryBaseDelay(),
                                                                                CONFIGURED_MAX_RETRIES),
                                           defaults.forwarding(),
                                           defaults.deployment(),
-                                          defaults.rollingUpdate(),
                                           defaults.cluster(),
-                                          defaults.consensus(),
                                           defaults.election(),
                                           defaults.swim(),
                                           defaults.observability(),
                                           defaults.dht(),
-                                          defaults.worker(),
-                                          defaults.security(),
-                                          defaults.repository(),
                                           defaults.scaling(),
                                           defaults.storageMaintenance());
         var config = AetherNodeContentStorageWarnBootTest.minimalConfig(Option.none(),
@@ -116,7 +110,7 @@ class SliceInvokerMaxRetriesWiringTest {
     }
 
     @SuppressWarnings("unchecked")
-    private static RabiaNode<KVCommand<AetherKey>> deepStubbedClusterNode() {
-        return (RabiaNode<KVCommand<AetherKey>>) mock(RabiaNode.class, Answers.RETURNS_DEEP_STUBS);
+    private static WorkerNode<KVCommand<AetherKey>> deepStubbedClusterNode() {
+        return (WorkerNode<KVCommand<AetherKey>>) mock(WorkerNode.class, Answers.RETURNS_DEEP_STUBS);
     }
 }

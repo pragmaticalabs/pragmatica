@@ -31,12 +31,19 @@ public sealed interface LoneNodeGenesis {
     static void mintAsTheLeader(AetherNode node) {
         var store = node.kvStore();
 
-        commit(store, new KVCommand.Put<>(LeaderKey.INSTANCE, LeaderValue.leaderValue(node.self(), VIEW_SEQUENCE)));
+        electAsTheLeader(node);
         ClusterIncarnation.genesisCommand(store,
                                           ClusterIncarnation.Mint.mint(DeploymentEngine.FSM2, node.self()))
                           .onFailure(cause -> fail("the genesis command must build over the committed leader: " + cause.message()))
                           .onSuccess(command -> command.onPresent(minted -> commit(store, minted)));
         KvDelivery.awaitDelivered(store);
+    }
+
+    /// Commits only the `LeaderValue` naming the node, no genesis: the leader the backup restore coordinator activates on, for a
+    /// test whose cluster state must come from the restore rather than from a minted lineage.
+    static void electAsTheLeader(AetherNode node) {
+        commit(node.kvStore(), new KVCommand.Put<>(LeaderKey.INSTANCE, LeaderValue.leaderValue(node.self(), VIEW_SEQUENCE)));
+        KvDelivery.awaitDelivered(node.kvStore());
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

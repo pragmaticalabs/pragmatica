@@ -253,25 +253,23 @@ class JsonReaderOptionsTest {
                                           failureOf(validate("[12345,123456]", FIVE_DIGITS))).position());
         }
 
-        // Jackson measures an integer's whole text against the string limit as well, and a skipped number's; never the
-        // text of a floating-point number it reads.
+        // Jackson measures an integer's whole text against the string limit as well; never the text of a
+        // floating-point number it reads, nor of a number it skips (Jackson 3.2+ skips an unknown member unbuffered).
         @Test
-        void numberText_isAlsoHeldToTheStringLimit_exceptForAReadFloatingPointNumber() {
+        void numberText_isAlsoHeldToTheStringLimit_onlyForAnIntegerThatIsRead() {
             var options = limits(1000, 64, 100);
             var fits = "-1." + "1".repeat(59) + "e1";
             var tooLong = "-1." + "1".repeat(60) + "e1";
 
             assertEquals(64, fits.length());
             assertTrue(validate("[" + fits + "]", options).isSuccess());
-            assertEquals(1,
-                         assertInstanceOf(JsonError.StringTooLong.class,
-                                          failureOf(validate("[" + tooLong + "]", options))).position());
+            assertTrue(validate("[" + tooLong + "]", options).isSuccess());
             assertTrue(read(tooLong, options, JsonReader::readDecimal).isSuccess());
             assertInstanceOf(JsonError.StringTooLong.class,
                              failureOf(read("-" + "7".repeat(64), options, JsonReader::readDecimal)));
             assertTrue(read("-" + "7".repeat(63), options, JsonReader::readDecimal).isSuccess());
-            assertInstanceOf(JsonError.StringTooLong.class, failureOf(validate("[-" + "7".repeat(64) + "]", options)));
-            assertTrue(validate("[-" + "7".repeat(63) + "]", options).isSuccess());
+            assertTrue(validate("[-" + "7".repeat(64) + "]", options).isSuccess());
+            assertInstanceOf(JsonError.NumberTooLong.class, failureOf(validate("[-" + "7".repeat(101) + "]", options)));
         }
     }
 

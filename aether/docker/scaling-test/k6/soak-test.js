@@ -5,21 +5,21 @@ import { Rate, Trend, Counter } from 'k6/metrics';
 // App HTTP ports: core (8070-8074) + worker (8075-8079, 8180-8181)
 // Management ports: core (8080-8084) + worker (8185-8191)
 const CORE_NODES = [
-    { app: 'http://localhost:8070', mgmt: 'http://localhost:8080' },
-    { app: 'http://localhost:8071', mgmt: 'http://localhost:8081' },
-    { app: 'http://localhost:8072', mgmt: 'http://localhost:8082' },
-    { app: 'http://localhost:8073', mgmt: 'http://localhost:8083' },
-    { app: 'http://localhost:8074', mgmt: 'http://localhost:8084' },
+    { app: 'http://localhost:8070', mgmt: 'https://localhost:8080' },
+    { app: 'http://localhost:8071', mgmt: 'https://localhost:8081' },
+    { app: 'http://localhost:8072', mgmt: 'https://localhost:8082' },
+    { app: 'http://localhost:8073', mgmt: 'https://localhost:8083' },
+    { app: 'http://localhost:8074', mgmt: 'https://localhost:8084' },
 ];
 
 const WORKER_NODES = [
-    { app: 'http://localhost:8075', mgmt: 'http://localhost:8185' },
-    { app: 'http://localhost:8076', mgmt: 'http://localhost:8186' },
-    { app: 'http://localhost:8077', mgmt: 'http://localhost:8187' },
-    { app: 'http://localhost:8078', mgmt: 'http://localhost:8188' },
-    { app: 'http://localhost:8079', mgmt: 'http://localhost:8189' },
-    { app: 'http://localhost:8180', mgmt: 'http://localhost:8190' },
-    { app: 'http://localhost:8181', mgmt: 'http://localhost:8191' },
+    { app: 'http://localhost:8075', mgmt: 'https://localhost:8185' },
+    { app: 'http://localhost:8076', mgmt: 'https://localhost:8186' },
+    { app: 'http://localhost:8077', mgmt: 'https://localhost:8187' },
+    { app: 'http://localhost:8078', mgmt: 'https://localhost:8188' },
+    { app: 'http://localhost:8079', mgmt: 'https://localhost:8189' },
+    { app: 'http://localhost:8180', mgmt: 'https://localhost:8190' },
+    { app: 'http://localhost:8181', mgmt: 'https://localhost:8191' },
 ];
 
 const ALL_NODES = CORE_NODES.concat(WORKER_NODES);
@@ -41,7 +41,11 @@ const phaseRequests = {
     recovery: new Counter('phase_recovery_requests'),
 };
 
+// The management API is TLS with a self-signed certificate (test stack only) and fail-closed on X-API-Key (run.sh exports it).
+const MGMT_HEADERS = { 'X-API-Key': __ENV.AETHER_API_KEY || '' };
+
 export const options = {
+    insecureSkipTLSVerify: true,
     stages: [
         // Ramp up over 2 minutes
         { duration: '2m', target: 100 },
@@ -121,7 +125,7 @@ export default function (data) {
         });
     } else {
         // Health check via management port
-        res = http.get(`${nodeEntry.mgmt}/health/live`, { tags: { phase: phase } });
+        res = http.get(`${nodeEntry.mgmt}/health/live`, { headers: MGMT_HEADERS, tags: { phase: phase } });
         isError = res.status !== 200;
 
         check(res, {

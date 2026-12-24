@@ -57,7 +57,8 @@ class SliceAdderTest {
         assertThat(content)
                   .contains("package com.example.myslice.analytics;");
         assertThat(content)
-                  .contains("@Slice");
+                  .contains("@Slice")
+                  .contains("@UseCase\n@Slice\npublic interface Analytics");
         assertThat(content)
                   .contains("public interface Analytics");
         assertThat(content)

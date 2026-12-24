@@ -15,6 +15,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.jar.JarFile;
 import java.util.zip.ZipEntry;
@@ -187,19 +188,29 @@ final class Distribution {
         var bin = Files.createDirectories(directory.resolve("bin"));
 
         for (var name : List.of("terra", "terra.cmd")) {
-            try (var input = Distribution.class.getResourceAsStream("/launchers/" + name)) {
-                Files.copy(java.util.Objects.requireNonNull(input, "Missing launcher template"), bin.resolve(name));
-            }
+            copyLauncher(name, bin.resolve(name));
         }
 
         bin.resolve("terra").toFile().setExecutable(true, false);
     }
 
     @org.pragmatica.lang.Contract
+    private static void copyLauncher(String name, Path destination) throws IOException {
+        var url = Objects.requireNonNull(Distribution.class.getResource("/launchers/" + name),
+                                         "Missing launcher template");
+        var connection = url.openConnection();
+        // #4345: the JVM-shared `jar:` cache can hold a jar another class loader has closed.
+        connection.setUseCaches(false);
+        try (var input = connection.getInputStream()) {
+            Files.copy(input, destination);
+        }
+    }
+
+    @org.pragmatica.lang.Contract
     private static Result<Unit> check(Path java, Path directory) throws Exception {
         var log = directory.getParent().resolve(directory.getFileName() + "-check.log");
         var process = new ProcessBuilder(java.toString(),
-                                         "--enable-preview",
+                                         "-XX:+UseCompactObjectHeaders",
                                          "-cp",
                                          directory.resolve("lib/*").toString(),
                                          "org.pragmatica.terra.launcher.TerraMain",

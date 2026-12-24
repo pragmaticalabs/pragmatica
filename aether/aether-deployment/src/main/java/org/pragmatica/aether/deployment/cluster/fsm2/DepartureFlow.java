@@ -26,6 +26,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DirectiveReceiptValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRecordValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
@@ -45,13 +46,14 @@ import org.pragmatica.lang.Option;
 /// - A DEPARTED record of a node that is **joined** (R-2.11) with the same process is **superseded on read** (R-4.3.0): the node
 ///   counts, no C17b is built for it, and the ADMITTED rewrite (`ADMITTED(e_d + 1)`, expecting the DEPARTED value) replaces it. The
 ///   `Rebuild` seed never supersedes (D-4 (ii)).
-/// - The epoch is leader-assigned (MQ-4): a departure keeps `epochOf(n)`, an admission writes `epochOf(n) + 1`.
+/// - The epoch is leader-assigned (MQ-4): a departure keeps `epochOf(n)`, an admission writes `max(highWater, epochOf(n)) + 1`.
 public sealed interface DepartureFlow {
     // -- C17 / C17s: the fenced record -----------------------------------------------------------------------------
     /// C17: a membership departure input for `node`. The removal clears `joined[n]` whether or not a departure is recorded (R-2.11), and takes the
     /// node out of `inherited` (H-1, round 1 W4): from here on the departure is this leader's own decision, and only a `WorkerJoin` supersedes it.
     /// The guard reads the state before the clearing: a node whose record is superseded (joined, same process) is not departed, so its removal is
-    /// recorded like any other.
+    /// recorded like any other. A removal that finds an inferred departure in flight takes it over: that write may still land and record the
+    /// departure, and if it is refused or fails, it is resubmitted as this removal instead of being dropped when the node is seen again.
     static ClusterModel onDeparture(ClusterModel m, Ctx ctx, NodeId node, DepartureCause cause) {
         var recorded = m.departed.contains(node) || m.departing.containsKey(node);
 
@@ -59,8 +61,35 @@ public sealed interface DepartureFlow {
         m.inherited = m.inherited.remove(node);
 
         return recorded
-               ? m
+               ? takeOverInferred(m, node, cause)
                : depart(m, ctx, node, cause, false);
+    }
+
+    private static ClusterModel takeOverInferred(ClusterModel m, NodeId node, DepartureCause cause) {
+        m.departing.get(node)
+                   .filter(PendingDeparture::inferred)
+                   .onPresent(pending -> m.departing = m.departing.put(node,
+                                                                       pending.asRemoval(cause)));
+
+        return m;
+    }
+
+    /// A committed membership record. One that says `node` departed is also a removal input for it. The removal runs before the record is
+    /// indexed, because its guard asks whether the node was departed before this record: once the record is indexed, a node whose
+    /// re-admission is in flight reads as departed, and its removal would be recorded only when that admission lands (`admitted`), not now.
+    static ClusterModel onNodeRecordPut(ClusterModel m, Ctx ctx, NodeId node, NodeRecordValue value) {
+        var next = MembershipSlice.hasDeparted(value) && isRemovalOwed(m, node)
+                   ? onDeparture(m, ctx, node, DepartureCause.NODE_REMOVED)
+                   : m;
+
+        return Indexer.indexNodeRecord(next, node, value);
+    }
+
+    /// Whether a record that says `node` departed still has something to remove: it is the first that says so, the node still counts (a refusal
+    /// can index the record before its put), or something of the node is left. A later phase of a node that departed before has not, once none
+    /// of these holds: a worker's DEPARTED row went with its last residue, and a new one would have no remover.
+    private static boolean isRemovalOwed(ClusterModel m, NodeId node) {
+        return ! m.membership.isDeparted(node) || Rows.counts(m, node) || Lifecycle.hasResidue(m, node);
     }
 
     /// C17s: the backstop records the departure its class's own signals imply. The submission stands in for the lost removal input, so
@@ -72,8 +101,8 @@ public sealed interface DepartureFlow {
     }
 
     private static ClusterModel depart(ClusterModel m, Ctx ctx, NodeId node, DepartureCause cause, boolean inferred) {
-        var admission = m.admissions.get(node).or(Admission.UNKNOWN);
         var expected = m.records.get(node);
+        var admission = m.admissions.get(node).or(Admission.UNKNOWN);
         var before = m.departing;
 
         m.departing = before.put(node,
@@ -139,10 +168,14 @@ public sealed interface DepartureFlow {
         return m;
     }
 
+    /// The one place that decides the token of a DEPARTED record: the token of `expected`, the record this draft was read against, when it is
+    /// known, else that of `own`, the leader's own admission. A departure ends the incarnation the record names, and the leader may hold the
+    /// token of a process that was never admitted (a worker J8 refused, C-4226-DEPTOKEN). A token read for an earlier draft never reaches a
+    /// newer admission's record (#4226 I-EPOCH).
     private static TxDraft departureDraft(ClusterModel m,
                                           Ctx ctx,
                                           NodeId node,
-                                          Admission admission,
+                                          Admission own,
                                           Option<NodeDepartureValue> expected,
                                           DepartureCause cause,
                                           boolean inferred,
@@ -150,7 +183,7 @@ public sealed interface DepartureFlow {
         var key = new NodeDepartureKey(node);
         var record = new NodeDepartureValue(DepartureState.DEPARTED,
                                             Departures.epochOf(expected),
-                                            admission.process(),
+                                            knownAdmission(own, expected).process(),
                                             Option.some(cause),
                                             ctx.nowMs());
         var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>();
@@ -299,11 +332,14 @@ public sealed interface DepartureFlow {
                                                          "node " + node.id() + " departed; its exclusion is cleared"));
     }
 
-    /// An ADMITTED record committed. If it replaced a DEPARTED(STALE), the wrong recording is reversed (C11f, R-2.16).
+    /// An ADMITTED record committed. If it replaced a DEPARTED(STALE), the wrong recording is reversed (C11f, R-2.16). If the node's committed
+    /// membership record says it departed, the admission was written before that record and landed after it: the node is removed again.
     private static ClusterModel admitted(ClusterModel m, Ctx ctx, NodeId node, Option<NodeDepartureValue> previous) {
         previous.filter(DepartureFlow::isInferred).onPresent(record -> reversed(m, ctx, node, record));
 
-        return m;
+        return m.membership.isDeparted(node)
+               ? onDeparture(m, ctx, node, DepartureCause.NODE_REMOVED)
+               : m;
     }
 
     private static boolean isInferred(NodeDepartureValue record) {
@@ -495,11 +531,12 @@ public sealed interface DepartureFlow {
     ///
     /// ```tla DirectiveReceipt:Admit
     /// \* W5, W6, W7 (read: any). This method is W7, the superseded rewrite; the departing arm and J8's core arm of Joins submit
-    /// \* the same write. One action as wide as the widest: ADMITTED(e + 1) expecting any value of the record's domain, at any
-    /// \* leader and any step; the applier decides. No witness. Not fair.
+    /// \* the same write. One action as wide as the widest: ADMITTED(NextEpoch, P) expecting any value of the record's domain, at
+    /// \* any leader and any step, over any prefix i of the history the high-water is read from (#4226); the applier decides. No witness.
+    /// \* Not fair.
     /// Admit(L) ==
     ///   /\ On("admit")
-    ///   /\ \E x \in Admissible : Submit(AdmitTx(L, x))
+    ///   /\ \E x \in RecDom, i \in 1..Len(history) : NextEpoch(i, x) <= E_max /\ Submit(AdmitTx(L, x, NextEpoch(i, x), P, G))
     ///   /\ UNCHANGED <<role, history, term, mirror, pending, view, token, runs, live, directed, retirements, sticky, ranSince, mark>>
     /// ```
     static ClusterModel admittedRewrite(ClusterModel m, Ctx ctx, NodeId node) {
@@ -513,12 +550,19 @@ public sealed interface DepartureFlow {
     }
 
     private static Admission rewriteAdmission(ClusterModel m, NodeId node, Option<NodeDepartureValue> record) {
-        var current = m.admissions.get(node).or(Admission.UNKNOWN);
+        return knownAdmission(m.admissions.get(node).or(Admission.UNKNOWN),
+                              record);
+    }
 
-        return current.tokenKnown()
-               ? current
-               : record.map(value -> current.withProcess(value.process()))
-                       .or(current);
+    /// The admission a departure or an ADMITTED rewrite of `n`'s record carries (not a join's write: that is a new admission, and it carries the
+    /// join's own token): the process of the record the write expects when its token is known, else the leader's own (C-4226-DEPTOKEN). So neither
+    /// write replaces a known token, with 0 (#4226 P2b ruling section 3 item 5: a leader that rebuilt after n left membership holds no admission
+    /// for it, Lifecycle#rebuild, and R-ABA0 would lose the evidence) or with another process's. A rewrite never sees two known, unequal tokens:
+    /// both its callers rewrite only a record that `Departures#isSuperseded`, which excludes a different process.
+    private static Admission knownAdmission(Admission own, Option<NodeDepartureValue> record) {
+        return record.map(value -> own.withProcess(value.process()))
+                     .filter(Admission::tokenKnown)
+                     .or(own);
     }
 
     /// Step 10, "the `departing` re-reads" (R-4.3.0): a departure that has stood for one consensus timeout without resolving
@@ -707,8 +751,9 @@ public sealed interface DepartureFlow {
     /// C17b for every departed node that still has rows, desired keys or route keys (C1, the tick), except a liveness-pending core
     /// (G-4), and the ADMITTED rewrite of superseded DEPARTED records. A record is removed here only with its retirement unit, in the
     /// C17b of a WORKER told by its directive's role, else by its receipt's role (#3193, design 12 item 4b; #3828, R3); the record of a
-    /// core is never removed here (R-4.3.5 narrowed by MQ-4).
+    /// core is never removed here (R-4.3.5 narrowed by MQ-4). First, the removal of every node that counts although its membership record departed.
     static ClusterModel sweep(ClusterModel m, Ctx ctx) {
+        removeCounted(m, ctx);
         m.departed.toList().stream().sorted().forEach(node -> cleanup(m, ctx, node, 0));
         m.records.entries()
                  .stream()
@@ -718,6 +763,21 @@ public sealed interface DepartureFlow {
                  .map(Map.Entry::getKey)
                  .sorted()
                  .forEach(node -> admittedRewrite(m, ctx, node));
+
+        return m;
+    }
+
+    /// The removal of every node that still counts although its committed membership record says it departed: the record was committed before
+    /// this leader's `Rebuild`, so its put never arrives. It runs in the pass that places instances, and the removal drops the goals that pass
+    /// derived for the node, so none is submitted. It ends: a node with a DEPARTED row, or with one in flight, does not count. Keys left of a
+    /// node that does not count are no reason to remove it: the removals of one retirement arrive one by one, the row's first, and a pass
+    /// between them would write a row that nothing removes. Such keys count at `Rebuild`, whose snapshot is atomic, and on the record's put.
+    private static ClusterModel removeCounted(ClusterModel m, Ctx ctx) {
+        m.membership.departedNodes()
+                    .stream()
+                    .filter(node -> Rows.counts(m, node))
+                    .sorted()
+                    .forEach(node -> onDeparture(m, ctx, node, DepartureCause.NODE_REMOVED));
 
         return m;
     }

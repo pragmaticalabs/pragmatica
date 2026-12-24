@@ -30,6 +30,7 @@ import org.pragmatica.lang.Unit;
 ///   +1 node is never reaped as surplus;
 /// - it also protects the original until `RETIRING_OLD`, so a rollback still has the original to fall back to;
 /// - `SWAPPING` onwards (through `RETIRING_OLD`) authorizes the voter swap original → replacement;
+/// - a live pairing's original is never voted back in once it has left the roster (C-RV-2, [#replacedOriginals]);
 /// - `UNKNOWN` (a phase from a newer peer) protects both and authorizes nothing.
 public final class NodeReplacementIndex {
     private volatile Map<NodeId, NodeReplacementValue> pairings = Map.of();
@@ -124,20 +125,22 @@ public final class NodeReplacementIndex {
                      .collect(Collectors.toUnmodifiableSet());
     }
 
-    /// seat-leaver → seat-taker for every pairing whose phase authorizes a voter swap: original → replacement going
-    /// forward, and the REVERSE (replacement → original) for a pairing being `REVERTING` after a failed canary.
+    /// seat-leaver → seat-taker (original → replacement) for every pairing whose phase authorizes a voter swap. A
+    /// `REVERTING` pairing authorizes nothing (C-RV-2): a core revert exists only before the original's removal, and once
+    /// removed the original never returns (rabia.md:434), so there is no reverse pairing to swap it back in.
     public Map<NodeId, NodeId> voterSwaps() {
         var current = pairings;
-        var forward = originalsWhere(current, NodeReplacementIndex::authorizesSwap).stream()
-                                    .collect(Collectors.toMap(Function.identity(),
-                                                              original -> current.get(original)
-                                                                                 .replacement()));
 
-        originalsWhere(current, NodeReplacementPhase.REVERTING::equals).forEach(original -> forward.put(current.get(original)
-                                                                                                               .replacement(),
-                                                                                                        original));
+        return originalsWhere(current, NodeReplacementIndex::authorizesSwap).stream()
+                             .collect(Collectors.toUnmodifiableMap(Function.identity(),
+                                                                   original -> current.get(original)
+                                                                                      .replacement()));
+    }
 
-        return Map.copyOf(forward);
+    /// Every live pairing's original. The voter reconciler never adds one that holds no seat (C-RV-2): it was removed for
+    /// its replacement, and a removed VoterId never returns (rabia.md:434).
+    public Set<NodeId> replacedOriginals() {
+        return originalsWhere(pairings, NodeReplacementIndex::isLive);
     }
 
     /// The committed record for `original`, if any.

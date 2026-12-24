@@ -9,7 +9,9 @@ package org.pragmatica.statemachine;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Queue;
 import java.util.ServiceLoader;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -26,12 +28,39 @@ public final class FsmTestHarness<S extends FsmState<S, E>, E> {
                                                             .map(ServiceLoader.Provider::get)
                                                             .toList();
 
+    /// The harnesses created since [#beginScope()] on this thread or a thread it started. Inheritable so a harness built
+    /// by a helper thread of the test lands in the test's scope; absent when no scope is open.
+    private static final InheritableThreadLocal<Queue<FsmTestHarness<?, ?>>> SCOPE = new InheritableThreadLocal<>();
+
     private final Fsm<S, E> fsm;
     private final RecordingObserver<S, E> observer;
 
     private FsmTestHarness(Fsm<S, E> fsm, RecordingObserver<S, E> observer) {
         this.fsm = fsm;
         this.observer = observer;
+        var scope = SCOPE.get();
+
+        if (scope != null) {
+            scope.add(this);
+        }
+    }
+
+    /// Starts collecting every harness created on this thread (or a thread it starts) until [#endScope()]. A test runner
+    /// opens one scope per test so the end of the test can end the FSMs that test created (#4046): a state that arms timers
+    /// on its entry's lifetime never ends them on its own, so a timer re-arming itself outlives the test that built it and
+    /// fires inside a later one.
+    public static void beginScope() {
+        SCOPE.set(new ConcurrentLinkedQueue<>());
+    }
+
+    /// Closes the scope opened by [#beginScope()] and returns its harnesses, oldest first; empty when no scope was open.
+    public static List<FsmTestHarness<?, ?>> endScope() {
+        var scope = SCOPE.get();
+
+        SCOPE.remove();
+        return scope == null
+               ? List.of()
+               : List.copyOf(scope);
     }
 
     public static <S extends FsmState<S, E>, E> FsmTestHarness<S, E> harness(String name, S initial) {

@@ -1,0 +1,2 @@
+### Added (2026-12-19 — #4218: CommittedMembership heartbeat slot ratchet invariant)
+- **TLA+ `NextHeartbeatCountable` invariant on `code_quorum_echo`** (#4218). The leader's next heartbeat slot (`committedSlot + 1`) must exceed every slot a node has counted (`procLastBallotSlot[n] <= committedSlot`). A new leader whose slot restarts below a counted slot now turns the model red; `NoServingWithoutQuorum` could not see it because the halt it causes is the safe direction. Model-only: no production code changes.

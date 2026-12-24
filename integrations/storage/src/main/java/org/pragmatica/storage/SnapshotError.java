@@ -13,6 +13,8 @@ public sealed interface SnapshotError extends Cause {
     /// A [SnapshotManager] that cannot report what it wrote (#1604).
     enum General implements SnapshotError {
         SNAPSHOT_NOW_UNSUPPORTED("This snapshot manager cannot report the snapshot it writes"),
+        /// #3923: the storage instance keeps nothing on disk, so no snapshot can be written.
+        NO_SNAPSHOTS_ON_DISK("This storage instance keeps no snapshots on disk"),
         /// #2257: the encoded snapshot parsed and validated, but is not the snapshot that was captured.
         ROUND_TRIP_MISMATCH("Snapshot read back differently than it was captured");
         private final String message;
@@ -30,12 +32,22 @@ public sealed interface SnapshotError extends Cause {
         public String message() {
             return "Failed to create snapshot directory: " + Causes.fromThrowable(cause).message();
         }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to create snapshot directory: " + Causes.fromThrowable(cause).clientMessage();
+        }
     }
 
     record WriteFailed(Throwable cause) implements SnapshotError {
         @Override
         public String message() {
             return "Failed to write snapshot: " + Causes.fromThrowable(cause).message();
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to write snapshot: " + Causes.fromThrowable(cause).clientMessage();
         }
     }
 
@@ -44,6 +56,11 @@ public sealed interface SnapshotError extends Cause {
         public String message() {
             return "Failed to read snapshot: " + Causes.fromThrowable(cause).message();
         }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to read snapshot: " + Causes.fromThrowable(cause).clientMessage();
+        }
     }
 
     record ParseFailed(Throwable cause) implements SnapshotError {
@@ -51,12 +68,17 @@ public sealed interface SnapshotError extends Cause {
         public String message() {
             return "Failed to parse snapshot: " + Causes.fromThrowable(cause).message();
         }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to parse snapshot: " + Causes.fromThrowable(cause).clientMessage();
+        }
     }
 
     /// #2257: the encoded snapshot cannot be read back as captured, so it is NOT written. Detected at
     /// write time so the failure is loud there, not a refused boot after the retained good snapshots
     /// have been replaced by files that restore nothing.
-    record RoundTripFailed(Cause origin) implements SnapshotError {
+    record RoundTripFailed(Cause origin) implements SnapshotError, Cause.Wrapped {
         @Override
         public String message() {
             return "Snapshot would not read back as written and was NOT written: " + origin.message();
@@ -74,6 +96,11 @@ public sealed interface SnapshotError extends Cause {
         @Override
         public String message() {
             return "Failed to prune old snapshots: " + Causes.fromThrowable(cause).message();
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to prune old snapshots: " + Causes.fromThrowable(cause).clientMessage();
         }
     }
 

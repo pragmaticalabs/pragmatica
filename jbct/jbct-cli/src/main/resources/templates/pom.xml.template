@@ -17,6 +17,8 @@
         <maven.compiler.release>25</maven.compiler.release>
         <pragmatica-lite.version>{{pragmaticaVersion}}</pragmatica-lite.version>
         <jbct.version>{{jbctVersion}}</jbct.version>
+        <!-- Test fork JVMs: compact object headers (JEP 519). Surefire reads this property; a later -XX:-UseCompactObjectHeaders turns it off. -->
+        <argLine>-XX:+UseCompactObjectHeaders</argLine>
     </properties>
 
     <dependencies>

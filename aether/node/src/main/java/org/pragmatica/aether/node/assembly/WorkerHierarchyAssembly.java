@@ -914,7 +914,7 @@ public sealed interface WorkerHierarchyAssembly {
                                                                                                0,
                                                                                                0,
                                                                                                Set.of(),
-                                                                                               Set.of(),
+                                                                                               Map.of(),
                                                                                                Map.of(),
                                                                                                Set.of(),
                                                                                                false,

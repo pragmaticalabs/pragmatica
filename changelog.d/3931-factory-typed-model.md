@@ -1,0 +1,2 @@
+### Changed (2026-12-17 — #3931: the slice factory generator builds a typed source model)
+- **`FactoryClassGenerator` builds a typed source model** (#3931). The slice factory generator now assembles generated code from a typed model instead of ad-hoc strings; two unreachable no-dependency interceptor body generators were deleted. Generated code is byte-identical, pinned by `FactoryGoldenTest` and `FactoryInterceptorCorpusTest`. [verified: golden tests unchanged and green]

@@ -18,9 +18,16 @@ public sealed interface SqlError extends Cause {
 
     record LogicalConnectionClosed(String message) implements SqlError {}
 
+    record TransactionEnded(String message) implements SqlError {}
+
     record BadAuthenticationSequence(String message) implements SqlError {}
 
-    record CommunicationError(String message) implements SqlError, Cause.Transient {}
+    record CommunicationError(String message) implements SqlError, Cause.Transient {
+        @Override
+        public String clientMessage() {
+            return "Database communication failed";
+        }
+    }
 
     record InvalidChannelName(String message) implements SqlError {}
 

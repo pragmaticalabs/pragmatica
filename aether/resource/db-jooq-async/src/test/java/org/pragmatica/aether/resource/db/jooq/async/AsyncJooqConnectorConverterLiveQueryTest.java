@@ -10,7 +10,7 @@ import org.pragmatica.aether.resource.db.DatabaseType;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.postgres.net.Connectible;
 import org.pragmatica.postgres.net.netty.NettyConnectibleBuilder;
-import org.pragmatica.postgres.r2dbc.PgAsyncConnectionFactory;
+import org.pragmatica.aether.resource.db.jooq.async.internal.postgres.PgAsyncConnectionFactory;
 
 import org.jooq.Binding;
 import org.jooq.BindingGetResultSetContext;

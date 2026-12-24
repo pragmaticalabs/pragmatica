@@ -219,7 +219,7 @@ public sealed interface BootstrapPhaseSshKey {
 
     record UploadOutcome(long sshKeyId, BootstrapContext contextAfter) {}
 
-    record FingerprintFailed(Throwable cause) implements Cause {
+    record FingerprintFailed(Throwable cause) implements Cause.HoldsThrowable {
         @Override
         public String message() {
             return "Failed to compute SSH key MD5 fingerprint: " + cause.getMessage();

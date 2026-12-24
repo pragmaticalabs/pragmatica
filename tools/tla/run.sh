@@ -8,6 +8,9 @@
 #          does NOT run it and does NOT count it as a pass; it prints `SKIPPED-HEAVY <module>/<variant>` and writes a
 #          SKIPPED-HEAVY evidence row (actual=skipped), so the skip is named in the rows and in results-check.py's output.
 #          full and sim run heavy rows like any other (as written); heavy runs them alone, for the nightly/on-demand job.
+#   full tier (full-tier.tsv): a row whose small column holds `full` is not run at small (SKIPPED-FULLTIER, recorded as a
+#          SKIPPED-HEAVY row, never a pass); the full profile runs it as written, or at the constants its full-tier.tsv row
+#          names (a twin: the full profile runs ANY listed row at those constants). A small column `dropped:<reason>` runs nowhere.
 #   sim:   every config as written, sampled by TLC's random simulation (-simulate) under a time budget per config.
 #          Simulation is NOT a proof: a "pass" row means no violation among the sampled traces, nothing more. It is the
 #          cheap tripwire for the known-bad rows (each must still FAIL) and a timing/trace-count reference.
@@ -49,6 +52,7 @@ profile=${1:-small}; filter=${2:-.*}; vfilter=${3:-.*}
 here=$(cd "$(dirname "$0")" && pwd)
 models=${MODELS_TSV:-$here/models.tsv}
 pins=${PINS_TSV:-$here/pinned-counts.tsv}
+fulltier=${FULL_TIER_TSV:-$here/full-tier.tsv}
 outroot=${TLA_OUT:-target/tla}
 [[ $profile == small || $profile == full || $profile == sim || $profile == heavy ]] || { echo "run: ERROR profile must be small, full, sim or heavy, got '$profile'" >&2; exit 2; }
 rows=$(grep -vE '^[[:space:]]*(#|$)' "$models" | awk -F'\t' -v f="$filter" '$1 ~ "^(" f ")$"')
@@ -164,7 +168,26 @@ while IFS=$'\t' read -r module root variant expect property small _; do
     echo "SKIPPED-HEAVY $module/$variant expect=$expect (over the small budget: not run, not a pass; profile heavy, full and sim run it)"
     skipped=$((skipped + 1)); continue
   fi
+  if [[ $small == dropped:* ]]; then   # models.tsv small column `dropped:<reason>`: in no profile, by name; plan-matrix.py (every run, plan job) refuses a small cell that is not constants, `-`, `heavy`, `full` or `dropped:<reason>`
+    if [[ $profile == small ]]; then
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$commit" "$dirty" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$profile" "$module" "$variant" \
+        "$expect" skipped "" "" "" SKIPPED-HEAVY "" >> "$results"
+      echo "SKIPPED-HEAVY $module/$variant expect=$expect (${small}: in no profile, not run, not a pass)"
+      skipped=$((skipped + 1))
+    fi
+    continue
+  fi
+  if [[ $profile == small && $small == full ]]; then   # moved to the full tier (full-tier.tsv): not run at small, never counted as a pass
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$commit" "$dirty" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$profile" "$module" "$variant" \
+      "$expect" skipped "" "" "" SKIPPED-HEAVY "" >> "$results"
+    echo "SKIPPED-FULLTIER $module/$variant expect=$expect (moved to the full tier, tools/tla/full-tier.tsv: not run, not a pass; profile full and sim run it)"
+    skipped=$((skipped + 1)); continue
+  fi
   consts=""; [[ $profile == small && $small != "-" ]] && consts=${small//,/ }
+  if [[ $profile == full && -f $fulltier ]]; then   # full-tier.tsv constants: the row's full run at these (a twin of a cut small row), `-` = as written
+    ftc=$(awk -F'\t' -v m="$module" -v v="$variant" '$0 !~ /^[[:space:]]*(#|$)/ && $1 == m && $2 == v { print $3; exit }' "$fulltier")
+    [[ -z $ftc || $ftc == "-" ]] || consts=${ftc//,/ }
+  fi
   start=$(date +%s)
   cap=${TLC_TIMEOUT:-}; capsrc="TLC_TIMEOUT env"
   if [[ $use_budgets == 1 && -z $cap ]]; then cap=$btimeout; capsrc="$bsrc"; fi

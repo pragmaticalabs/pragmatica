@@ -15,10 +15,14 @@
  */
 package org.pragmatica.http.server;
 
+import java.util.List;
+
 import org.pragmatica.http.QueryParams;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
 
+import io.netty.handler.codec.http.HttpConstants;
 import io.netty.handler.codec.http.QueryStringDecoder;
 
 
@@ -27,16 +31,22 @@ import io.netty.handler.codec.http.QueryStringDecoder;
 /// values whichever transport carried the request. The path keeps `+` literal; only the query reads it as a space.
 /// Everything past this point treats the values as decoded and never decodes them again (#2420).
 record RequestTarget(String path, QueryParams queryParams) {
-    /// A malformed percent-escape (`%zz`, a lone `%`) is a failure, not a throw: each transport answers it 400. A query
-    /// with more than the decoder's 1024 parameters is not a failure: the decoder drops the excess silently, on both
-    /// transports alike.
+    /// The most query values a target may carry (#2430), on both transports.
+    static final int MAX_QUERY_VALUES = 1024;
+    private static final Cause TOO_MANY_QUERY_VALUES = new HttpServerError.TooManyQueryValues(MAX_QUERY_VALUES);
+
+    /// A malformed percent-escape (`%zz`, a lone `%`) is a failure, not a throw, and so is a query with more than
+    /// [#MAX_QUERY_VALUES] values: each transport answers either 400. Netty's decoder drops the excess without a word,
+    /// so it is asked for one value more than the bound, and a target that fills that extra place is refused rather
+    /// than served as a cut list.
     static Result<RequestTarget> requestTarget(String uri) {
         return Result.lift(t -> new HttpServerError.MalformedRequestTarget(Causes.fromThrowable(t)),
-                           () -> decode(uri));
+                           () -> decode(uri))
+                     .filter(TOO_MANY_QUERY_VALUES, RequestTarget::withinQueryBound);
     }
 
-    /// The target for classification before dispatch: an undecodable one keeps its undecoded path and no query, so the
-    /// gate never throws. The transport still answers it 400 at dispatch, so no handler sees this value.
+    /// The target for classification before dispatch: an undecodable or over-long one keeps its undecoded path and no
+    /// query, so the gate never throws. The transport still answers it 400 at dispatch, so no handler sees this value.
     static RequestTarget lenientTarget(String uri) {
         return requestTarget(uri).or(() -> undecoded(uri));
     }
@@ -50,8 +60,16 @@ record RequestTarget(String path, QueryParams queryParams) {
                                  QueryParams.empty());
     }
 
+    private boolean withinQueryBound() {
+        return queryParams.asMap()
+                          .values()
+                          .stream()
+                          .mapToInt(List::size)
+                          .sum() <= MAX_QUERY_VALUES;
+    }
+
     private static RequestTarget decode(String uri) {
-        var decoder = new QueryStringDecoder(uri);
+        var decoder = new QueryStringDecoder(uri, HttpConstants.DEFAULT_CHARSET, true, MAX_QUERY_VALUES + 1);
 
         return new RequestTarget(decoder.path(),
                                  QueryParams.queryParams(decoder.parameters()));

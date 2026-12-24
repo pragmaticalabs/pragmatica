@@ -78,16 +78,20 @@ class StuckSyncingVoterHealTest {
 
         return CoreVoterReconciler.coreVoterReconciler(A,
                                                        leading::get,
+                                                       () -> true,
                                                        () -> Option.some(installed.get()),
                                                        settled::get,
                                                        voters::size,
                                                        ready::get,
                                                        Map::of,
+                                                       Set::of,
                                                        FailedVoterEvidence.failedVoterEvidence(() -> Map.copyOf(reported),
                                                                                                members::get,
                                                                                                () -> Set.copyOf(installed.get()
                                                                                                                          .members()),
                                                                                                stuck),
+                                                       Set::of,
+                                                       () -> 3,
                                                        this::install);
     }
 
@@ -128,7 +132,7 @@ class StuckSyncingVoterHealTest {
     }
 
     /// Heal: a voter SYNCING for the whole bound is replaced by the admitted READY candidate, at the bound and not one tick before, as
-    /// one seat change; the warning is raised once.
+    /// the add of the candidate, then (once that change settled) the remove of the stuck voter (C-RPLAN-2); the warning is raised once.
     @Test
     void sustainedSyncing_healsTheSeatAtTheBound_andNotOneTickBefore() {
         var reconciler = leaderOf(List.of(A, B, C));
@@ -139,9 +143,17 @@ class StuckSyncingVoterHealTest {
         ticks(reconciler, BOUND_TICKS);
         assertThat(requested).as("one tick before the bound: the syncing voter is kept").isEmpty();
         ticks(reconciler, 1);
-        assertThat(requested).containsExactly(Set.of(A, C, D));
+        assertThat(requested).as("the add first: N+1").containsExactly(Set.of(A, B, C, D));
         ticks(reconciler, 1);
-        assertThat(requested).as("the healed roster is final").hasSize(1);
+        assertThat(requested).as("the remove waits until the add settled").hasSize(1);
+
+        settle();
+        ticks(reconciler, 1);
+        assertThat(requested).containsExactly(Set.of(A, B, C, D), Set.of(A, C, D));
+
+        settle();
+        ticks(reconciler, 1);
+        assertThat(requested).as("the healed roster is final").hasSize(2);
         assertThat(delivered()).as("raised once; the voter leaving the roster ends the episode and closes it")
                                .extracting(OperatorWarning::code, OperatorWarning::subject)
                                .containsExactly(tuple(OperatorWarningCode.CORE_VOTER_SYNCING_STUCK, "b"),
@@ -212,8 +224,9 @@ class StuckSyncingVoterHealTest {
                                                 OperatorWarningCode.CORE_VOTER_SYNCING_ENDED);
     }
 
-    /// Addendum B: two stuck voters, two READY candidates: one seat per settled change, never both in one. The first one out is the
-    /// LONGER episode (`c`, although `b` has the lower id); `b` follows only after that change applied and settled.
+    /// Addendum B: two stuck voters, two READY candidates: one voter per settled change, never both in one. Each heal is an add, then
+    /// a remove (C-RPLAN-2). The first one out is the LONGER episode (`c`, although `b` has the lower id); `b`'s heal starts only
+    /// after `c`'s remove applied and settled.
     @Test
     void twoStuckVoters_areHealedOneSeatPerSettledChange_longestEpisodeFirst() {
         var reconciler = leaderOf(List.of(A, B, C, D, E));
@@ -230,17 +243,28 @@ class StuckSyncingVoterHealTest {
 
         settle();
         ticks(reconciler, 1);
-        assertThat(requested).as("one seat: c out, f in").containsExactly(Set.of(A, B, D, E, F));
+        assertThat(requested).as("one voter: f in first (N+1)").containsExactly(Set.of(A, B, C, D, E, F));
         ticks(reconciler, 30);
-        assertThat(requested).as("b waits until that change settled").hasSize(1);
+        assertThat(requested).as("the remove waits until the add settled").hasSize(1);
 
         settle();
         ticks(reconciler, 1);
-        assertThat(requested).containsExactly(Set.of(A, B, D, E, F), Set.of(A, D, E, F, G));
+        assertThat(requested).as("c out: the longer episode first").containsExactly(Set.of(A, B, C, D, E, F), Set.of(A, B, D, E, F));
+        ticks(reconciler, 30);
+        assertThat(requested).as("b waits until that change settled").hasSize(2);
+
+        settle();
+        ticks(reconciler, 1);
+        settle();
+        ticks(reconciler, 1);
+        assertThat(requested).containsExactly(Set.of(A, B, C, D, E, F),
+                                              Set.of(A, B, D, E, F),
+                                              Set.of(A, B, D, E, F, G),
+                                              Set.of(A, D, E, F, G));
     }
 
     /// Addendum B: a dead voter beside a stuck one: the dead one is replaced first (other evidence holds the stuck one back), and the
-    /// stuck one only after that change settled.
+    /// stuck one only after that change settled. Each replacement is an add, then a remove, one per settled change (C-RPLAN-2).
     @Test
     void deadAndStuckVoters_theDeadOneIsReplacedFirst() {
         var reconciler = leaderOf(List.of(A, B, C, D, E));
@@ -256,10 +280,19 @@ class StuckSyncingVoterHealTest {
 
         settle();
         ticks(reconciler, 1);
-        assertThat(requested).as("only the dead one").containsExactly(Set.of(A, C, D, E, F));
+        assertThat(requested).as("f in first (N+1)").containsExactly(Set.of(A, B, C, D, E, F));
 
         settle();
         ticks(reconciler, 1);
-        assertThat(requested).containsExactly(Set.of(A, C, D, E, F), Set.of(A, D, E, F, G));
+        assertThat(requested).as("only the dead one out").containsExactly(Set.of(A, B, C, D, E, F), Set.of(A, C, D, E, F));
+
+        settle();
+        ticks(reconciler, 1);
+        settle();
+        ticks(reconciler, 1);
+        assertThat(requested).containsExactly(Set.of(A, B, C, D, E, F),
+                                              Set.of(A, C, D, E, F),
+                                              Set.of(A, C, D, E, F, G),
+                                              Set.of(A, D, E, F, G));
     }
 }

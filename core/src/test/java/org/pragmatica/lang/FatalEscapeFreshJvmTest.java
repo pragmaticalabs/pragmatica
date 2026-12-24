@@ -61,6 +61,7 @@ class FatalEscapeFreshJvmTest {
             for (int repetition = 0; repetition < REPETITIONS; repetition++) {
                 var result = Files.createTempFile("fatal-escape-fresh-jvm", ".txt");
                 var process = new ProcessBuilder(java,
+                                                 "-XX:+UseCompactObjectHeaders",
                                                  "-Xss" + stack,
                                                  "-cp",
                                                  classpath,

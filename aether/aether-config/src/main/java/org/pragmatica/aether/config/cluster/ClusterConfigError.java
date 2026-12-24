@@ -8,6 +8,7 @@ import java.util.List;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
 
 
 public sealed interface ClusterConfigError extends Cause, HttpStatusAware, TypedRefusal {
@@ -128,10 +129,29 @@ public sealed interface ClusterConfigError extends Cause, HttpStatusAware, Typed
         }
     }
 
-    record ParseFailed(String detail) implements ClusterConfigError {
+    /// `detail` is the log text, `clientDetail` the client-safe text of the same sentence (#2108): a detail framed around
+    /// another cause is built with [#framing], which derives `clientDetail` from that cause's `clientMessage()`, never its
+    /// `message()`. The one-argument form is for fixed text, which has nothing hidden.
+    record ParseFailed(String detail, String clientDetail) implements ClusterConfigError {
+        public ParseFailed(String detail) {
+            this(detail, detail);
+        }
+
+        /// The refusal whose detail is `frame` applied to the cause's text: its `message()` for the log, its
+        /// `clientMessage()` for the client.
+        public static ParseFailed framing(Cause cause, Fn1<String, String> frame) {
+            return new ParseFailed(frame.apply(cause.message()),
+                                   frame.apply(cause.clientMessage()));
+        }
+
         @Override
         public String message() {
             return "Failed to parse cluster config: " + detail;
+        }
+
+        @Override
+        public String clientMessage() {
+            return "Failed to parse cluster config: " + clientDetail;
         }
     }
 
@@ -149,13 +169,41 @@ public sealed interface ClusterConfigError extends Cause, HttpStatusAware, Typed
         }
     }
 
+    /// #2066: a cloud source's own region/zone and the `node_config` `[cloud.credentials]` location name different
+    /// places. The source's location used to overwrite the explicit one silently; now the operator picks one.
+    record CredentialLocationConflict(String sourceName,
+                                      String provider,
+                                      String key,
+                                      String nodeConfigValue,
+                                      String sourceValue) implements ClusterConfigError {
+        @Override
+        public String message() {
+            return "Source '" + sourceName
+                 + "' (provider " + provider
+                 + ") names two locations: [source." + sourceName
+                 + ".node_config.cloud.credentials] " + key
+                 + " = '" + nodeConfigValue
+                 + "' but the source's own region/zone is '" + sourceValue
+                 + "'. Remove one, or make them equal.";
+        }
+    }
+
     record ValidationFailed(List<ClusterConfigError> errors) implements ClusterConfigError {
         @Override
         public String message() {
+            return render(Cause::message);
+        }
+
+        @Override
+        public String clientMessage() {
+            return render(Cause::clientMessage);
+        }
+
+        private String render(Fn1<String, Cause> text) {
             var sb = new StringBuilder("Cluster config validation failed:\n");
 
             errors.forEach(e -> sb.append("- ")
-                                  .append(e.message())
+                                  .append(text.apply(e))
                                   .append('\n'));
 
             return sb.toString();
@@ -375,17 +423,18 @@ public sealed interface ClusterConfigError extends Cause, HttpStatusAware, Typed
     }
 
     /// #1543 part C: an upgrade rewrites the committed `[cluster] version`, which replacements render into
-    /// their image tag / jar URL — unless a role's runtime profile pins `image` (container) or `jar_url`
-    /// (JVM), in which case the new version would be recorded and silently ignored. Refused, naming the
+    /// their image tag / jar URL — unless a role's runtime profile pins `image` (container), or `jar_url` or
+    /// `jar_sha256` (JVM), in which case the new version would be recorded and silently ignored. Refused, naming the
     /// profiles to edit.
     record UpgradeVersionPinned(String targetVersion, List<String> profiles) implements ClusterConfigError {
         @Override
         public String message() {
             return "Refusing to upgrade to " + targetVersion
                  + ": runtime profile(s) " + profiles
-                 + " pin image/jar_url literally, so replacements would keep booting the pinned artifact and ignore the "
-                 + "version. Use {version} in the pin (image = \"registry/aether-node:{version}\") to let it follow upgrades. "
-                 + "The pin must be declared that way in the config the cluster was bootstrapped with: 'aether cluster apply' "
+                 + " pin image/jar_url literally or set jar_sha256, so replacements would keep booting the pinned artifact "
+                 + "or refuse the new one. To follow upgrades, use {version} in the pin "
+                 + "(image = \"registry/aether-node:{version}\") and leave jar_sha256 unset: it names one build. "
+                 + "The profile must be declared that way in the config the cluster was bootstrapped with: 'aether cluster apply' "
                  + "does not currently change runtime-profile content";
         }
 
@@ -596,12 +645,9 @@ public sealed interface ClusterConfigError extends Cause, HttpStatusAware, Typed
     /// this action kind on the `POST /api/cluster/config` path.
     ///
     /// The message deliberately does NOT tell the operator to destroy and re-bootstrap: unlike
-    /// `ImmutableFieldChange`, these actions are not actually unsupportable — `aether cluster apply
-    /// --resume` routes through `WaveExecutor`, which DOES provision/destroy/roll these
-    /// kinds live. The plain `aether cluster apply <file>` invocation just never reaches that engine;
-    /// it POSTs straight to this endpoint instead. That dispatch gap is a separate, structural finding
-    /// (flagged for its own fix, not asserted here as a working workaround) — this cause only
-    /// guarantees the one thing this layer can promise: the operation did not silently happen. It
+    /// `ImmutableFieldChange`, these actions are not unsupportable in principle. Nothing actuates them in
+    /// this release (#3925 removed the client-side rollout; a server-side rollout is planned, #686), so this
+    /// cause only guarantees the one thing this layer can promise: the operation did not silently happen. It
     /// carries the [DiffAction] itself, not a pre-rendered symbol/description pair, so a caller can
     /// inspect which action kind failed rather than string-match the message.
     record UnsupportedApplyAction(DiffAction action) implements ClusterConfigError {

@@ -39,6 +39,11 @@ public sealed interface HttpClientError extends Cause {
     /// retrying it could duplicate a non-idempotent call; it is not transient. A failure built with no cause
     /// keeps the declared classification (transient), since nothing says otherwise.
     record ConnectionFailed(String message, Option<Throwable> cause) implements HttpClientError {
+        @Override
+        public String clientMessage() {
+            return "HTTP connection failed";
+        }
+
         public static ConnectionFailed connectionFailed(String message) {
             return new ConnectionFailed(message, Option.none());
         }
@@ -65,6 +70,11 @@ public sealed interface HttpClientError extends Cause {
     /// (`RetryOn.TRANSIENT`, notification senders) could duplicate a non-idempotent call. The retry policy
     /// for an idempotent call is the caller's to opt into (`RetryOn.NON_TERMINAL`).
     record Timeout(String message, Option<Duration> duration) implements HttpClientError {
+        @Override
+        public String clientMessage() {
+            return "HTTP request timed out";
+        }
+
         public static Timeout timeout(String message) {
             return new Timeout(message, Option.none());
         }
@@ -83,6 +93,11 @@ public sealed interface HttpClientError extends Cause {
     /// HTTP request completed but returned an error status code.
     record RequestFailed(int statusCode, String reason) implements HttpClientError {
         @Override
+        public String clientMessage() {
+            return "HTTP request failed";
+        }
+
+        @Override
         public String message() {
             return "HTTP " + statusCode + ": " + reason;
         }
@@ -90,6 +105,11 @@ public sealed interface HttpClientError extends Cause {
 
     /// Response could not be parsed or is invalid.
     record InvalidResponse(String message, Option<Throwable> cause) implements HttpClientError {
+        @Override
+        public String clientMessage() {
+            return "HTTP response was invalid";
+        }
+
         public static InvalidResponse invalidResponse(String message) {
             return new InvalidResponse(message, Option.none());
         }
@@ -106,6 +126,11 @@ public sealed interface HttpClientError extends Cause {
 
     /// General HTTP failure (catch-all for unexpected errors).
     record Failure(Throwable cause) implements HttpClientError {
+        @Override
+        public String clientMessage() {
+            return "HTTP operation failed";
+        }
+
         public static Failure failure(Throwable cause) {
             return new Failure(cause);
         }

@@ -51,10 +51,13 @@ sealed interface PortLockFile {
 
     /// All ports of the block locked, or none: `none` when any port is held elsewhere (everything taken is released).
     static Result<Option<List<FileLock>>> lockAll(Path lockDir, PortBlock block) {
-        return channel(lockDir).flatMap(channel -> lockFrom(channel,
-                                                            block.ports().boxed().toList(),
-                                                            0,
-                                                            List.of()));
+        return lockAll(lockDir,
+                       block.ports().boxed().toList());
+    }
+
+    /// As above over an arbitrary port set.
+    static Result<Option<List<FileLock>>> lockAll(Path lockDir, List<Integer> ports) {
+        return channel(lockDir).flatMap(channel -> lockFrom(channel, ports, 0, List.of()));
     }
 
     @Contract

@@ -48,7 +48,12 @@ final class TestCompilationHelper {
     /// Completes an empty-bodied fixture record with its type-named static factory: generated row mappers build records
     /// through `Type.type(...)`, never `new` (#3018). `fields` are the plain components, e.g. `long id, String name`.
     static String rowRecord(String name, String fields) {
-        var names = Arrays.stream(fields.split(","))
+        var erased = fields;
+        // Type arguments carry commas of their own (`Map<String, String>`).
+        while (erased.contains("<")) {
+            erased = erased.replaceAll("<[^<>]*>", "");
+        }
+        var names = Arrays.stream(erased.split(","))
                           .map(field -> field.trim().substring(field.trim().lastIndexOf(' ') + 1))
                           .collect(Collectors.joining(", "));
 

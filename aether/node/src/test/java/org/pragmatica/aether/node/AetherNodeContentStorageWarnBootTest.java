@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.aether.config.AppHttpConfig;
+import org.pragmatica.aether.config.BackupConfig;
 import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.aether.config.SliceConfig;
 import org.pragmatica.aether.config.StorageConfig;
@@ -133,7 +134,12 @@ class AetherNodeContentStorageWarnBootTest {
 
         emitAppenderSentinel();
 
-        node = AetherNode.aetherNode(minimalConfig(environmentWith(Option.some(provider)), encryption, tempDir), () -> {})
+        node = AetherNode.aetherNode(minimalConfig(environmentWith(Option.some(provider)),
+                                                   encryption,
+                                                   ConfigurationProvider.builder().build(),
+                                                   HermeticStorage.nodeStorageIn(tempDir, true),
+                                                   HermeticStorage.constructionOnlyRemoteBackupIn(tempDir)),
+                                     () -> {})
                           .onFailure(cause -> fail("boot must succeed: the configured keyring resolves cleanly - " + cause.message()))
                           .unwrap();
 
@@ -213,7 +219,38 @@ class AetherNodeContentStorageWarnBootTest {
                                            Option<StorageEncryptionConfig> storageEncryption,
                                            ConfigurationProvider configProvider,
                                            Map<String, StorageConfig> storage) {
-        var self = NodeId.nodeId("content-storage-warn-boot-test").unwrap();
+        return minimalConfig(environment, storageEncryption, configProvider, storage, Option.none());
+    }
+
+    /// Same fixture with `[backup]` stated: an encrypted DHT instance boots only with a backup remote (O-1219-ENC-B).
+    static AetherNodeConfig minimalConfig(Option<EnvironmentIntegration> environment,
+                                           Option<StorageEncryptionConfig> storageEncryption,
+                                           ConfigurationProvider configProvider,
+                                           Map<String, StorageConfig> storage,
+                                           Option<BackupConfig> backup) {
+        return minimalConfig(NodeId.nodeId("content-storage-warn-boot-test").unwrap(),
+                             environment,
+                             storageEncryption,
+                             configProvider,
+                             storage,
+                             backup);
+    }
+
+    /// Same fixture for a node with the given id: for a boot test that starts more than one node.
+    static AetherNodeConfig minimalConfig(NodeId self,
+                                           Option<EnvironmentIntegration> environment,
+                                           Option<StorageEncryptionConfig> storageEncryption,
+                                           ConfigurationProvider configProvider,
+                                           Map<String, StorageConfig> storage) {
+        return minimalConfig(self, environment, storageEncryption, configProvider, storage, Option.none());
+    }
+
+    private static AetherNodeConfig minimalConfig(NodeId self,
+                                                  Option<EnvironmentIntegration> environment,
+                                                  Option<StorageEncryptionConfig> storageEncryption,
+                                                  ConfigurationProvider configProvider,
+                                                  Map<String, StorageConfig> storage,
+                                                  Option<BackupConfig> backup) {
         var selfInfo = NodeInfo.nodeInfo(self, nodeAddress("localhost", ClusterTestPorts.freeClusterPort()).unwrap());
 
         return AetherNodeConfig.builder()
@@ -231,6 +268,7 @@ class AetherNodeContentStorageWarnBootTest {
                                 .environment(environment)
                                 .managementHttpProtocol(HttpProtocol.H1)
                                 .storageConfig(storage)
+                                .backupConfig(backup)
                                 .build()
                                 .withStorageEncryption(storageEncryption);
     }

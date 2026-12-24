@@ -6,10 +6,9 @@ package org.pragmatica.aether.metrics;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Predicate;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 
 import org.pragmatica.consensus.NodeId;
@@ -17,150 +16,115 @@ import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 
 
-/// Membership v2 (B5a) — leader-local registry of nodes the leader wants to command DRAIN.
+/// Membership v2 (B5a) — leader-local mirror of the committed drain ledger's head: the nodes the leader commands to DRAIN.
 ///
-/// Owned by the leader. The set of registered targets is snapshotted by the ping dispatch path
-/// (`ClusterSyncContext.broadcastPing`) and stamped as the GLOBAL `ClusterSyncPing.drainNodes` set
-/// on the single uniform broadcast ping; each receiver self-checks `drainNodes.contains(self)`. A
-/// node is cleared once its drain is acknowledged / observed complete by the leader-side reconciler.
+/// Owned by the leader. The pinned targets are read by the ping dispatch path (`ClusterSyncContext.broadcastPing`) as ONE [DrainPins] value
+/// (node -> boot token, and the leadership term it was projected in) and stamped as the GLOBAL `ClusterSyncPing.drainNodes` map on the single
+/// uniform broadcast ping; each receiver acts only on an entry that names itself with its own boot token.
 ///
-/// **Drain identity (#2315).** An entry is a [DrainPin]: the drain's [DrainId], the boot token of the target process and its
-/// incarnation high-water mark, read from the bound [DrainSubject] when the drain is set. A node holds one entry per [Requester]:
-/// the entry is identified by the life of the target process and by who asked, so the operator's drain and the topology manager's
-/// drain of the same process are two entries with two ids, and neither one's clear ends the other. Every clear names the drain it
-/// ends, and the registry refuses the ones that name another: [#clearDrain] by [DrainId], and the two edge clears (`clearEndedLife`, `clearPriorLives`) by the identity
-/// the pin holds. A refused clear is a no-op; nothing here is a clock or a count. The invariant: an entry is cleared when, and only when,
-/// the drain that set it is done or withdrawn, and a node that rejoins as a new process never inherits an earlier drain.
+/// **One writer of pins (#3980 D1, INV-P').** The only operation that changes pins is [#projectExactly], which the drain ledger writer's
+/// projection calls: the registry holds exactly the pin the ledger head names, and no other. The type offers no other pin mutator, so a
+/// later caller cannot bypass the invariant; the one write path is what enforces it, and `DrainRegistrySingleWriterScanTest` pins the caller set.
 ///
-/// **One entry per command.** A drain whose attempt ends without ending its command (an eviction at its gate, a failed request) is
-/// [#release]d: its pin moves from the live slot to the released slot of the same requester. A request joins only a pin of the live
-/// slot, so a later request never takes a released command: it gets a new pin and a new id, and the released command ends only at the
-/// node's DEAD edge (the two edge clears read both slots). The move and every request and clear run under the registry's monitor, so
-/// there is no instant at which a request can join a pin that is being released; that monitor, and the type of the slot, are what
-/// enforce it.
+/// **Drain identity (#2315).** An entry is a [DrainPin]: the drain's [DrainId], the boot token of the target process and the incarnation
+/// of the ledger entry's life; the token is the ledger entry's `processToken` carried by the [Head], never a reading of the projecting node's
+/// own boot-token memory (#3980 D1 round 3b, I1': one token source). A node holds at most one entry per [Requester]
+/// (the operator's drain and the topology manager's drain of the same process are two entries with two ids); a projection keeps a
+/// pin of the same life and token (its id stays) and replaces one of another life or token.
 ///
-/// Thread-safe: every write holds the registry's monitor; the reads (the periodic ping tick via [`#isDrainRequested`] /
-/// [`#drainTargets`]) take no lock and read a `ConcurrentHashMap`. A move writes the released slot before it removes the live one, so
-/// a read sees the command throughout. Every clear removes the exact pin it read (`remove(node, pin)`). Requests are idempotent.
-/// Lock order: the caller's monitors (the topology manager's, the membership FSM's per-member guard) come first, then this one, then
-/// the bound [DrainSubject]'s reads (a per-member monitor of the FSM, a leaf). Nothing here calls out except those two reads.
+/// **One published value (#3980 D1 round 3, I2).** The pins are an immutable value ([Published]) replaced by ONE atomic swap in [#projectExactly]; there
+/// is no mutable collection behind any reader, so a reader holds the pins of one head or of the next, never a mix of two. Thread-safe: every write holds
+/// the registry's monitor; the reads (the periodic ping tick via [`#isDrainRequested`] / [`#pins`]) take no lock and take the value once. Lock order: the caller's monitors (the topology manager's, the
+/// membership FSM's per-member guard) come first, then this one, then the bound [DrainSubject]'s reads (a per-member monitor of the
+/// FSM, a leaf). Nothing here calls out except those reads.
 public final class DrainCommandRegistry {
-    /// Who asked for a drain. One entry per node and requester: a request from another requester never joins an entry, so a clear
-    /// by the id of one never reaches the other.
+    /// Who asked for a drain. One entry per node and requester: an entry of one requester never joins another's.
     public enum Requester {
         OPERATOR,
         MANAGER
     }
 
-    /// Whether the entry is a drain that is still its attempt's (`LIVE`, joined by a repeated request) or a command its attempt left
-    /// to the DEAD edge (`RELEASED`, joined by nobody).
-    private enum Standing {
-        LIVE,
-        RELEASED
-    }
-
-    private record Slot(NodeId node, Requester requester, Standing standing) {
+    private record Slot(NodeId node, Requester requester) {
         static Slot slot(NodeId node, Requester requester) {
-            return new Slot(node, requester, Standing.LIVE);
-        }
-
-        Slot released() {
-            return new Slot(node, requester, Standing.RELEASED);
-        }
-
-        static List<Slot> liveSlotsOf(NodeId node) {
-            return List.of(slot(node, Requester.OPERATOR), slot(node, Requester.MANAGER));
+            return new Slot(node, requester);
         }
 
         static List<Slot> slotsOf(NodeId node) {
-            return List.of(slot(node, Requester.OPERATOR),
-                           slot(node, Requester.MANAGER),
-                           slot(node, Requester.OPERATOR).released(),
-                           slot(node, Requester.MANAGER).released());
+            return List.of(slot(node, Requester.OPERATOR), slot(node, Requester.MANAGER));
         }
     }
 
-    private final Map<Slot, DrainPin> pins = new ConcurrentHashMap<>();
+    /// The registry's one published value: the pin of the head (at most one slot) and the leadership term it was projected in.
+    private record Published(long term, Map<Slot, DrainPin> pins) {
+        static final Published EMPTY = new Published(DrainPins.NO_TERM, Map.of());
+
+        DrainPins view() {
+            return DrainPins.drainPins(term,
+                                       pins.entrySet()
+                                           .stream()
+                                           .collect(Collectors.toUnmodifiableMap(entry -> entry.getKey()
+                                                                                               .node(),
+                                                                                 entry -> entry.getValue()
+                                                                                               .process(),
+                                                                                 (first, _) -> first)));
+        }
+    }
+
+    private final AtomicReference<Published> published = new AtomicReference<>(Published.EMPTY);
     private final AtomicLong sequence = new AtomicLong();
+
+    private final AtomicReference<LongSupplier> leadershipTerm = new AtomicReference<>(() -> DrainPins.NO_TERM);
+
     private final AtomicReference<DrainSubject> subject = new AtomicReference<>(DrainSubject.unknown());
 
     private DrainCommandRegistry() {}
 
-    /// Default registry. Empty until the leader registers drain targets.
+    /// Default registry. Empty until the drain ledger writer projects a head.
     public static DrainCommandRegistry drainCommandRegistry() {
         return new DrainCommandRegistry();
     }
 
-    /// Bind the identity facts the pins and the edge clears read. Before it is bound every pin carries process and incarnation `0`
-    /// (the boot window), which no edge clear takes as evidence.
+    /// Bind the identity facts the registry reads (the incarnation high-water mark). Before it is bound they read `0`, which nothing takes as evidence.
     @Contract
     public void bindSubject(DrainSubject facts) {
         subject.set(facts);
     }
 
-    /// The operator's drain of `node`: [#requestDrain(NodeId, Requester)] as [Requester#OPERATOR].
-    public Option<DrainId> requestDrain(NodeId node) {
-        return requestDrain(node, Requester.OPERATOR);
-    }
-
-    /// Register `node` as a DRAIN target for `requester` and return the drain's id. A repeated request of the same requester while its
-    /// drain is live is the same drain and returns the held id. A drain that was [#release]d is not live: the request after it is a new
-    /// drain with a new id. Another requester's entry is never joined: it gets its own id. The pin records the node's boot token as
-    /// the registry reads it, and a request never compares it: the production token moves only from unknown to known (`BootTokens`
-    /// `putIfAbsent`), and a restarted process is a new life, which the edge clears end; a replace on a token change would guard only
-    /// a token model that does not exist (#3858 F1).
-    /// `null` is ignored (no id).
-    public synchronized Option<DrainId> requestDrain(NodeId node, Requester requester) {
-        return Option.option(node)
-                     .map(id -> pinDrain(Slot.slot(id, requester)))
-                     .map(DrainPin::id);
-    }
-
-    /// Makes the entries of `node` exactly the projection of one committed ledger entry (#3413 P11a G37): the live entry of `requester` when
-    /// the ledger holds an open entry of that origin, none when it holds no open entry. The pin is of the ENTRY's life `incarnation`, never the
-    /// node's current one (G44 F4, G41.1: registry and ledger read the same (node, life)). It is a full replace of the node's slots, so the
-    /// result is a function of its arguments alone: the other requester's entry and a released one are dropped, the requester's own live
-    /// pin is kept (its id and boot token stay) when it is of that life, and one of another life, or a missing one, is replaced by a pin of it.
-    /// The live pin is made before any other slot is dropped, so the lock-free readers never see the node absent in between. The one caller is
-    /// the drain ledger writer.
+    /// Bind the source of this node's CURRENT leadership term (the drain ledger writer's tenure): the term a ping compares a published value's own term with.
+    /// Unbound it reads [DrainPins#NO_TERM], which is never current, so nothing is shipped.
     @Contract
-    public synchronized void project(NodeId node, Option<Requester> requester, long incarnation) {
-        var kept = requester.map(asked -> Slot.slot(node, asked));
-
-        kept.onPresent(slot -> pinDrainAt(slot, incarnation));
-        Slot.slotsOf(node).stream().filter(slot -> kept.filter(slot::equals)
-                                                       .isEmpty()).forEach(pins::remove);
+    public void bindTerm(LongSupplier term) {
+        leadershipTerm.set(term);
     }
 
-    /// Clear the drain named by `id`. A no-op unless `id` is the id of one of the node's current entries: the completion of an
-    /// earlier drain, or of another requester's drain, never removes a later one.
-    @Contract
-    public synchronized void clearDrain(DrainId id) {
-        clearIf(id.node(),
-                pin -> pin.id()
-                          .equals(id));
+    /// This node's current leadership term; [DrainPins#NO_TERM] outside one.
+    public long currentTerm() {
+        return leadershipTerm.get()
+                             .getAsLong();
     }
 
-    /// The attempt that set the drain `id` is over and the command is not (an eviction at its gate, a failed request): the pin moves
-    /// to the released slot, where no request joins it, and only the node's DEAD edge ends it. A no-op unless `id` is the id of one
-    /// of the node's live entries.
-    @Contract
-    public synchronized void release(DrainId id) {
-        Slot.liveSlotsOf(id.node()).forEach(slot -> releaseSlot(slot, id));
+    /// The one pin a ledger head projects: the head's target, the requester its origin names, the head's own life and the boot token of the process the
+    /// entry is bound to (the entry's `processToken`; ACCEPT refuses token 0, so a ledger head's is never 0).
+    public record Head(NodeId node, Requester requester, long incarnation, long processToken) {
+        public static Head head(NodeId node, Requester requester, long incarnation, long processToken) {
+            return new Head(node, requester, incarnation, processToken);
+        }
     }
 
-    /// The life of `node` that reached incarnation `incarnation` ended (the edge into DEAD): clears the entry unless it was
-    /// pinned at a later incarnation, which is a drain of a life this edge does not describe.
+    /// Makes the registry hold EXACTLY the pins `head` names (#3980 D1, INV-P): the head's pin when there is one, and no other pin of any node, requester
+    /// or slot. The pin is of the ENTRY's life `incarnation`, never the node's current one (G44 F4, G41.1: registry and ledger read the same (node, life)).
+    /// The head's own live pin is kept (its id stays) when it is of that life AND of that process token, and one of another life or token, or a missing one,
+    /// is replaced by a pin of the head: a pin never keeps a token the entry does not carry (I1'). The next value is computed whole and published by ONE swap (I2), so a reader never sees the old head and the new together.
+    /// `term` is the leadership term this node projected in (the writer's tenure; [DrainPins#NO_TERM] outside one): the value records it, and a
+    /// ping ships the pins only while it is the current term (I3).
+    /// The result is a function of the arguments alone, so of two interleaved calls the last write wins whatever order they computed in. The one caller is
+    /// the drain ledger writer's projection.
     @Contract
-    public synchronized void clearEndedLife(NodeId node, long incarnation) {
-        clearIf(node, pin -> pin.incarnation() <= incarnation);
-    }
+    public synchronized void projectExactly(Option<Head> head, long term) {
+        var held = published.get().pins();
 
-    /// `node` was re-admitted at incarnation `incarnation` (the edge out of DEAD): clears an entry pinned at an earlier
-    /// incarnation, i.e. a drain commanded while the node was DEAD. A drain pinned at `incarnation` or later is the new life's.
-    @Contract
-    public synchronized void clearPriorLives(NodeId node, long incarnation) {
-        clearIf(node, pin -> pin.incarnation() < incarnation);
+        published.set(new Published(term,
+                                    head.map(pinned -> pinOfHead(held, pinned)).or(Map.<Slot, DrainPin> of())));
     }
 
     /// The life of `node` a drain requested now is for: the incarnation the pin of that drain would record, read from the same [DrainSubject], so the
@@ -181,62 +145,39 @@ public final class DrainCommandRegistry {
         return pinOf(node).isPresent();
     }
 
-    /// Immutable snapshot of the current DRAIN target set.
+    /// The pins as ONE immutable value: the node -> boot token map and the term it was projected in. One read of the registry, so the map never mixes two heads.
+    public DrainPins pins() {
+        return published.get()
+                        .view();
+    }
+
+    /// Immutable snapshot of the current DRAIN target set (the nodes of [#pins]).
     public Set<NodeId> drainTargets() {
-        return pins.keySet()
-                   .stream()
-                   .map(Slot::node)
-                   .collect(Collectors.toUnmodifiableSet());
+        return pins().tokens()
+                   .keySet();
     }
 
     private Option<DrainPin> firstPin(NodeId node) {
+        var held = published.get().pins();
+
         return Option.from(Slot.slotsOf(node)
                                .stream()
-                               .flatMap(slot -> Option.option(pins.get(slot)).stream())
+                               .flatMap(slot -> Option.option(held.get(slot)).stream())
                                .findFirst());
     }
 
-    private DrainPin pinDrain(Slot slot) {
-        return pins.computeIfAbsent(slot, key -> newPin(key.node()));
+    private Map<Slot, DrainPin> pinOfHead(Map<Slot, DrainPin> held, Head head) {
+        var slot = Slot.slot(head.node(), head.requester());
+
+        return Map.of(slot,
+                      Option.option(held.get(slot))
+                            .filter(pin -> pin.incarnation() == head.incarnation() && pin.process() == head.processToken())
+                            .or(() -> newPin(head)));
     }
 
-    private DrainPin pinDrainAt(Slot slot, long incarnation) {
-        return pins.compute(slot,
-                            (key, held) -> heldAt(Option.option(held), key.node(), incarnation));
-    }
-
-    private DrainPin heldAt(Option<DrainPin> held, NodeId node, long incarnation) {
-        return held.filter(pin -> pin.incarnation() == incarnation)
-                   .or(() -> newPin(node, incarnation));
-    }
-
-    private DrainPin newPin(NodeId node) {
-        return newPin(node, incarnationOf(node));
-    }
-
-    private DrainPin newPin(NodeId node, long incarnation) {
-        return DrainPin.drainPin(DrainId.drainId(node, sequence.incrementAndGet()),
-                                 subject.get().process().applyAsLong(node),
-                                 incarnation);
-    }
-
-    private void releaseSlot(Slot slot, DrainId id) {
-        Option.option(pins.get(slot)).filter(pin -> pin.id()
-                                                       .equals(id)).onPresent(pin -> leaveToDeadEdge(slot, pin));
-    }
-
-    /// A pin already released by this requester is overwritten: both end at the same DEAD edge, and the edge clears judge a pin by
-    /// its incarnation, which the node's high-water mark never lowers, so the newer pin outlives no edge the older one survives.
-    private void leaveToDeadEdge(Slot slot, DrainPin pin) {
-        pins.put(slot.released(), pin);
-        pins.remove(slot, pin);
-    }
-
-    private void clearIf(NodeId node, Predicate<DrainPin> refersToEnded) {
-        Slot.slotsOf(node).forEach(slot -> clearSlotIf(slot, refersToEnded));
-    }
-
-    private void clearSlotIf(Slot slot, Predicate<DrainPin> refersToEnded) {
-        Option.option(pins.get(slot)).filter(refersToEnded).onPresent(pin -> pins.remove(slot, pin));
+    private DrainPin newPin(Head head) {
+        return DrainPin.drainPin(DrainId.drainId(head.node(), sequence.incrementAndGet()),
+                                 head.processToken(),
+                                 head.incarnation());
     }
 }

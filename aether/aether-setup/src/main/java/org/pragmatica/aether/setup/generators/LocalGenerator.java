@@ -164,7 +164,7 @@ public final class LocalGenerator implements Generator {
         return String.format(Locale.ROOT,
                              """
             echo "Starting node %d (management: %d, cluster: %d)..."
-            java -XX:+ExitOnOutOfMemoryError -Xmx%s -XX:+Use%s \\
+            java -XX:+ExitOnOutOfMemoryError -XX:+UseCompactObjectHeaders -Xmx%s -XX:+Use%s \\
                 -DNODE_ID=%d \\
                 -DMANAGEMENT_PORT=%d \\
                 -DCLUSTER_PORT=%d \\

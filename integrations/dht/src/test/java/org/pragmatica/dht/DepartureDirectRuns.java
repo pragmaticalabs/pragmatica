@@ -69,7 +69,19 @@ final class DepartureDirectRuns {
                          Supplier<Set<NodeId>> drainSet,
                          AtomicReference<DeparturePushRun> handle,
                          BooleanSupplier halted) {
-        var registry = new ConcurrentHashMap<String, DeparturePushRun.Page>();
+        return direct(node, network, windowMs, resendMs, drainSet, handle, halted, new ConcurrentHashMap<>());
+    }
+
+    /// As above, over a `registry` the test owns: a page leaves it when the run retires the page, which a test can wait for instead of
+    /// a duration (a late answer to a retired page, delivered only after the run itself retired it).
+    static Direct direct(DHTNode node,
+                         ScriptedNetwork network,
+                         long windowMs,
+                         long resendMs,
+                         Supplier<Set<NodeId>> drainSet,
+                         AtomicReference<DeparturePushRun> handle,
+                         BooleanSupplier halted,
+                         ConcurrentHashMap<String, DeparturePushRun.Page> registry) {
         var tuning = new DeparturePushTuning(ms(resendMs), ms(4 * resendMs), DeparturePushTuning.DEFAULT.reportAfter(), ms(200));
         var t0 = System.nanoTime();
         var window = DepartureWindow.departureWindow(t0 + ms(windowMs).nanos() + tuning.eventDeliveryWait().nanos(), halted);

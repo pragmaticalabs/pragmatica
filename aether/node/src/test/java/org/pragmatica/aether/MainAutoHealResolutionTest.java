@@ -159,7 +159,8 @@ class MainAutoHealResolutionTest {
     private static ClusterTopologyManager topologyManager(AutoHealConfig autoHeal) {
         var config = new TopologyConfig(SELF, 5, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(INFO_SELF));
         var snapshotSource = new StubSnapshotSource();
-        var observer = TopologyObserver.topologyObserver(config, quietRouter(), snapshotSource).unwrap();
+        var observerRouter = quietRouter();
+        var observer = TopologyObserver.topologyObserver(config, observerRouter, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, observerRouter).unwrap();
 
         return ClusterTopologyManager.clusterTopologyManager(observer,
                                                              new FailingLifecycleManager(),

@@ -9,10 +9,12 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.node.StopReport;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.storage.EncryptionError;
 
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -65,6 +67,43 @@ class MainShutdownTest {
 
             assertEquals(refusal.message(), exitedWith.get(),
                          "a definite marker refusal must still exit(1) with its own message (#858 kept by #1052)");
+        }
+
+        /// #4216, C-D6-1.am4: start() no longer carries the marker refusal (C-D6-1.am2), so Main observes the check's own
+        /// promise. A terminal refusal exits with its text; a check still retrying (the promise pending, the node only
+        /// not ready) and a stop's abandon do not exit.
+        @Test
+        void failStopOnRefusal_exitsWithTheRefusalText_whenTheMarkerCheckRefuses() throws InterruptedException {
+            var exitedWith = new AtomicReference<String>();
+            var exited = new CountDownLatch(1);
+            var check = Promise.<Unit> promise();
+            var refusal = new EncryptionError.EncryptedTierRequiresKeyring("artifacts", "k1");
+
+            Main.failStopOnRefusal(check, message -> recordExit(message, exitedWith, exited));
+            assertNull(exitedWith.get(), "C-D6-1.am4: a check still retrying (only not ready) must not exit");
+            check.fail(refusal);
+
+            assertTrue(exited.await(10, TimeUnit.SECONDS),
+                       "C-D6-1.am4: a terminal marker refusal must reach exitWithError; a node left not-ready only fails this");
+            assertEquals(refusal.message(), exitedWith.get(), "C-D6-1.am4: the exit carries the refusal text");
+        }
+
+        @Test
+        void failStopOnRefusal_doesNotExit_whenTheCheckWasAbandonedByAStop() throws InterruptedException {
+            var exitedWith = new AtomicReference<String>();
+            var exited = new CountDownLatch(1);
+            var check = Promise.<Unit> promise();
+
+            Main.failStopOnRefusal(check, message -> recordExit(message, exitedWith, exited));
+            check.fail(new EncryptionError.DhtMarkerCheckAbandoned("artifacts"));
+
+            assertFalse(exited.await(1, TimeUnit.SECONDS), "a stop's abandon is the operator's own stop, not a boot failure");
+            assertNull(exitedWith.get());
+        }
+
+        private static void recordExit(String message, AtomicReference<String> exitedWith, CountDownLatch exited) {
+            exitedWith.set(message);
+            exited.countDown();
         }
     }
 

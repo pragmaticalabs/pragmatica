@@ -38,6 +38,9 @@ package org.pragmatica.aether.deployment.cluster;
 /// - [`#DIRECTIVE_RETIRED`] — this live WORKER saw its own `ActivationDirectiveKey` removed with no replacement
 ///   (#3193): the core decided it departed (C17b). It halts through the same local procedure as
 ///   `CORE_ABSENCE`, so a wrongly inferred live worker never lingers as a member without a directive.
+///
+/// Of these, only [`#COMMANDED`] pushes departure data. `QUORUM_LOSS`, `CORE_ABSENCE` and `DIRECTIVE_RETIRED` are local halts
+/// (membership M-A): the node stops serving and exits, pushes no data and narrows no replica set, so its copies stay intact.
 public enum DrainReason {
     OPERATOR_COMMAND,
     OVERPROVISION_SCALE_DOWN,

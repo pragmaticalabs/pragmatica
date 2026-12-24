@@ -21,9 +21,11 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
@@ -36,6 +38,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.http.HttpRequest;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.net.tcp.QuicSslContextFactory;
@@ -201,6 +204,37 @@ class HttpServerStopTest {
             assertThat(server.workerGroup().unwrap().isTerminated()).as("worker group terminated anyway").isTrue();
         }
 
+        /// #4356, RED at base: the first stop terminated the channel's loop, so a second close never settled and the
+        /// call failed after its 2 s bound.
+        @Test
+        void stop_calledAgainAfterItCompleted_returnsTheFirstOutcomeAtOnce() {
+            var server = startH1(0);
+
+            assertSecondStopReturnsTheFirstOutcome(server::stop, true);
+        }
+
+        /// #4356, RED at base: the second call reported its own failure, not the first one.
+        @Test
+        void stop_calledAgainAfterItFailed_reportsTheFirstFailure() {
+            var server = startH1(0);
+
+            server.serverChannel()
+                  .unwrap()
+                  .pipeline()
+                  .addFirst(new CloseRefusingHandler());
+
+            assertSecondStopReturnsTheFirstOutcome(server::stop, false)
+                .onFailure(cause -> assertThat(cause.message()).contains(CloseRefusingHandler.REFUSAL));
+        }
+
+        /// RED at base (#4362): the close completed at once, but nobody was listening. The listener was attached from a
+        /// virtual thread, and with no free carrier thread it never was, so the bound expired and a clean stop reported
+        /// "Promise timed out after 2000ms".
+        @Test
+        void stop_withNoFreeCarrierThread_reportsTheCompletedClose() throws InterruptedException {
+            assertCleanStopWithoutACarrier(startH1(0)::stop);
+        }
+
         private static NettyHttpServer startH1(int port) {
             return (NettyHttpServer) NettyHttpServer.create(HttpServerConfig.httpServerConfig("stop-h1", port), NO_HANDLER)
                                                     .await(timeSpan(10).seconds())
@@ -275,6 +309,37 @@ class HttpServerStopTest {
             }
         }
 
+        /// #4356, RED at base: the first stop terminated the channel's loop, so a second close never settled and the
+        /// call failed after its 2 s bound.
+        @Test
+        void stop_calledAgainAfterItCompleted_returnsTheFirstOutcomeAtOnce() {
+            var server = startH3(0);
+
+            assertSecondStopReturnsTheFirstOutcome(server::stop, true);
+        }
+
+        /// #4356, RED at base: the second call reported its own failure, not the first one.
+        @Test
+        void stop_calledAgainAfterItFailed_reportsTheFirstFailure() {
+            var server = startH3(0);
+
+            server.serverChannel()
+                  .unwrap()
+                  .pipeline()
+                  .addFirst(new CloseRefusingHandler());
+
+            assertSecondStopReturnsTheFirstOutcome(server::stop, false)
+                .onFailure(cause -> assertThat(cause.message()).contains(CloseRefusingHandler.REFUSAL));
+        }
+
+        /// RED at base (#4362): the close completed at once, but nobody was listening. The listener was attached from a
+        /// virtual thread, and with no free carrier thread it never was, so the bound expired and a clean stop reported
+        /// "Promise timed out after 2000ms".
+        @Test
+        void stop_withNoFreeCarrierThread_reportsTheCompletedClose() throws InterruptedException {
+            assertCleanStopWithoutACarrier(startH3(0)::stop);
+        }
+
         private static Http3Server startH3(int port) {
             return Http3Server.create(HttpServerConfig.httpServerConfig("stop-h3", port), quicSsl(), NO_HANDLER)
                               .await(timeSpan(10).seconds())
@@ -285,6 +350,47 @@ class HttpServerStopTest {
             return QuicSslContextFactory.createSelfSignedServer(supportedApplicationProtocols())
                                         .flatMap(LiveTls::liveQuicTls)
                                         .unwrap();
+        }
+    }
+
+    /// The second call is made after the first settled, so it must be settled when it returns: nothing is left to wait for.
+    private static Result<Unit> assertSecondStopReturnsTheFirstOutcome(Supplier<Promise<Unit>> stop, boolean succeeds) {
+        var first = stop.get().await(timeSpan(STOP_BOUND_MS).millis());
+
+        assertThat(first.isSuccess()).as("control: outcome of the first stop: %s", first).isEqualTo(succeeds);
+
+        var second = stop.get();
+
+        assertThat(second.isResolved()).as("the second stop() has nothing to wait for").isTrue();
+        assertThat(second.await(timeSpan(STOP_BOUND_MS).millis())).as("the second stop() returns the first outcome")
+                                                                  .isEqualTo(first);
+
+        return first;
+    }
+
+    /// Occupies every carrier of the virtual thread scheduler with a thread that never yields, then stops the server. The
+    /// event loops are platform threads and stay free, so the stop has all it needs.
+    private static void assertCleanStopWithoutACarrier(Supplier<Promise<Unit>> stop) throws InterruptedException {
+        var carriers = Integer.getInteger("jdk.virtualThreadScheduler.parallelism", Runtime.getRuntime().availableProcessors());
+        var occupied = new CountDownLatch(carriers);
+        var release = new AtomicBoolean();
+
+        try {
+            IntStream.range(0, carriers).forEach(_ -> Thread.startVirtualThread(() -> spin(occupied, release)));
+            assertThat(occupied.await(10, TimeUnit.SECONDS)).as("control: every carrier is occupied").isTrue();
+
+            var outcome = stop.get().await(timeSpan(STOP_BOUND_MS).millis());
+
+            assertThat(outcome).as("the outcome of a stop whose event loops are free").isEqualTo(Result.unitResult());
+        } finally {
+            release.set(true);
+        }
+    }
+
+    private static void spin(CountDownLatch occupied, AtomicBoolean release) {
+        occupied.countDown();
+        while (!release.get()) {
+            Thread.onSpinWait();
         }
     }
 

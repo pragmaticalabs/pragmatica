@@ -6,8 +6,6 @@ package org.pragmatica.aether.node;
 
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
@@ -35,6 +33,7 @@ class AetherNodePromotionDrainBootTest {
     Path tempDir;
 
     private AetherNode node;
+    private long bootToken;
 
     @AfterEach
     void tearDown() {
@@ -51,12 +50,15 @@ class AetherNodePromotionDrainBootTest {
     void aRealDrain_stopsPromotionAndDemotion_andNoMoreCyclesRun() {
         var router = MessageRouter.DelegateRouter.delegate();
 
-        node = AetherNode.aetherNode(PromotionBootFixture.config(tempDir, false),
-                                      router,
-                                      NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()),
-                                      new AtomicInteger()::incrementAndGet)
-                         .onFailure(cause -> fail("boot must succeed: " + cause.message()))
-                         .unwrap();
+        try (var capture = AssemblyObserver.capture()) {
+            node = AetherNode.aetherNode(PromotionBootFixture.config(tempDir, false),
+                                          router,
+                                          NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()),
+                                          new AtomicInteger()::incrementAndGet)
+                             .onFailure(cause -> fail("boot must succeed: " + cause.message()))
+                             .unwrap();
+            bootToken = DrainPings.bootTokenOf(capture);
+        }
         node.start().await(timeSpan(30).seconds()).onFailure(cause -> fail("start() must succeed: " + cause.message()));
         PromotionBootFixture.awaitActive(node);
 
@@ -95,6 +97,6 @@ class AetherNodePromotionDrainBootTest {
     }
 
     private ClusterSyncPing drainPing() {
-        return new ClusterSyncPing(node.self(), Map.of(), 1L, 0L, 0L, 0L, Set.of(), Set.of(node.self()), Map.of(), Set.of(), true, true);
+        return DrainPings.commandingHead(node.self(), node.self(), bootToken);
     }
 }

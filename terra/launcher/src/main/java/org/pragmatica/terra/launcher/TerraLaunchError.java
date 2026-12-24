@@ -6,4 +6,9 @@ package org.pragmatica.terra.launcher;
 import org.pragmatica.lang.Cause;
 
 
-public record TerraLaunchError(String message) implements Cause {}
+public record TerraLaunchError(String message) implements Cause {
+    @Override
+    public String clientMessage() {
+        return "Terra launch configuration is invalid";
+    }
+}

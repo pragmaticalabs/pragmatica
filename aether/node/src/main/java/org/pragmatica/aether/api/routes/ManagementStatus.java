@@ -103,15 +103,6 @@ public final class ManagementStatus {
                                                                                      FORBIDDEN,
                                                                                      "DEV_MODE_DISABLED"),
                                                                      Listing.listing(ROUTES + "DhtRoutes$DhtError",
-                                                                                     BAD_REQUEST,
-                                                                                     "MISSING_BODY",
-                                                                                     "MISSING_KEY",
-                                                                                     "MISSING_VALUE",
-                                                                                     "MISSING_HLC"),
-                                                                     Listing.listing(ROUTES + "DhtRoutes$DhtError",
-                                                                                     FORBIDDEN,
-                                                                                     "DEV_MODE_DISABLED"),
-                                                                     Listing.listing(ROUTES + "DhtRoutes$DhtError",
                                                                                      UNAVAILABLE,
                                                                                      "DHT_UNAVAILABLE"),
                                                                      Listing.listing(ROUTES
@@ -177,7 +168,15 @@ public final class ManagementStatus {
                                                                                      HttpStatus.BAD_GATEWAY),
                                                                      Listing.listing(API
                                                                                     + "AlertForwarder$AlertForwarderError$Stopped",
-                                                                                     UNAVAILABLE))
+                                                                                     UNAVAILABLE),
+                                                                     Listing.listing("org.pragmatica.aether.deployment.cluster.UpgradeRunService$Refusal$MembershipUnknown",
+                                                                                     UNAVAILABLE),
+                                                                     Listing.listing("org.pragmatica.aether.deployment.cluster.UpgradeRunService$Refusal$AlreadyRunning",
+                                                                                     CONFLICT),
+                                                                     Listing.listing("org.pragmatica.aether.deployment.cluster.UpgradeRunService$Refusal$NotLeader",
+                                                                                     CONFLICT),
+                                                                     Listing.listing("org.pragmatica.aether.deployment.cluster.UpgradeRunService$Refusal$Conflict",
+                                                                                     CONFLICT))
                                                                  .flatMap(Listing::entries)
                                                                  .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey,
                                                                                                        Map.Entry::getValue));
@@ -195,7 +194,7 @@ public final class ManagementStatus {
             case HttpStatusAware aware -> some(aware.httpStatus());
             case ParameterError _ -> some(HttpStatus.BAD_REQUEST);
             case StreamError error -> some(StreamErrorStatus.statusOf(error));
-            // #2944: a fenced slice-target write refused (ab-test, rolling update, scale) is a state the request lost to (409), or an election (503).
+            // #2944: a fenced slice-target write refused (rolling update, scale) is a state the request lost to (409), or an election (503).
             case SliceTargetFenceError.NoCommittedLeader _ -> some(HttpStatus.SERVICE_UNAVAILABLE);
             case SliceTargetFenceError _ -> some(HttpStatus.CONFLICT);
             case Causes.CompositeCause composite -> compositeStatus(composite);

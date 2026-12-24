@@ -209,9 +209,6 @@ class MethodHandleTest {
         public void onNodeDecommissioned(org.pragmatica.consensus.topology.MembershipDecision.NodeDecommissioned event) {}
 
         @Override
-        public void onSelfShutdown(org.pragmatica.consensus.topology.TransportObservation.SelfShutdown event) {}
-
-        @Override
         public Promise<Unit> stop() {
             return Promise.success(unit());
         }

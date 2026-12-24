@@ -34,6 +34,12 @@
             <artifactId>aether-config</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- JwtSigner/JwtClaims: the slice-facing surface it implements (ruling C-4040-1) -->
+        <dependency>
+            <groupId>org.pragmatica-lite.aether</groupId>
+            <artifactId>resource-api</artifactId>
+            <version>${project.version}</version>
+        </dependency>
         <!-- Pragmatica Lite -->
         <dependency>
             <groupId>org.pragmatica-lite</groupId>

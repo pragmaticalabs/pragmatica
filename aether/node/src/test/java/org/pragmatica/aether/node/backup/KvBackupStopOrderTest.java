@@ -7,6 +7,7 @@ package org.pragmatica.aether.node.backup;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -15,6 +16,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 
+import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.node.NodeCodecs;
 import org.pragmatica.aether.node.backup.BackupWarning.Code;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -34,9 +36,13 @@ import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Mockito;
 
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// The order of the stop (#2924, v-2979 F3): the service is marked stopped before the repository is closed to git, so a git that the closed repository
 /// refuses is the stop's own doing and never a `BACKUP_COMMIT_FAILED`. The interleaving is made deterministic: a flush is held past its leader check,
@@ -148,6 +154,60 @@ class KvBackupStopOrderTest {
 
         assertThat(releases.get()).as("the stop released the worker once").isOne();
         assertThat(service.isLeader()).as("the stop ended the leadership").isFalse();
+    }
+
+    /// #4276: the stop's reap runs off the caller's thread, so the bound the caller puts on the backup stop holds. The reap waits for the git trees in
+    /// flight up to the repository's own 60 s command bound; when the flush was already resolved as the stop was chained (a fast flush that beat the
+    /// caller, or a partial replica, whose flush is resolved at once), the stop ran inside `stopFlushed` itself, on the caller's thread, before the
+    /// caller could bound it (CI: a node stop took 62 s against its 28 s budget). The losing order is made deterministic: the worker runs the flush at
+    /// once, inside the call. A git tree that cannot be killed stands in for a reap that outlives every bound; only the stage's bound at the call
+    /// site (`AetherNode`'s backup stop: flush plus reap) may end the wait.
+    @Test
+    @Timeout(value = 120, unit = SECONDS)
+    void stopFlushed_withTheFlushResolvedBeforeTheStopIsChained_settlesWithinTheDeclaredStopBudget() throws Exception {
+        var gitNeverExits = new CompletableFuture<ProcessHandle>();
+        var processes = new GitProcesses();
+        var repository = new GitBackupRepository(temp.resolve("local"), Option.none(), "backup", GitBackupRepository.DEFAULT_TIMEOUT, Map.of(), processes);
+        var store = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), NODE_CODEC, NODE_CODEC);
+        var service = KvBackupService.kvBackupService(store,
+                                                      CODEC,
+                                                      repository,
+                                                      KvBackupStopOrderTest::runAtOnce,
+                                                      () -> 0L,
+                                                      _ -> {},
+                                                      KvBackupService.Timing.timing(500, 5_000, 1_000, 8_000, 3_000));
+
+        registerGitThatNeverExits(processes, gitNeverExits);
+        try {
+            var startedAt = System.nanoTime();
+            var stopping = service.stopFlushed(AetherNode.BACKUP_STOP_FLUSH_BOUND);
+            var returnedBeforeTheReap = !stopping.isResolved();
+            var result = stopping.timeout(AetherNode.BACKUP_STOP_FLUSH_BOUND.plus(AetherNode.BACKUP_STOP_REAP_BOUND))
+                                 .await(timeSpan(100).seconds());
+            var tookNanos = System.nanoTime() - startedAt;
+
+            assertThat(tookNanos).as("the backup stop settled within the declared stop budget %s, took %d ms", AetherNode.STOP_BUDGET, tookNanos / 1_000_000L)
+                                 .isLessThanOrEqualTo(AetherNode.STOP_BUDGET.nanos());
+            assertThat(returnedBeforeTheReap).as("stopFlushed returned to its caller while the reap still waited on the git").isTrue();
+            assertThat(result.isFailure()).as("the call site's bound ended the wait, not the reap: %s", result).isTrue();
+        } finally {
+            gitNeverExits.complete(null);
+        }
+    }
+
+    /// The worker of the losing order: a task due now runs at once, on the scheduling thread; a later one (a retry, a debounce tick) is dropped.
+    private static void runAtOnce(Runnable task, long delayMillis) {
+        if (delayMillis == 0) {
+            task.run();
+        }
+    }
+
+    private static void registerGitThatNeverExits(GitProcesses processes, CompletableFuture<ProcessHandle> gitNeverExits) throws Exception {
+        var neverEnds = Mockito.mock(ProcessBuilder.class);
+
+        Mockito.doReturn(GitProcessesTest.undying(gitNeverExits)).when(neverEnds).start();
+        processes.start(neverEnds)
+                 .unwrap();
     }
 
     /// A clock that holds the worker's read of the time until released, then reports a time far past any due time.

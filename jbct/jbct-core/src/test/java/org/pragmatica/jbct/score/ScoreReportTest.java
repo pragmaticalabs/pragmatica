@@ -134,6 +134,14 @@ class ScoreReportTest {
 
         /// An advisory total is a contradiction, so STYLE never appears above the TOTAL row.
         @Test
+        void terminalLines_nameACrashedFileApartFromUnparseableOnes() {
+            var lines = ScoreReport.terminalLines(ScoreResult.scoreResult(13.7, uniformBreakdown(), 1, 100, 1, 1));
+
+            assertThat(String.join("\n", lines)).contains("1 of 2 files, 1 CRASHED")
+                                                 .doesNotContain("UNPARSEABLE");
+        }
+
+        @Test
         void terminalLines_totalRow_countsOnlyTheCountedCategories() {
             var lines = ScoreReport.terminalLines(ScoreResult.scoreResult(0.0,
                                                                           breakdownWith(ScoreCategory.STYLE,

@@ -48,4 +48,9 @@ public record EmberAppNotPackaged(String coordinate, boolean module, String reas
              + "; it is not a module of this app, so packaging this module does not provide it:"
              + " install that artifact into the Maven local repository (`mvn install` of its project)" + STALENESS_NOTE;
     }
+
+    @Override
+    public String clientMessage() {
+        return "The Ember app artifact is not packaged";
+    }
 }

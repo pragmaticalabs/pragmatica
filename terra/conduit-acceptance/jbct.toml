@@ -8,3 +8,7 @@ failOnWarning = false
 
 [project]
 basePackage = "conduit"
+
+[lint.rules]
+# VO-01 ratchet (#3020): zero sites at the gate, so a new factory-less record fails jbct:check here.
+JBCT-VO-01 = "error"

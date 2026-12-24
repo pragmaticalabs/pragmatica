@@ -19,6 +19,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -120,6 +121,11 @@ class HttpRoutePublisherOptionalVsUnspecifiedTest {
         @Override
         public Promise<Unit> stop() {
             return Promise.unitPromise();
+        }
+
+        @Override
+        public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+            return apply(commands);
         }
 
         @Override

@@ -50,24 +50,42 @@ Interactive CLI for managing Aether clusters.
 
 | Option | Description | Default |
 |--------|-------------|---------|
-| `-c, --connect <host:port>` | Node address to connect to | active cluster context, else `localhost:8080` |
+| `-c, --connect, --endpoint <host:port>` | Node address to connect to | `AETHER_ENDPOINT`, else the active cluster context, else `localhost:8080` |
 | `--config <path>` | Path to aether.toml config file | |
-| `-k, --api-key <key>` | API key for authenticated access | `AETHER_API_KEY` env, else the active context's `api_key_env` |
+| `--api-key <key>` | API key for authenticated access | `AETHER_API_KEY` env, else the active context's `api_key_env` |
+| `-k, --tls-skip-verify` | Skip TLS certificate verification (insecure) | off |
 | `-h, --help` | Show help | |
 | `-V, --version` | Show version | |
 
-**Endpoint precedence (#584).** Every command resolves its target the same way: an explicit
-`--connect`/`--endpoint` (or `--config`, which yields `localhost:<management port>`) wins; otherwise the
+**Endpoint precedence (#584, #3936).** Commands resolve their target the same way: an explicit
+`--connect`/`--endpoint` (or `--config`, which yields `localhost:<management port>`) wins; then the
+`AETHER_ENDPOINT` environment variable (`host:port` or a URL; a blank value counts as unset); then the
 **active cluster context** in `~/.aether/clusters.toml` (`[current] context`, set by `cluster bootstrap`
 and `cluster use`) is dialled with the credential its `api_key_env` names; only when no context is set
-does the built-in `localhost:8080` default apply. `cluster` subcommands that take `--cluster <name>`
-target that entry instead of the context. So with a context set, a local compose node needs
-`--connect localhost:8080` explicitly. **The credential follows the endpoint's source:** the
-context's `api_key_env` is sent only when the context supplied the endpoint; `--connect` sends only
-`--api-key`/`AETHER_API_KEY`; `--cluster X` sends X's stored key or nothing. A `--config` path that
+does the built-in `localhost:8080` default apply. Commands that take `--cluster <name>`
+target that entry instead, `cluster destroy` targets a registry entry, and `cluster bootstrap` the cluster it
+creates. `-c`/`--connect` beside `--cluster`, and a named address given to `cluster destroy` or `cluster rotate-key`
+without one, are refused: see *One target* below. So with a context set, a local compose node needs `--connect localhost:8080` or
+`AETHER_ENDPOINT=localhost:8080`. `deploy`, `blueprints deploy` and `artifacts deploy` print the endpoint and
+which of these it came from on stderr, as `Endpoint: <url> (from <source>)`. A blank `--connect`/`--endpoint` or `--cluster` value (an empty
+shell variable, `-c=`) is not an absent option: it is refused before anything is sent. **The credential follows the endpoint's source:** the
+context's `api_key_env` is sent only when the context supplied the endpoint; `--connect` and
+`AETHER_ENDPOINT` send only `--api-key`/`AETHER_API_KEY`; `--cluster X` sends X's stored key, or the explicit key when X has none. An explicit
+`--api-key`/`AETHER_API_KEY` takes precedence over the context's key. A `--config` path that
 does not exist warns and uses the localhost default, never the context. A registry that cannot be
 read, a context naming no entry, or an entry without an endpoint each warn on stderr and fall back
 to the localhost default; `--cluster` on an entry without an endpoint is refused by name.
+
+**One target.** A command that takes `--cluster <name>` refuses `-c`/`--connect` beside it, whether it reads or
+changes: two targets were given, no request is sent, and the message names both; remove one. The name wins over
+`AETHER_ENDPOINT`. (`cluster bootstrap --cluster` names the cluster it creates and is outside this.) `cluster destroy`
+and `cluster rotate-key` work on a registered cluster also when no name is given: without `--cluster` they use the
+active context, and are refused when `AETHER_ENDPOINT` is set or `-c`/`--connect` is given: nothing is changed, no
+request is sent, and the message names what was set and the context. An empty `AETHER_ENDPOINT` counts as not set.
+`cluster rotate-key` and `cluster destroy` treat `--config` like `--connect` without a name: it is refused. With
+`--cluster <name>` the file's `localhost:<management port>` must be the endpoint registered under that name (`127.0.0.1`
+and `localhost` count as one), else it is refused, a name the registry does not hold included; if it is, the command runs
+against that cluster. Other commands that take `--cluster` do not compare `--config`: the name wins.
 
 ### Authentication
 
@@ -448,8 +466,11 @@ Show cluster events:
 # All events
 aether events
 
-# Events since a specific time
+# Events strictly after an instant (one exactly at it is not listed)
 aether events --since 2024-01-15T10:30:00Z
+
+# An offset works too; the CLI URL-encodes the value
+aether events --since 2024-01-15T12:30:00+02:00
 
 # One operator-warning class, by its details.code (exact match; an unknown code lists nothing)
 aether events --code swim-kill-gate-held
@@ -461,7 +482,7 @@ aether events --severity warning
 aether events --code core-absence-fence --severity CRITICAL
 ```
 
-`--code` and `--severity` map to the `code` and `severity` query parameters of [`GET /api/v1/events`](management-api.md#get-apiv1events). A `--severity` value other than `INFO`, `WARNING` or `CRITICAL` is refused by the node with a 400.
+`--since`, `--code` and `--severity` map to the `since`, `code` and `severity` query parameters of [`GET /api/v1/events`](management-api.md#get-apiv1events). A `--severity` value other than `INFO`, `WARNING` or `CRITICAL` is refused by the node with a 400, as is a `--since` value that is not an ISO-8601 instant with a zone.
 
 Output:
 ```
@@ -638,13 +659,13 @@ aether blueprints upload <file> -g <groupId> -a <artifactId> -v <version> [--for
 
 Example blueprint file (`order-system.toml`):
 ```toml
-id = "order-system:1.0.0"
+id = "org.example:order-system:1.0.0"
 
-[slices.order_processor]
+[[slices]]
 artifact = "org.example:order-processor:1.0.0"
 instances = 3
 
-[slices.inventory]
+[[slices]]
 artifact = "org.example:inventory:1.0.0"
 instances = 3
 ```
@@ -658,16 +679,16 @@ aether blueprints validate order-system.toml
 aether blueprints apply order-system.toml
 
 # Check deployment status
-aether blueprints status order-system:1.0.0
+aether blueprints status org.example:order-system:1.0.0
 
 # List all blueprints
 aether blueprints list
 
 # Get details for a specific blueprint
-aether blueprints get order-system:1.0.0
+aether blueprints get org.example:order-system:1.0.0
 
 # Delete a blueprint (with force to skip confirmation)
-aether blueprints delete order-system:1.0.0 -f
+aether blueprints delete org.example:order-system:1.0.0 -f
 
 # Deploy from artifact coordinates
 aether blueprints deploy org.example:my-app:1.0.0
@@ -710,41 +731,42 @@ datasource.
 
 #### deploy
 
-Unified deployment management for zero-downtime deployments. Supports immediate, canary, blue-green, and rolling strategies through a single command.
+Unified deployment management. Supports immediate, canary, blue-green, and rolling strategies through a single command.
+
+**Rollouts do not split traffic by percentage yet.** Canary, blue-green and rolling run the old and new versions side by side, and the new version does real work before any `promote`. See [What a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic).
 
 ```bash
 # Immediate deployment (default)
 aether deploy <group:artifact:version>
 
-# Canary deployment — progressive traffic shift with health monitoring
-aether deploy <group:artifact:version> --canary [--traffic <percent>]
+# Canary deployment: one stage; no percentage of traffic is split off
+aether deploy <group:artifact:version> --canary [--traffic <percent>]   # 1 to 100, default 5
 
-# Blue-green deployment — atomic switchover with instant rollback
+# Blue-green deployment: both versions run; no atomic switch
 aether deploy <group:artifact:version> --blue-green
 
-# Rolling deployment — gradual instance replacement with traffic control
+# Rolling deployment: both versions run; no gradual shift
 aether deploy <group:artifact:version> --rolling
 
-# Common options (all strategies):
+# Common options (rollout strategies):
 #   -n, --instances <n>      Number of new version instances (default: 3; fewer is refused, #1495)
-#   --error-rate <rate>      Max error rate threshold 0.0-1.0 (default: 0.01)
-#   --latency <ms>           Max latency threshold in ms (default: 500)
-#   --manual-approval        Require manual approval for routing changes
-#   --cleanup <policy>       IMMEDIATE, GRACE_PERIOD, MANUAL (default: GRACE_PERIOD)
+#   --error-rate <rate>      Max error rate threshold 0.0-1.0 (default: 0.01); stored, not evaluated
+#   --latency <ms>           Max latency threshold in ms (default: 500); stored, not evaluated
+#   --manual-approval        No effect: every promote is manual
 
 # List active deployments
-aether deploy list
+aether deploy list      # a deployment whose record cannot be read has the state UNREADABLE
 
 # Show deployment status
 aether deploy status <deploymentId>
 
-# Advance deployment (promote canary stage, switch blue-green, shift rolling traffic)
+# Advance the rollout's recorded routing value
 aether deploy promote <deploymentId>
 
 # Rollback to previous version
 aether deploy rollback <deploymentId>
 
-# Finalize deployment (cleanup old version)
+# Finalize deployment, keeping the new version
 aether deploy complete <deploymentId>
 ```
 
@@ -756,25 +778,30 @@ aether deploy complete <deploymentId>
 | `<coords> --rolling` | Start rolling deployment |
 | `list` | List active deployments |
 | `status <id>` | Show deployment status |
-| `promote <id>` | Advance deployment (next canary stage, switch traffic, shift routing) |
+| `promote <id>` | Advance the recorded routing value; `--traffic` is ignored |
 | `rollback <id>` | Rollback to previous version |
-| `complete <id>` | Finalize and cleanup |
+| `complete <id>` | Finalize, keeping the new version |
+
+A start, `promote`, `rollback` or `complete` that the cluster refuses (for example `409` because the deployment already ended, or because another command changed it first) writes nothing. The CLI sends each of these commands once and does not repeat a refused one; run `aether deploy list` before trying again. See [Refused deployment commands](management-api.md#refused-deployment-commands).
 
 Example canary workflow:
 ```bash
-# Start canary: deploy v2.0.0 with progressive traffic shift
+# Start canary: v2.0.0 runs alongside the current version
 aether deploy org.example:my-service:2.0.0 --canary -n 3
 
-# Check deployment health
+# Check the rollout
 aether deploy status abc123
 
-# Promote through stages: 1% -> 5% -> 25% -> 50% -> 100%
-aether deploy promote abc123
-aether deploy promote abc123
-aether deploy promote abc123
+# Records the canary stage: 5 % new, or the --traffic value
 aether deploy promote abc123
 
-# Or rollback if issues detected
+# Records 100 % new
+aether deploy promote abc123
+
+# Finalize
+aether deploy complete abc123
+
+# Or, instead of completing, roll back (nothing does this for you)
 aether deploy rollback abc123
 ```
 
@@ -786,70 +813,29 @@ aether deploy org.example:my-service:2.0.0 --blue-green -n 3
 # Verify green is ready
 aether deploy status bg-xyz
 
-# Switch traffic atomically
+# Record green as 100 %
 aether deploy promote bg-xyz
 
-# If issues, instant rollback
-aether deploy rollback bg-xyz
-
-# When satisfied, complete and clean up
+# Finalize, keeping green
 aether deploy complete bg-xyz
+
+# Or, instead of completing, restore blue
+aether deploy rollback bg-xyz
 ```
 
 Example rolling deployment workflow:
 ```bash
-# Start rolling deployment: deploy 3 instances of v2.0.0 with 0% traffic
+# Start rolling deployment: 3 instances of v2.0.0 alongside the current version
 aether deploy org.example:order-processor:2.0.0 --rolling -n 3
 
-# Gradually shift traffic
-aether deploy promote abc123    # shift to next traffic stage
+# Record the new version as 100 % (one step)
+aether deploy promote abc123
 
-# Complete and cleanup old version
+# Complete
 aether deploy complete abc123
 
-# Or rollback if issues detected
+# Or, instead of completing, roll back
 aether deploy rollback abc123
-```
-
-#### ab-test
-
-A/B testing management:
-
-```bash
-# Create an A/B test with variant definitions
-aether ab-tests create -a <artifact> --variants <v1=ver1,v2=ver2>
-
-# List active A/B tests
-aether ab-tests list
-
-# Show test status
-aether ab-tests status <testId>
-
-# Show per-variant metrics
-aether ab-tests metrics <testId>
-
-# Conclude test and promote winner
-aether ab-tests conclude <testId> --winner <variant>
-```
-
-| Subcommand | Description |
-|------------|-------------|
-| `create -a <artifact> --variants <v1=ver1,v2=ver2>` | Create A/B test |
-| `list` | List active tests |
-| `status <testId>` | Show test status |
-| `metrics <testId>` | Show per-variant metrics |
-| `conclude <testId> --winner <variant>` | Conclude test |
-
-Example workflow:
-```bash
-# Create A/B test: 50/50 split between v1.0.0 and v2.0.0
-aether ab-tests create -a org.example:my-service --variants control=1.0.0,experiment=2.0.0
-
-# Monitor per-variant metrics
-aether ab-tests metrics ab-001
-
-# Conclude test and promote winner
-aether ab-tests conclude ab-001 --winner experiment
 ```
 
 #### invocation-metrics
@@ -879,9 +865,6 @@ Manage the cluster controller:
 ```bash
 # Show current configuration
 aether controller config
-
-# Update thresholds
-aether controller config --cpu-up 0.8 --cpu-down 0.3
 
 # Show controller status
 aether controller status
@@ -1099,6 +1082,14 @@ aether> nodes
 
 aether> exit
 ```
+
+Each line stands on its own: its `--api-key` and the cluster its `--cluster` names end with the line. A session
+started without `--connect`/`--config`/`AETHER_ENDPOINT` follows the active cluster context, so the lines after `cluster use <name>`
+or `cluster bootstrap` target that cluster with its key. A session started with `--connect`, `--config` or
+`AETHER_ENDPOINT` stays on that endpoint, and one started with `--connect` refuses a line that names `--cluster`
+(two targets; start the session without it to name a cluster per line). A line that carries `--config` is refused, whatever its command: the option is read only when a session is started. An explicit key (`--api-key` or `AETHER_API_KEY` given to the session) takes precedence: it is
+sent by every line without its own `--api-key`, and follows `cluster use` to the new cluster. A `--cluster X`
+line still uses X's saved key when X has one.
 
 ### Examples
 
@@ -1585,161 +1576,6 @@ aether schema baseline orders_db -v 3
 
 ---
 
-## Stream Management
-
-> **`status`/`publish`/`read`/`delete` take an address, not just a name.** These now dispatch to
-> catalog-form `(namespace, stream, version)` routes (management-api-versioning-spec.md §3.2, #742).
-> A stream address must be the full `namespace:stream:version`. A bare name is REFUSED (#1044): it
-> names no namespace, and silently assuming `system:` returned an empty result for every application
-> stream once engine keys were qualified (#1040) — a well-formed empty answer indistinguishable from a
-> stream with no events. The error names the form to retype, including the `system:<name>:1.0.0`
-> spelling for a system stream. `aether streams list` shows the catalog address of every stream;
-> a `namespace:stream:version` triple addresses any stream. `list`, `consumers`, and `create` are
-> unaffected and remain on their existing flat addressing.
-
-### `aether streams list`
-
-List all event streams with metadata.
-
-```bash
-aether streams list
-```
-
-### `aether streams status <name-or-address>`
-
-Show detailed stream info including per-partition details. Takes the full
-`namespace:stream:version` address; a bare name is refused (spell a system stream
-`system:<name>:1.0.0`). Wraps `GET /api/v1/streams/{namespace}/{stream}/{version}/info`.
-
-```bash
-aether streams status system:my-events:1.0.0
-aether streams status orders:order-events:1.0.0
-```
-
-### `aether streams consumers`
-
-Show the declarative `[streams.X]` consumers this node knows about — slice methods the runtime invokes
-for every event on the partitions assigned to them.
-
-```bash
-aether streams consumers
-```
-
-Per-node: the declarations are cluster-wide, but `attachedSubscriptions` and `assignedPartitions`
-describe the node you asked. `partitionAssignments` names which node consumes each partition and which
-owns it — reads are forwarded to the owner whenever those differ — and is computed identically on every
-node, so one call answers "who consumes partition 3". `unassignedPartitions` is the gap worth alerting
-on: partitions no node can consume because the declaring slice is `ACTIVE` nowhere.
-
-`attachSkippedNoLocalSliceCount` (#1389) is the second gap: partitions committed to THIS node while the
-declaring slice is not loaded here, so nothing here consumes them. It counts state entries, not
-partitions, and the matching `diagnostic` names the group, stream, partitions, node and slice. Rising
-while `attachedSubscriptions` stays flat means the group is assigned and consumed nowhere — redeploy or
-unload the slice on this node so the leader stops naming it.
-
-A `diagnostic` naming more than one artifact for a single entry means two different artifacts declared
-the same stream and consumer group (#545) — neither is consuming until the group is renamed or one of
-the declarations is removed. This is unrelated to `aether blueprints status`: that command reports
-slice deployment health, not stream registrations, and shows nothing for a #545 collision — a slice can
-be fully deployed while its declarative consumer sits idle on one.
-
-See [Management API — Declarative Stream Consumers](management-api.md#declarative-stream-consumers).
-
-### `aether streams publish <name-or-address> <message> [--partition N]`
-
-Publish a text message to a stream. The message is base64-encoded automatically. Takes the full
-`namespace:stream:version` address; a bare name is refused (spell a system stream
-`system:<name>:1.0.0`). Wraps `POST /api/v1/streams/{namespace}/{stream}/{version}/publish`.
-
-`--partition N` targets a specific partition; omitted, it defaults to **partition 0** (unchanged
-behavior). This command does no key-based routing — Management-API publish writes untyped bytes
-with no event to extract an `@PartitionKey` from (unlike an app publish, #507), so `--partition`
-is a direct, deliberate target choice, not a routing key. Naming a partition outside the stream's
-declared range fails with `400 Bad Request` naming the valid range.
-
-```bash
-aether streams publish system:my-events:1.0.0 "Hello, world!"
-aether streams publish orders:order-events:1.0.0 "Hello, world!"
-aether streams publish orders:order-events:1.0.0 "Hello, world!" --partition 2
-```
-
-### `aether streams read <name-or-address> <partition>`
-
-Read events from a specific partition of a stream. Takes the full `namespace:stream:version`
-address; a bare name is refused (spell a system stream `system:<name>:1.0.0`). Optional `--since <offset>` selects the
-starting offset (maps to `?from=`), and `--limit <N>` caps the number of events returned (maps to
-`?max=`). Wraps `GET /api/v1/streams/{namespace}/{stream}/{version}/read/{partition}`.
-
-```bash
-aether streams read system:my-events:1.0.0 0
-aether streams read orders:order-events:1.0.0 0
-aether streams read orders:order-events:1.0.0 0 --since 100 --limit 50
-```
-
-### `aether streams create <name> [--partitions N]`
-
-Removed (#1224): the command refuses unconditionally, because the body-carried create never registered a
-catalog entry. Use [`aether stream create`](#aether-stream-create-namespacestreamversion---partitions-n).
-
-### `aether streams delete <name-or-address> [--force]`
-
-Delete an event stream. Prompts for confirmation unless `--force` (`-f`) is supplied. Takes the
-full `namespace:stream:version` address; a bare name is refused (spell a system stream
-`system:<name>:1.0.0`). Wraps `DELETE /api/v1/streams/{namespace}/{stream}/{version}`.
-
-```bash
-aether streams delete system:my-events:1.0.0
-aether streams delete orders:order-events:1.0.0 --force
-```
-
-### `aether streams consumer-group join <group> <stream> --consumer-id <id> [--partitions N]`
-
-Register a consumer in a consumer group on the given stream. `--consumer-id` is the unique
-identifier of the consumer within the group. `--partitions N` (default `1`) is the partition
-count the coordinator spreads its assignment records over. This records membership only: no stream read
-consults those records, so joining does not change which events a consumer receives (#2201).
-
-```bash
-aether streams consumer-group join orders-workers orders --consumer-id worker-1 --partitions 4
-```
-
-### `aether streams consumer-group leave <group> <stream> --consumer-id <id>`
-
-Remove a consumer from a consumer group on the given stream.
-
-```bash
-aether streams consumer-group leave orders-workers orders --consumer-id worker-1
-```
-
-### `aether streams consumer-group status <group> [<stream>]`
-
-Show the per-stream members of the given group (consumer id and node, no partitions). The optional `<stream>`
-positional is informational — the server-side `/api/v1/streams/groups/{id}` returns the full
-multi-stream group status.
-
-```bash
-aether streams consumer-group status orders-workers
-aether streams consumer-group status orders-workers orders
-```
-
-### Examples
-
-```bash
-# List all streams
-aether streams list
-
-# Check stream details
-aether streams status system:user-events:1.0.0
-
-# Publish a message
-aether streams publish system:user-events:1.0.0 "order_created:12345"
-
-# Read events from partition 0, starting at offset 100, max 50 events
-aether streams read system:user-events:1.0.0 0 --since 100 --limit 50
-```
-
----
-
 ## Durable Topics (`aether topics`)
 
 Operator surface for durable pub/sub consumer groups and the projections behind them (#1333). Both
@@ -1786,8 +1622,18 @@ See [Management API — Rebuild Projection](management-api.md#rebuild-projection
 
 The `aether stream` command group (singular) operates on **namespaced** streams addressed by a
 fully-qualified `namespace:stream:version` triple (version is `MAJOR.MINOR.PATCH`). It wraps the
-namespaced `/api/v1/streams/*` route surface. This is distinct from the legacy `aether streams`
-(plural) commands above, which use flat single-name addressing.
+namespaced `/api/v1/streams/*` route surface. It is the only stream command tree: the legacy plural
+(`streams`) tree was removed (streams Wave 0). Its `publish` and `read` live here; its `status` is
+`show`, its `create` is the catalog-addressed `create`, and its `consumers` and `consumer-group`
+commands have no replacement.
+
+> **`publish`/`read` take an address, not just a name.** They dispatch to catalog-form
+> `(namespace, stream, version)` routes (management-api-versioning-spec.md §3.2, #742). A stream address
+> must be the full `namespace:stream:version`. A bare name is REFUSED (#1044): it names no namespace,
+> and silently assuming `system:` returned an empty result for every application stream once engine
+> keys were qualified (#1040) — a well-formed empty answer indistinguishable from a stream with no
+> events. The error names the form to retype, including the `system:<name>:1.0.0` spelling for a
+> system stream. `aether stream list` shows the catalog address of every stream.
 
 Exit codes: `0` success, `1` error, `2` validation, `3` user-cancelled, `4` not-found,
 `5` conflict, `6` gone.
@@ -1887,7 +1733,8 @@ aether stream tail orders:order-events:1.0.0 --no-follow   # one-shot drain, the
 ### `aether stream create <namespace:stream:version> [--partitions N]`
 
 Create a stream at a catalog address and register it in the catalog. Idempotent: an address that
-already exists reports `exists`. `--partitions N` overrides the server-side default partition count.
+already exists reports `exists`. `--partitions N` overrides the server-side default partition count; on a stream that
+already exists with another count the command is refused (`409`), naming both.
 Wraps `POST /api/v1/streams/{namespace}/{stream}/{version}`.
 There is no replication option: the stream takes the committed cluster `[replication]` defaults (#1564;
 built-in `replication_factor` 3, `confirmation_factor` 2), so a publish to it needs one registered peer.
@@ -1901,6 +1748,37 @@ provisioning`, and exits non-zero. See the management API's *Reserved stream-nam
 ```bash
 aether stream create orders:order-events:1.0.0
 aether stream create orders:order-events:1.0.0 --partitions 8
+```
+
+### `aether stream publish <namespace:stream:version> <message> [--partition N]`
+
+Publish a text message to a stream. The message is base64-encoded automatically. Takes the full
+`namespace:stream:version` address; a bare name is refused (spell a system stream
+`system:<name>:1.0.0`). Wraps `POST /api/v1/streams/{namespace}/{stream}/{version}/publish`.
+
+`--partition N` targets a specific partition; omitted, it defaults to **partition 0** (unchanged
+behavior). This command does no key-based routing — Management-API publish writes untyped bytes
+with no event to extract an `@PartitionKey` from (unlike an app publish, #507), so `--partition`
+is a direct, deliberate target choice, not a routing key. Naming a partition outside the stream's
+declared range fails with `400 Bad Request` naming the valid range.
+
+```bash
+aether stream publish system:my-events:1.0.0 "Hello, world!"
+aether stream publish orders:order-events:1.0.0 "Hello, world!"
+aether stream publish orders:order-events:1.0.0 "Hello, world!" --partition 2
+```
+
+### `aether stream read <namespace:stream:version> <partition> [--since <offset>] [--limit <N>]`
+
+Read events from a specific partition of a stream. Takes the full `namespace:stream:version`
+address; a bare name is refused (spell a system stream `system:<name>:1.0.0`). Optional `--since <offset>` selects the
+starting offset (maps to `?from=`), and `--limit <N>` caps the number of events returned (maps to
+`?max=`). Wraps `GET /api/v1/streams/{namespace}/{stream}/{version}/read/{partition}`.
+
+```bash
+aether stream read system:my-events:1.0.0 0
+aether stream read orders:order-events:1.0.0 0
+aether stream read orders:order-events:1.0.0 0 --since 100 --limit 50
 ```
 
 ### `aether stream delete <namespace:stream:version> [--force]`
@@ -2575,7 +2453,7 @@ See [`cluster-generation-spec.md`](../specs/cluster-generation-spec.md) §14.
 
 ### `aether cluster upgrade`
 
-Roll the cluster to a new version by replacement (#1543). The command rewrites `[cluster] version` in the committed TOML (the version replacements and scale-ups boot) and stores the same version beside it; the leader then starts a rolling-upgrade run that replaces every node not on the target version, one at a time: cores first, the current leader last among them, then workers. Each node is replaced under a new NodeId through the node-replacement machinery; no node is restarted under its own id. Never two replacements at once. A re-issued command is idempotent. Workers are replaced serially (one live replacement cluster-wide); parallel community batches come in a later release.
+Roll the cluster to a new version by replacement (#1543). The command rewrites `[cluster] version` in the committed TOML (the version replacements and scale-ups boot) and stores the same version beside it; the leader then starts a rolling-upgrade run that replaces every node not on the target version, one at a time: cores first, the current leader last among them, then workers. Each node is replaced under a new NodeId through the node-replacement machinery; no node is restarted under its own id. Never two replacements at once. A re-issued command is idempotent: it attaches to a live run towards the same version (with `--wait` it follows that run), and does not resume a paused one. Workers are replaced serially (one live replacement cluster-wide); parallel community batches come in a later release.
 
 ```bash
 aether cluster upgrade --version <version> [--wait] [--wait-timeout-minutes <N>]
@@ -2588,7 +2466,7 @@ aether cluster upgrade --version <version> [--wait] [--wait-timeout-minutes <N>]
 | Option | Description |
 |--------|-------------|
 | `--version` | Target version in X.Y.Z format |
-| `--wait` | Block until the run ends. Exit code `0` completed, `1` aborted or paused (the reason is printed), `2` timed out (the run continues on the cluster) |
+| `--wait` | Block until the run ends. Exit code `0` completed (with a warning on stderr when the run did not see every node upgraded), `1` aborted or paused (the reason is printed), `2` timed out (the run continues on the cluster) |
 | `--wait-timeout-minutes` | Timeout for `--wait`, in minutes (default 180) |
 | `-o json` | Output raw JSON (`-o=<format>`; `--json` never existed — corrected 2026-08-09) |
 
@@ -2617,7 +2495,7 @@ Show the rolling-upgrade run started by `aether cluster upgrade` (`GET /api/v1/u
 aether cluster upgrade-status
 ```
 
-Reports the target version, the run state (`RUNNING`, `PAUSED`, `COMPLETED`, `ABORTED`), the pending stop request (`NONE`, `PAUSE`, `ABORT`), the number of nodes done out of the total, the node being replaced now, the replacement order, and the reason a run is paused or ended. When there never was a run, `present` is false and the other fields are empty.
+Reports the target version, the run state (`RUNNING`, `PAUSED`, `COMPLETED`, `ABORTED`), the pending stop request (`NONE`, `PAUSE`, `ABORT`), the number of nodes done out of the total, the node being replaced now, the replacement order, and the reason a run is paused or ended. A `COMPLETED` run with a non-empty reason did not see every node upgraded: the reason names them, and the command prints a warning on stderr. When there never was a run, `present` is false and the other fields are empty.
 
 ### `aether cluster upgrade-pause`
 
@@ -2678,20 +2556,22 @@ Seven-phase flow: Validate → Upload SSH Keys → Provision → Collect Address
 
 **Runtime modes** (`[runtime.default] type = "container" | "jvm"`):
 - **container** — VMs install Docker, pull `ghcr.io/.../aether-node:<tag>` (from `[runtime.default] image`), run with the composed `aether.toml` bind-mounted over `/app/aether.toml`. Started with `--restart no` on purpose: a node that exits is replaced under a fresh NodeId, never restarted in place (see [Deployment & Recovery](../operators/deployment-recovery.md)).
-- **jvm** — VMs install Eclipse Temurin 25 from Adoptium, download `aether-node.jar` from `[runtime.default] jar_url` (or auto-derived `https://github.com/pragmaticalabs/pragmatica/releases/download/v<version>{-candidate?}/aether-node.jar` — pin `jar_url` explicitly whenever that derivation doesn't match a published release tag, see [Bootstrap Config Reference](bootstrap-config.md#b-jar_url-pinning)), run via `nohup java -jar … & disown`. No process supervision (consider auto-heal for crash recovery).
+- **jvm** — VMs install Eclipse Temurin 25 from Adoptium, download `aether-node.jar` from `[runtime.default] jar_url` (or auto-derived `https://github.com/pragmaticalabs/pragmatica/releases/download/v<version>{-candidate?}/aether-node.jar` — pin `jar_url` explicitly whenever that derivation doesn't match a published release tag, see [Bootstrap Config Reference](bootstrap-config.md#b-jar_url-pinning)), run via `nohup java -jar … & disown`. No process supervision (consider auto-heal for crash recovery). A release-URL JAR is checked against that release's `SHA256SUMS`; for another URL set `jar_sha256`, otherwise the JAR is installed unverified ([JAR verification](bootstrap-config.md#jar-verification)).
 
 After provisioning, the deploy phase SSHes each cloud node (via `cloud-init status --wait` preflight) and restarts the runtime with the finalized 3-part PEERS list (`nodeId:host:port`). On default (`--keep-on-failure` not set), all tracked resources (VMs, SSH keys, firewall rules, floating IPs) are cleaned up automatically on failure.
 
 **Post-bootstrap registration (#584).** A successful bootstrap registers the cluster in
 `~/.aether/clusters.toml` with the management endpoint it actually serves (`<scheme>://<ip>:<management
 port>`) and **makes it the active context**, printing `Active cluster context: <name>`. Every command
-that follows without an explicit `--connect`/`--config` (`cluster scale`, `cluster destroy`, `deploy`,
-`status`, …) targets the cluster just bootstrapped — see *Endpoint precedence* under Options; switch
-back with `aether cluster use <name>` or pass `--connect` for a local node.
+that follows without an explicit `--connect`/`--config`/`AETHER_ENDPOINT` (`cluster scale`, `deploy`, `status`, …)
+targets the cluster just bootstrapped — see *Endpoint precedence* under Options; switch back with
+`aether cluster use <name>` or pass `--connect` for a local node. `cluster destroy` and `cluster rotate-key` without
+`--cluster` work on the active context and are refused while `AETHER_ENDPOINT` is set or `--connect` or `--config` is
+given.
 
 ### `aether cluster destroy`
 
-Destroy the active cluster: drain and shut down all nodes, terminate its cloud resources (VMs, SSH keys), and remove the local registry entry. Symmetric counterpart to `aether cluster bootstrap`.
+Destroy the active cluster: drain and shut down all nodes, terminate its cloud resources (VMs, SSH keys), and remove the local registry entry. Symmetric counterpart to `aether cluster bootstrap`. Without `--cluster`, the command is refused while `AETHER_ENDPOINT` is set or `-c`/`--connect` or `--config` is given. With `--cluster`, a `--config` whose address is not that cluster's registered one is refused; see *One target* under Options.
 
 ```bash
 aether cluster destroy --cluster=my-cluster --yes
@@ -2734,19 +2614,15 @@ Apply cluster configuration changes with desired-state reconciliation.
 A change of a source role's runtime profile name is refused (#1543): rolling it meant stopping a node and starting another in its place under the same id, and a node id never returns. Nodes move onto new software by replacement under a fresh id (`aether cluster upgrade --version X.Y.Z --wait`, or `POST /api/v1/nodes/replace/{id}` for one node). There is no supported way today to change a source role's runtime profile on a running cluster.
 
 ```bash
-aether cluster apply <config-file> [--cluster <name>] [--dry-run] [--yes] [--resume] [--rollback] [--full-check]
+aether cluster apply <config-file> [--cluster <name>] [--dry-run]
 ```
 
 | Option | Description |
 |--------|-------------|
 | `--cluster <name>` | Target the named cluster instead of the active-context one, and rewrite the file's `[cluster].name` to `<name>` before applying — the same rewrite as `aether cluster bootstrap --cluster`, so a cluster bootstrapped under an override accepts its own TOML (`cluster.name` is immutable) |
 | `--dry-run` | Show planned changes without executing |
-| `--yes` | Skip confirmation prompt |
-| `--resume` | Continue a halted wave rollout from its ledger (`apply-state.json`): each node the ledger intended is looked up at its provider by label (adopted if it exists, created only if 12 listings spaced a sixth of the provisioning timeout find nothing), finished actions are skipped, a partly done action creates only the remainder, and an apply-label audit runs before the ledger is closed. A ledger the cluster's commit state or a lost fence has aborted refuses `--resume` (use `--rollback`). With no ledger: "No apply state found" |
-| `--rollback` | Terminate the VMs the halted apply recorded, newest first. Each VM must carry both `aether-cluster=<cluster>` and `aether-apply=<apply id>` (one that does not is refused and named); a node that joined is drained first (bounded 120 s; if the cluster cannot be reached it says so and terminates anyway); absence is decided by listing the provider, never by a terminate error. Exits non-zero and keeps the ledger when any VM is left (each is named `STILL RUNNING AND BILLED` with its removal command); a second `--rollback` retries only those. Removals the apply made are listed as `NOT restored`. Refused once the config is committed. Takes precedence over `--resume` |
-| `--full-check` | Run full network pre-flight checks |
 
-**Plain `apply` (no `--resume`) actuates scale changes only.** It diffs the config
+**`apply` actuates scale changes only.** It diffs the config
 file against what's stored and classifies every change: a role's worker/core count going up or
 down is applied immediately as a fenced desired-count write, for which the worker reconciler then
 provisions or drains nodes. Any other kind of change in the same file — adding/removing a source
@@ -2758,34 +2634,11 @@ Recovery: split the file so scale changes go through plain `apply` and everythin
 separately, or wait for the change to be supported.
 
 **Non-scale changes — sources, roles, runtime, source fields, cluster-level fields — are not
-applicable through `apply` in rc5.** `apply` performs scale-only plans via the leader (a fenced
+applicable through `apply`.** `apply` performs scale-only plans via the leader (a fenced
 desired-count write that the leader's reconciler actuates); a rollout of the other changes needs a
-new cluster. There is no first-time path to a wave rollout: the terraform-style plan and the
-wave-based executor (`ApplyOrchestrator` → `WaveExecutor`, actuating from the operator's machine
-through the cloud provider) are entered only through `--resume`, and they are
-deliberately not wired to plain `apply` — a client-side rollout would be a second actuation
-authority over the same fleet next to the leader's reconciler (#686; the server-side wave design
-is a separate ticket).
-
-**One decider per pool (G1-g): a resumed wave creates nodes only where nothing else does.** Before a scale-up or add-role action creates nodes in a cloud or Docker source, `--resume` asks the running cluster who fills that `(source, role)` pool.
-- **Core**, auto-heal enabled: the leader's reconciler fills it. Apply creates nothing, prints `waiting for the leader to provision core: N live of M` on each poll (every 10 s, up to 15 minutes), and continues once the cluster reports M live core nodes. Auto-heal disabled: apply creates, as before.
-- **Worker and spot**: the leader's worker reconciler fills them whether or not auto-heal is enabled (the switch holds automatic deletions, not worker provisioning), so apply waits for the leader there too.
-- **Refused before the action starts, nothing created, ledger untouched** (the action stays PENDING): a pool whose committed target is below what the config needs (the leader would never fill it; commit with a plain `apply` first), and any pool when the cluster's auto-heal setting or committed config cannot be read. Once apply has decided to wait, the action is IN_PROGRESS; a wait that fails (the live nodes cannot be read, the 15 minutes pass, the wait is interrupted) creates nothing and leaves it IN_PROGRESS for `--resume`.
-- **Docker sources** are the leader's too: the leader resolves a Docker compute provider for them (pinned by `SourceComputeRegistryTest`).
-- Reprovisioning (replace-before-retire) is not gated: it must create the replacement before it drains the old node.
-- Mechanism and limits: `PoolGate` / `ClusterPoolAuthority`. The wait compares the live count of the ROLE across sources with the config's count for the role, since the live-nodes view carries no source. An operator who toggles auto-heal during a resume is seen at the next action, not mid-action.
-
-**`--resume` and `--rollback` act on the apply ledger.** Both begin by loading the apply state for the cluster and abort without it
-(`No apply state found for cluster '<name>'. Nothing to resume.` / `... Nothing to roll back.`). The ledger is written by the client-side
-wave rollout, which the default `cluster apply` does not yet start (#686), so unless a pre-rc5 CLI left a ledger behind (a schema other than 2 is refused, by file name, and left untouched) both report that message.
-
-**Dormant in rc5 (#686): applies only if a wave rollout runs through `--resume`.** **If a wave rollout fails part-way,** it destroys the VMs of the failing step, best-effort. Its error then lists
-each VM the rollout created (node id, provider, server id, IP), because the apply records none of them:
-- `destroyed`: gone, nothing to do;
-- `STILL RUNNING AND BILLED` (its destroy failed): remove it with the printed steps, `aether cluster drain <node-id>
-  --wait --yes`, then the provider's delete (for Hetzner, `hcloud server delete <server-id>`);
-- `kept` (created by an earlier, completed step, so it belongs to the desired configuration): keep it if it joined
-  (`aether nodes`), or remove it the same way.
+new cluster. There is no client-side rollout and there are no `--resume`/`--rollback` flags (#3925,
+#686): a second actuation authority over the same fleet next to the leader's reconciler is not
+wanted, and a server-side rollout is a separate design.
 
 ### `aether cluster rotate-key`
 
@@ -2801,7 +2654,11 @@ aether cluster rotate-key [--grace-period <duration>] [--role <role>] [--key-id 
 | `--role` | Authorization role for the new key: `ADMIN`, `OPERATOR`, or `VIEWER` (default: `VIEWER`) |
 | `--key-id` | Key ID to retire. Required when the cluster has more than one `ACTIVE` key |
 
-Generates new key, pushes to cluster, marks old key REVOKED with grace period, updates local `~/.aether/clusters/<name>/api-key`.
+Generates new key, pushes to cluster, marks old key REVOKED with grace period, updates local `~/.aether/clusters/<name>/api-key`,
+where `<name>` is the `--cluster` argument, else the active context. Without `--cluster`, the command is refused before
+anything is sent while `AETHER_ENDPOINT` is set or `-c`/`--connect` or `--config` is given; with `--cluster`,
+`-c`/`--connect` is refused, and so is a `--config` whose address is not that cluster's. See *One target* under
+Options.
 
 The key to retire is chosen by reading each record's own `status` in `GET /api/v1/cluster/keys`, so
 listing order never decides which credential is revoked. With exactly one `ACTIVE` key the command

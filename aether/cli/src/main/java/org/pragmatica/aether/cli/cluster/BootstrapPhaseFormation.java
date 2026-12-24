@@ -6,6 +6,7 @@ package org.pragmatica.aether.cli.cluster;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 import org.pragmatica.aether.cli.cluster.ClusterBootstrapOrchestrator.BootstrapContext;
 import org.pragmatica.aether.cli.cluster.ClusterBootstrapOrchestrator.BootstrapError;
@@ -274,10 +275,14 @@ sealed interface BootstrapPhaseFormation {
                                                                         .stream()
                                                                         .map(SshPublicKey::value)
                                                                         .toList());
-        var configJson = buildConfigJson(persistedToml);
         var managementKey = resolveManagementKey(ctx);
 
-        return retryFormationPost(endpoint + "/api/v1/cluster/config", configJson, "cluster config", managementKey).onSuccess(_ -> System.out.println("  Cluster config stored in KV-Store"));
+        return buildConfigJson(persistedToml).flatMap(configJson -> retryFormationPost(endpoint
+                                                                                      + "/api/v1/cluster/config",
+                                                                                       configJson,
+                                                                                       "cluster config",
+                                                                                       managementKey))
+                              .onSuccess(_ -> System.out.println("  Cluster config stored in KV-Store"));
     }
 
     @SuppressWarnings("JBCT-EX-01")
@@ -310,10 +315,13 @@ sealed interface BootstrapPhaseFormation {
     /// the nodes booted with. That is bit-for-bit the value `BootstrapAdminKeyLeg` registers
     /// cluster-side, so the quorum poll authenticates instead of taking a 401 from a healthy cluster.
     ///
-    /// Empty only when there is neither a configured key nor a cluster secret; the poll then runs
-    /// unauthenticated exactly as before, leaving a non-secured cluster unaffected.
+    /// #4517 — only an entry with role ADMIN counts as configured. A simple `api_keys` entry is VIEWER
+    /// on the node and is refused when the configuration is stored.
+    ///
+    /// Empty only when there is neither a configured ADMIN key nor a cluster secret; the requests then
+    /// carry no key, leaving a non-secured cluster unaffected.
     static Option<String> resolveManagementKey(BootstrapContext ctx) {
-        return extractConfiguredApiKey(ctx.config()).orElse(() -> derivedAdminKey(ctx.clusterSecret()));
+        return findAdminKey(ctx.config()).orElse(() -> derivedAdminKey(ctx.clusterSecret()));
     }
 
     private static Option<String> derivedAdminKey(String clusterSecret) {
@@ -325,10 +333,6 @@ sealed interface BootstrapPhaseFormation {
         return ClusterSecretDerivation.bootstrapAdminKey(clusterSecret)
                                       .onFailure(cause -> System.err.println("  Warning: could not derive the bootstrap admin key: " + cause.message()))
                                       .option();
-    }
-
-    private static Option<String> extractConfiguredApiKey(ClusterBootstrapConfig config) {
-        return findAdminKey(config).orElse(() -> findFirstSimpleKey(config));
     }
 
     private static Option<String> findAdminKey(ClusterBootstrapConfig config) {
@@ -346,17 +350,6 @@ sealed interface BootstrapPhaseFormation {
                                                                                                            "authorization_role")
                                                                                                 .or("")))
                                                     .map(name -> name.substring(prefix.length())))
-                                 .findFirst());
-    }
-
-    private static Option<String> findFirstSimpleKey(ClusterBootstrapConfig config) {
-        return Option.from(config.sources()
-                                 .values()
-                                 .stream()
-                                 .flatMap(source -> source.nodeConfig()
-                                                          .flatMap(doc -> doc.getStringList("app-http", "api_keys"))
-                                                          .flatMap(keys -> Option.from(keys.stream().findFirst()))
-                                                          .stream())
                                  .findFirst());
     }
 
@@ -409,21 +402,9 @@ sealed interface BootstrapPhaseFormation {
         return scheme + "://" + hostPort;
     }
 
-    static String buildConfigJson(String rawTomlContent) {
-        return "{\"tomlContent\":\"" + escapeJsonString(rawTomlContent) + "\",\"expectedVersion\":0}";
-    }
-
-    // RET-06: defensive null-coalescing when serializing possibly-absent TOML content to JSON.
-    @SuppressWarnings("JBCT-RET-06")
-    private static String escapeJsonString(String s) {
-        if (s == null) {
-            return "";
-        }
-
-        return s.replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t");
+    /// R-WIRE (TS PR0): the body is serialised by `JsonMapper`, so the `tomlContent` the cluster stores decodes to exactly the
+    /// text given here, which is the text whose digest identifies the committed config.
+    static Result<String> buildConfigJson(String rawTomlContent) {
+        return JsonMapper.defaultJsonMapper().writeAsString(Map.of("tomlContent", rawTomlContent, "expectedVersion", 0L));
     }
 }

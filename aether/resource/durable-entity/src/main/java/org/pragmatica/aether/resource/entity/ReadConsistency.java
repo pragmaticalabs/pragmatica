@@ -24,6 +24,7 @@ public enum ReadConsistency {
     /// the round before serving (spec §8.1 `no-op-round`); a non-owner refuses with
     /// [EntityError.NotCurrentOwner] and an owner without a consensus barrier refuses with
     /// [EntityError.LinearizableUnavailable] — both retriable, never a quiet downgrade to the local read.
-    /// Only the absence of a committed ownership record for the arc degrades to the local read.
+    /// An arc with no committed ownership record refuses with the transient
+    /// [EntityError.OwnershipNotYetCommitted] — no node can prove it owns the arc (#3924).
     LINEARIZABLE
 }

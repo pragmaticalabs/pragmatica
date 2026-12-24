@@ -420,7 +420,7 @@ class LeaderEpisodeIdentityTest {
     /// the timer had not fired when the exit task was queued, so the exit task is ahead of it; and the timer is done
     /// only after the scheduler handed it to the serial executor, so it is queued behind the exit task.
     private void staleTickBehind(ScheduledFuture<?> timer, Runnable exitAndReenter) throws InterruptedException {
-        var held = LeaderEntryPointAtomicityTest.holdDrainer(ctx);
+        var held = LeaderFsmFixtures.holdDrainer(ctx);
 
         inbound(ctx).serially(exitAndReenter);
         assertThat(timer.isDone()).as("instrument: the timer fired before the exit task was queued: raise its delay")

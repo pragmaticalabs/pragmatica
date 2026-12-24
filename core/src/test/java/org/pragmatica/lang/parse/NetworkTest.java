@@ -39,15 +39,13 @@ class NetworkTest {
     @Test
     void testParseURLFailure() {
         Network.parseURL("not a valid url")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testParseURLNull() {
         Network.parseURL(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -67,15 +65,13 @@ class NetworkTest {
     @Test
     void testParseURIFailure() {
         Network.parseURI("http://[invalid")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testParseURINull() {
         Network.parseURI(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -97,22 +93,19 @@ class NetworkTest {
     @Test
     void testParseUUIDFailure() {
         Network.parseUUID("not-a-uuid")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testParseUUIDNull() {
         Network.parseUUID(null)
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
     void testParseUUIDEmpty() {
         Network.parseUUID("")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test
@@ -143,8 +136,7 @@ class NetworkTest {
     void testParseInetAddressFailure() {
         // Use malformed IPv6 which is guaranteed to fail (not DNS-dependent)
         Network.parseInetAddress("[::invalid")
-                .onSuccessRun(Assertions::fail)
-                .onFailure(cause -> assertNotNull(cause.message()));
+                .onSuccessRun(Assertions::fail);
     }
 
     @Test

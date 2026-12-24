@@ -33,10 +33,21 @@ public record StateMachineDefinition<S, E, C>(String name,
         return new Builder<>(name);
     }
 
-    /// Finds the first transition matching the given state and event. Guards are NOT consulted here;
-    /// callers that need guard-aware selection should filter transitions themselves.
-    public Option<Transition<S, E, C>> findTransition(S currentState, E event) {
-        return Option.from(transitions.stream().filter(t -> t.matches(currentState, event)).findFirst());
+    /// Finds the first transition, in declaration order, matching the given state and event whose guard holds for the
+    /// given instance. A false guard does not veto: the next candidate is tried. Empty when no candidate holds.
+    public Option<Transition<S, E, C>> findTransition(S currentState, E event, String machineId, C userContext) {
+        return Option.from(transitions.stream()
+                                      .filter(t -> t.matches(currentState, event))
+                                      .filter(t -> guardHolds(t, machineId, userContext))
+                                      .findFirst());
+    }
+
+    private static <S, E, C> boolean guardHolds(Transition<S, E, C> transition, String machineId, C userContext) {
+        return transition.isAllowed(TransitionContext.transitionContext(machineId,
+                                                                        transition.fromState(),
+                                                                        transition.toState(),
+                                                                        transition.event(),
+                                                                        userContext));
     }
 
     /// Checks if a state is a final state.
@@ -45,7 +56,7 @@ public record StateMachineDefinition<S, E, C>(String name,
     }
 
     /// Gets all possible events from a given state.
-    public Set<E> getEventsFrom(S state) {
+    public Set<E> eventsFrom(S state) {
         var fromState = transitions.stream().filter(t -> t.fromState()
                                                           .equals(state));
 

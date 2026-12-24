@@ -26,7 +26,6 @@ import io.netty.handler.codec.quic.QuicStreamChannel;
 import io.netty.handler.codec.quic.QuicStreamChannelConfig;
 import io.netty.util.Attribute;
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.consensus.net.ClusterFormationConfig;
 import org.pragmatica.consensus.net.quic.TransportTripwireFixtures.TripwireTopology;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
@@ -96,7 +95,6 @@ final class LossAccountingFixtures {
                                       MessageRouter.mutable(),
                                       serverSsl("loss-server"),
                                       clientSsl("loss-client"),
-                                      ClusterFormationConfig.defaults(),
                                       PeerConnectivityReporter.noop(),
                                       QuicClusterNetwork.ObservedEpochSupplier.zero(),
                                       tuning);

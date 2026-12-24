@@ -13,8 +13,9 @@ The classes are read from the source tree, never from a list, so a new test clas
 Weights (tools/ember-shard-weights.txt) only balance, and a new class needs none: it gets the DEFAULT weight, the 75th
 percentile of the module's measured weights (default_weight), so a PR adding a test class never edits the weights file
 (#2414's per-class rule made that file a merge hotspot). The budget check still fails the job early if a shard's
-predicted total, defaults included, exceeds BUDGET_SECONDS, telling the maintainer to raise --shards. The weights
-regenerate from a CI run's own reports with tools/regen-shard-weights.py rather than by hand-added lines.
+predicted total, defaults included, exceeds BUDGET_SECONDS, telling the maintainer to first run
+tools/regen-shard-weights.py --module <M> --run <green run id> and only then raise --shards. The weights regenerate from
+a CI run's own reports with that tool rather than by hand-added lines.
 
 The default is a percentile, not the maximum, because at 8d4c507347 the maximum (Ember's 624 s class) made one new class
 a predicted overrun of a plan that had 104 s of headroom. The cost: a new class slower than the percentile is under-predicted until
@@ -117,8 +118,8 @@ def main(argv=None):
         print(f"unweighted classes (default {default_weight(weights)} s each): {', '.join(unweighted)}", file=sys.stderr)
     if max(b["total"] for b in bins) > budget:
         sys.exit(f"a shard is predicted over {budget / 60:.0f} min ({len(unweighted)} class(es) at the default weight): "
-                 f"raise the matrix shard count, or regenerate tools/{args.module}-shard-weights.txt from a CI run "
-                 f"with tools/regen-shard-weights.py if the defaults overstate the new classes")
+                 f"first run tools/regen-shard-weights.py --module {args.module} --run <green run id> "
+                 f"(stale or default weights overstate the new classes), then raise the matrix shard count")
     if not mine["classes"]:
         sys.exit(f"shard {args.index} has no classes: lower the shard count")
     if args.verify:

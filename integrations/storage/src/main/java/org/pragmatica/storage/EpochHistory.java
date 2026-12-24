@@ -182,7 +182,8 @@ final class EpochHistory {
                      .flatMap(_ -> FileOps.moveAtomic(temp, sidecar))
                      .flatMap(_ -> FileOps.forceDirectory(sidecar.toAbsolutePath().getParent()))
                      .mapError(cause -> new AppendLog.WalError.EpochWriteFailed(sidecar,
-                                                                                cause.message()))
+                                                                                cause.message(),
+                                                                                cause.clientMessage()))
                      .map(_ -> install(next));
     }
 

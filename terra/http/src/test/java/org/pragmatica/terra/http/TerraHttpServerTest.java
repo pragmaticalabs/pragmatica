@@ -34,10 +34,12 @@ import org.pragmatica.aether.slice.ProvisioningContext;
 import org.pragmatica.aether.slice.ResourceProviderFacade;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.http.HttpStatus;
+import org.pragmatica.http.ProblemDetailJson;
 import org.pragmatica.http.routing.*;
 import org.pragmatica.http.server.HttpServer;
 import org.pragmatica.http.server.HttpServerConfig;
 import org.pragmatica.json.JsonMapper;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -612,6 +614,57 @@ class TerraHttpServerTest {
             assertThat(get(client, host, "/m", "X-API-Key", "wrong").statusCode()).isEqualTo(401);
             assertThat(get(client, host, "/m", "X-API-Key", "mount-key").body()).isEqualTo("mounted");
         } finally { close(host); }
+    }
+
+    sealed interface MountError extends Cause {
+        record Broken(String message) implements MountError {}
+    }
+
+    /// #2791: a refused or failed mount call answers `application/problem+json` (it answered plain text before), the
+    /// `type` derived from the cause: a missing key is itself, a wrong key is the generic invalid credential (never which
+    /// check failed), the 401 keeps its challenge.
+    @Test void mount_refusal_isProblemJson_withDerivedType_andKeepsItsChallenge() throws Exception {
+        var host = TerraHttpServer.start(application(new AtomicInteger()), config(RouteMountMode.pathMode()), HttpAuthenticator.apiKeyValidator(Set.of("mount-key")),
+            List.of(), JsonMapper.defaultJsonMapper(),
+            List.of(mount("/m", Option.none(), SecurityPolicy.authenticated()))).await(timeSpan(10).seconds()).unwrap();
+        try (var client = HttpClient.newHttpClient()) {
+            var missing = get(client, host, "/m");
+            var wrong = get(client, host, "/m", "X-API-Key", "wrong");
+
+            assertMountProblem(missing, 401, "/m", "urn:pragmatica:problem:security-error.missing-credentials");
+            assertMountProblem(wrong, 401, "/m", "urn:pragmatica:problem:security-error.invalid-credentials");
+            assertThat(missing.headers().firstValue("WWW-Authenticate")).isPresent();
+            assertThat(wrong.headers().firstValue("WWW-Authenticate")).isPresent();
+            assertThat(wrong.body()).doesNotContain("Invalid API key");
+        } finally { close(host); }
+    }
+
+    /// #2791: a mount handler that fails is a 500 problem; the `type` is derived from its cause (an untyped one stays
+    /// about:blank) and the client text is the fixed one.
+    @Test void mount_handlerFailure_is500ProblemJson_typeFromTheCause() throws Exception {
+        var typed = TerraHttpMount.terraHttpMount("/typed", Option.none(), _ -> SecurityPolicy.publicRoute(), (_, _) -> new MountError.Broken("secret-detail").<HttpResponseData>promise()).unwrap();
+        var untyped = TerraHttpMount.terraHttpMount("/untyped", Option.none(), _ -> SecurityPolicy.publicRoute(), (_, _) -> cause("secret-detail").<HttpResponseData>promise()).unwrap();
+        var host = TerraHttpServer.start(application(new AtomicInteger()), config(RouteMountMode.pathMode()), HttpAuthenticator.denyUnlessPublicValidator(),
+            List.of(), JsonMapper.defaultJsonMapper(), List.of(typed, untyped)).await(timeSpan(10).seconds()).unwrap();
+        try (var client = HttpClient.newHttpClient()) {
+            var typedResponse = get(client, host, "/typed");
+            var untypedResponse = get(client, host, "/untyped");
+
+            assertMountProblem(typedResponse, 500, "/typed", "urn:pragmatica:problem:mount-error.broken");
+            assertMountProblem(untypedResponse, 500, "/untyped", "about:blank");
+            assertThat(typedResponse.body()).doesNotContain("secret-detail");
+            assertThat(untypedResponse.body()).doesNotContain("secret-detail");
+        } finally { close(host); }
+    }
+
+    private static void assertMountProblem(HttpResponse<String> response, int status, String path, String type) {
+        var problem = ProblemDetailJson.CODEC.decode(response.body().getBytes(java.nio.charset.StandardCharsets.UTF_8)).unwrap();
+
+        assertThat(response.statusCode()).isEqualTo(status);
+        assertThat(response.headers().firstValue("Content-Type").orElse("<none>")).startsWith("application/problem+json");
+        assertThat(problem.status()).isEqualTo(status);
+        assertThat(problem.type()).isEqualTo(type);
+        assertThat(problem.instance().or("")).isEqualTo(path);
     }
 
     @Test void mount_overlappingSharedBasePaths_failsInEitherOrderAndReleasesApplication() {

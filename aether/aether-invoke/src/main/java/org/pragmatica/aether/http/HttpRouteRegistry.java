@@ -14,7 +14,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.pragmatica.aether.http.handler.security.SecurityPolicy;
@@ -26,10 +25,8 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.HttpNodeRouteValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
-import org.pragmatica.cluster.state.kvstore.ThrottledWarning;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.consensus.topology.GenerationSnapshotSource;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Verify;
 
@@ -41,6 +38,11 @@ public interface HttpRouteRegistry {
     Option<RouteInfo> findRoute(String httpMethod, String path);
     List<RouteInfo> allRoutes();
 
+    /// Applies a committed route publication. There is deliberately no generation or staleness check here: the
+    /// value's `observedCoreEpoch` is carried on the wire but never read. Stale routes are handled by four mechanisms:
+    /// Rabia's total order per `NodeRoutesKey(node, artifact)` with the #1314 replace-contribution in this class
+    /// (a later put replaces the earlier one), the publisher's unpublish `Remove` (`HttpRoutePublisher`), departure
+    /// cleanup (`fsm2/DepartureFlow`), and the `StaleEntryCleaner` sweep.
     @SuppressWarnings("JBCT-RET-01")
     void onNodeRoutesPut(ValuePut<NodeRoutesKey, NodeRoutesValue> valuePut);
 
@@ -49,15 +51,6 @@ public interface HttpRouteRegistry {
 
     @SuppressWarnings("JBCT-RET-01")
     void evictNode(NodeId nodeId);
-
-    long staleFenceObservationCount();
-
-    /// WARN lines the stale fence actually wrote. Refusals are counted one by one
-    /// ([#staleFenceObservationCount]); the WARN is throttled, so a burst logs its first refusal per cause and
-    /// then a periodic summary.
-    default long staleFenceWarningLines() {
-        return 0L;
-    }
 
     /// One node's policies for a route: `enforced` is what that node published as enforced, `declared` the
     /// slice-declared policy it was derived from (#1659).
@@ -315,19 +308,8 @@ public interface HttpRouteRegistry {
         }
     }
 
-    long STALE_FENCE_TERM_THRESHOLD = 5L;
-    /// How often a burst of repeated stale-fence refusals is summarised in the log.
-    long STALE_FENCE_SUMMARY_INTERVAL_NANOS = 30_000_000_000L;
-
     static HttpRouteRegistry httpRouteRegistry() {
-        return httpRouteRegistry(GenerationSnapshotSource.noop());
-    }
-
-    static HttpRouteRegistry httpRouteRegistry(GenerationSnapshotSource snapshotSource) {
-        record httpRouteRegistry(Map<String, AtomicReference<TreeMap<String, RouteInfo>>> routesByMethod,
-                                 GenerationSnapshotSource snapshotSource,
-                                 AtomicLong staleFenceCounter,
-                                 ThrottledWarning staleFenceWarning) implements HttpRouteRegistry {
+        record httpRouteRegistry(Map<String, AtomicReference<TreeMap<String, RouteInfo>>> routesByMethod) implements HttpRouteRegistry {
             private static final Logger log = LoggerFactory.getLogger(httpRouteRegistry.class);
 
             @Override
@@ -336,12 +318,6 @@ public interface HttpRouteRegistry {
                 var key = valuePut.cause().key();
                 var value = valuePut.cause().value();
                 var nodeId = key.nodeId();
-
-                if (isStaleFence(nodeId,
-                                 key.artifact().asString(),
-                                 value)) {
-                    return;
-                }
                 // #1678 (CodeRabbit C2): one publication can carry the same sibling shape more than once -- header-mode
                 // versions of one route. They are merged to the STRONGEST before registering, as the hosting node takes
                 // the strictest of them; entry by entry, the one listed last would silently win.
@@ -414,62 +390,6 @@ public interface HttpRouteRegistry {
                                                                       security));
 
                 return updated;
-            }
-
-            @Override
-            public long staleFenceObservationCount() {
-                return staleFenceCounter.get();
-            }
-
-            @Override
-            public long staleFenceWarningLines() {
-                return staleFenceWarning.emitted();
-            }
-
-            /// Incarnation first, as `Epoch.compareTo` orders (#1529). A cold restart restarts the Rabia term, so
-            /// term arithmetic means nothing ACROSS incarnations:
-            /// - a NEWER incarnation supersedes whatever its term. This is why the fence cannot compare terms
-            ///   blindly: the new run's routes carry a low term against the old run's high one, and a term-only
-            ///   fence would refuse exactly the routes that should win.
-            /// - an OLDER incarnation is refused whatever its term. A publisher whose incarnation mirror lagged
-            ///   stamps the previous run's incarnation, and such a value must never be taken as current (v1640).
-            /// - within one incarnation the term threshold below applies, as before #1529.
-            private boolean isStaleFence(NodeId nodeId, String artifact, NodeRoutesValue value) {
-                var valueIncarnation = value.observedCoreEpoch().incarnation();
-                var observedIncarnation = snapshotSource.observedEpochIncarnation();
-
-                if (valueIncarnation > observedIncarnation) {
-                    return false;
-                }
-
-                if (valueIncarnation < observedIncarnation) {
-                    staleFenceCounter.incrementAndGet();
-                    staleFenceWarning.report(List.of("incarnation", valueIncarnation, observedIncarnation),
-                                             () -> "Stale route update for " + nodeId
-                                                  + "/" + artifact
-                                                  + ": value.incarnation=" + valueIncarnation
-                                                  + " observed.incarnation=" + observedIncarnation
-                                                  + " — REJECTED (older incarnation)");
-
-                    return true;
-                }
-
-                var valueTerm = value.observedCoreEpoch().rabiaTerm();
-                var observedTerm = snapshotSource.observedEpochRabiaTerm();
-
-                if (observedTerm - valueTerm > STALE_FENCE_TERM_THRESHOLD) {
-                    staleFenceCounter.incrementAndGet();
-                    staleFenceWarning.report(List.of("term", valueTerm, observedTerm),
-                                             () -> "Stale route update for " + nodeId
-                                                  + "/" + artifact
-                                                  + ": value.rabiaTerm=" + valueTerm
-                                                  + " observed.rabiaTerm=" + observedTerm
-                                                  + " — REJECTED (hard fence)");
-
-                    return true;
-                }
-
-                return false;
             }
 
             @Override
@@ -606,12 +526,6 @@ public interface HttpRouteRegistry {
             }
         }
 
-        return new httpRouteRegistry(new ConcurrentHashMap<>(),
-                                     snapshotSource,
-                                     new AtomicLong(),
-                                     ThrottledWarning.throttledWarning(LoggerFactory.getLogger(HttpRouteRegistry.class)::warn,
-                                                                       System::nanoTime,
-                                                                       STALE_FENCE_SUMMARY_INTERVAL_NANOS,
-                                                                       "stale route updates"));
+        return new httpRouteRegistry(new ConcurrentHashMap<>());
     }
 }

@@ -1,5 +1,5 @@
 /// Selftest fixture: two TLA+ modules in one file whose operator names collide by prefix (Adopt in both,
-/// RabiaAdopt beside it). `selftest.sh Alpha tools/tla/fixtures/two-modules` must pass: each probe edits only the
+/// Beta beside it). `selftest.sh Alpha tools/tla/fixtures/two-modules` must pass: each probe edits only the
 /// target module's fragment, never the other module's operator of the same name.
 ///
 /// ```tla Alpha:head
@@ -31,11 +31,11 @@
 /// ```tla Beta:Adopt
 /// Adopt == y' = y + 1
 /// ```
-/// ```tla Beta:RabiaAdopt
-/// RabiaAdopt == y' = y + 2
+/// ```tla Beta:Beta
+/// Beta == y' = y + 2
 /// ```
 /// ```tla Beta:tail
-/// Next == Adopt \/ RabiaAdopt
+/// Next == Adopt \/ Beta
 /// Spec == Init /\ [][Next]_y
 /// ```
 /// ```tlacfg Beta:common
