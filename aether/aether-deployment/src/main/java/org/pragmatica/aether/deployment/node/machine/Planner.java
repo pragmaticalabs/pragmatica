@@ -22,7 +22,8 @@ import static org.pragmatica.lang.Option.some;
 /// a changed goal is only recorded and re-evaluated when the work ends (R-3.4.2).
 sealed interface Planner {
     /// Drops the committed row of a slice this node no longer holds, so that a goal to run it starts from nothing and loads it
-    /// again. `lastVersion` stays: the next write is still newer than the dropped row. UNKNOWN stays: it drives nothing (N18).
+    /// again. `lastVersion` stays: the next write is still newer than the dropped row. Only a row that LOADING may follow is
+    /// dropped (R-3.4.3). A LOADING row stays: the goal resumes it with the load step. UNKNOWN stays: it drives nothing (N18).
     static Transition forgetUnbacked(Transition t, Artifact artifact) {
         return isUnbacked(t, artifact)
                ? t.update(artifact, rec -> rec.withObserved(none()))
@@ -55,7 +56,10 @@ sealed interface Planner {
     }
 
     private static boolean claimsTheSlice(SliceObservedState state) {
-        return state != SliceObservedState.UNKNOWN && Rows.isLive(state);
+        return switch (state) {
+            case LOADED, ACTIVATING, ACTIVE, DEACTIVATING -> true;
+            case LOADING, FAILED, UNLOADING, UNLOADED, UNKNOWN -> false;
+        };
     }
 
     static Transition reconcile(NodeFsm fsm, Transition t, Artifact artifact) {

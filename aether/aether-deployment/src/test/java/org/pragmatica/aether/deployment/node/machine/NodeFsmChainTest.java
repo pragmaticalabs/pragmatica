@@ -569,6 +569,61 @@ class NodeFsmChainTest {
             assertThat(stateOf(h)).isEqualTo(SliceObservedState.LOADED);
         }
 
+        /// Red when: the LOADING row of the removed goal is dropped, so LOADING is written over LOADING, or the row is taken for a
+        /// load under way and no load runs.
+        @Test
+        @DisplayName("NT-65 a LOADED goal over the LOADING row of a removed goal resumes the load")
+        void nt65_loadedGoalOverLoadingRowAfterRemoval_resumesTheLoad() {
+            var h = new NodeHarness();
+
+            h.hold(LocalStep.LOAD).establish().permit(ARTIFACT).goal(ARTIFACT, SliceGoal.LOADED, G1).removeGoal(ARTIFACT);
+
+            assertThat(stateOf(h)).isEqualTo(SliceObservedState.LOADING);
+            assertThat(h.slicesInStore).doesNotContain(ARTIFACT);
+
+            h.goal(ARTIFACT, SliceGoal.LOADED, G2);
+            h.settle(LocalStep.LOAD, LocalOutcome.done()).settle(LocalStep.LOAD, LocalOutcome.done());
+
+            assertThat(h.slicesInStore).contains(ARTIFACT);
+            assertThat(h.model.isLoaded(ARTIFACT)).isTrue();
+            assertThat(h.writtenStates()).containsExactly(SliceObservedState.LOADING, SliceObservedState.LOADED);
+        }
+
+        /// Red when: the LOADING row of the removed goal is dropped, or the resumed load does not go on to the activation.
+        @Test
+        @DisplayName("NT-65 an ACTIVE goal over the LOADING row of a removed goal loads and activates")
+        void nt65_activeGoalOverLoadingRowAfterRemoval_loadsAndActivates() {
+            var h = new NodeHarness();
+
+            h.hold(LocalStep.LOAD).establish().permit(ARTIFACT).goal(ARTIFACT, SliceGoal.LOADED, G1).removeGoal(ARTIFACT);
+            h.goal(ARTIFACT, SliceGoal.ACTIVE, G2);
+            h.settle(LocalStep.LOAD, LocalOutcome.done()).settle(LocalStep.LOAD, LocalOutcome.done());
+
+            assertThat(h.slicesInStore).contains(ARTIFACT);
+            assertThat(h.model.isLoaded(ARTIFACT)).isTrue();
+            assertThat(h.writtenStates()).containsExactly(SliceObservedState.LOADING,
+                                                          SliceObservedState.LOADED,
+                                                          SliceObservedState.ACTIVATING,
+                                                          SliceObservedState.ACTIVE);
+        }
+
+        /// Red when: the LOADING write of the dropped chain lands after the new goal and its row is dropped, so LOADING is written
+        /// over LOADING, or the new goal is lost.
+        @Test
+        @DisplayName("NT-65 a LOADING write of the dropped chain that lands late is resumed by the new goal")
+        void nt65_lateLoadingWriteOfTheDroppedChain_isResumedByTheNewGoal() {
+            var h = new NodeHarness();
+
+            h.establish().permit(ARTIFACT).loseWritesOf(SliceObservedState.LOADING);
+            h.goal(ARTIFACT, SliceGoal.LOADED, G1).removeGoal(ARTIFACT).goal(ARTIFACT, SliceGoal.LOADED, G2);
+            h.loseWritesOf().applyLate(h.submitsOf(SliceObservedState.LOADING).getFirst());
+
+            assertThat(h.slicesInStore).contains(ARTIFACT);
+            assertThat(h.model.isLoaded(ARTIFACT)).isTrue();
+            assertThat(stateOf(h)).isEqualTo(SliceObservedState.LOADED);
+            assertThat(h.submitsOf(SliceObservedState.LOADING)).hasSize(1);
+        }
+
         /// Control: an UNLOADED goal over the LOADED row of a slice that is gone still ends the row.
         @Test
         @DisplayName("NT-65 an UNLOADED goal after a removal still writes UNLOADED")
