@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.CommunityKey;
@@ -138,6 +139,43 @@ class SlBlueprintTest {
 
             assertThat(h.store.get(new SliceTargetKey(ORDERS.base())).isPresent()).as("the target is gone").isFalse();
             assertThat(hosts(h, ORDERS_V2)).as("no instance is kept").isEmpty();
+        }
+    }
+
+    @Nested
+    class Redeclaration {
+        /// What the autoscaler and the operator left on the target: `count` instances and a non-default placement.
+        private SliceTargetValue republished(int count) {
+            var h = threeCores();
+            var declared = new ResolvedSlice(ORDERS, 3, 2, false, Set.of(), Option.some(4), Option.none(), Option.none());
+
+            h.activate();
+            publish(h, blueprint(APP, false, ATTEMPT, declared), Option.none());
+
+            var scaled = new SliceTargetValue(ORDERS.version(), count, 2, Option.some(blueprintId(APP)), "WORKERS_PREFERRED",
+                                              h.wallMs, Option.some(4), Option.none(), Option.none());
+
+            h.seed(new SliceTargetKey(ORDERS.base()), scaled);
+            h.drain();
+            publish(h, blueprint(APP, false, "attempt-2", declared), Option.none());
+
+            return h.model().targets.get(ORDERS.base()).unwrap();
+        }
+
+        /// Red when: a republish resets the autoscaled count to the declared one, or resets the placement.
+        @Test
+        void republishKeepsTheScaledCountAndThePlacement() {
+            var target = republished(4);
+
+            assertThat(target.targetInstances()).isEqualTo(4);
+            assertThat(target.placement()).isEqualTo("WORKERS_PREFERRED");
+        }
+
+        /// Red when: a carried count outside `[minAvailable, maxInstances]` is not clamped to the bound it passed.
+        @Test
+        void republishClampsTheCarriedCountToTheDeclaredBounds() {
+            assertThat(republished(9).targetInstances()).isEqualTo(4);
+            assertThat(republished(1).targetInstances()).isEqualTo(2);
         }
     }
 

@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
+import java.util.List;
 import java.util.Set;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaMigrationLockKey;
@@ -13,8 +14,11 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaReach;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaVersionValue;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
+import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
+import org.pragmatica.aether.slice.blueprint.SecurityOverrides;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.lang.Option;
 
@@ -32,6 +36,32 @@ class GapSchemaTest {
 
     private static SchemaVersionValue schema(String datasource, SchemaStatus status) {
         return new SchemaVersionValue(datasource, 1, "m1", status, "g:a:1", OWNER, 2, FsmHarness.START_WALL, SchemaReach.MIGRATED);
+    }
+
+    /// Red when: a slice is held by another blueprint's schema, or by any schema when its blueprint does not require one.
+    @Test
+    void gate_holdsOnTheOwnersSchema_onlyWhenTheOwnerRequiresOne() {
+        var h = threeCores();
+        var other = blueprintId("org.example:other:1.0.0");
+
+        h.seedQuietly(new SchemaVersionKey("mine"), schema("mine", SchemaStatus.PENDING));
+        h.seedQuietly(new SchemaVersionKey("theirs"),
+                      new SchemaVersionValue("theirs", 1, "m1", SchemaStatus.PENDING, "g:a:1", other, 2, FsmHarness.START_WALL, SchemaReach.MIGRATED));
+        h.seedQuietly(new SliceTargetKey(ORDERS.base()), ownedTarget(ORDERS, 1, 1, OWNER));
+        h.activate();
+
+        assertThat(Schemas.blocking(h.model(), ORDERS)).extracting(SchemaVersionValue::datasourceName).containsExactly("mine");
+
+        var unrequired = ExpandedBlueprint.expandedBlueprint(OWNER,
+                                                             List.of(slice(ORDERS, 1, 1, Set.of())),
+                                                             Option.none(),
+                                                             SecurityOverrides.EMPTY,
+                                                             false);
+
+        h.seed(new AppBlueprintKey(OWNER), AppBlueprintValue.appBlueprintValue(unrequired, false, "attempt-1"));
+        h.drain();
+
+        assertThat(Schemas.blocking(h.model(), ORDERS)).isEmpty();
     }
 
     /// Red when: a PENDING record found at rebuild is not dispatched to the orchestrator.
