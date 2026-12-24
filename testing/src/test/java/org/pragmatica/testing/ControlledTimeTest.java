@@ -1,0 +1,327 @@
+package org.pragmatica.testing;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.SharedScheduler;
+import org.pragmatica.lang.utils.Time;
+import org.pragmatica.lang.utils.TimeSource;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+
+
+@Timeout(60)
+class ControlledTimeTest {
+    @Nested
+    class HeldTime {
+        @RegisterExtension final ControlledTime time = ControlledTime.controlledTime();
+
+        @Test
+        void advance_thirtySecondTimeout_failsThePromiseInMilliseconds() {
+            var promise = Promise.<Unit>promise()
+                                 .timeout(timeSpan(30).seconds());
+            var started = System.nanoTime();
+
+            time.advance(timeSpan(29).seconds());
+            assertThat(promise.isResolved()).isFalse();
+            time.advance(timeSpan(1).seconds());
+
+            assertThat(promise.isResolved()).isTrue();
+            assertThat(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started)).isLessThan(5);
+        }
+
+        @Test
+        void await_onTestThread_movesTimeToTheTimeout() {
+            var before = Time.nanos();
+            var result = Promise.<Unit>promise()
+                                .timeout(timeSpan(30).seconds())
+                                .await();
+
+            assertThat(result.isFailure()).isTrue();
+            assertThat(Time.nanos() - before).isEqualTo(timeSpan(30).seconds().nanos());
+        }
+
+        @Test
+        void awaitWithTimeout_unresolvedPromise_returnsTimeoutAtThatTime() {
+            var before = Time.nanos();
+            var result = Promise.<Unit>promise()
+                                .await(timeSpan(30).seconds());
+
+            assertThat(result.isFailure()).isTrue();
+            assertThat(Time.nanos() - before).isEqualTo(timeSpan(30).seconds().nanos());
+        }
+
+        @Test
+        void await_nothingCanResolve_failsInsteadOfHanging() {
+            var quick = ControlledTime.controlledTime(timeSpan(200).millis());
+
+            time.release();
+            quick.hold(1);
+
+            try {
+                assertThatThrownBy(() -> Promise.<Unit>promise()
+                                                .await()).isInstanceOf(AssertionError.class)
+                                                         .hasMessageContaining("did not return");
+            } finally {
+                quick.release();
+                time.hold(1);
+            }
+        }
+
+        @Test
+        void never_thirtySecondsWithoutTheEvent_passes() {
+            var fired = new AtomicBoolean();
+
+            SharedScheduler.schedule(() -> fired.set(true), timeSpan(31).seconds());
+
+            time.never(fired::get, timeSpan(30).seconds());
+            assertThatThrownBy(() -> time.never(fired::get, timeSpan(2).seconds())).isInstanceOf(AssertionError.class);
+        }
+
+        @Test
+        void until_timerThatArmsATimer_reachesTheSecond() {
+            var fired = new AtomicBoolean();
+            var before = Time.nanos();
+
+            SharedScheduler.schedule(() -> SharedScheduler.schedule(() -> fired.set(true), timeSpan(5).seconds()),
+                                     timeSpan(5).seconds());
+
+            time.until(fired::get, timeSpan(1).minutes());
+
+            assertThat(Time.nanos() - before).isEqualTo(timeSpan(10).seconds().nanos());
+        }
+
+        @Test
+        void until_conditionNeverHolds_failsAtTheLimit() {
+            SharedScheduler.scheduleAtFixedRate(() -> {}, timeSpan(1).seconds());
+
+            assertThatThrownBy(() -> time.until(() -> false, timeSpan(1).minutes())).isInstanceOf(AssertionError.class)
+                                                                                     .hasMessageContaining("time seed");
+        }
+
+        @Test
+        void advance_periodicTimer_runsOncePerPeriodUntilCancelled() {
+            var runs = new AtomicInteger();
+            var handle = Time.scheduleAtFixedRate(runs::incrementAndGet, timeSpan(1).seconds());
+
+            time.advance(timeSpan(10).seconds());
+            handle.cancel(false);
+            time.advance(timeSpan(10).seconds());
+
+            assertThat(runs.get()).isEqualTo(10);
+        }
+
+        @Test
+        void timeSource_followsHeldTime() {
+            var source = TimeSource.system();
+            var before = source.nanoTime();
+            var millis = Time.millis();
+
+            time.advance(timeSpan(30).seconds());
+
+            assertThat(source.nanoTime() - before).isEqualTo(timeSpan(30).seconds().nanos());
+            assertThat(Time.millis() - millis).isEqualTo(30_000);
+        }
+
+        @Test
+        void advance_taskBlockedOnALatch_holdsTimeStill() throws InterruptedException {
+            var latch = new CountDownLatch(1);
+            var seenAtRelease = new AtomicBoolean();
+            var fired = new AtomicBoolean();
+
+            SharedScheduler.schedule(() -> fired.set(true), timeSpan(1).seconds());
+            Time.start("blocked", () -> await(latch));
+
+            var releaser = new Thread(() -> {
+                sleep(300);
+                seenAtRelease.set(fired.get());
+                latch.countDown();
+            });
+            releaser.start();
+            time.advance(timeSpan(2).seconds());
+            releaser.join();
+
+            assertThat(seenAtRelease).isFalse();
+            assertThat(fired).isTrue();
+        }
+
+        @Test
+        void advance_parkedAwaitDoesNotCount_timeMovesPastIt() {
+            var resolved = Promise.<Unit>promise();
+            var done = new AtomicBoolean();
+
+            Time.start("waiter", () -> {
+                resolved.await();
+                done.set(true);
+            });
+            SharedScheduler.schedule(() -> resolved.succeed(Unit.unit()), timeSpan(30).seconds());
+
+            time.advance(timeSpan(30).seconds());
+
+            assertThat(done).isTrue();
+        }
+
+        /// The waiter must be counted again before it is woken; a gap would let `advance` return with `done` unset.
+        @Test
+        void advance_wakeOfAParkedAwait_leavesNoGapInTheCount() {
+            for (var round = 0; round < 10_000; round++) {
+                var resolved = Promise.<Unit>promise();
+                var done = new AtomicBoolean();
+
+                Time.start("waiter", () -> {
+                    resolved.await();
+                    Thread.yield();
+                    done.set(true);
+                });
+                SharedScheduler.schedule(() -> resolved.succeed(Unit.unit()), timeSpan(1).millis());
+
+                time.advance(timeSpan(1).millis());
+
+                assertThat(done.get()).describedAs("round %d", round)
+                                      .isTrue();
+            }
+        }
+
+        @Test
+        void advance_taskAwaitsWithTimeout_timesOutOnHeldTime() {
+            var timedOut = new AtomicBoolean();
+
+            Time.start("waiter", () -> timedOut.set(Promise.<Unit>promise()
+                                                           .await(timeSpan(30).seconds())
+                                                           .isFailure()));
+            time.advance(timeSpan(29).seconds());
+            assertThat(timedOut).isFalse();
+            time.advance(timeSpan(1).seconds());
+
+            assertThat(timedOut).isTrue();
+            assertThat(ControlledClock.runningTasks()).isZero();
+        }
+
+        @Test
+        void advance_continuationChain_isCompleteWhenItReturns() {
+            var promise = Promise.<Unit>promise();
+            var seen = new AtomicInteger();
+
+            for (var i = 0; i < 100; i++) {
+                promise.onResult(_ -> {
+                    Thread.yield();
+                    seen.incrementAndGet();
+                });
+            }
+            SharedScheduler.schedule(() -> promise.succeed(Unit.unit()), timeSpan(1).seconds());
+            time.advance(timeSpan(1).seconds());
+
+            assertThat(seen.get()).isEqualTo(100);
+        }
+    }
+
+    @Nested
+    class Failures {
+        @Test
+        void advance_taskThatNeverReturns_isNamed() {
+            var time = ControlledTime.controlledTime(timeSpan(200).millis());
+            var latch = new CountDownLatch(1);
+
+            time.hold(7);
+
+            try {
+                Time.start("stuck-one", () -> await(latch));
+                assertThatThrownBy(() -> time.advance(timeSpan(1).seconds())).isInstanceOf(AssertionError.class)
+                                                                             .hasMessageContaining("stuck-one")
+                                                                             .hasMessageContaining("time seed 7");
+            } finally {
+                latch.countDown();
+                time.release();
+            }
+        }
+
+        @Test
+        void hold_secondControlledTest_isRefused() {
+            var first = ControlledTime.controlledTime();
+
+            first.hold(1);
+
+            try {
+                assertThatThrownBy(() -> ControlledTime.controlledTime()
+                                                       .hold(2)).isInstanceOf(IllegalStateException.class);
+            } finally {
+                first.release();
+            }
+        }
+    }
+
+    @Nested
+    class AcrossTests {
+        @Test
+        void twoTimersAtOneInstant_runInBothOrders() {
+            var orders = new HashSet<List<String>>();
+
+            for (var seed = 0; seed < 40 && orders.size() < 2; seed++) {
+                orders.add(orderWithSeed(seed));
+            }
+
+            assertThat(orders).containsExactlyInAnyOrder(List.of("a", "b"), List.of("b", "a"));
+            assertThat(orderWithSeed(3)).isEqualTo(orderWithSeed(3));
+        }
+
+        @Test
+        void release_dropsTimersAndTimeNeverGoesBack() {
+            var time = ControlledTime.controlledTime();
+            var fired = new AtomicBoolean();
+
+            time.hold(1);
+            SharedScheduler.schedule(() -> fired.set(true), timeSpan(1).hours());
+            time.advance(timeSpan(30).minutes());
+            var held = Time.nanos();
+            time.release();
+
+            assertThat(ControlledClock.pendingTimers()).isZero();
+            assertThat(Time.nanos()).isGreaterThanOrEqualTo(held);
+            assertThat(fired).isFalse();
+        }
+
+        private List<String> orderWithSeed(long seed) {
+            var time = ControlledTime.controlledTime();
+            var order = new ArrayList<String>();
+
+            time.hold(seed);
+
+            try {
+                SharedScheduler.schedule(() -> order.add("a"), timeSpan(1).seconds());
+                SharedScheduler.schedule(() -> order.add("b"), timeSpan(1).seconds());
+                time.advance(timeSpan(1).seconds());
+            } finally {
+                time.release();
+            }
+
+            return List.copyOf(order);
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread()
+                  .interrupt();
+        }
+    }
+
+    private static void sleep(long millis) {
+        Pause.pause(Duration.ofMillis(millis));
+    }
+}
