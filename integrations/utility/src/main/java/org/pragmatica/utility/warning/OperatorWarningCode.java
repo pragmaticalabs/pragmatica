@@ -1391,6 +1391,15 @@ public enum OperatorWarningCode {
     /// The leader retired the catalog entry of a stream whose committed configuration is gone (#4470). INFO: a record of the end of the stream,
     /// it opens no alarm. Subject is the stream address.
     STREAM_DEFINITION_RETIRED("stream-definition-retired", "stream-catalog", WarningLevel.INFO),
+    /// The leader's writes to the stream catalog do not go through (#4470): the retry backoff reached its maximum. The retries go on. Raised by the
+    /// leader, once until the catalog is up to date again. Subject is the leader node. Closed by [#STREAM_CATALOG_WRITE_RESUMED].
+    STREAM_CATALOG_WRITE_STALLED("stream-catalog-write-stalled", "stream-catalog", WarningLevel.WARNING),
+    /// The recovery of [#STREAM_CATALOG_WRITE_STALLED], same subject (#4470): the catalog is up to date again. Raised by the leader that raised the
+    /// warning, in the same leadership: a stall that ends during a leader change gets no recovery.
+    STREAM_CATALOG_WRITE_RESUMED("stream-catalog-write-resumed",
+                                 "stream-catalog",
+                                 WarningLevel.INFO,
+                                 STREAM_CATALOG_WRITE_STALLED),
     /// The recovery of [#ROUTE_UNPUBLISH_AWAIT_EXPIRED], same subject: the removal that outlived the bound has settled (success or failure).
     /// Published by the node that raised the warning, only after its published warning.
     ROUTE_UNPUBLISH_AWAIT_SETTLED("route-unpublish-await-settled",

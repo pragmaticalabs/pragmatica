@@ -41,6 +41,7 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.utility.ULID;
 import org.pragmatica.utility.warning.OperatorWarning;
+import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.utility.warning.OperatorWarnings;
 
@@ -81,6 +82,10 @@ public final class StreamCatalogWriter {
     private final AtomicInteger requests = new AtomicInteger(0);
     /// True from before a retry timer is armed until it fires or is cancelled. Kept apart from [#pendingRetry], which can only be stored after the
     /// timer is armed: a timer that fires before that leaves its own spent handle there, and the handle says nothing about a retry to come.
+    ///
+    /// A cancel takes the pending timer before it clears this. The other way round, a retry armed between the two steps would be cancelled while
+    /// this stayed true, and no retry would be armed again. In this order a retry asked for between the two steps is dropped, which the pass that
+    /// every gained leadership asks for makes up for (leader changes are delivered one at a time), or one extra timer stays behind.
     private final AtomicBoolean retryArmed = new AtomicBoolean(false);
 
     private final AtomicReference<Option<ScheduledFuture<?>>> pendingRetry = new AtomicReference<>(Option.none());
@@ -89,6 +94,8 @@ public final class StreamCatalogWriter {
     /// The alarms the last pass of the current leadership found; a pass raises only those that are not among them,
     /// and a recovery for those that are gone.
     private final AtomicReference<Set<OperatorWarning>> raised = new AtomicReference<>(Set.of());
+    /// True while the current leadership has warned that its writes do not go through and has not seen the catalog settle since.
+    private final AtomicBoolean stalled = new AtomicBoolean(false);
 
     private enum Outcome {
         /// The catalog says what the configurations say.
@@ -100,7 +107,7 @@ public final class StreamCatalogWriter {
     }
 
     private record Submission(String transactionId, Step step) {
-        /// A fresh transaction id per attempt: an identical retry would merge into a batch that is stuck (#2143).
+        /// A fresh transaction id per attempt: [#acceptedIds] matches an answer to its attempt by the id.
         static Submission submission(Step step) {
             return new Submission("stream-catalog-" + ULID.ulid().encoded(),
                                   step);
@@ -188,6 +195,7 @@ public final class StreamCatalogWriter {
     private void activate() {
         if (leader.compareAndSet(false, true)) {
             raised.set(Set.of());
+            stalled.set(false);
             nextBackoff.set(INITIAL_BACKOFF);
         }
 
@@ -225,7 +233,7 @@ public final class StreamCatalogWriter {
     @Contract
     private void onOutcome(Outcome outcome) {
         switch (outcome) {
-            case SETTLED -> resetRetry();
+            case SETTLED -> settle();
             case CHANGED -> repeatAtOnce();
             case STUCK -> scheduleRetry();
         }
@@ -237,6 +245,28 @@ public final class StreamCatalogWriter {
     private void onFailedPass(Cause cause) {
         LOG.debug("Stream catalog: {}; will retry", cause.message());
         scheduleRetry();
+    }
+
+    @Contract
+    private void settle() {
+        resetRetry();
+        if (isActive() && stalled.compareAndSet(true, false)) {
+            raiseStall(OperatorWarningCode.STREAM_CATALOG_WRITE_RESUMED, "The stream catalog is up to date again");
+        }
+    }
+
+    /// Once per stall: the backoff reaches its maximum only after about half a minute of attempts that did not go through.
+    @Contract
+    private void reportStall(TimeSpan delay) {
+        if (delay.nanos() >= MAX_BACKOFF.nanos() && stalled.compareAndSet(false, true)) {
+            raiseStall(OperatorWarningCode.STREAM_CATALOG_WRITE_STALLED,
+                       "The stream catalog is not written after repeated attempts; the leader keeps retrying at its longest interval");
+        }
+    }
+
+    @Contract
+    private void raiseStall(OperatorWarningCode code, String message) {
+        warnings.accept(OperatorWarning.operatorWarning(code, self.id(), message));
     }
 
     @Contract
@@ -363,7 +393,9 @@ public final class StreamCatalogWriter {
 
         cancel(pendingRetry.getAndSet(retry));
         nextBackoff.set(nextBackoffAfter(delay));
-        if (!isActive()) {
+        if (isActive()) {
+            reportStall(delay);
+        } else {
             cancelPendingRetry();
         }
     }
@@ -376,8 +408,8 @@ public final class StreamCatalogWriter {
 
     @Contract
     private void cancelPendingRetry() {
-        retryArmed.set(false);
         cancel(pendingRetry.getAndSet(Option.none()));
+        retryArmed.set(false);
     }
 
     @Contract

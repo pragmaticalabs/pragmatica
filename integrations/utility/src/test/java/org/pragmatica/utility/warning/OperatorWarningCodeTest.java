@@ -775,5 +775,12 @@ class OperatorWarningCodeTest {
         assertThat(OperatorWarningCode.STREAM_DEFINITION_RETIRED.level()).isEqualTo(WarningLevel.INFO);
         assertThat(OperatorWarningCode.STREAM_DEFINITION_RETIRED.subsystem()).isEqualTo("stream-catalog");
         assertThat(OperatorWarningCode.STREAM_DEFINITION_RETIRED.recoveryOf().isEmpty()).isTrue();
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_STALLED.code()).isEqualTo("stream-catalog-write-stalled");
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_STALLED.level()).isEqualTo(WarningLevel.WARNING);
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_STALLED.subsystem()).isEqualTo("stream-catalog");
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_RESUMED.code()).isEqualTo("stream-catalog-write-resumed");
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_RESUMED.level()).isEqualTo(WarningLevel.INFO);
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_RESUMED.subsystem()).isEqualTo("stream-catalog");
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_RESUMED.recoveryOf()).isEqualTo(Option.some(OperatorWarningCode.STREAM_CATALOG_WRITE_STALLED));
     }
 }

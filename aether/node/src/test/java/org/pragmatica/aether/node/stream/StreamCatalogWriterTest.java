@@ -6,8 +6,11 @@ package org.pragmatica.aether.node.stream;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.HashMap;
 import java.util.concurrent.Delayed;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -78,6 +81,7 @@ class StreamCatalogWriterTest {
     private final List<Runnable> scheduled = new ArrayList<>();
     private final List<TimeSpan> delays = new ArrayList<>();
     private final List<ScheduledFuture<?>> retries = new ArrayList<>();
+    private final AtomicReference<Object> snapshotContent = new AtomicReference<>();
     private KVStore<AetherKey, AetherValue> kvStore;
     private long view;
     private long minted;
@@ -364,6 +368,111 @@ class StreamCatalogWriterTest {
         assertThat(definitions()).as("only the definition of the present stream exists").hasSize(1);
         assertThat(definition(uidOf(ORDERS)).incarnation()).isEqualTo(SECOND);
         assertThat(transactions()).hasSize(2);
+    }
+
+    /// The name row changes between the read and the write of changed settings: they are not carried over to the entry read.
+    @Test
+    void lostRaceOnTheNameRow_leavesTheReadDefinitionUnchanged() {
+        var before = activeDefinition(ORDERS, FIRST);
+
+        commitDefinition(ORDERS, FIRST);
+        put(ORDERS,
+            replicated(before.rf() + 2, before.cf() + 1),
+            77L);
+        lead(writer(beforeTheFirstTransaction(() -> removeNameRow(ORDERS))));
+        assertThat(definition(EARLIER_UID)).isEqualTo(before);
+        assertThat(uidOf(ORDERS)).isNotEqualTo(EARLIER_UID);
+        assertThat(transactions()).hasSize(2);
+    }
+
+    /// The ended definition the name still points at changes between the read and the write of the new entry.
+    @Test
+    void lostRaceOnTheOldDefinition_writesNothing_andTheNextPassReadsAgain() {
+        putConfig(ORDERS, FIRST);
+        commitDefinition(ORDERS, FIRST);
+        commitTombstone(ORDERS, FIRST, false);
+        lead(writer(beforeTheFirstTransaction(() -> removeEndedDefinition(ORDERS, FIRST))));
+        assertThat(transactions()).hasSize(2);
+        assertThat(definitions()).as("the refused attempt wrote no definition").hasSize(1);
+        assertThat(definition(uidOf(ORDERS)).state()).isEqualTo(StreamLifecycleState.ACTIVE);
+    }
+
+    @Test
+    void definitionInAnUnknownState_isAlarmed_andNothingIsWritten_whenItsStreamIsConfigured() {
+        commitDefinition(ORDERS, FIRST);
+        installUnreadableDefinition(ORDERS, FIRST);
+        putConfig(ORDERS, FIRST);
+        lead(writer());
+        assertThat(submitted).isEmpty();
+        assertNameRowKept(ORDERS);
+        assertWarned(OperatorWarningCode.STREAM_CATALOG_ENTRY_REFUSED, ORDERS, "not known to this version");
+    }
+
+    @Test
+    void definitionInAnUnknownState_isLeftAlone_whenItsStreamIsNotConfigured() {
+        commitDefinition(ORDERS, FIRST);
+        installUnreadableDefinition(ORDERS, FIRST);
+        lead(writer());
+        assertThat(submitted).isEmpty();
+        assertNameRowKept(ORDERS);
+        assertThat(warnings).isEmpty();
+    }
+
+    @Test
+    void writeThatStaysStuck_isWarnedOnceAtTheLongestBackoff_andClosedOnceItGoesThrough() {
+        var broken = new AtomicBoolean(true);
+
+        putConfig(ORDERS, FIRST);
+        lead(writer(commands -> broken.get()
+                                ? dropped(commands)
+                                : applyToStore(commands)));
+        fireRetries(5);
+        assertThat(delays.getLast()).isLessThan(StreamCatalogWriter.MAX_BACKOFF);
+        assertThat(warnings).isEmpty();
+        fireLastRetry();
+        assertThat(delays.getLast()).isEqualTo(StreamCatalogWriter.MAX_BACKOFF);
+        assertWarned(OperatorWarningCode.STREAM_CATALOG_WRITE_STALLED, SELF.id(), "keeps retrying");
+        fireRetries(2);
+        assertThat(warnings).as("once per stall").hasSize(1);
+        warnings.clear();
+        broken.set(false);
+        fireLastRetry();
+        assertWarned(OperatorWarningCode.STREAM_CATALOG_WRITE_RESUMED, SELF.id(), "up to date again");
+    }
+
+    @Test
+    void newLeadership_warnsOfItsOwnStall() {
+        putConfig(ORDERS, FIRST);
+        var writer = writer(this::dropped);
+
+        lead(writer);
+        fireRetries(6);
+        follow(writer);
+        lead(writer);
+        fireRetries(6);
+        assertThat(warnings).extracting(OperatorWarning::code)
+                  .containsExactly(OperatorWarningCode.STREAM_CATALOG_WRITE_STALLED,
+                                   OperatorWarningCode.STREAM_CATALOG_WRITE_STALLED);
+    }
+
+    @Test
+    void stall_isNotClosedByAPassThatEndsAfterTheLeadership() {
+        var broken = new AtomicBoolean(true);
+        Promise<List<Object>> barrier = Promise.promise();
+
+        commitDefinition(ORDERS, FIRST);
+        var writer = writer(commands -> broken.get()
+                                        ? Causes.cause("not quorate").promise()
+                                        : heldNoop(commands, barrier));
+
+        lead(writer);
+        fireRetries(6);
+        broken.set(false);
+        fireLastRetry();
+        follow(writer);
+        complete(barrier);
+        assertThat(warnings).extracting(OperatorWarning::code)
+                  .containsExactly(OperatorWarningCode.STREAM_CATALOG_WRITE_STALLED);
     }
 
     @Test
@@ -671,6 +780,48 @@ class StreamCatalogWriterTest {
         scheduled.getLast().run();
     }
 
+    private void fireRetries(int times) {
+        IntStream.range(0, times).forEach(_ -> fireLastRetry());
+    }
+
+    private void removeNameRow(String name) {
+        commit(new KVCommand.Mutation<>(nameKey(name),
+                                        Option.some(StreamNameIndexValue.streamNameIndexValue(EARLIER_UID)),
+                                        Option.none()));
+    }
+
+    private void removeEndedDefinition(String name, long incarnation) {
+        commit(new KVCommand.Mutation<>(StreamDefKey.streamDefKey(EARLIER_UID),
+                                        Option.some(StreamCatalog.tombstoned(activeDefinition(name, incarnation))),
+                                        Option.none()));
+    }
+
+    /// A state this version does not know reaches a store only inside a snapshot: no write of this version is admitted with it.
+    private void installUnreadableDefinition(String name, long incarnation) {
+        var active = activeDefinition(name, incarnation);
+        var unreadable = StreamDefValue.streamDefValue(active.address(),
+                                                       active.partitions(),
+                                                       active.rf(),
+                                                       active.cf(),
+                                                       active.storageInstance(),
+                                                       active.retention(),
+                                                       StreamLifecycleState.UNKNOWN,
+                                                       active.createdAtMs(),
+                                                       active.incarnation(),
+                                                       active.settings());
+        var rows = new HashMap<AetherKey, AetherValue>(kvStore.snapshotWithRevision(_ -> true).entries());
+
+        rows.put(StreamDefKey.streamDefKey(EARLIER_UID), unreadable);
+        snapshotContent.set(rows);
+        kvStore.restoreSnapshot(new byte[0]).unwrap();
+        assertThat(definition(EARLIER_UID).state()).as("precondition: the snapshot installs")
+                  .isEqualTo(StreamLifecycleState.UNKNOWN);
+    }
+
+    private void assertNameRowKept(String name) {
+        assertThat(kvStore.get(nameKey(name))).isEqualTo(Option.some(StreamNameIndexValue.streamNameIndexValue(EARLIER_UID)));
+    }
+
     private List<KVCommand.LeaderTransaction<?, ?>> transactions() {
         return submitted.stream()
                         .filter(KVCommand.LeaderTransaction.class::isInstance)
@@ -796,7 +947,7 @@ class StreamCatalogWriterTest {
                   .isEqualTo(Option.some(node));
     }
 
-    private static KVStore<AetherKey, AetherValue> emptyStore() {
+    private KVStore<AetherKey, AetherValue> emptyStore() {
         return new KVStore<>(MessageRouter.mutable(),
                              new Serializer() {
                                  @Override
@@ -804,13 +955,20 @@ class StreamCatalogWriterTest {
                              },
                              new Deserializer() {
                                  @Override
+                                 @SuppressWarnings("unchecked")
                                  public <T> T read(ByteBuf buffer) {
-                                     return null;
+                                     return (T) snapshotContent.get();
                                  }
                              });
     }
 
-    private static final class NeverFires extends CompletableFuture<Object> implements ScheduledFuture<Object> {
+    /// A timer handle that only records whether it was cancelled.
+    private static final class NeverFires extends FutureTask<Object> implements ScheduledFuture<Object> {
+        private NeverFires() {
+            super(() -> {},
+                  "never");
+        }
+
         @Override
         public long getDelay(TimeUnit unit) {
             return 0;
