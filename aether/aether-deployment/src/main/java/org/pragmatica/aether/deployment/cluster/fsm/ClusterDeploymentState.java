@@ -2330,7 +2330,7 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
                       conflict.map(BlueprintId::asString).or(""));
         }
 
-        // #760 review round 2 item a: the KVStore/TOML resolution itself is hoisted to the
+        // #760 review round 2 item a: the KVStore resolution itself is hoisted to the
         // interface (SchemaHold#resolveDeclaredSchemaRequired) so SchemaRoutes.heldSlices
         // can share it with the gate instead of two paths that could diverge. The DEBUG/WARN
         // logging stays here, on Active's own logger, unchanged from before the hoist — it fires
@@ -2338,10 +2338,10 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
         private boolean resolveSchemaRequired(BlueprintId blueprintId) {
             return SchemaHold.resolveDeclaredSchemaRequired(ctx.kvStore(),
                                                             blueprintId)
-                             .onPresent(value -> log.debug("schemaRequired resolved to {} for {} from declared deploymentConfig",
+                             .onPresent(value -> log.debug("schemaRequired resolved to {} for {} from the stored blueprint",
                                                            value,
                                                            blueprintId))
-                             .onEmpty(() -> log.warn("schemaRequired unresolved for {}, defaulting to true (missing blueprint entry, resourcesConfig, or unparsable/incomplete resources.toml) — every slice of this blueprint will hold in LOADED until a schema migration record for its datasource reaches COMPLETED",
+                             .onEmpty(() -> log.warn("schemaRequired unresolved for {}, defaulting to true (no blueprint entry) — every slice of this blueprint will hold in LOADED until a schema migration record for its datasource reaches COMPLETED",
                                                      blueprintId))
                              .or(true);
         }

@@ -33,7 +33,7 @@ class AhsePartitionStorageBoundaryTest {
                 writeSeq = storage.append(epoch(1, 1), BlockFixtures.timestampOf(5 + index), new byte[1 << 20]).unwrap().writeSeq();
             }
             storage.sync(writeSeq).await().unwrap();
-            storage.seal(4).await().unwrap();
+            storage.seal(4, 4).await().unwrap();
 
             assertThat(storage.read(4, 1000, BYTES).await().unwrap().records().getFirst().offset()).isEqualTo(4L);
         } finally {

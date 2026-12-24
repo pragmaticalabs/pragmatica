@@ -6,13 +6,14 @@ package org.pragmatica.aether.stream.storage;
 
 /// What a partition storage knows of its sealed side, as ONE immutable value so a reader never sees the index and the
 /// anchor version disagree: the in-memory mirror of the anchor block index, the version the anchor was last written at
-/// (or burned at, see [AhsePartitionStorage]), and `lowFloor`, the lowest readable offset while the index is empty.
+/// (or burned at, see [AhsePartitionStorage]), and `lowFloor`, the lowest readable offset while the index is empty. `isBurned`
+/// says that an anchor write failed since the last one that succeeded: a restart may find an anchor other than `index`.
 ///
 /// The factory is total: the index is a validated [AnchorBlockIndex] already, and a version or floor has no invariant of
 /// its own to check here.
-record SealedExtent(AnchorBlockIndex index, long anchorVersion, long lowFloor) {
+record SealedExtent(AnchorBlockIndex index, long anchorVersion, long lowFloor, boolean isBurned) {
     static SealedExtent sealedExtent(AnchorBlockIndex index, long anchorVersion, long lowFloor) {
-        return new SealedExtent(index, anchorVersion, lowFloor);
+        return new SealedExtent(index, anchorVersion, lowFloor, false);
     }
 
     /// The lowest readable offset: the first block's base, or the floor when no block is indexed.
@@ -35,9 +36,15 @@ record SealedExtent(AnchorBlockIndex index, long anchorVersion, long lowFloor) {
                       .endOffset();
     }
 
+    /// Whether this extent says something else about the data than `seen` did. A burned version alone does not: it moves the
+    /// anchor version and neither the index nor the floor.
+    boolean movedOnFrom(SealedExtent seen) {
+        return lowFloor != seen.lowFloor || !index.equals(seen.index);
+    }
+
     /// This extent with the anchor version consumed up to `version`: a failed anchor write may be visible on some tier at
     /// that version, so the next write must not reuse it with another value.
     SealedExtent burned(long version) {
-        return sealedExtent(index, Math.max(anchorVersion, version), lowFloor);
+        return new SealedExtent(index, Math.max(anchorVersion, version), lowFloor, true);
     }
 }

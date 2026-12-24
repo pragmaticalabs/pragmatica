@@ -26,6 +26,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.pragmatica.aether.deployment.validation.StreamValidationWarning;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactId;
 import org.pragmatica.aether.artifact.GroupId;
@@ -39,11 +40,15 @@ import org.pragmatica.aether.slice.SliceManifest;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.http.SecurityOverrideApplier;
+import org.pragmatica.aether.http.handler.HttpRouteDefinition;
+import org.pragmatica.aether.http.handler.security.SecurityPolicy;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.BlueprintStreamBindingsKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BlueprintStreamBindingsValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaReach;
@@ -1947,5 +1952,198 @@ class BlueprintPublishOwnershipTest {
             return target;
         }
     }
-}
 
+    /// #4397: `schema_required = false` as a user writes it, sent through the real publish path and read back by
+    /// [SchemaHold], the reader the activation gate and the schema fold share in effect. Stubbed: artifact lookup and
+    /// consensus (applied to the in-process store). Only blueprint.toml decides; `[deployment]` in resources.toml is
+    /// warned about.
+    @Nested
+    class SchemaRequiredThroughPublish {
+        private static final String OPT_OUT = """
+
+                [deployment]
+                strategy = "rolling"
+                schema_required = false
+                """;
+
+        private static final String OPT_OUT_WITHOUT_STRATEGY = """
+
+                [deployment]
+                schema_required = false
+                """;
+
+        @Test
+        void publishFromArtifact_deploysWithSchemaRequiredFalse_whenWrittenInBlueprintToml() {
+            publish(OWNER_COORDS, jarWith(OPT_OUT, Option.none()))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
+
+            assertThat(deployedSchemaRequired()).as("blueprint.toml says schema_required = false")
+                                                .isFalse();
+        }
+
+        /// The from-artifact route with a resources.toml beside the blueprint rebuilds the expanded blueprint; the value
+        /// survives it.
+        @Test
+        void publishFromArtifact_keepsSchemaRequiredFalse_whenResourcesTomlIsAttached() {
+            publish(OWNER_COORDS, jarWith(OPT_OUT, Option.some("[app]\nname = \"orders\"\n")))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure)
+                .onSuccess(published -> assertThat(deploymentTableRules(published)).isEmpty());
+
+            assertThat(deployedSchemaRequired()).isFalse();
+        }
+
+        @Test
+        void publishFromArtifact_deploysWithSchemaRequiredFalse_whenNoStrategyIsWritten() {
+            publish(OWNER_COORDS, jarWith(OPT_OUT_WITHOUT_STRATEGY, Option.none()))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
+
+            assertThat(deployedSchemaRequired()).isFalse();
+        }
+
+        @Test
+        void publishDsl_deploysWithSchemaRequiredFalse_whenWrittenInTheSubmittedBlueprint() {
+            BlueprintService.blueprintService(cluster, store, repository())
+                            .publish("id = \"" + OWNER_COORDS + "\"\n" + SLICE_STANZA + OPT_OUT)
+                            .await()
+                            .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
+
+            assertThat(deployedSchemaRequired()).as("the submitted blueprint says schema_required = false")
+                                                .isFalse();
+        }
+
+        /// Red when: resources.toml decides the value again, or its `[deployment]` table is dropped in silence.
+        @Test
+        void publishFromArtifact_ignoresAndWarns_whenDeploymentIsWrittenInResourcesTomlAlone() {
+            publish(OWNER_COORDS, jarWith("", Option.some(OPT_OUT)))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure)
+                .onSuccess(published -> assertThat(deploymentTableRules(published))
+                    .containsExactly("deployment-table-in-resources"));
+
+            assertThat(deployedSchemaRequired()).isTrue();
+        }
+
+        @Test
+        void publishFromArtifact_ignoresAndWarns_whenResourcesTomlIsAlsoAWholeBlueprint() {
+            publish(OWNER_COORDS, jarWith("", Option.some("id = \"" + OWNER_COORDS + "\"\n" + SLICE_STANZA + OPT_OUT)))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure)
+                .onSuccess(published -> assertThat(deploymentTableRules(published))
+                    .containsExactly("deployment-table-in-resources"));
+
+            assertThat(deployedSchemaRequired()).isTrue();
+        }
+
+        @Test
+        void publishFromArtifact_warns_whenResourcesTomlHoldsOnlyADeploymentSubTable() {
+            publish(OWNER_COORDS, jarWith("", Option.some("[deployment.canary]\nanalysis_window = \"5m\"\n")))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure)
+                .onSuccess(published -> assertThat(deploymentTableRules(published))
+                    .containsExactly("deployment-table-in-resources"));
+        }
+
+        @Test
+        void publishFromArtifact_warns_whenResourcesTomlHoldsOnlyADeploymentTableArray() {
+            publish(OWNER_COORDS, jarWith("", Option.some("[[deployment.canary.stages]]\ntraffic_percent = 5\n")))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure)
+                .onSuccess(published -> assertThat(deploymentTableRules(published))
+                    .containsExactly("deployment-table-in-resources"));
+        }
+
+        @Test
+        void publishFromArtifact_deploysWithSchemaRequiredFalse_whenWrittenAsInlineTable() {
+            publish(OWNER_COORDS, jarWithBlueprint(inlineOptOutBlueprint(), Option.none()))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
+
+            assertThat(deployedSchemaRequired()).isFalse();
+        }
+
+        @Test
+        void publishDsl_deploysWithSchemaRequiredFalse_whenWrittenAsInlineTable() {
+            BlueprintService.blueprintService(cluster, store, repository())
+                            .publish(inlineOptOutBlueprint())
+                            .await()
+                            .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
+
+            assertThat(deployedSchemaRequired()).isFalse();
+        }
+
+        @Test
+        void publishFromArtifact_warns_whenResourcesTomlHoldsAnInlineDeploymentTable() {
+            publish(OWNER_COORDS, jarWith("", Option.some("deployment = { schema_required = false }\n")))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure)
+                .onSuccess(published -> assertThat(deploymentTableRules(published))
+                    .containsExactly("deployment-table-in-resources"));
+
+            assertThat(deployedSchemaRequired()).isTrue();
+        }
+
+        private static String inlineOptOutBlueprint() {
+            return "id = \"" + OWNER_COORDS + "\"\ndeployment = { schema_required = false }\n" + SLICE_STANZA;
+        }
+
+        private static List<String> deploymentTableRules(PublishedBlueprint published) {
+            return published.warnings()
+                            .stream()
+                            .map(StreamValidationWarning::rule)
+                            .filter("deployment-table-in-resources"::equals)
+                            .toList();
+        }
+
+        /// #4412: the file `GenerateBlueprintAdditionsTest` pins the packaged `blueprint.toml` of an additions file to.
+        /// The plugin module cannot call publish, so the two tests share it.
+        @Test
+        void publishFromArtifact_appliesTheAdditions_fromTheBlueprintThePluginPackages() throws IOException {
+            var generated = Files.readString(Path.of("../../jbct/jbct-maven-plugin/src/test/resources/blueprint-with-additions.toml"));
+
+            publish(OWNER_COORDS, jarWithBlueprint(generated, Option.none()))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
+
+            assertThat(deployedSchemaRequired()).isFalse();
+            assertThat(deployedPolicyOfOrdersRoute()).isEqualTo(SecurityPolicy.roleRequired("admin"));
+        }
+
+        /// What the node serves the route with: the declared `public` under the stored blueprint's overrides.
+        private SecurityPolicy deployedPolicyOfOrdersRoute() {
+            var overrides = store.get(AppBlueprintKey.appBlueprintKey(OWNER))
+                                 .map(AppBlueprintValue.class::cast)
+                                 .unwrap()
+                                 .blueprint()
+                                 .securityOverrides();
+            var declared = HttpRouteDefinition.httpRouteDefinition("GET",
+                                                                   "/api/orders/",
+                                                                   "",
+                                                                   "",
+                                                                   SecurityPolicy.publicRoute());
+
+            return SecurityOverrideApplier.applyOverride(declared, overrides).security();
+        }
+
+        private byte[] jarWith(String blueprintExtra, Option<String> resourcesToml) {
+            return jarWithBlueprint("id = \"" + OWNER_COORDS + "\"\n" + SLICE_STANZA + blueprintExtra, resourcesToml);
+        }
+
+        private byte[] jarWithBlueprint(String blueprintToml, Option<String> resourcesToml) {
+            var bytes = new ByteArrayOutputStream();
+
+            try (var zip = new ZipOutputStream(bytes)) {
+                writeEntry(zip, "META-INF/blueprint.toml", blueprintToml);
+
+                if (resourcesToml.isPresent()) {
+                    writeEntry(zip, "META-INF/resources.toml", resourcesToml.unwrap());
+                }
+            } catch (IOException e) {
+                throw new IllegalStateException("Failed to build test blueprint jar", e);
+            }
+
+            return bytes.toByteArray();
+        }
+
+        /// What the deployment gets: the stored blueprint's declared value, `true` when none resolves.
+        private boolean deployedSchemaRequired() {
+            assertThat(store.get(AppBlueprintKey.appBlueprintKey(OWNER)).isPresent()).as("blueprint stored")
+                                                                                     .isTrue();
+
+            return SchemaHold.resolveDeclaredSchemaRequired(store, OWNER)
+                             .or(true);
+        }
+    }
+}

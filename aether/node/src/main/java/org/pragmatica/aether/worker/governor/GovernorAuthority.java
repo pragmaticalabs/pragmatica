@@ -160,14 +160,11 @@ public interface GovernorAuthority {
                 }
 
                 var members = eligibleMembers.apply(communityId).stream().distinct().sorted().toList();
-                var candidate = previous.filter(value -> !value.dissolved()
-                                                         && members.contains(value.governorId())
-                                                         && candidateEligible.test(value.governorId()))
-                                        .map(GovernorAnnouncementValue::governorId)
-                                        .orElse(() -> Option.from(members.stream().filter(candidateEligible).findFirst()));
+                var mayGovern = recovery
+                                ? members.contains(nominee) && candidateEligible.test(nominee)
+                                : requestNames(nominee, previous, members);
 
-                if ((!recovery && !candidate.filter(nominee::equals).isPresent()) || !members.contains(nominee) || !candidateEligible.test(nominee) || expectedTerm != previous.map(GovernorAnnouncementValue::communityTerm)
-                                                                                                                                                                               .or(0L)) {
+                if (!mayGovern || expectedTerm != previous.map(GovernorAnnouncementValue::communityTerm).or(0L)) {
                     return Promise.success(previous);
                 }
 
@@ -195,6 +192,19 @@ public interface GovernorAuthority {
                                                        ticket.transactionId())
                                               ? store.getTyped(key, GovernorAnnouncementValue.class)
                                               : Option.none());
+            }
+
+            /// A worker's request names the rostered incumbent, whatever is known about its health, or else the first
+            /// eligible member (#4408): a new leader has no evidence about the incumbent yet, and only
+            /// [org.pragmatica.aether.worker.health.GovernorRecovery] decides on absence, after its window (H12).
+            private boolean requestNames(NodeId nominee,
+                                         Option<GovernorAnnouncementValue> previous,
+                                         List<NodeId> members) {
+                return previous.filter(value -> !value.dissolved() && members.contains(value.governorId()))
+                               .map(GovernorAnnouncementValue::governorId)
+                               .orElse(() -> Option.from(members.stream().filter(candidateEligible).findFirst()))
+                               .filter(nominee::equals)
+                               .isPresent();
             }
 
             private KVCommand<AetherKey> transaction(String transactionId,

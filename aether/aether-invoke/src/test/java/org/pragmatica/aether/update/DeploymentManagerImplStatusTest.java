@@ -150,7 +150,7 @@ class DeploymentManagerImplStatusTest {
     class RealStartRoundTrip {
         static final Version OLD_QUALIFIED = Version.version("1.0.0-rc1").unwrap();
         static final Version NEW_QUALIFIED = Version.version("2.0.0-rc2").unwrap();
-        static final Artifact QUALIFIED_SLICE = Artifact.artifact("org.test:my-slice:1.0.0-rc1").unwrap();
+        static final Artifact QUALIFIED_SLICE = Artifact.artifact("org.test:my-slice:2.0.0-rc2").unwrap();
         static final String BLUEPRINT = "org.test:my-app:1.0.0";
 
         private DeploymentManager realManager;
@@ -265,6 +265,10 @@ class DeploymentManagerImplStatusTest {
 
     @SuppressWarnings("unchecked")
     private static Object applyCommitting(KVStore<AetherKey, AetherValue> kvStore, String methodName, Object[] args) {
+        if ("self".equals(methodName)) {
+            return SliceTargetOverridePreservationTest.SELF;
+        }
+
         if (!"apply".equals(methodName)) {
             throw new UnsupportedOperationException("Not touched by DeploymentManagerImpl: " + methodName);
         }

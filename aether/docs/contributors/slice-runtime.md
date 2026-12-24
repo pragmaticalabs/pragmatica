@@ -163,16 +163,6 @@ flowchart LR
 | Consistent Hash | Same request → same instance | Caching, local state |
 | Random | Random selection | Simple distribution |
 
-### Configuration
-
-In `blueprint.toml`:
-```toml
-[[slices]]
-artifact = "org.example:order-service:1.0.0"
-instances = 3
-load_balancing = "round_robin"
-```
-
 ## Error Handling
 
 ### Promise Failures
@@ -207,18 +197,6 @@ Promise.failure(SliceCause.sliceCause(
 ));
 ```
 
-### Timeouts
-
-Default timeout: 30 seconds
-
-Configure per-slice:
-```toml
-[[slices]]
-artifact = "org.example:order-service:1.0.0"
-instances = 3
-timeout_ms = 60000
-```
-
 ### Circuit Breaker
 
 Aether includes circuit breaker for failing dependencies:
@@ -230,14 +208,6 @@ stateDiagram-v2
     Open --> HalfOpen: Timeout elapsed
     HalfOpen --> Closed: Probe succeeds
     HalfOpen --> Open: Probe fails
-```
-
-Configuration:
-```toml
-[[slices]]
-artifact = "org.example:order-service:1.0.0"
-circuit_breaker.failure_threshold = 5
-circuit_breaker.timeout_ms = 10000
 ```
 
 ## Observability
@@ -284,27 +254,12 @@ Each slice instance has:
 - Heap allocation from JVM
 - Off-heap for network buffers
 
-Configure per-slice:
-```toml
-[[slices]]
-artifact = "org.example:order-service:1.0.0"
-instances = 3
-memory_mb = 512
-```
-
 ### Thread Pools
 
 Aether uses virtual threads (Project Loom) when available:
 - Non-blocking I/O
 - Efficient for high concurrency
 - No explicit pool sizing needed
-
-Fallback for older JVMs:
-```toml
-[[slices]]
-artifact = "org.example:order-service:1.0.0"
-thread_pool_size = 50
-```
 
 ### Connection Pooling
 
@@ -344,20 +299,6 @@ public class OrderServiceImpl implements OrderService {
 }
 ```
 
-### Instance Affinity
-
-For cache locality, use consistent hashing:
-
-```toml
-[[slices]]
-artifact = "org.example:order-service:1.0.0"
-instances = 3
-load_balancing = "consistent_hash"
-affinity_key = "customerId"
-```
-
-Same `customerId` → same instance → better cache hit rate.
-
 ## Scaling
 
 ### Manual Scaling
@@ -386,32 +327,11 @@ autoscale.threshold = 80
 
 ### Rolling Deployments
 
-When deploying a new version:
+A rollout runs the old and new versions side by side; traffic does not shift gradually from one to the other yet ([what a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic)).
 
 1. New instances start
-2. Traffic gradually shifts
-3. Old instances drain
-4. Old instances terminate
-
-```mermaid
-gantt
-    title Rolling Update
-    dateFormat  X
-    section v1.0
-    Instance 1    :done, 0, 3
-    Instance 2    :done, 0, 4
-    section v1.1
-    Instance 3    :active, 2, 5
-    Instance 4    :active, 3, 5
-```
-
-Configure:
-```toml
-[[slices]]
-artifact = "org.example:order-service:1.1.0"
-rolling_update.batch_size = 1
-rolling_update.delay_ms = 5000
-```
+2. `aether deploy promote <id>` records the new version as 100 %
+3. `aether deploy complete <id>` ends the rollout keeping the new version, or `rollback` restores the old one
 
 ## Debugging
 

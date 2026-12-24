@@ -83,6 +83,7 @@ class SliceTargetWriterOrderingTest {
 
         @BeforeEach
         void activeManager() {
+            seed(store, BLUEPRINT_KEY, SliceTargetOverridePreservationTest.ownerBlueprint(V2));
             manager = DeploymentManager.deploymentManager(node, store);
             manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
         }
@@ -139,8 +140,9 @@ class SliceTargetWriterOrderingTest {
                                                  submissions + 3);
 
             assertThat(committed).as("the retry is bounded").isEqualTo(submissions);
-            assertThat(failure(started.join())).isInstanceOfSatisfying(SliceTargetFenceError.Contended.class,
+            assertThat(failure(started.join())).isInstanceOfSatisfying(DeploymentError.TargetContended.class,
                                                                        cause -> assertThat(cause.submissions()).isEqualTo(submissions));
+            assertThat(failure(started.join()).message()).doesNotContain("retry the request");
             assertThat(committedTarget().map(SliceTargetValue::currentVersion)).as("the target is not moved")
                       .isEqualTo(Option.some(V1));
             assertThat(List.<Object> copyOf(store.snapshot().keySet())).as("no deployment record is written")
@@ -165,6 +167,7 @@ class SliceTargetWriterOrderingTest {
 
         @BeforeEach
         void startedDeployment() {
+            seed(store, BLUEPRINT_KEY, SliceTargetOverridePreservationTest.ownerBlueprint(V2));
             manager = DeploymentManager.deploymentManager(node, store);
             manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
 
@@ -230,8 +233,8 @@ class SliceTargetWriterOrderingTest {
 
         @BeforeEach
         void blueprintWithAnUntargetedSlice() {
-            var first = ResolvedSlice.resolvedSlice(BASE.withVersion(V1), 3, false).unwrap();
-            var second = ResolvedSlice.resolvedSlice(SECOND.withVersion(V1), 3, false).unwrap();
+            var first = ResolvedSlice.resolvedSlice(BASE.withVersion(V2), 3, false).unwrap();
+            var second = ResolvedSlice.resolvedSlice(SECOND.withVersion(V2), 3, false).unwrap();
 
             commit(new KVCommand.Put<AetherKey, AetherValue>(BLUEPRINT_KEY,
                                                              AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER,
@@ -266,6 +269,8 @@ class SliceTargetWriterOrderingTest {
             assertThat(failure(started.join())).isInstanceOf(SliceTargetFenceError.BlueprintAbsent.class);
         }
 
+        /// The second slice ran no version before the rollout, so the only version it can be re-created at is the one its blueprint names,
+        /// never the first slice's old version.
         @Test
         void rollback_targetAbsent_blueprintCommitted_recreatesItAsBefore() {
             var deploymentId = startedDeployment();
@@ -277,7 +282,7 @@ class SliceTargetWriterOrderingTest {
             node.commitAllAsTheyArrive();
 
             assertThat(rolled.join().unwrap().state()).isEqualTo(DeploymentState.ROLLED_BACK);
-            assertThat(target(SECOND_KEY).map(SliceTargetValue::currentVersion)).isEqualTo(Option.some(V1));
+            assertThat(target(SECOND_KEY).map(SliceTargetValue::currentVersion)).isEqualTo(Option.some(V2));
         }
 
         @Test
@@ -323,8 +328,9 @@ class SliceTargetWriterOrderingTest {
     }
 
     /// A republish of the owning blueprint: a new blueprint value, and its target with a placement the writer did not read.
+    /// The blueprint keeps the version being deployed: a republish naming another one refuses the start (DeploymentRecordFenceTest).
     private void republish() {
-        var slice = ResolvedSlice.resolvedSlice(BASE.withVersion(V1), 2, false).unwrap();
+        var slice = ResolvedSlice.resolvedSlice(BASE.withVersion(V2), 2, false).unwrap();
 
         commit(new KVCommand.Put<AetherKey, AetherValue>(BLUEPRINT_KEY,
                                                          AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER,
