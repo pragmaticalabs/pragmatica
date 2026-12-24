@@ -2902,6 +2902,9 @@ class NodeReplacementRealRegistryReapTest {
     @Test
     void clearUnconfirmed_oddAttestedIds_areIdsLikeAnyOther_andNeverThrow() {
         for (var odd : new String[] {"UNKNOWN", "i 1 ; rm", "\u00e9\u00e9", "i-1\n"}) {
+            // A cleared node is attested gone, so a listing that shows nothing no longer raises a doubt: each id is tried on a later life of the node.
+            joins(OLD);
+            states.remove(OLD);
             absentMark();
 
             var result = ctmUnderTest.clearUnconfirmed(OLD, "alice", odd).await();
