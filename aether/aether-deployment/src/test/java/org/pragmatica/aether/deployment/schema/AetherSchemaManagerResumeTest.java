@@ -343,11 +343,15 @@ class AetherSchemaManagerResumeTest {
         private static final String NAME_REPEATABLE_ROWS =
             "UPDATE aether_schema_history SET script_key = script WHERE type = 'REPEATABLE' AND script_key = '-'";
 
+        /// Asks only whether `script_key` exists: it matches no row (#2636).
+        private static final String SHAPE_PROBE = "SELECT script_key FROM aether_schema_history WHERE 1 = 0";
+
         /// What the layout change reads and writes before the claim: the recorded script names (checked
-        /// against the key's limit), their naming, and catalog probes for the columns and the key.
+        /// against the key's limit), their naming, the shape probe, and catalog probes for the columns and the key.
         private static final Set<String> BOOTSTRAP_STATEMENTS = Set.of(
             "SELECT script FROM aether_schema_history WHERE type = 'REPEATABLE'",
             NAME_REPEATABLE_ROWS,
+            SHAPE_PROBE,
             columnProbe("status"),
             columnProbe("statements_completed"),
             columnProbe("script_key"),
@@ -604,7 +608,7 @@ class AetherSchemaManagerResumeTest {
 
             recordHistoryAccess(upper, sql);
 
-            if (upper.contains("WHERE TYPE = 'REPEATABLE'")) {
+            if (sql.equals(SHAPE_PROBE) || upper.contains("WHERE TYPE = 'REPEATABLE'")) {
                 return List.of();
             }
 
