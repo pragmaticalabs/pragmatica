@@ -14,4 +14,4 @@
   `[verified: aether/aether-invoke/src/test/java/org/pragmatica/aether/update/UnreadableDeploymentRecordTest.java, aether/node/src/test/java/org/pragmatica/aether/api/routes/DeployRouteStatusTest.java]`
 - The format of the stored deployment record changed: two lists of stage percentages and observation minutes replace the
   strategy settings text. The formats are not compatible: do not run nodes built before and after this change in one
-  cluster.
+  cluster. A backup taken before this change that holds a deployment record cannot be restored.
