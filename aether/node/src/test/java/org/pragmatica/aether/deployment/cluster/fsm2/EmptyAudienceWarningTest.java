@@ -7,10 +7,10 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 import java.util.Set;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
-import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.CommunityState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 
