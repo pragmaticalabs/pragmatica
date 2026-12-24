@@ -207,7 +207,7 @@ public sealed interface DrainAssembly {
                                                            () -> HoldAnswerSource.notHeld().holdAnswer(DrainEpisode.drainEpisode(config.self(),
                                                                                                                                  0)),
                                                            _ -> nodeReportedStateHolder.onPushSettled(),
-                                                           dhtRebalancer::closeToReads);
+                                                           dhtRebalancer::closeToReadsAt);
         var communityDrain = CommunityDrainCoordinator.communityDrainCoordinator(config.self(),
                                                                                  () -> kvStore.getTyped(LeaderKey.INSTANCE,
                                                                                                         LeaderValue.class)

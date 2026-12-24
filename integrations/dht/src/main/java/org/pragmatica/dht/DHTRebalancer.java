@@ -150,11 +150,10 @@ public final class DHTRebalancer {
                                                             observer));
     }
 
-    /// Close the leaving node's store to reads ([DHTNode#closeToReads], #4457): the partner of the write close in [#pushOnDeparture]. A
-    /// separate call, because this node still answers reads while its push runs; the drain procedure makes it when the push has
-    /// ended, or at the halt.
-    public Unit closeToReads() {
-        return node.closeToReads();
+    /// Close the leaving node's store to reads from `deadlineNanos` on ([DHTNode#closeToReadsAt], #4457): the partner of the write
+    /// close in [#pushOnDeparture]. A separate call, because this node still answers reads while its push runs.
+    public Unit closeToReadsAt(long deadlineNanos) {
+        return node.closeToReadsAt(deadlineNanos);
     }
 
     private Promise<DeparturePushReport> startRun(DeparturePushRun run) {

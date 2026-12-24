@@ -295,9 +295,16 @@ public final class DistributedDHTClient implements DHTClient {
         return node.verifiedReadServable(node.ring().partitionFor(key))
                ? node.storage()
                      .getEntry(key)
-                     .map(entry -> hashCheckedValue(entry, sha256, "the local replica"))
+                     .map(entry -> localHashChecked(entry, sha256))
                      .recover(_ -> none())
                : Promise.success(none());
+    }
+
+    /// A node closed to reads misses, as a remote one refuses (#4457): the read moves to the next replica.
+    private Option<byte[]> localHashChecked(Option<DHTMessage.KeyValue> entry, byte[] sha256) {
+        return node.closedToReads()
+               ? none()
+               : hashCheckedValue(entry, sha256, "the local replica");
     }
 
     /// A remote replica's answer to a [DHTMessage.VerifiedReadRequest]. A refusal (not fresh), a failure or a timeout
@@ -1345,20 +1352,24 @@ public final class DistributedDHTClient implements DHTClient {
     /// not retained (the collector owns resolution of the outer per-op promise). A node closed to reads refuses its own
     /// client's slot as it refuses a peer's (#4457).
     private void handleLocalGet(byte[] key, QuorumCollector<Option<DHTMessage.KeyValue>> collector) {
+        var readiness = node.readinessFor(key);
+        var _ = node.storage()
+                    .getEntry(key)
+                    .onSuccess(entry -> recordLocalGet(collector, entry, readiness))
+                    .onFailure(collector::onFailure);
+    }
+
+    /// The check comes after the store read, as for a peer's read: the node may have closed meanwhile.
+    private void recordLocalGet(QuorumCollector<Option<DHTMessage.KeyValue>> collector,
+                                Option<DHTMessage.KeyValue> entry,
+                                DHTMessage.Readiness readiness) {
         if (node.closedToReads()) {
             failCollector(collector, DHTError.storageClosedToReads());
 
             return;
         }
 
-        var readiness = node.readinessFor(key);
-        var _ = node.storage()
-                    .getEntry(key)
-                    .onSuccess(entry -> recordGet(collector,
-                                                  entry,
-                                                  readiness,
-                                                  node.nodeId()))
-                    .onFailure(collector::onFailure);
+        recordGet(collector, entry, readiness, node.nodeId());
     }
 
     /// The local slot of a put. Returned so a rollback can wait for it to settle (#1818).

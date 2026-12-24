@@ -5,6 +5,8 @@
 package org.pragmatica.aether.deployment.membership.ntt;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -193,7 +195,7 @@ class HoldAnswerSeamTest {
                                                           timeSpan(200).millis(),
                                                           () -> counted(asked, HoldAnswer.HELD),
                                                           _ -> {},
-                                                          () -> {});
+                                                          _ -> {});
 
             procedure.initiate(TEST_REASON);
             await().atMost(3, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
@@ -215,7 +217,7 @@ class HoldAnswerSeamTest {
                                                           timeSpan(30).seconds(),
                                                           () -> counted(asked, HoldAnswer.NOT_HELD),
                                                           _ -> {},
-                                                          () -> {});
+                                                          _ -> {});
 
             procedure.initiate(TEST_REASON);
             await().during(SETTLE)
@@ -239,7 +241,7 @@ class HoldAnswerSeamTest {
                                                           () -> {},
                                                           () -> HoldAnswer.HELD,
                                                           _ -> settled.incrementAndGet(),
-                                                          () -> {});
+                                                          _ -> {});
 
             procedure.initiate(TEST_REASON);
             await().during(SETTLE)
@@ -247,6 +249,62 @@ class HoldAnswerSeamTest {
                  .untilAsserted(() -> assertThat(settled.get()).as("no emit while the push is pending").isZero());
             push.succeed(DepartureOutcome.COMPLETED);
             await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(settled.get()).isEqualTo(1));
+        }
+
+        /// #4457: the grace deadline is set when the drain starts, before anything else hears of the drain; the store is closed at the
+        /// present time when the push settles, before the node reports it, and again before the SWIM leave and the exit.
+        @Test
+        void readDeadline_isGraceAtTheStart_thenNowBeforeTheSettledReport_andBeforeTheLeave() {
+            var events = new CopyOnWriteArrayList<String>();
+            var push = Promise.<DepartureOutcome>promise();
+            var startedAt = System.nanoTime();
+            var procedure = readClosingProcedure(events, push, timeSpan(30).seconds(), startedAt);
+
+            procedure.initiate(TEST_REASON);
+            await().during(SETTLE)
+                 .atMost(Duration.ofSeconds(5))
+                 .untilAsserted(() -> assertThat(events).as("reads stay open while the push is pending")
+                                                        .containsExactly("close at grace", "drain initiated"));
+            push.succeed(DepartureOutcome.COMPLETED);
+            await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(events).contains("exit"));
+            assertThat(events).containsExactly("close at grace", "drain initiated", "close now", "settled", "close now", "leave", "exit");
+        }
+
+        /// #4457: the grace fork halts with the push still pending: no settle closed the store, so the exit does, before the leave.
+        @Test
+        void graceFork_withThePushPending_closesReadsBeforeTheLeaveAndTheExit() {
+            var events = new CopyOnWriteArrayList<String>();
+            var procedure = readClosingProcedure(events, Promise.promise(), timeSpan(2).seconds(), System.nanoTime());
+
+            procedure.initiate(TEST_REASON);
+            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertThat(events).contains("exit"));
+            assertThat(events).containsExactly("close at grace", "drain initiated", "close now", "leave", "exit");
+        }
+
+        private static DrainProcedure readClosingProcedure(List<String> events,
+                                                           Promise<DepartureOutcome> push,
+                                                           TimeSpan grace,
+                                                           long startedAt) {
+            return DrainProcedure.drainProcedure(InFlightRequestTracker.inFlightRequestTracker(),
+                                                 () -> events.add("leave"),
+                                                 _ -> events.add("drain initiated"),
+                                                 _ -> push,
+                                                 () -> events.add("exit"),
+                                                 grace,
+                                                 () -> HoldAnswer.NOT_HELD,
+                                                 _ -> events.add("settled"),
+                                                 deadline -> events.add(closing(deadline, startedAt, grace)));
+        }
+
+        /// The grace deadline lies in the future when it is set; a close at the present time is already past when it is read here.
+        private static String closing(long deadline, long startedAt, TimeSpan grace) {
+            if (deadline <= System.nanoTime()) {
+                return "close now";
+            }
+
+            return deadline >= startedAt + grace.nanos() && deadline <= System.nanoTime() + grace.nanos()
+                   ? "close at grace"
+                   : "close at a wrong time";
         }
 
         /// #3980 D2: the emitter receives how the push ended, and a failed or thrown push is AT_RISK, never COMPLETED; the exit is unchanged.
@@ -278,7 +336,7 @@ class HoldAnswerSeamTest {
                                                           exits::incrementAndGet,
                                                           () -> HoldAnswer.NOT_HELD,
                                                           emitted::set,
-                                                          () -> {});
+                                                          _ -> {});
 
             procedure.initiate(TEST_REASON);
             await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
@@ -312,7 +370,7 @@ class HoldAnswerSeamTest {
                                                  grace,
                                                  answer,
                                                  _ -> {},
-                                                 () -> {});
+                                                 _ -> {});
         }
     }
 
@@ -331,7 +389,7 @@ class HoldAnswerSeamTest {
                                                           exits::incrementAndGet,
                                                           () -> Gate.counted(asked, HoldAnswer.HELD),
                                                           _ -> {},
-                                                          () -> {});
+                                                          _ -> {});
 
             procedure.initiate(TEST_REASON);
             await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(asked.get()).isEqualTo(1));
@@ -350,7 +408,7 @@ class HoldAnswerSeamTest {
                                                           () -> {},
                                                           () -> HoldAnswer.NOT_HELD,
                                                           _ -> {},
-                                                          () -> {});
+                                                          _ -> {});
 
             procedure.initiate(TEST_REASON);
             await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(remainingNanos.get()).isNotNull());
