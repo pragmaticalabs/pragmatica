@@ -31,7 +31,8 @@ import static org.pragmatica.lang.Unit.unit;
 ///     hard floor. One that does not fit is refused whole and retried; it is never torn;
 ///   - [LogRewrite] writes -- the temporary file of a log's compaction and the rewrite of its epoch sidecar -- may use the
 ///     same band down to the hard floor plus one seal (a maximum block and a maximum anchor write), so what they take is
-///     never the room the next seal needs.
+///     never the room the next seal needs. A rewrite of no bytes -- the compaction of a log whose every record is sealed --
+///     has no floor: it takes no room and gives back the whole log, so it is never refused.
 ///
 /// The band is at least three maximum blocks plus two maximum anchor writes, refused at construction otherwise: with the
 /// volume at the critical watermark, one seal is written, the log it sealed is compacted down to a suffix of at most one
@@ -408,9 +409,17 @@ public final class AhseDiskGuard {
     /// Admits a write of `bytes` of class `writeClass`, reserving them in the ledger, or refuses it with
     /// [StorageError.StorageFull] when the usable space after in-flight writes, less `bytes`, would fall below the
     /// class's floor. The caller settles the returned reservation with the write's outcome. Fails with the reading's
-    /// cause when the reading is due and the volume cannot be read.
+    /// cause when the reading is due and the volume cannot be read. A log's rewrite of no bytes is admitted always, before either
+    /// check: refusing it would keep the space it gives back.
     public Result<Reservation> admit(WriteClass writeClass, long bytes) {
-        return current().flatMap(_ -> reserve(floorOf(writeClass), bytes, rememberedIfRefused(writeClass, bytes)));
+        return onlyFreesSpace(writeClass, bytes)
+               ? Result.success(new Reservation(this, bytes))
+               : current().flatMap(_ -> reserve(floorOf(writeClass), bytes, rememberedIfRefused(writeClass, bytes)));
+    }
+
+    /// Of the log's own rewrites only: an empty anchor value asks for no bytes too, and its frame still takes room.
+    private static boolean onlyFreesSpace(WriteClass writeClass, long bytes) {
+        return writeClass instanceof LogRewrite && bytes == 0;
     }
 
     /// Whether the volume is short of space: an ordinary write of one maximum block, or of the largest refused size remembered,
