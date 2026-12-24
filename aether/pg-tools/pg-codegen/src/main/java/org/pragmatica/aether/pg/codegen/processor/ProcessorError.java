@@ -24,6 +24,45 @@ public final class ProcessorError {
         return PREFIX + "Method parameter '" + param + "' is not used in the query";
     }
 
+    public static String compositeNeedsParts(String param, String placeholders) {
+        return PREFIX + "Parameter '" + param + "' is stored in several columns; bind them as " + placeholders;
+    }
+
+    public static String compositeCondition(String param) {
+        return PREFIX
+             + "Parameter '" + param
+             + "' is stored in several columns and cannot be a condition of a derived query; use @Query and compare its columns";
+    }
+
+    public static String placeholderNamesTwoValues(String placeholder) {
+        return PREFIX + "Placeholder ':" + placeholder + "' names more than one value; rename one of the parameters";
+    }
+
+    public static String columnNamedTwice(String owner, String column) {
+        return PREFIX + owner + " gives more than one value for column '" + column + "'; rename one of the fields";
+    }
+
+    public static String compositeWithoutColumns(String columnsType) {
+        return PREFIX + "Record " + columnsType + " has no components, so its value object has no columns";
+    }
+
+    public static String compositePartUnsupported(String part, String type, String columnsType) {
+        return PREFIX
+             + "Component '" + part
+             + "' of " + columnsType
+             + " has type '" + type
+             + "'; a column of a value object is a supported column type, a value object stored in one column, or an Option "
+             + "of either, never a JSON document or a value object stored in several columns";
+    }
+
+    public static String compositeAlwaysNullable(String target, String type) {
+        return PREFIX
+             + "'" + target
+             + "' is an Option, but every column of " + type
+             + " may be NULL, so an empty Option and a value with all columns empty would be stored alike; make one column of " + type
+             + " required, or drop the Option";
+    }
+
     public static String mixedPlaceholderStyles() {
         return PREFIX + "The query mixes named (:name) and positional ($n) placeholders; use one style";
     }

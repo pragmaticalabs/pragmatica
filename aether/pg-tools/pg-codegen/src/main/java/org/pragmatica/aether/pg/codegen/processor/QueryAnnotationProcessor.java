@@ -48,8 +48,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /// Main annotation processor for PostgreSQL persistence interfaces.
 ///
@@ -304,7 +306,11 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         // Validate parameter usage BEFORE record expansion so that the pre-expansion SQL's :record
         // references match the Java method param names; after expansion `:request` is replaced with
         // $N positional placeholders and virtual field names would otherwise be flagged as unused.
-        var originalParamNames = originalParams.stream().map(FactoryGenerator.MethodParam::name).toList();
+        if (rejectsCompositeParams(execElement, sql)) {
+            return null;
+        }
+        // The placeholders the parameters are written with: a composite value object has one per part.
+        var originalParamNames = parameterSlots(execElement).stream().map(ColumnSlot::name).toList();
         if (rejectsDataModifyingCte(execElement, methodName, sql, originalParamNames)) {
             return null;
         }
@@ -312,6 +318,9 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
             return null;
         }
         var expansion = expandRecordParams(execElement, sql, originalParams, originalParamNames);
+        if (reportsProblems(execElement, expansion.problems())) {
+            return null;
+        }
         var rewritten = QueryRewriter.rewriteNumberedAndNamedParams(expansion.sql(), expansion.numberedNames());
         var parsedCst = sqlParseCache.computeIfAbsent(rewritten.sql(), sqlParser::parseCst);
         // `$n` binds the n-th entry of the generated bind list, so that list names the parameter behind each `$n`.
@@ -660,7 +669,10 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
             return null;
         }
         var params = extractMethodParams(execElement);
-        var recordExpansion = resolveCrudInputFields(execElement, params, parsed.operation());
+        var recordExpansion = resolveCrudInputFields(execElement, parsed.operation());
+        if (reportsProblems(execElement, recordExpansion.problems())) {
+            return null;
+        }
         var inputFieldNames = recordExpansion.fieldNames();
         if ( schemaOpt.isEmpty()) {
         return buildCrudMethodInfoWithoutSchema(execElement,
@@ -680,9 +692,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         var table = tableOpt.expect("checked with isEmpty above");
         validateCrudColumns(execElement, parsed, table);
         validateInsertCoverage(execElement, parsed, table, inputFieldNames);
-        var rawBody = recordExpansion.hasExpansion()
-                      ? recordExpansion.bodyParams()
-                      : params;
+        var rawBody = recordExpansion.bodyParams();
         var boundBody = boundBodyParams(execElement,
                                         rawBody,
                                         crudJsonBindTargets(parsed, table, rawBody),
@@ -749,9 +759,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
             return null;
         }
         var mapperColumns = boundMapperColumns(execElement, resolved, resolveMapperColumns(execElement, resolved), Set.of());
-        var rawBody = recordExpansion.hasExpansion()
-                      ? recordExpansion.bodyParams()
-                      : params;
+        var rawBody = recordExpansion.bodyParams();
         var boundBody = boundBodyParams(execElement, rawBody, Set.of(), crudOutsideWholeValue(parsed, rawBody));
         return new FactoryGenerator.MethodInfo(methodName,
                                                FactoryGenerator.toSqlConstantName(methodName),
@@ -894,7 +902,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     /// Whether `element` is a JSON document by its own marker or, for a param or a record component, by the marker on
     /// its type (#2392), `Option` of it included. A method is marked by its own annotation only: its type is its call
     /// signature.
-    private static boolean isMarked(Element element) {
+    static boolean isMarked(Element element) {
         return element.getAnnotation(Jsonb.class) != null || hasMarkedType(element);
     }
 
@@ -908,7 +916,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
                && declared.asElement().getAnnotation(Jsonb.class) != null;
     }
 
-    private static boolean isScalarType(String typeName) {
+    static boolean isScalarType(String typeName) {
         return JavaTypeAccessor.SCALARS.containsKey(typeName) || typeName.endsWith("[]");
     }
 
@@ -939,12 +947,121 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         return optionElement(type).flatMap(QueryAnnotationProcessor::nullableRepr);
     }
 
+    /// The declaration of the composite value object (`CompositeMapping`) `element` or its `Option` holds; empty for any
+    /// other type and for a `@Jsonb` document.
+    private static Option<ValueMappingResolver.Descriptor> compositeDescriptor(Element element) {
+        var type = element.asType();
+        return isMarked(element)
+               ? Option.empty()
+               : ValueMappingResolver.descriptor(optionElement(type).or(type))
+                                     .filter(ValueMappingResolver.Descriptor::isComposite);
+    }
+
+    /// The columns some values are written to, with the compile errors of malformed composites among them. A malformed
+    /// composite keeps one plain slot, so the statement still expands and only its own error is reported.
+    private record Slots(List<ColumnSlot> slots, List<String> problems) {
+        static Slots slots(List<ColumnSlot> slots, List<String> problems) {
+            return new Slots(slots, problems);
+        }
+
+        static Slots merged(List<Slots> all) {
+            return slots(all.stream().flatMap(one -> one.slots().stream()).toList(),
+                         all.stream().flatMap(one -> one.problems().stream()).toList());
+        }
+
+        /// Adds an error for each column that two of the slots fill.
+        Slots withColumnClashes(String owner) {
+            var seen = new HashSet<String>();
+            var clashes = slots.stream()
+                               .map(slot -> NamingConvention.toSnakeCase(slot.name()))
+                               .filter(column -> !seen.add(column))
+                               .map(column -> ProcessorError.columnNamedTwice(owner, column));
+            return slots(slots, Stream.concat(problems.stream(), clashes).toList());
+        }
+    }
+
+    /// The columns of a parameter or record component read by `valueExpr`.
+    private static Slots slotsOf(Element element, String valueExpr) {
+        var name = element.getSimpleName().toString();
+        var plain = List.of(ColumnSlot.plain(name, element.asType().toString(), valueExpr));
+        return compositeDescriptor(element).fold(() -> Slots.slots(plain, List.of()),
+                                                 descriptor -> compositeSlots(descriptor, element, valueExpr, plain));
+    }
+
+    private static Slots compositeSlots(ValueMappingResolver.Descriptor descriptor,
+                                        Element element,
+                                        String valueExpr,
+                                        List<ColumnSlot> malformed) {
+        var name = element.getSimpleName().toString();
+        return CompositeMapping.resolve(descriptor, name, optionElement(element.asType()).isPresent())
+                               .fold(cause -> Slots.slots(malformed, List.of(cause.message())),
+                                     mapping -> Slots.slots(mapping.slots(name, valueExpr), List.of()));
+    }
+
+    /// The columns of an expanded record parameter: those of its components, in order.
+    private static Slots recordSlots(VariableElement recordParam) {
+        var recordName = recordParam.getSimpleName().toString();
+        return Slots.merged(recordComponents(recordParam).stream()
+                                                         .map(component -> slotsOf(component, recordName + "." + component.getSimpleName() + "()"))
+                                                         .toList())
+                    .withColumnClashes("Record " + recordParam.asType());
+    }
+
+    private static List<? extends Element> recordComponents(VariableElement recordParam) {
+        return ((DeclaredType) recordParam.asType()).asElement()
+                                                    .getEnclosedElements()
+                                                    .stream()
+                                                    .filter(element -> element.getKind() == ElementKind.RECORD_COMPONENT)
+                                                    .toList();
+    }
+
+    /// The columns of all parameters, each taken as written: a composite by its parts, any other parameter whole.
+    private static List<ColumnSlot> parameterSlots(ExecutableElement execElement) {
+        return execElement.getParameters()
+                          .stream()
+                          .flatMap(param -> slotsOf(param, param.getSimpleName().toString()).slots().stream())
+                          .toList();
+    }
+
+    /// Refuses a `@Query` parameter that is a composite value object and is malformed, or is not written as the
+    /// placeholders of its parts, or whose placeholder is also another parameter's.
+    private boolean rejectsCompositeParams(ExecutableElement execElement, String sql) {
+        var problems = new ArrayList<String>();
+        var sqlParams = QueryRewriter.extractNamedParams(sql);
+        for (var param : execElement.getParameters()) {
+            if (compositeDescriptor(param).isEmpty()) {
+                continue;
+            }
+            var name = param.getSimpleName().toString();
+            var resolved = slotsOf(param, name);
+            problems.addAll(resolved.problems());
+            if (resolved.problems().isEmpty() && (sqlParams.isEmpty() || sqlParams.contains(name))) {
+                problems.add(ProcessorError.compositeNeedsParts(name,
+                                                                resolved.slots().stream()
+                                                                                .map(slot -> ":" + slot.name())
+                                                                                .collect(Collectors.joining(", "))));
+            }
+        }
+        var seen = new HashSet<String>();
+        parameterSlots(execElement).stream()
+                                   .map(ColumnSlot::name)
+                                   .filter(name -> !seen.add(name))
+                                   .map(ProcessorError::placeholderNamesTwoValues)
+                                   .forEach(problems::add);
+        return reportsProblems(execElement, problems);
+    }
+
+    private boolean reportsProblems(ExecutableElement execElement, List<String> problems) {
+        problems.forEach(problem -> error(problem, execElement));
+        return !problems.isEmpty();
+    }
+
     /// A record, enum, `List` or `Map` (or `Option` of one) without a `ValueMapping` is a document when its column is
     /// json/jsonb: an
     /// enum is then a JSON string. On a column the schema does not know, an enum stays marked.
     private static boolean isInferredDocument(TypeMirror type) {
         var target = optionElement(type).or(type);
-        return target instanceof DeclaredType declared && isInferable(declared.asElement()) && ValueMappingResolver.resolve(target)
+        return target instanceof DeclaredType declared && isInferable(declared.asElement()) && ValueMappingResolver.descriptor(target)
                                                                                                                   .isEmpty();
     }
 
@@ -1014,7 +1131,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     }
 
     // `T` of an `Option<T>` type.
-    private static Option<TypeMirror> optionElement(TypeMirror type) {
+    static Option<TypeMirror> optionElement(TypeMirror type) {
         if (type instanceof DeclaredType declared && declared.getTypeArguments().size() == 1
             && ((TypeElement) declared.asElement()).getQualifiedName().contentEquals(OPTION_TYPE)) {
             return Option.some(declared.getTypeArguments().getFirst());
@@ -1046,6 +1163,10 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
 
         for (var param : execElement.getParameters()) {
             var name = param.getSimpleName().toString();
+            if (compositeDescriptor(param).isPresent()) {
+                collectSlotReprs(slotsOf(param, name).slots(), reprs, slot -> slot);
+                continue;
+            }
             var direct = reprFor(param, execElement, jsonTargets.contains(name), outsideWholeValue.contains(name));
 
             if (direct.isPresent()) {
@@ -1062,14 +1183,20 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
                                          VariableElement recordParam,
                                          Map<String, ColumnRepr> reprs,
                                          Set<String> jsonTargets) {
-        for (var component : ((TypeElement) ((DeclaredType) recordParam.asType()).asElement()).getEnclosedElements()) {
-            if (component.getKind() == ElementKind.RECORD_COMPONENT) {
-                var name = bindName(execElement, recordParam, component.getSimpleName().toString());
-                // An expanded record is only an `INSERT`'s values or a `SET` list, so each component is a whole value.
-                reprFor(component, execElement, jsonTargets.contains(name), false)
-                    .onPresent(repr -> reprs.put(name, repr));
+        for (var component : recordComponents(recordParam)) {
+            if (compositeDescriptor(component).isPresent()) {
+                collectSlotReprs(slotsOf(component, "").slots(), reprs, slot -> bindName(execElement, recordParam, slot));
+                continue;
             }
+            var name = bindName(execElement, recordParam, component.getSimpleName().toString());
+            // An expanded record is only an `INSERT`'s values or a `SET` list, so each component is a whole value.
+            reprFor(component, execElement, jsonTargets.contains(name), false)
+                .onPresent(repr -> reprs.put(name, repr));
         }
+    }
+
+    private static void collectSlotReprs(List<ColumnSlot> slots, Map<String, ColumnRepr> reprs, UnaryOperator<String> bindName) {
+        slots.forEach(slot -> slot.repr().onPresent(repr -> reprs.put(bindName.apply(slot.name()), repr)));
     }
 
     private void validateBindReprs(ExecutableElement execElement,
@@ -1395,35 +1522,44 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     /// Result of expanding record parameters into individual fields.
     private record RecordExpansionResult(List<String> fieldNames,
                                          List<FactoryGenerator.MethodParam> bodyParams,
-                                         boolean hasExpansion) {
-        static RecordExpansionResult noExpansion(List<FactoryGenerator.MethodParam> params) {
-            return new RecordExpansionResult(params.stream().map(FactoryGenerator.MethodParam::name)
-                                                          .toList(),
-                                             params,
-                                             false);
+                                         boolean hasExpansion,
+                                         List<String> problems) {
+        static RecordExpansionResult recordExpansionResult(Slots slots, boolean hasExpansion) {
+            return new RecordExpansionResult(slots.slots().stream().map(ColumnSlot::name).toList(),
+                                             slots.slots().stream().map(slot -> slot.toParam(slot.name())).toList(),
+                                             hasExpansion,
+                                             slots.problems());
         }
     }
 
-    /// For CRUD INSERT/SAVE with a single record parameter, extracts record component names
-    /// and builds body params with accessor expressions (e.g., `user.id()`).
-    private RecordExpansionResult resolveCrudInputFields(
-    ExecutableElement execElement,
-    List<FactoryGenerator.MethodParam> params,
-    MethodNameParser.Operation operation) {
-        if ( !isInsertOrSave(operation) || params.size() != 1) {
-        return RecordExpansionResult.noExpansion(params);}
-        var paramElement = execElement.getParameters().getFirst();
-        if ( !isRecordType(paramElement) || isBoundWhole(paramElement)) {
-        return RecordExpansionResult.noExpansion(params);}
-        var recordParamName = paramElement.getSimpleName().toString();
-        var fields = extractRecordComponentFields(paramElement);
-        var fieldNames = fields.stream().map(TypeMirrorResolver.FieldInfo::name)
-                                      .toList();
-        var bodyParams = fields.stream().map(f -> new FactoryGenerator.MethodParam(f.name(),
-                                                                                   f.typeName(),
-                                                                                   recordParamName + "." + f.name() + "()"))
-                                      .toList();
-        return new RecordExpansionResult(fieldNames, bodyParams, true);
+    /// The input columns of a CRUD method. An INSERT/SAVE with a single record parameter takes the record's components
+    /// (e.g. `user.id()`), any other INSERT/SAVE its parameters; a composite value object among them fills one column per
+    /// part. The other operations take their parameters as conditions, which a composite cannot be.
+    private RecordExpansionResult resolveCrudInputFields(ExecutableElement execElement, MethodNameParser.Operation operation) {
+        var params = execElement.getParameters();
+        if (isInsertOrSave(operation) && params.size() == 1 && isExpandable(params.getFirst())) {
+            return RecordExpansionResult.recordExpansionResult(recordSlots(params.getFirst()), true);
+        }
+        var direct = Slots.merged(params.stream()
+                                        .map(param -> slotsOf(param, param.getSimpleName().toString()))
+                                        .toList());
+        return RecordExpansionResult.recordExpansionResult(isInsertOrSave(operation)
+                                                           ? direct.withColumnClashes("Method '" + execElement.getSimpleName() + "'")
+                                                           : Slots.slots(direct.slots(), compositeConditions(params)),
+                                                           false);
+    }
+
+    private static List<String> compositeConditions(List<? extends VariableElement> params) {
+        return params.stream()
+                     .filter(param -> compositeDescriptor(param).isPresent())
+                     .map(param -> ProcessorError.compositeCondition(param.getSimpleName().toString()))
+                     .toList();
+    }
+
+    /// Whether `param` is a record whose components are written to their own columns: not a value bound whole, and not a
+    /// composite value object, whose columns are its parts.
+    private boolean isExpandable(VariableElement param) {
+        return isRecordType(param) && !isBoundWhole(param) && compositeDescriptor(param).isEmpty();
     }
 
     /// Expands record parameters in @Query SQL (INSERT VALUES and UPDATE SET patterns). `numberedNames` lists the expanded
@@ -1431,7 +1567,8 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     private record QueryExpansionResult(String sql,
                                         List<String> allParamNames,
                                         List<FactoryGenerator.MethodParam> bodyParams,
-                                        List<String> numberedNames){}
+                                        List<String> numberedNames,
+                                        List<String> problems){}
 
     private QueryExpansionResult expandRecordParams(
     ExecutableElement execElement,
@@ -1443,30 +1580,32 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         var allParamNames = new ArrayList<String>();
         var bodyParams = new ArrayList<FactoryGenerator.MethodParam>();
         var existingPositions = new LinkedHashMap<String, Integer>();
+        var problems = new ArrayList<String>();
         for ( int paramIdx = 0; paramIdx < originalParams.size(); paramIdx++) {
             var param = originalParams.get(paramIdx);
             var paramElement = execElement.getParameters().get(paramIdx);
-            if ( !isRecordType(paramElement) || isBoundWhole(paramElement)) {
-                allParamNames.add(param.name());
-                bodyParams.add(param);
+            if ( !isExpandable(paramElement)) {
+                for (var slot : slotsOf(paramElement, param.name()).slots()) {
+                    allParamNames.add(slot.name());
+                    bodyParams.add(slot.toParam(slot.name()));
+                }
                 continue;
             }
             var recordParamName = param.name();
-            var fields = extractRecordComponentFields(paramElement);
-            var recordFields = fields.stream().map(field -> new QueryRewriter.RecordField(bindName(execElement, paramElement, field.name()),
-                                                                                          NamingConvention.toSnakeCase(field.name())))
+            var recordSlots = recordSlots(paramElement);
+            var slots = recordSlots.slots();
+            var recordFields = slots.stream().map(slot -> new QueryRewriter.RecordField(bindName(execElement, paramElement, slot.name()),
+                                                                                        NamingConvention.toSnakeCase(slot.name())))
                                             .toList();
             var expanded = tryExpandRecord(expandedSql, recordParamName, recordFields, existingPositions, insertNamesColumns);
             if ( expanded != null) {
                 expandedSql = expanded.sql();
-                for ( int i = 0; i < fields.size(); i++) {
-                    var field = fields.get(i);
+                problems.addAll(recordSlots.problems());
+                for ( int i = 0; i < slots.size(); i++) {
                     var bindName = expanded.fieldNames().get(i);
                     allParamNames.add(bindName);
                     existingPositions.put(bindName, existingPositions.size() + 1);
-                    bodyParams.add(new FactoryGenerator.MethodParam(bindName,
-                                                                    field.typeName(),
-                                                                    recordParamName + "." + field.name() + "()"));
+                    bodyParams.add(slots.get(i).toParam(bindName));
                 }
             } else
 
@@ -1476,7 +1615,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
                 bodyParams.add(param);
             }
         }
-        return new QueryExpansionResult(expandedSql, allParamNames, bodyParams, List.copyOf(existingPositions.keySet()));
+        return new QueryExpansionResult(expandedSql, allParamNames, bodyParams, List.copyOf(existingPositions.keySet()), problems);
     }
 
     /// The name an expanded record field is bound under. It is the field's own name, unless another parameter, or a field
@@ -1485,16 +1624,21 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     private String bindName(ExecutableElement execElement, VariableElement recordParam, String fieldName) {
         var shared = execElement.getParameters().stream()
                                 .filter(other -> !other.equals(recordParam))
-                                .anyMatch(other -> other.getSimpleName().contentEquals(fieldName) || hasExpandableField(other, fieldName));
+                                .anyMatch(other -> bindsName(other, fieldName));
 
         return shared
                ? recordParam.getSimpleName() + "." + fieldName
                : fieldName;
     }
 
-    private boolean hasExpandableField(VariableElement param, String fieldName) {
-        return isRecordType(param) && !isBoundWhole(param) && extractRecordComponentFields(param).stream()
-                                                                                                 .anyMatch(field -> field.name().equals(fieldName));
+    private boolean bindsName(VariableElement param, String name) {
+        var ownName = param.getSimpleName().toString();
+        var expanded = isExpandable(param)
+                       ? recordSlots(param).slots()
+                       : List.<ColumnSlot>of();
+
+        return ownName.equals(name) || Stream.concat(slotsOf(param, ownName).slots().stream(), expanded.stream())
+                                             .anyMatch(slot -> slot.name().equals(name));
     }
 
     /// An `INSERT` that names its columns keeps a record parameter as one bound value: expanding it would add a second
@@ -1536,14 +1680,6 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         return false;
     }
 
-    private List<TypeMirrorResolver.FieldInfo> extractRecordComponentFields(VariableElement paramElement) {
-        var typeMirror = paramElement.asType();
-        if ( typeMirror instanceof DeclaredType dt) {
-            var typeElement = (TypeElement) dt.asElement();
-            return TypeMirrorResolver.extractFields(typeElement);
-        }
-        return List.of();
-    }
 
     // --- Compile-time validation (Bug 4, #1139) ---
     /// Refuses a query whose placeholders and method parameters disagree. These are ERRORS, not warnings (#1139): a
@@ -1989,7 +2125,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
             collectReturnFieldImports(method, imports);
             for ( var param : method.getParameters()) {
                 collectTypeImports(param.asType(), imports);
-                if ( isRecordType(param)) {
+                if ( isRecordType(param) && compositeDescriptor(param).isEmpty()) {
                     collectComponentTypeImports((TypeElement) ((DeclaredType) param.asType()).asElement(), imports);
                 }
             }
@@ -2031,10 +2167,11 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     /// Imports a record's component types and their type arguments, so a value-object component's
     /// `Vo.valueMapping()` reference (also inside `Option<Vo>`) resolves. A document component (marked or inferred)
     /// is skipped: its codec constant names the type by its qualified name, and importing it could clash with another
-    /// type of the same simple name.
+    /// type of the same simple name. So is a composite value object, which generated code names the same way.
     private void collectComponentTypeImports(TypeElement record, Set<String> imports) {
         for ( var component : record.getEnclosedElements()) {
-            if ( component.getKind() != ElementKind.RECORD_COMPONENT || isMarked(component) || documentElements.contains(component)) {
+            if ( component.getKind() != ElementKind.RECORD_COMPONENT || isMarked(component) || documentElements.contains(component)
+                 || compositeDescriptor(component).isPresent()) {
                 continue;
             }
             addImportForQualifiedName(component.asType().toString(), imports);
