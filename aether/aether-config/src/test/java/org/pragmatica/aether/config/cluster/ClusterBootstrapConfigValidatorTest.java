@@ -18,6 +18,7 @@ import static org.pragmatica.aether.config.cluster.ClusterBootstrapConfig.cluste
 import static org.pragmatica.aether.config.cluster.ClusterBootstrapConfigValidator.validate;
 import static org.pragmatica.aether.config.cluster.ClusterBootstrapConfigValidator.warnings;
 import static org.pragmatica.aether.config.cluster.ClusterIdentity.clusterIdentity;
+import static org.pragmatica.aether.config.cluster.CoreTopology.coreTopology;
 import static org.pragmatica.aether.config.cluster.CoreTopology.defaultCoreTopology;
 import static org.pragmatica.aether.config.cluster.FirewallRule.firewallRule;
 import static org.pragmatica.aether.config.cluster.InfrastructureConfig.infrastructureConfig;
@@ -1190,7 +1191,7 @@ class ClusterBootstrapConfigValidatorTest {
                                        none(), Map.of(), Map.of(NodeRole.CORE, coreRole), List.of());
 
             return clusterBootstrapConfig(clusterIdentity("dev-local", "1.0.0").unwrap(),
-                                          coreTopology(some(5), some(max), 1), Map.of("local", source), Map.of(),
+                                          coreTopology(some(5), some(max)), Map.of("local", source), Map.of(),
                                           infrastructureConfig(), defaultOperationsConfig(), java.util.Map.of());
         }
 
