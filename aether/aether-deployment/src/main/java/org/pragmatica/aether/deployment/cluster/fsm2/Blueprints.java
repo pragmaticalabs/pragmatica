@@ -443,7 +443,7 @@ public sealed interface Blueprints {
         ctx.warn("blueprint-rejected",
                  id.asString(),
                  "Blueprint '" + id.asString()
-                + "' rejected: " + conflictingOwner(m, value).map(SliceHeld::message).or(""));
+                + "' rejected: " + conflictingOwner(m, value).map(SliceHeld::clientMessage).or(""));
 
         return m;
     }
