@@ -496,6 +496,51 @@ class ClusterDestroyFailoverTest {
         assertThat(stdout()).doesNotContain("VMs are deleted");
     }
 
+    /// #4531 — the name-confirmed path: the cluster answers and is drained, and this machine has no ledger. Nothing says
+    /// what it rented, so nothing is looked for at the provider; the registry entry is the pointer that must survive.
+    @Test
+    void destroy_confirmedNameWithNoLedger_keepsTheEntryAndExitsNonZero() {
+        var removed = new ArrayList<ClusterName>();
+
+        ClusterDestroyCommand.stateLoader = name -> success(none());
+        ClusterDestroyCommand.registryRemover = (registry, name) -> {
+            removed.add(name);
+
+            return success(registry);
+        };
+        var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("failover", A);
+
+        assertThat(performDestroy(http)).isEqualTo(4);
+        assertThat(providerCalls).hasValue(0);
+        assertThat(removed).isEmpty();
+        assertThat(stderr()).contains("no bootstrap ledger")
+                  .contains("NOTHING was looked for or deleted at the provider")
+                  .contains("aether-cluster=failover")
+                  .contains("tools/cloud-reaper.sh --cluster failover")
+                  .contains("aether cluster destroy --cluster failover --yes --force-undrained --keep-resources");
+        assertThat(stdout()).doesNotContain("destroyed successfully").contains("Registry entry: KEPT");
+    }
+
+    /// The control for the test above: with `--keep-resources` the operator has said what happens to the resources, so
+    /// the same destroy succeeds and removes the entry.
+    @Test
+    void destroy_confirmedNameWithNoLedger_keepResources_removesTheEntry() {
+        var removed = new ArrayList<ClusterName>();
+
+        ClusterDestroyCommand.stateLoader = name -> success(none());
+        ClusterDestroyCommand.registryRemover = (registry, name) -> {
+            removed.add(name);
+
+            return success(registry);
+        };
+        var command = new ClusterDestroyCommand();
+
+        command.setKeepResources(true);
+        assertThat(perform(command, new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("failover", A))).isEqualTo(ExitCode.SUCCESS);
+        assertThat(removed).containsExactly(CLUSTER);
+        assertThat(providerCalls).hasValue(0);
+    }
+
     private static Result<Unit> handed(List<BootstrapState> handed, BootstrapState state) {
         handed.add(state);
 

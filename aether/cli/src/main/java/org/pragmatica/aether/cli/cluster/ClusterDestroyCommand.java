@@ -581,7 +581,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
                                                Accounting accounting) {
         if (!cleanupOk) {
             logPhase(DestroyPhase.REGISTRY,
-                     "Keeping the registry entry — cloud cleanup failed, and the entry is the operator's"
+                     "Keeping the registry entry — cloud cleanup was not completed, and the entry is the operator's"
                     + " remaining handle on resources that may still be billing");
 
             return Result.success(printSummary(clusterName,
@@ -643,10 +643,21 @@ class ClusterDestroyCommand implements Callable<Integer> {
                           clusterName);
     }
 
+    /// #4531 — no ledger is not an empty cluster: nothing here says what the cluster rented, so nothing is looked for and nothing is
+    /// deleted. Returning `false` keeps the registry entry and exits non-zero; only `--keep-resources` removes it without a ledger.
     private static boolean warnNoState(ClusterName clusterName) {
-        System.out.printf("No bootstrap state for cluster '%s' — skipping resource cleanup.%n", clusterName);
+        System.err.printf("  REFUSING to report cleanup as done: this machine has no bootstrap ledger for cluster '%s', so NOTHING was"
+                         + " looked for or deleted at the provider and the registry entry is kept.%n",
+                          clusterName);
+        System.err.printf("  Its servers, if it rented any, carry the label aether-cluster=%s: from a repository checkout,"
+                         + " tools/cloud-reaper.sh --cluster %s lists them (Hetzner) and --destroy deletes them.%n",
+                          clusterName,
+                          clusterName);
+        System.err.printf("  If it rented none, or they are gone, remove the entry: aether cluster destroy --cluster %s --yes"
+                         + " --force-undrained --keep-resources%n",
+                          clusterName);
 
-        return true;
+        return false;
     }
 
     /// #997 — the VM sweep is no longer a step that follows the ledger cleanup; it runs INSIDE it, between
@@ -1461,14 +1472,14 @@ class ClusterDestroyCommand implements Callable<Integer> {
         System.out.printf("  Cloud resource cleanup: %s%n",
                           cleanupSucceeded
                           ? "ok"
-                          : "failed");
+                          : "not completed");
         System.out.printf("  Registry entry: %s%n",
                           registryEntryRemoved
                           ? "removed"
-                          : "KEPT (cloud cleanup failed — retry 'aether cluster destroy --cluster " + clusterName
+                          : "KEPT (cloud cleanup not completed, see above — then retry 'aether cluster destroy --cluster " + clusterName
                            + " --yes')");
         if (!cleanupSucceeded) {
-            System.err.println("Warning: cloud resource cleanup failed; orphan resources may remain. "
+            System.err.println("Warning: cloud resource cleanup was not completed; orphan resources may remain. "
                               + "Run 'tools/cloud-reaper.sh --cluster " + clusterName
                               + " --destroy' to clean up.");
 
