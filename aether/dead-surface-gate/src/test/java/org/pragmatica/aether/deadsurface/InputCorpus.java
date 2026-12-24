@@ -4,6 +4,7 @@
 package org.pragmatica.aether.deadsurface;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -38,28 +39,29 @@ final class InputCorpus {
     private static final Set<String> IDENTITY_METHODS = Set.of("equals", "hashCode", "toString");
     private static final String OBJECT_METHODS = "java/lang/runtime/ObjectMethods";
 
-    private final Map<String, ClassNode> classes;
+    /// Name to every compiled copy: two modules may generate the same class, and each copy is examined.
+    private final Map<String, List<ClassNode>> classes;
     private final Set<String> fieldReads = new HashSet<>();
     private final Set<String> calls = new HashSet<>();
 
-    private InputCorpus(Map<String, ClassNode> classes) {
+    private InputCorpus(Map<String, List<ClassNode>> classes) {
         this.classes = classes;
         var called = CalledMethods.of(classes);
 
-        for (var caller : classes.values()) {
+        for (var caller : classes()) {
             caller.methods.stream().filter(called::contains).forEach(method -> indexReads(caller, method));
         }
     }
 
     static InputCorpus read(List<Path> roots) {
-        var classes = new LinkedHashMap<String, ClassNode>();
+        var classes = new LinkedHashMap<String, List<ClassNode>>();
 
         roots.forEach(root -> BytecodeReachability.forEachClassFile(root, bytes -> add(classes, bytes)));
 
         return new InputCorpus(classes);
     }
 
-    private static void add(Map<String, ClassNode> classes, byte[] bytes) {
+    private static void add(Map<String, List<ClassNode>> classes, byte[] bytes) {
         var node = new ClassNode();
 
         new ClassReader(bytes).accept(node, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
@@ -67,11 +69,7 @@ final class InputCorpus {
             return;
         }
 
-        if (classes.put(node.name, node) != null) {
-            throw new IllegalStateException("Class " + node.name
-                                           + " is compiled by two modules; only one of them "
-                                           + "would be examined.");
-        }
+        classes.computeIfAbsent(node.name, key -> new ArrayList<>()).add(node);
     }
 
     /// A record's generated `equals`/`hashCode`/`toString`: it names every component and reads none for any purpose.
@@ -80,11 +78,14 @@ final class InputCorpus {
     }
 
     Collection<ClassNode> classes() {
-        return classes.values();
+        return classes.values()
+                      .stream()
+                      .flatMap(List::stream)
+                      .toList();
     }
 
     Optional<ClassNode> find(String internalName) {
-        return Optional.ofNullable(classes.get(internalName));
+        return Optional.ofNullable(classes.get(internalName)).map(List::getFirst);
     }
 
     static boolean isRecord(ClassNode node) {

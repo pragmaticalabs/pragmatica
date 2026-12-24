@@ -37,24 +37,23 @@ import org.objectweb.asm.tree.MethodNode;
 /// Both directions of error remain. Taken as called is not proven called. And a method that only reflection calls, with
 /// no runtime annotation, is taken as uncalled.
 final class CalledMethods {
-    private final Map<String, ClassNode> corpus;
+    private final Map<String, List<ClassNode>> corpus;
     private final Map<String, List<String>> subtypes = new HashMap<>();
     private final Map<String, Set<String>> externalSignatures = new HashMap<>();
     private final Set<MethodNode> called = new LinkedHashSet<>();
     private final Deque<MethodNode> pending = new ArrayDeque<>();
 
-    private CalledMethods(Map<String, ClassNode> corpus) {
+    private CalledMethods(Map<String, List<ClassNode>> corpus) {
         this.corpus = corpus;
-        corpus.values()
-              .forEach(node -> supertypes(node).forEach(parent -> subtypes.computeIfAbsent(parent,
-                                                                                           key -> new ArrayList<>())
-                                                                          .add(node.name)));
+        copies().forEach(node -> supertypes(node).forEach(parent -> subtypes.computeIfAbsent(parent,
+                                                                                             key -> new ArrayList<>())
+                                                                            .add(node.name)));
     }
 
-    static Set<MethodNode> of(Map<String, ClassNode> corpus) {
+    static Set<MethodNode> of(Map<String, List<ClassNode>> corpus) {
         var methods = new CalledMethods(corpus);
 
-        corpus.values().forEach(methods::addRoots);
+        methods.copies().forEach(methods::addRoots);
         methods.follow();
 
         return methods.called;
@@ -62,7 +61,7 @@ final class CalledMethods {
 
     private void addRoots(ClassNode node) {
         node.methods.stream().filter(CalledMethods::isEntryPoint).forEach(this::reach);
-        external(node.name).forEach(signature -> declared(node.name, signature).ifPresent(this::reach));
+        external(node.name).forEach(signature -> declared(node.name, signature).forEach(this::reach));
     }
 
     private static boolean isEntryPoint(MethodNode method) {
@@ -111,24 +110,33 @@ final class CalledMethods {
             var type = types.removeFirst();
 
             if (seen.add(type)) {
-                declared(type, signature).ifPresent(this::reach);
+                declared(type, signature).forEach(this::reach);
                 types.addAll(subtypes.getOrDefault(type, List.of()));
             }
         }
     }
 
-    /// The corpus method that runs for `signature` on `type`: its own, or the nearest inherited one.
-    private Optional<MethodNode> declared(String type, String signature) {
-        return Optional.ofNullable(corpus.get(type)).flatMap(node -> node.methods.stream()
-                                                                                 .filter(method -> signature.equals(method.name + method.desc))
-                                                                                 .findFirst()
-                                                                                 .or(() -> inherited(node, signature)));
+    /// The corpus methods that run for `signature` on `type`: its own, or else the inherited ones.
+    private List<MethodNode> declared(String type, String signature) {
+        return corpus.getOrDefault(type,
+                                   List.of())
+                     .stream()
+                     .flatMap(node -> declared(node, signature))
+                     .toList();
     }
 
-    private Optional<MethodNode> inherited(ClassNode node, String signature) {
-        return supertypes(node).map(parent -> declared(parent, signature))
-                         .flatMap(Optional::stream)
-                         .findFirst();
+    private Stream<MethodNode> declared(ClassNode node, String signature) {
+        var own = node.methods.stream().filter(method -> signature.equals(method.name + method.desc)).toList();
+
+        return own.isEmpty()
+               ? supertypes(node).flatMap(parent -> declared(parent, signature).stream())
+               : own.stream();
+    }
+
+    private Stream<ClassNode> copies() {
+        return corpus.values()
+                     .stream()
+                     .flatMap(List::stream);
     }
 
     private static Stream<String> supertypes(ClassNode node) {
@@ -144,7 +152,7 @@ final class CalledMethods {
         }
 
         var signatures = new LinkedHashSet<String>();
-        var node = Optional.ofNullable(corpus.get(type)).orElseGet(() -> load(type));
+        var node = Optional.ofNullable(corpus.get(type)).map(List::getFirst).orElseGet(() -> load(type));
 
         if (!corpus.containsKey(type)) {
             signatures.addAll(overridable(node.methods));
