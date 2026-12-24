@@ -311,6 +311,8 @@ class DHTDepartureStaleDrainSetTest {
                 case DHTMessage.MigrationDataResponse r -> m.antiEntropy().onMigrationDataResponse(r);
                 case DHTMessage.MigrationPageResponse r -> m.antiEntropy().onMigrationPageResponse(r);
                 case DHTMessage.MigrationDataAck a -> m.rebalancer().onMigrationDataAck(a);
+                case DHTMessage.ExistsRequest r -> m.node().handleExistsRequest(r, resp -> deliver(r.sender(), resp));
+                case DHTMessage.ExistsResponse r -> m.rebalancer().onExistsResponse(r);
                 default -> {}
             }
         }
