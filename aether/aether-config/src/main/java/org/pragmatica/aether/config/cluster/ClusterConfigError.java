@@ -423,17 +423,18 @@ public sealed interface ClusterConfigError extends Cause, HttpStatusAware, Typed
     }
 
     /// #1543 part C: an upgrade rewrites the committed `[cluster] version`, which replacements render into
-    /// their image tag / jar URL — unless a role's runtime profile pins `image` (container) or `jar_url`
-    /// (JVM), in which case the new version would be recorded and silently ignored. Refused, naming the
+    /// their image tag / jar URL — unless a role's runtime profile pins `image` (container), or `jar_url` or
+    /// `jar_sha256` (JVM), in which case the new version would be recorded and silently ignored. Refused, naming the
     /// profiles to edit.
     record UpgradeVersionPinned(String targetVersion, List<String> profiles) implements ClusterConfigError {
         @Override
         public String message() {
             return "Refusing to upgrade to " + targetVersion
                  + ": runtime profile(s) " + profiles
-                 + " pin image/jar_url literally, so replacements would keep booting the pinned artifact and ignore the "
-                 + "version. Use {version} in the pin (image = \"registry/aether-node:{version}\") to let it follow upgrades. "
-                 + "The pin must be declared that way in the config the cluster was bootstrapped with: 'aether cluster apply' "
+                 + " pin image/jar_url literally or set jar_sha256, so replacements would keep booting the pinned artifact "
+                 + "or refuse the new one. To follow upgrades, use {version} in the pin "
+                 + "(image = \"registry/aether-node:{version}\") and leave jar_sha256 unset: it names one build. "
+                 + "The profile must be declared that way in the config the cluster was bootstrapped with: 'aether cluster apply' "
                  + "does not currently change runtime-profile content";
         }
 
