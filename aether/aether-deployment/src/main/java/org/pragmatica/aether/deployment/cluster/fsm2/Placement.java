@@ -333,9 +333,19 @@ public sealed interface Placement {
 
     /// Allocatable cores: counted, ready and not draining (B-034, B-035), and counting (not departed, not departing).
     static List<NodeId> cores(ClusterModel m) {
+        return readyOf(m, countedCores(m));
+    }
+
+    private static List<NodeId> readyOf(ClusterModel m, List<NodeId> nodes) {
+        return nodes.stream()
+                    .filter(node -> isReady(m, node))
+                    .toList();
+    }
+
+    /// The allocatable cores, ready or not.
+    private static List<NodeId> countedCores(ClusterModel m) {
         return Rows.byId(m.seams.countedCores()
                                 .stream()
-                                .filter(node -> isReady(m, node))
                                 .filter(node -> !m.seams.draining()
                                                         .contains(node))
                                 .filter(node -> Rows.counts(m, node))
@@ -344,11 +354,15 @@ public sealed interface Placement {
 
     /// Workers of ACTIVE communities that are placeable members of the community's roster, ready and not draining.
     static List<NodeId> mainWorkers(ClusterModel m) {
+        return readyOf(m, countedWorkers(m));
+    }
+
+    /// The placeable workers, ready or not.
+    private static List<NodeId> countedWorkers(ClusterModel m) {
         return Rows.byId(workersByCommunity(m).values()
                                            .stream()
                                            .flatMap(List::stream)
                                            .distinct()
-                                           .filter(node -> isReady(m, node))
                                            .filter(node -> !m.seams.draining()
                                                                    .contains(node))
                                            .toList());
@@ -399,6 +413,24 @@ public sealed interface Placement {
                                       : workers;
             case WORKERS_ONLY -> workers;
             case ALL -> Rows.byId(Stream.concat(cores.stream(), workers.stream()).distinct().toList());
+        };
+    }
+
+    /// How many counted, non-draining nodes the policy allows, READY OR NOT: the count a removal is decided on (C-4049-DRAIN). The ready view
+    /// of a new leader lists almost nobody, so a count taken from `audience` would release an instance early; `audience` only chooses where an
+    /// instance goes. Never below the size of `audience`: while WORKERS_PREFERRED has no ready worker, placement uses the cores, so the larger
+    /// of the two sets counts.
+    static int eligibleCount(ClusterModel m, PlacementPolicy policy) {
+        var cores = countedCores(m);
+        var workers = countedWorkers(m);
+
+        return switch (policy) {
+            case CORE_ONLY -> cores.size();
+            case WORKERS_PREFERRED -> readyOf(m, workers).isEmpty()
+                                      ? Math.max(cores.size(), workers.size())
+                                      : workers.size();
+            case WORKERS_ONLY -> workers.size();
+            case ALL -> (int) Stream.concat(cores.stream(), workers.stream()).distinct().count();
         };
     }
 

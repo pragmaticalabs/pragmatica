@@ -4,10 +4,14 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.CommunityKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
@@ -17,6 +21,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.UnresponsiveEntry;
+import org.pragmatica.aether.slice.kvstore.CommunityState;
 import org.pragmatica.lang.Option;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -33,6 +38,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 class GapDrainTest {
     private static final NodeId CORE_4 = Fixtures.node("core-4");
     private static final NodeId CORE_5 = Fixtures.node("core-5");
+    private static final NodeId WORKER_1 = Fixtures.node("worker-1");
+    private static final NodeId WORKER_2 = Fixtures.node("worker-2");
+    private static final NodeId WORKER_3 = Fixtures.node("worker-3");
 
     private FsmHarness draining() {
         var h = threeCores();
@@ -203,6 +211,102 @@ class GapDrainTest {
         becomesActive(h, CORE_5, 15L);
         steps(h);
         assertGoal(h, CORE_1, SliceGoal.UNLOADED, "four ACTIVE elsewhere");
+    }
+
+    /// Red when: the ready view narrows the count (#4049). A new leader has heard of itself only: one node ready would release the original.
+    /// Once every core is seen, the drain goes on.
+    @Test
+    void newLeaderSeesOnlyItselfReady_theOriginalStays_untilTheReplacementIsActive() {
+        var h = threeActive(CORE_1, CORE_2, CORE_3, CORE_4);
+
+        h.seams = h.seams.withReady(Set.of(CORE_2)).withDraining(Set.of(CORE_1));
+        h.activate();
+        assertGoal(h,
+                   CORE_1,
+                   SliceGoal.ACTIVE,
+                   "two ACTIVE elsewhere, three desired, three counted cores left: the original stays");
+        h.seams = h.seams.withReady(Set.of(CORE_1, CORE_2, CORE_3, CORE_4));
+        h.deliver(new ClusterInput.SeamsRefreshed(h.seams));
+        steps(h);
+        assertThat(goalOf(h, CORE_4, ORDERS).isPresent()).as("the replacement is placed once core-4 is ready").isTrue();
+        assertGoal(h, CORE_1, SliceGoal.ACTIVE, "the replacement is not ACTIVE yet");
+        becomesActive(h, CORE_4, 14L);
+        steps(h);
+        assertGoal(h, CORE_1, SliceGoal.UNLOADED, "three ACTIVE elsewhere: the original goes");
+    }
+
+    /// Red when: the ready view narrows the count, and both draining nodes unload at once with one ACTIVE left (#4049).
+    @Test
+    void newLeaderSeesOnlyItselfReady_twoDraining_bothOriginalsStay() {
+        var h = threeActive(CORE_1, CORE_2, CORE_3, CORE_4);
+
+        h.seams = h.seams.withReady(Set.of(CORE_3)).withDraining(Set.of(CORE_1, CORE_2));
+        h.activate();
+        assertThat(List.of(goalOf(h, CORE_1, ORDERS),
+                           goalOf(h, CORE_2, ORDERS))).as("one ACTIVE elsewhere, two counted cores left")
+                  .containsExactly(Option.some(SliceGoal.ACTIVE),
+                                   Option.some(SliceGoal.ACTIVE));
+    }
+
+    /// Red when: an unwired ready view counts as no eligible node, and one ACTIVE elsewhere releases the original (#4049).
+    @Test
+    void readyViewUnwired_theOriginalStays() {
+        var h = threeActive(CORE_1, CORE_2, CORE_3, CORE_4);
+
+        h.seams = h.seams.withReady(Option.<Set<NodeId>> none()).withDraining(Set.of(CORE_1));
+        h.activate();
+        assertGoal(h, CORE_1, SliceGoal.ACTIVE, "the ready view is unwired: the original stays");
+    }
+
+    /// Control of the three tests above: the same cluster with a complete ready view.
+    @Test
+    void everyCoreReady_theOriginalStays() {
+        var h = threeActive(CORE_1, CORE_2, CORE_3, CORE_4);
+
+        h.seams = h.seams.withReady(Set.of(CORE_1, CORE_2, CORE_3, CORE_4)).withDraining(Set.of(CORE_1));
+        h.activate();
+        assertGoal(h, CORE_1, SliceGoal.ACTIVE, "control: every core ready");
+    }
+
+    /// Red when: the ready view narrows the worker count (#4049).
+    @Test
+    void workerNotReady_theWorkerOriginalStays() {
+        var h = harness(CORE_1, CORE_2, CORE_3);
+
+        activeCommunity(h, WORKER_1, WORKER_2, WORKER_3);
+        h.seedQuietly(new SliceTargetKey(ORDERS.base()), target(ORDERS, 2, 1, "WORKERS_ONLY"));
+        activeOn(h, WORKER_1, 21L);
+        activeOn(h, WORKER_2, 22L);
+        h.seams = h.seams.withReady(Set.of(CORE_1, CORE_2, CORE_3, WORKER_2)).withDraining(Set.of(WORKER_1));
+        h.activate();
+        assertGoal(h,
+                   WORKER_1,
+                   SliceGoal.ACTIVE,
+                   "one ACTIVE elsewhere, two desired, two counted workers left: the original stays");
+    }
+
+    /// Red when: one worker that is not ready stands for the whole audience of WORKERS_PREFERRED, while placement uses the cores (#4049).
+    @Test
+    void workersPreferredWithNoReadyWorker_theCoresAreCounted() {
+        var h = harness(CORE_1, CORE_2, CORE_3, CORE_4);
+
+        activeCommunity(h, WORKER_1);
+        h.seedQuietly(new SliceTargetKey(ORDERS.base()), target(ORDERS, 3, 1, "WORKERS_PREFERRED"));
+        activeOn(h, CORE_1, 11L);
+        activeOn(h, CORE_2, 12L);
+        activeOn(h, CORE_3, 13L);
+        h.seams = h.seams.withDraining(Set.of(CORE_1));
+        h.activate();
+        assertGoal(h,
+                   CORE_1,
+                   SliceGoal.ACTIVE,
+                   "two ACTIVE elsewhere, three desired, three cores left: the original stays");
+    }
+
+    private static void activeCommunity(FsmHarness h, NodeId... workers) {
+        h.seedQuietly(new CommunityKey("east-w-0"), community("east", workers.length, CommunityState.ACTIVE));
+        h.seedQuietly(new GovernorAnnouncementKey("east-w-0"), roster(workers[0], false, workers));
+        List.of(workers).forEach(node -> h.seedQuietly(new ActivationDirectiveKey(node), worker("east-w-0")));
     }
 
     /// Red when: a lowered count is not read, and the original waits for an instance nobody wants any more.
