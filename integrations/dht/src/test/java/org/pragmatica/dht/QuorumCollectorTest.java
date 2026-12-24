@@ -68,6 +68,12 @@ class QuorumCollectorTest {
             assertThat(causeAfter(FAILURE, DHTError.replicaCatchingUp(REPLICA))).isInstanceOf(DHTError.NotCaughtUp.class);
         }
 
+        /// #4457: the node's own slot, closed because the node is leaving, is a refusal like a peer's.
+        @Test
+        void ownSlotClosedToReads_decidesTheCause_overAPlainFailure() {
+            assertThat(causeAfter(FAILURE, DHTError.storageClosedToReads())).isInstanceOf(DHTError.NotCaughtUp.class);
+        }
+
         @Test
         void plainFailures_stayQuorumNotReached() {
             assertThat(causeAfter(FAILURE, FAILURE)).isInstanceOf(DHTError.QuorumNotReached.class);

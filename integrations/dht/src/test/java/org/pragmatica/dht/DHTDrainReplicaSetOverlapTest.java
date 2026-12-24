@@ -6,6 +6,7 @@ import org.pragmatica.lang.Option;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DurableDeleteCluster.bytes;
@@ -37,6 +38,23 @@ class DHTDrainReplicaSetOverlapTest {
             .as("instrument: the newcomer's acknowledgement counted for the overwrite").isEqualTo("new");
         assertThat(scenario.readThroughReader())
             .as("#4457: a read after the acknowledged overwrite").isEqualTo("new");
+    }
+
+    /// The leaving node's push has ended: it answers no read any more, although the reader's set still has it.
+    @Test
+    void readThroughAnotherNode_drainingNodeClosedToReads_returnsTheAcknowledgedOverwrite() {
+        var scenario = new Scenario();
+
+        scenario.leaderSeesDrain();
+        scenario.overwriteThroughLeader();
+        assertThat(scenario.valueHeldBy(scenario.draining))
+            .as("instrument: the draining node holds the old value").isEqualTo("old");
+        assertThat(scenario.replicasSeenBy(scenario.reader))
+            .as("instrument: the reader still asks the draining node").contains(scenario.draining);
+
+        scenario.drainingNodeClosesToReads();
+
+        assertThat(scenario.readThroughReader()).isEqualTo("new");
     }
 
     /// The control: the same nodes, key, missed put and answer order, without the drain.
@@ -86,6 +104,10 @@ class DHTDrainReplicaSetOverlapTest {
 
             cluster.unreachable.remove(stale);
             assertThat(acknowledged).as("instrument: the overwrite is acknowledged to the caller").isTrue();
+        }
+
+        void drainingNodeClosesToReads() {
+            cluster.member(draining).node().closeToReadsAt(TimeUnit.MILLISECONDS.toNanos(cluster.clock.get()));
         }
 
         List<NodeId> replicasSeenBy(NodeId node) {
