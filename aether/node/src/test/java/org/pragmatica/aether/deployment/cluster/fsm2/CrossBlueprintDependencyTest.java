@@ -1167,6 +1167,22 @@ class CrossBlueprintDependencyTest {
         assertRefusedForTheApplyOf(published, started);
     }
 
+    /// The first publish of a version commits after the start read the committed versions, so the start knows none of its keys. Red when: both
+    /// commit, so that the slice has a running rollout and an open apply.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void firstPublishOfAVersion_betweenTheReadAndTheWriteOfAStart_theStartIsRefused(boolean fromArtifact) {
+        registerTheNextShop(slice(ORDERS_V2, 3, 2, Set.of()));
+        assertThat(recordsOf(SHOP_V3)).as("control: the version is unknown before").containsOnly(Option.none());
+        var manager = manager();
+
+        beforeTheNextWrite = () -> publishAny(SHOP_V3, ORDERS_V3, fromArtifact).onFailure(cause -> Assertions.fail(cause.message()));
+        var started = startWithoutDraining(manager, SHOP_V2);
+
+        assertThat(applyOf(SHOP_V3).isPresent()).as("control: the apply opened").isTrue();
+        assertRefusedForTheApplyOf(SHOP_V3, started);
+    }
+
     /// An apply is open by three records together. The last of them commits after the start read the others, as the apply record does when
     /// the publisher writes it again. Red when: the start does not witness this record.
     @ParameterizedTest
@@ -1438,6 +1454,12 @@ class CrossBlueprintDependencyTest {
 
     private Result<?> publishArtifact(String id, boolean registerOnly) {
         return service.publishFromArtifact(id, registerOnly).await();
+    }
+
+    private Result<?> publishAny(String id, Artifact slice, boolean fromArtifact) {
+        return fromArtifact
+               ? publishArtifact(id, false)
+               : publishText(id, slice);
     }
 
     private Option<DeploymentApplyValue> applyOf(String id) {
