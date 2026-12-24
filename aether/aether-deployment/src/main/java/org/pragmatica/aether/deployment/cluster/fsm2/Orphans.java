@@ -53,8 +53,8 @@ public sealed interface Orphans {
     /// removed. This is the level-triggered half of the blueprint delete: a removal batch lost with its leader's term leaves no event for
     /// a new leader to act on. At most one scan per tick. A target is removed only after `ORPHAN_TARGET_TICKS` consecutive
     /// observations and is never removed while it could still be owned (see `isOrphanTarget`). The removal is a mutation expecting the
-    /// target at the value observed, so a target that moved is not removed, and it witnesses the owner absent; it is not parked: a lost or refused removal is derived again
-    /// two ticks later, until the target is gone.
+    /// target at the value observed, so a target that moved is not removed, and it witnesses the owner absent. It is not parked: a lost or
+    /// refused removal is derived again two ticks later, until the target is gone or its owner is back.
     static ClusterModel runTargets(ClusterModel m) {
         if (m.orphanTargetScanTick == m.tickCount) {
             return m;
