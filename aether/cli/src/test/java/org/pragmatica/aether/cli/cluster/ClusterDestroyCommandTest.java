@@ -654,7 +654,7 @@ class ClusterDestroyCommandTest {
         /// after it failed. The announcement has to precede the request, or it cannot be read during it.
         @Test
         void fetchNodeIds_announcesTheRequestAndItsTimeout_beforeBlocking() {
-            var nodeIds = new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT);
+            var nodeIds = new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT, CLUSTER_NAME);
 
             assertTrue(nodeIds.isFailure(),
                        () -> "precondition: the stubbed request fails, and #998 requires that failure to be "
@@ -672,7 +672,7 @@ class ClusterDestroyCommandTest {
         /// line must appear at character zero of stdout, before anything the request produced.
         @Test
         void fetchNodeIds_printsThePhaseLineFirst_notAfterTheRequestReturns() {
-            new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT);
+            new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT, CLUSTER_NAME);
 
             assertEquals(0,
                          stdout().indexOf("[Phase 1/5: ENUMERATE_NODES]"),
@@ -683,7 +683,7 @@ class ClusterDestroyCommandTest {
         /// unreachable looked exactly like a cluster with no nodes — and destroy went on to report success.
         @Test
         void fetchNodeIds_reportsTheFailure_insteadOfSilentlyTreatingItAsNoNodes() {
-            new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT);
+            new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT, CLUSTER_NAME);
 
             assertTrue(stderr().contains("could not list cluster nodes"),
                        () -> "the failure must be reported, not swallowed; got:\n" + stderr());
@@ -703,7 +703,7 @@ class ClusterDestroyCommandTest {
                 [{"nodeId":"core-0"},{"nodeId":"core-1"}]
                 """));
 
-            var nodeIds = new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT);
+            var nodeIds = new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT, CLUSTER_NAME);
 
             assertEquals(Result.success(List.of("core-0", "core-1")), nodeIds, "the stubbed body must parse");
             assertTrue(stdout().contains("2 node(s) reported by the cluster"),
@@ -1050,7 +1050,7 @@ class ClusterDestroyCommandTest {
             var calls = new AtomicInteger(0);
             ClusterHttpClient.HTTP_OPS_REF.set(new CountingHttpOperations(calls));
 
-            var nodeIds = new ClusterDestroyCommand().fetchNodeIds(noRecordedEndpoint());
+            var nodeIds = new ClusterDestroyCommand().fetchNodeIds(noRecordedEndpoint(), CLUSTER_NAME);
 
             assertTrue(nodeIds.isFailure(), () -> "an unknown endpoint is a failed enumeration: " + nodeIds);
             assertEquals(0, calls.get(),
@@ -1067,7 +1067,7 @@ class ClusterDestroyCommandTest {
             var calls = new AtomicInteger(0);
             ClusterHttpClient.HTTP_OPS_REF.set(new CountingHttpOperations(calls));
 
-            new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT);
+            new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT, CLUSTER_NAME);
 
             assertEquals(1, calls.get(), "one enumeration request, as announced");
         }
@@ -1076,7 +1076,7 @@ class ClusterDestroyCommandTest {
         /// entry written before this fix is port-less, so this is the line an operator reads on a stale entry.
         @Test
         void fetchNodeIds_namesAPortlessEndpoint_asAnObservation() {
-            new ClusterDestroyCommand().fetchNodeIds(Result.success("https://138.199.236.244"));
+            new ClusterDestroyCommand().fetchNodeIds(Result.success("https://138.199.236.244"), CLUSTER_NAME);
 
             assertTrue(stderr().contains("carries NO explicit port"),
                        () -> "the observed shape of the endpoint must be reported; got:\n" + stderr());
@@ -1088,7 +1088,7 @@ class ClusterDestroyCommandTest {
         /// is an always-on line and says nothing about this endpoint.
         @Test
         void fetchNodeIds_saysNothingAboutPorts_whenTheEndpointCarriesOne() {
-            new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT);
+            new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT, CLUSTER_NAME);
 
             assertTrue(stderr().contains("could not list cluster nodes"),
                        () -> "precondition: the enumeration still failed; got:\n" + stderr());
@@ -1181,11 +1181,12 @@ class ClusterDestroyCommandTest {
 
             var nodeIds = new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT,
                                                                    List.of("https://10.0.0.2:8080",
-                                                                           "https://10.0.0.3:8080"));
+                                                                           "https://10.0.0.3:8080"),
+                                                                   CLUSTER_NAME);
 
             assertEquals(Result.success(List.of("core-2")), nodeIds,
                          "a live sibling answers the enumeration the dead recorded endpoint could not");
-            assertEquals(List.of("10.255.255.1", "10.0.0.2", "10.0.0.3"), attempted,
+            assertEquals(List.of("10.255.255.1", "10.0.0.2", "10.0.0.3", "10.0.0.3"), attempted,
                          "the recorded endpoint must be tried FIRST and each sibling in turn — the operator's "
                          + "recorded target is not silently replaced");
         }
@@ -1199,7 +1200,7 @@ class ClusterDestroyCommandTest {
 
             ClusterHttpClient.HTTP_OPS_REF.set(new HostSelectiveHttpOperations("10.0.0.3", "[]", attempted));
 
-            new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT, List.of("https://10.0.0.3:8080"));
+            new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT, List.of("https://10.0.0.3:8080"), CLUSTER_NAME);
 
             assertEquals("https://10.0.0.3:8080", ClusterHttpClient.ENDPOINT_OVERRIDE.get(),
                          "DRAIN and SHUTDOWN resolve this override, so it must name the node that proved "
@@ -1218,7 +1219,9 @@ class ClusterDestroyCommandTest {
 
             ClusterHttpClient.HTTP_OPS_REF.set(new HostSelectiveHttpOperations("no-host-answers", "[]", attempted));
 
-            var nodeIds = new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT, List.of("https://10.0.0.2:8080"));
+            var nodeIds = new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT,
+                                                                   List.of("https://10.0.0.2:8080"),
+                                                                   CLUSTER_NAME);
 
             assertTrue(nodeIds.isFailure(),
                        () -> "an unreachable cluster is still an unreachable cluster: " + nodeIds);
@@ -1238,13 +1241,13 @@ class ClusterDestroyCommandTest {
 
             ClusterHttpClient.HTTP_OPS_REF.set(new HostSelectiveHttpOperations("no-host-answers", "[]", attempted));
 
-            new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT, List.of());
+            new ClusterDestroyCommand().fetchNodeIds(TARGET_ENDPOINT, List.of(), CLUSTER_NAME);
 
             assertEquals(List.of("10.255.255.1"), attempted, "exactly one request, to the recorded endpoint");
             assertFalse(stdout().contains("Trying recorded node address"),
                         () -> "there is nothing to fall back to, so nothing may be announced; got:\n" + stdout());
-            assertTrue(stdout().contains("one request"),
-                       () -> "and the announcement still describes a single request; got:\n" + stdout());
+            assertFalse(stdout().contains("falling back"),
+                        () -> "and the announcement promises no fallback; got:\n" + stdout());
         }
 
         /// The construction itself, against #1023's OBSERVED registry entry. Scheme and port are borrowed
@@ -1399,7 +1402,7 @@ class ClusterDestroyCommandTest {
                                                                              CLUSTER_NAME,
                                                                              TARGET_ENDPOINT);
 
-                assertEquals(List.of("10.255.255.1", "10.0.0.3"), attempted,
+                assertEquals(List.of("10.255.255.1", "10.0.0.3", "10.0.0.3"), attempted,
                              "the dead recorded endpoint is tried first, then the sibling the LEDGER supplied — "
                              + "if this reads as one host, performDestruction is not passing the siblings on");
                 exitCode.onFailure(cause -> fail("the destroy must produce a summary: " + cause.message()))
@@ -1450,16 +1453,29 @@ class ClusterDestroyCommandTest {
             attempted.add(request.uri().getHost());
 
             return liveHost.equals(request.uri().getHost())
-                   ? Promise.success(new HttpResult<>(200, HttpHeaders.of(Map.of(), (a, b) -> true), (T) body))
+                   ? Promise.success(new HttpResult<>(200,
+                                                      HttpHeaders.of(Map.of(), (a, b) -> true),
+                                                      (T) bodyFor(request, body)))
                    : Causes.cause("connection refused").promise();
         }
+    }
+
+    /// The fakes' node is a member of `test-cluster`; every other route answers the given body.
+    private static String bodyFor(HttpRequest request, String body) {
+        return request.uri()
+                      .getPath()
+                      .endsWith("/cluster/status")
+               ? "{\"clusterName\":\"test-cluster\"}"
+               : body;
     }
 
     private record FixedBodyHttpOperations(String body) implements HttpOperations {
         @Override
         @SuppressWarnings("unchecked")
         public <T> Promise<HttpResult<T>> send(HttpRequest request, BodyHandler<T> handler) {
-            return Promise.success(new HttpResult<>(200, HttpHeaders.of(Map.of(), (a, b) -> true), (T) body));
+            return Promise.success(new HttpResult<>(200,
+                                                    HttpHeaders.of(Map.of(), (a, b) -> true),
+                                                    (T) bodyFor(request, body)));
         }
     }
 }

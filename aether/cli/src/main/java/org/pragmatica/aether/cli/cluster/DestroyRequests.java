@@ -18,8 +18,6 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
-import tools.jackson.databind.JsonNode;
-
 
 /// The management endpoints one `cluster destroy` may send through, and the only way its node requests (endpoint lookup,
 /// drain, departure poll, shutdown) are sent (#1876). Every node forwards these to the leader, and the node behind the
@@ -29,42 +27,53 @@ import tools.jackson.databind.JsonNode;
 /// kept. An HTTP answer to the request is final: it never moves it. When no endpoint can take over, the one in use stays
 /// as it was. The API key is the one destroy installed for this cluster, whichever of its nodes is asked.
 ///
-/// A recorded address may since have been given to something else, so no address but the one the destroy started on is
-/// sent a request before it has shown that it serves this cluster ([#membership]). One that does not is passed over,
-/// whatever it answered.
+/// An address may since have been given to something else, so a destroy uses one only after the node there has answered
+/// with the cluster's own name ([#requireServes]), wherever the address came from. The enumeration applies it to the
+/// address these requests start on, and every move applies it again. One that does not pass is skipped.
 ///
 /// Not thread-safe: a destroy sends one request at a time.
 final class DestroyRequests {
     private final List<String> endpoints;
     private final Option<ClusterName> cluster;
-    private final Set<String> enumeratedNodes;
     private final Set<String> passedOver = new HashSet<>();
     private int current;
 
-    private DestroyRequests(List<String> endpoints, Option<ClusterName> cluster, Set<String> enumeratedNodes) {
+    private DestroyRequests(List<String> endpoints, Option<ClusterName> cluster) {
         this.endpoints = endpoints;
         this.cluster = cluster;
-        this.enumeratedNodes = enumeratedNodes;
     }
 
     /// `endpoint` is the one in force; `siblings` are the other node addresses the bootstrap ledger recorded. `cluster`
-    /// and `enumeratedNodes` are what a sibling is held against.
-    static DestroyRequests destroyRequests(Result<String> endpoint,
-                                           List<String> siblings,
-                                           ClusterName cluster,
-                                           List<String> enumeratedNodes) {
+    /// is the name an address has to answer with.
+    static DestroyRequests destroyRequests(Result<String> endpoint, List<String> siblings, ClusterName cluster) {
         return new DestroyRequests(endpoint.map(inUse -> Stream.concat(Stream.of(inUse),
                                                                        siblings.stream())
                                                                .distinct()
                                                                .toList())
                                            .or(List.of()),
-                                   Option.some(cluster),
-                                   Set.copyOf(enumeratedNodes));
+                                   Option.some(cluster));
     }
 
     /// No sibling list: every request goes to whatever endpoint is in force.
     static DestroyRequests currentEndpointOnly() {
-        return new DestroyRequests(List.of(), Option.none(), Set.of());
+        return new DestroyRequests(List.of(), Option.none());
+    }
+
+    /// The one test an address passes before a destroy uses it: the node at the endpoint in force names `cluster`. No
+    /// answer, no name and another name all fail it.
+    static Result<Unit> requireServes(ClusterName cluster) {
+        return ClusterHttpClient.fetch(ManagementRoute.CLUSTER_STATUS)
+                                .flatMap(ClusterDestroyCommand.MAPPER::readTree)
+                                .map(status -> status.path("clusterName")
+                                                     .asText(""))
+                                .flatMap(name -> requireName(cluster, name));
+    }
+
+    private static Result<Unit> requireName(ClusterName cluster, String name) {
+        return cluster.value()
+                      .equals(name)
+               ? Result.unitResult()
+               : NotThisCluster.notThisCluster(name).result();
     }
 
     /// A POST's answer. `mayHaveBeenAccepted` is set when this answer comes from a later endpoint than an attempt that
@@ -114,43 +123,26 @@ final class DestroyRequests {
         return Sent.sent(answer, mayHaveBeenAccepted);
     }
 
-    /// Puts endpoint `index` in use and says whether a request may be sent there. The first one is the address the destroy
-    /// started on; every other has to pass [#membership].
+    /// Puts endpoint `index` in use and says whether a request may be sent there ([#requireServes]).
     private boolean adopted(int index) {
         use(index);
 
-        return index == 0 || membership().onFailure(this::passOver)
-                                       .isSuccess();
+        return cluster.map(DestroyRequests::requireServes)
+                      .map(serves -> serves.onFailure(this::passOver)
+                                           .isSuccess())
+                      .or(false);
     }
 
-    /// Success only when the endpoint in use lists at least one of the enumerated nodes and names the cluster being
-    /// destroyed. The name is needed because node ids repeat between clusters bootstrapped from one template. At least
-    /// one, not all: nodes leave the listing as they are drained and replacements join it.
-    private Result<Unit> membership() {
-        return Result.all(ClusterHttpClient.fetch(ManagementRoute.NODE_LIFECYCLE_LIST).flatMap(ClusterDestroyCommand.MAPPER::readTree),
-                          ClusterHttpClient.fetch(ManagementRoute.CLUSTER_STATUS).flatMap(ClusterDestroyCommand.MAPPER::readTree))
-                     .flatMap(this::requireThisCluster);
-    }
+    private record NotThisCluster(String clusterName) implements Cause {
+        static NotThisCluster notThisCluster(String clusterName) {
+            return new NotThisCluster(clusterName);
+        }
 
-    private Result<Unit> requireThisCluster(JsonNode listing, JsonNode status) {
-        var name = status.path("clusterName").asText("");
-        var listsKnownNode = ClusterDestroyCommand.extractNodeIds(listing).stream().anyMatch(enumeratedNodes::contains);
-
-        return listsKnownNode && cluster.map(ClusterName::value)
-                                        .filter(name::equals)
-                                        .isPresent()
-               ? Result.unitResult()
-               : new NotThisCluster(name, listsKnownNode).result();
-    }
-
-    private record NotThisCluster(String clusterName, boolean listsKnownNode) implements Cause {
         @Override
         public String message() {
-            return "it answers for cluster '" + clusterName
-                 + "' and lists " + (listsKnownNode
-                                     ? "some"
-                                     : "none")
-                 + " of the nodes being destroyed";
+            return clusterName.isEmpty()
+                   ? "it names no cluster"
+                   : "it names cluster '" + clusterName + "'";
         }
     }
 

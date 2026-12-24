@@ -277,18 +277,16 @@ class ClusterDestroyFailoverTest {
         assertThat(sentTo(http, "10.0.0.3", "POST /api/v1/nodes/drain/" + B)).hasSize(1);
     }
 
+    /// A node that names no cluster is not taken for a member, however many of the nodes it lists.
     @Test
-    void destroy_addressListingNoneOfTheEnumeratedNodes_isNeverSentACommand() {
+    void destroy_addressNamingNoCluster_isNeverSentACommand() {
         var http = new ScriptedDrainHttp(otherConflict(A), notFound(A)).withCluster("failover", A, B)
-                                                                       .withHostCluster("10.0.0.2",
-                                                                                        "failover",
-                                                                                        "stranger")
-                                                                       .withHostCluster("10.0.0.3", "failover")
+                                                                       .withHostCluster("10.0.0.2", "", A, B)
                                                                        .withHostDyingAfter("POST /api/v1/nodes/drain/" + A);
 
-        assertThat(destroy(http, A, B)).isEqualTo(ExitCode.ERROR);
-        assertThat(http.requestUris()).filteredOn(line -> line.startsWith("POST "))
-                  .allMatch(line -> line.contains("//10.0.0.1:8080/"));
+        destroy(http, A, B);
+        assertThat(http.requestUris()).noneMatch(line -> line.startsWith("POST http://10.0.0.2:8080/"));
+        assertThat(sentTo(http, "10.0.0.3", "POST /api/v1/nodes/drain/" + B)).hasSize(1);
     }
 
     /// The drain was sent once without an answer and the retry was refused; the node is gone, which does not say that

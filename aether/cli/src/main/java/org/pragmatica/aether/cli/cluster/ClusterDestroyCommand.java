@@ -344,12 +344,12 @@ class ClusterDestroyCommand implements Callable<Integer> {
 
         prepareClusterTrust(endpoint, state);
 
-        return fetchNodeIds(endpoint, siblingEndpoints(endpoint, state)).fold(_ -> onEnumerationFailed(registry,
-                                                                                                       clusterName,
-                                                                                                       endpoint),
-                                                                              nodeIds -> destroyEnumerated(registry,
-                                                                                                           clusterName,
-                                                                                                           nodeIds));
+        return fetchNodeIds(endpoint, siblingEndpoints(endpoint, state), clusterName).fold(_ -> onEnumerationFailed(registry,
+                                                                                                                    clusterName,
+                                                                                                                    endpoint),
+                                                                                           nodeIds -> destroyEnumerated(registry,
+                                                                                                                        clusterName,
+                                                                                                                        nodeIds));
     }
 
     /// An unreadable ledger arrives here as ABSENT, which is deliberate and is NOT a softening of #994's
@@ -367,7 +367,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
         var accounting = reconcile(nodeIds, state);
 
         reportUnlisted(accounting);
-        var outcome = drainAndShutdown(nodeIds, isDockerCluster(state), destroyRequests(state, clusterName, nodeIds));
+        var outcome = drainAndShutdown(nodeIds, isDockerCluster(state), destroyRequests(state, clusterName));
         var drainResults = outcome.drains();
         var shutdownResults = outcome.shutdowns();
 
@@ -829,65 +829,68 @@ class ClusterDestroyCommand implements Callable<Integer> {
     /// target with no recorded endpoint short-circuits here instead of silently querying the active
     /// cluster. The `Result` is returned rather than flattened by `.or(List.of())`: that flattening is what
     /// made an unreachable cluster indistinguishable from an empty one.
-    Result<List<String>> fetchNodeIds(Result<String> endpoint) {
-        return fetchNodeIds(endpoint, List.of());
+    Result<List<String>> fetchNodeIds(Result<String> endpoint, ClusterName clusterName) {
+        return fetchNodeIds(endpoint, List.of(), clusterName);
     }
 
     /// #1023 — the recorded endpoint first, then each sibling address in turn.
-    Result<List<String>> fetchNodeIds(Result<String> endpoint, List<String> siblings) {
+    Result<List<String>> fetchNodeIds(Result<String> endpoint, List<String> siblings, ClusterName clusterName) {
         logPhase(DestroyPhase.ENUMERATE_NODES, enumerationAnnouncement(endpoint, siblings));
 
-        return firstSuccessfulEnumeration(endpoint, siblings).onFailure(cause -> warnNodeEnumerationFailed(cause,
-                                                                                                           endpoint))
-                                         .onSuccess(ClusterDestroyCommand::reportNodesFound);
+        return endpoint.flatMap(primary -> firstSuccessfulEnumeration(primary, siblings, clusterName))
+                       .onFailure(cause -> warnNodeEnumerationFailed(cause, endpoint))
+                       .onSuccess(ClusterDestroyCommand::reportNodesFound);
     }
 
-    /// The first candidate that answers KEEPS the endpoint override, so DRAIN and SHUTDOWN follow the node
-    /// that proved reachable instead of the one the registry happens to name. Enumerating from a live node
-    /// and then draining against a dead one would be a fix in name only.
+    /// The first candidate that passes [DestroyRequests#requireServes] and lists the nodes KEEPS the endpoint override,
+    /// so DRAIN and SHUTDOWN follow the node that proved reachable instead of the one the registry happens to name.
+    /// Enumerating from a live node and then draining against a dead one would be a fix in name only.
     ///
-    /// When every candidate fails, the PRIMARY endpoint's failure is the one returned and reported: it is
-    /// the endpoint the operator recorded, and the siblings are a recovery path, not a redefinition of the
-    /// target. This is also what keeps the #998 diagnostics — the port-less note, and the refusal itself —
-    /// attached to the endpoint they are about.
-    private static Result<List<String>> firstSuccessfulEnumeration(Result<String> endpoint, List<String> siblings) {
-        var primary = endpoint.flatMap(_ -> listNodes());
+    /// When none does, the failure names every address tried and what each answered, and the override goes back to the
+    /// endpoint the operator recorded: the siblings are a recovery path, not a redefinition of the target.
+    private static Result<List<String>> firstSuccessfulEnumeration(String primary,
+                                                                   List<String> siblings,
+                                                                   ClusterName clusterName) {
+        var answers = new ArrayList<String>();
+        var recorded = enumerateFrom(primary, clusterName, answers);
 
-        return primary.isSuccess() || siblings.isEmpty()
-               ? primary
-               : enumerateFromSiblings(primary, endpoint, siblings);
-    }
+        if (recorded.isSuccess()) {
+            return recorded;
+        }
 
-    private static Result<List<String>> enumerateFromSiblings(Result<List<String>> primary,
-                                                              Result<String> endpoint,
-                                                              List<String> siblings) {
-        announceSiblingFallback(primary, siblings);
+        if (!siblings.isEmpty()) {
+            announceSiblingFallback(recorded, siblings);
+        }
+
         for (var candidate : siblings) {
-            var attempt = enumerateFrom(candidate);
+            System.out.printf("  Trying recorded node address %s...%n", candidate);
+            var attempt = enumerateFrom(candidate, clusterName, answers);
 
             if (attempt.isSuccess()) {
+                reportSiblingSucceeded(candidate);
+
                 return attempt;
             }
         }
 
-        restorePrimaryEndpoint(endpoint);
+        ClusterHttpClient.setEndpointOverride(primary);
 
-        return primary;
+        return DestroyError.NoAddressOfCluster.noAddressOfCluster(clusterName, answers).result();
     }
 
-    private static Result<List<String>> enumerateFrom(String candidate) {
-        System.out.printf("  Trying recorded node address %s...%n", candidate);
+    private static Result<List<String>> enumerateFrom(String candidate, ClusterName clusterName, List<String> answers) {
         ClusterHttpClient.setEndpointOverride(candidate);
 
-        return listNodes().onSuccess(_ -> reportSiblingSucceeded(candidate))
-                        .onFailure(cause -> reportSiblingFailed(candidate, cause));
+        return DestroyRequests.requireServes(clusterName)
+                              .flatMap(_ -> listNodes())
+                              .onFailure(cause -> answers.add(candidate + ": " + cause.message()));
     }
 
     @Contract
-    private static void announceSiblingFallback(Result<List<String>> primary, List<String> siblings) {
-        System.out.printf("  The recorded endpoint did not answer (%s). Trying %d other node address(es)"
+    private static void announceSiblingFallback(Result<List<String>> recorded, List<String> siblings) {
+        System.out.printf("  The recorded endpoint is not used (%s). Trying %d other node address(es)"
                          + " recorded at bootstrap — any live node forwards this request to the leader.%n",
-                          primary.fold(Cause::message, _ -> "no failure"),
+                          recorded.fold(Cause::message, _ -> "no failure"),
                           siblings.size());
     }
 
@@ -898,24 +901,12 @@ class ClusterDestroyCommand implements Callable<Integer> {
                           candidate);
     }
 
-    @Contract
-    private static void reportSiblingFailed(String candidate, Cause cause) {
-        System.err.printf("  %s did not answer: %s%n", candidate, cause.message());
-    }
-
-    /// Every sibling failed, so the target goes back to what the operator recorded. Leaving the override
-    /// pointing at the last address tried would make the refusal describe an endpoint nobody chose.
-    @Contract
-    private static void restorePrimaryEndpoint(Result<String> endpoint) {
-        endpoint.onSuccess(ClusterHttpClient::setEndpointOverride);
-    }
-
     private static String enumerationAnnouncement(Result<String> endpoint, List<String> siblings) {
         return siblings.isEmpty()
-               ? String.format("Listing cluster nodes from %s (one request, timeout %ds)",
+               ? String.format("Listing cluster nodes from %s (timeout %ds per request)",
                                endpoint.or("<no endpoint resolved>"),
                                requestTimeoutSeconds())
-               : String.format("Listing cluster nodes from %s (timeout %ds), falling back to %d other node"
+               : String.format("Listing cluster nodes from %s (timeout %ds per request), falling back to %d other node"
                               + " address(es) recorded at bootstrap if it does not answer",
                                endpoint.or("<no endpoint resolved>"),
                                requestTimeoutSeconds(),
@@ -1002,11 +993,10 @@ class ClusterDestroyCommand implements Callable<Integer> {
     }
 
     private static DestroyRequests destroyRequests(org.pragmatica.lang.Option<BootstrapState> state,
-                                                   ClusterName clusterName,
-                                                   List<String> nodeIds) {
+                                                   ClusterName clusterName) {
         var endpoint = ClusterHttpClient.resolveEndpoint();
 
-        return DestroyRequests.destroyRequests(endpoint, siblingEndpoints(endpoint, state), clusterName, nodeIds);
+        return DestroyRequests.destroyRequests(endpoint, siblingEndpoints(endpoint, state), clusterName);
     }
 
     private DrainShutdownOutcome drainAndShutdown(List<String> nodeIds,
@@ -1692,6 +1682,20 @@ class ClusterDestroyCommand implements Callable<Integer> {
     /// #998 — destroy's own refusals, as causes rather than as printed text, so the enumeration gate can
     /// FAIL for a reason instead of producing an empty list that looks like a healthy empty cluster.
     sealed interface DestroyError extends Cause {
+        /// No address passed [DestroyRequests#requireServes] and listed the nodes. `answers` holds one `address: what it
+        /// answered` entry per address tried.
+        record NoAddressOfCluster(ClusterName clusterName, List<String> answers) implements DestroyError {
+            static NoAddressOfCluster noAddressOfCluster(ClusterName clusterName, List<String> answers) {
+                return new NoAddressOfCluster(clusterName, List.copyOf(answers));
+            }
+
+            @Override
+            public String message() {
+                return "no address answered as a node of cluster '" + clusterName.value()
+                     + "' and listed its nodes. " + String.join("; ", answers);
+            }
+        }
+
         enum General implements DestroyError {
             NO_TARGET_ENDPOINT("no endpoint is recorded for this cluster, so its nodes cannot be enumerated."
                               + " The active cluster's endpoint is deliberately NOT used as a fallback:"
