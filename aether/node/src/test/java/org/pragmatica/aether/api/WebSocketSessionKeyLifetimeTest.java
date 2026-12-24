@@ -149,6 +149,21 @@ class WebSocketSessionKeyLifetimeTest {
         assertThat(checks.get().await(500, TimeUnit.MILLISECONDS)).as("ticks after stop").isFalse();
     }
 
+    /// The key ends, and the re-check runs, after the key was validated and before the session is registered: that
+    /// re-check cannot see the session.
+    @Test
+    void auth_endsTheSession_whenItsKeyEndedBeforeTheSessionWasRegistered() {
+        keys.putActive(KEY_ID, KEY);
+        authenticator = authenticator(NEVER, new InterruptedValidator(keys.validator(Map.of()), this::endKeyAndRecheck));
+        var session = new RecordingSession("s1");
+
+        authenticator.onOpen(session);
+        authenticator.onMessage(session, authMessage(KEY));
+
+        assertEnded(session);
+        assertThat(session.sent).as("never told it is in").noneMatch(text -> text.contains("AUTH_SUCCESS"));
+    }
+
     private WebSocketAuthenticator authenticator(TimeSpan recheckInterval) {
         var configured = Map.of(CONFIG_KEY, new ApiKeyEntry("config-key", Set.of("service"), "VIEWER"));
 
@@ -163,10 +178,19 @@ class WebSocketSessionKeyLifetimeTest {
         var session = new RecordingSession(id);
 
         authenticator.onOpen(session);
-        authenticator.onMessage(session, "{\"type\":\"AUTH\",\"apiKey\":\"" + key + "\"}");
+        authenticator.onMessage(session, authMessage(key));
         assertThat(authenticator.isAuthenticated(id)).as("control: the key opens a session").isTrue();
 
         return session;
+    }
+
+    private static String authMessage(String key) {
+        return "{\"type\":\"AUTH\",\"apiKey\":\"" + key + "\"}";
+    }
+
+    private void endKeyAndRecheck() {
+        keys.remove(KEY_ID);
+        authenticator.recheckSessions();
     }
 
     private void assertOpen(RecordingSession session) {
@@ -199,6 +223,20 @@ class WebSocketSessionKeyLifetimeTest {
             checks.get().countDown();
 
             return credential.stillHolds();
+        }
+    }
+
+    /// Runs `afterValidation` once the key is validated, before the caller sees the credential.
+    private record InterruptedValidator(SecurityValidator delegate, Runnable afterValidation) implements SecurityValidator {
+        @Override
+        public Result<Authenticated> validate(HttpRequestContext request, SecurityPolicy policy) {
+            return delegate.validate(request, policy);
+        }
+
+        @Override
+        public Result<SessionCredential> sessionCredential(HttpRequestContext request) {
+            return delegate.sessionCredential(request)
+                           .onSuccess(_ -> afterValidation.run());
         }
     }
 

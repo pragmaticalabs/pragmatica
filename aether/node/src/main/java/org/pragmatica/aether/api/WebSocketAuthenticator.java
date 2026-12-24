@@ -227,9 +227,20 @@ public final class WebSocketAuthenticator {
         return true;
     }
 
+    /// The key is checked again once the session is registered: a re-check that ran since the key was validated could not
+    /// see the session. Whichever comes second, the registration or the end of the key, finds the other.
     private void acceptSession(WebSocketSession session, SessionCredential credential, Runnable onAuthSuccess) {
+        var authenticated = AuthenticatedSession.authenticatedSession(session, credential);
+
         pendingSessions.remove(session.id());
-        authenticatedSessions.put(session.id(), AuthenticatedSession.authenticatedSession(session, credential));
+        authenticatedSessions.put(session.id(), authenticated);
+
+        if (!credential.stillHolds()) {
+            endSession(authenticated);
+
+            return;
+        }
+
         AuditLog.wsAuthSuccess(session.id(),
                                credential.context().principal().value());
         session.send("{\"type\":\"AUTH_SUCCESS\"}");
