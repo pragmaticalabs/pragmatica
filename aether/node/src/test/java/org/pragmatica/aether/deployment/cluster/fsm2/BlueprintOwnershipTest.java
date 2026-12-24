@@ -98,11 +98,17 @@ class BlueprintOwnershipTest {
 
     /// The node follows both goals of a deployment, LOADED and then ACTIVE, so the apply of `id` ends.
     private static void runs(FsmHarness h, String id, Artifact artifact) {
-        node(h, CORE_1, 11).follows(artifact);
-        h.drain();
-        node(h, CORE_1, 11).follows(artifact);
-        h.drain();
+        followed(h, artifact);
+        followed(h, artifact);
         assertThat(applyIsOpen(h, id)).as("control: the apply of %s has ended", id).isFalse();
+    }
+
+    /// The core that has the goal follows it; the others have none to follow.
+    private static void followed(FsmHarness h, Artifact artifact) {
+        node(h, CORE_1, 11).follows(artifact);
+        node(h, CORE_2, 12).follows(artifact);
+        node(h, CORE_3, 13).follows(artifact);
+        h.drain();
     }
 
     /// 1.0.0 is deployed and its apply has ended.
