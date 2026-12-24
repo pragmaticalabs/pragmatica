@@ -38,6 +38,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -52,6 +54,10 @@ class MemoryStorageEngineCloseTest {
     private static final long STAMP = 5L;
     private static final long LATER = 9L;
     private static final int WRITERS = 4;
+    /// Kinds of [#write] that run the epoch step inside the write, where [HoldingEpochGate] holds them.
+    private static final int CLIENT_PUT = 1;
+    private static final int CLIENT_REMOVE = 2;
+    private static final int REPLICA_COPY = 3;
 
     /// Every method of the interface that changes an entry and that the close refuses, by signature.
     private static final Map<String, Function<StorageEngine, Promise<?>>> REFUSED = refused();
@@ -126,6 +132,36 @@ class MemoryStorageEngineCloseTest {
         assertThat(keys(engine)).isEqualTo(inventory);
     }
 
+    /// A write admitted before the close and still running is waited for: the inventory read right after the close holds it.
+    @Test
+    @Timeout(30)
+    void closeToWrites_writeHeldInTheMiddle_isWaitedForAndIsInTheInventory() throws InterruptedException {
+        assertHeldWriteIsInTheInventory(CLIENT_PUT);
+        assertHeldWriteIsInTheInventory(CLIENT_REMOVE);
+        assertHeldWriteIsInTheInventory(REPLICA_COPY);
+    }
+
+    private static void assertHeldWriteIsInTheInventory(int kind) throws InterruptedException {
+        var gate = HoldingEpochGate.holdingEpochGate();
+        var engine = memoryStorageEngine(gate);
+        var inventory = new AtomicReference<Set<String>>();
+        var stored = new AtomicBoolean();
+        var writer = Thread.ofPlatform().start(() -> stored.set(write(engine, kind, NEW).await().isSuccess()));
+        gate.awaitWriteInside();
+        var closer = Thread.ofPlatform().start(() -> {
+            engine.closeToWrites();
+            inventory.set(keys(engine));
+        });
+
+        HoldingEpochGate.awaitParkedOrEnded(closer);
+        gate.release();
+        writer.join();
+        closer.join();
+
+        assertThat(stored).as("held write of kind %d answered as stored", kind).isTrue();
+        assertThat(inventory.get()).as("inventory after the close, held write of kind %d", kind).containsExactly("new");
+    }
+
     private static void writeUntilRefused(StorageEngine engine, int id, Set<String> stored, CountDownLatch underWay) {
         var accepted = true;
 
@@ -142,8 +178,8 @@ class MemoryStorageEngineCloseTest {
     private static Promise<?> write(StorageEngine engine, int kind, byte[] key) {
         return switch (kind % 4) {
             case 0 -> engine.put(key, key);
-            case 1 -> engine.putVersioned(key, key, STAMP, 0L, 0L, 0L);
-            case 2 -> engine.removeVersioned(key, STAMP, 0L, 0L, 0L);
+            case CLIENT_PUT -> engine.putVersioned(key, key, STAMP, 0L, 0L, 0L);
+            case CLIENT_REMOVE -> engine.removeVersioned(key, STAMP, 0L, 0L, 0L);
             default -> engine.putReplica(entry(key), true);
         };
     }
