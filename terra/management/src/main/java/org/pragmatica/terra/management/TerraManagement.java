@@ -64,7 +64,8 @@ public final class TerraManagement {
         return terraManagement(config, standard);
     }
 
-    /// Endpoint ids are Spring's form (`[a-z][a-zA-Z0-9]*`) and unique.
+    /// Endpoint ids are Spring's form (`[a-z][a-zA-Z0-9]*`) and unique. A `config` naming an endpoint that cannot be
+    /// acted on over `endpoints` is refused; the default include list is `health`.
     public static Result<TerraManagement> terraManagement(ManagementConfig config, List<ManagementEndpoint> endpoints) {
         var ids = endpoints.stream().map(ManagementEndpoint::id).toList();
 
@@ -72,7 +73,8 @@ public final class TerraManagement {
             return new ManagementConfig.InvalidManagementConfig("Management endpoint ids must be unique and match [a-z][a-zA-Z0-9]*: " + ids).result();
         }
 
-        return Result.success(new TerraManagement(config, endpoints));
+        return config.serving(ids)
+                     .map(served -> new TerraManagement(served, endpoints));
     }
 
     /// The `build.*` entries of `META-INF/build-info.properties` on `loader`, for [#terraManagement]; empty when absent.
@@ -274,7 +276,7 @@ public final class TerraManagement {
                                 .map(String::trim)
                                 .filter(param -> param.startsWith("q="))
                                 .map(param -> param.substring(2))
-                                .filter(value -> value.matches("[01](\\.[0-9]{0,3})?"))
+                                .filter(value -> value.matches("0(\\.[0-9]{0,3})?|1(\\.0{0,3})?"))
                                 .mapToDouble(Double::parseDouble)
                                 .findFirst()
                                 .orElse(1.0);
