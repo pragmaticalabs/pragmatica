@@ -23,7 +23,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 
-/// The whole of `AetherNode.stop()` after its synchronous prologue, as one ordered list of steps (#1612, #3565).
+/// The whole of `AetherNode.stop()`, its prologue included, as one ordered list of steps (#1612, #3565, #3923).
 ///
 /// One invariant: once the stop begins, every step runs exactly once, in order, whatever any earlier step returned.
 /// A failure never skips a later step; it is logged where it happens and recorded, and the stop's result is a [StopReport]
@@ -55,15 +55,19 @@ sealed interface NodeStopSequence {
         }
     }
 
-    /// The steps, in order (the two listeners beside each other). `leaveQuorum` is the node leaving the quorum (PASSIVE, the leader-deactivation wait, the
+    /// The steps, in order (the two listeners beside each other). `prologue` cancels the node's periodic work and starts the backup flush;
+    /// it is a step so that a throw in it skips nothing (#3923). `leaveQuorum` is the node leaving the quorum (PASSIVE, the leader-deactivation wait, the
     /// router's quiesce); `deploymentWiring` the FSM2 close after it; `nodeComponents` the components' stops and the
-    /// backup and sealer flushes (rc5's order, #2688); then the deployment deactivation, the listeners, the slice
+    /// backup and sealer flushes (rc5's order, #2688); `streamStorage` closes the logs after those flushes and gives the stream volume up
+    /// (#3923); then the deployment deactivation, the listeners, the slice
     /// invoker, `sharedResources` (#903, closed once the slice invoker has stopped), `storage` and the cluster node.
     /// `storage` returns no failure by design (see `AetherNode.shutdownStorage`); a throw from it is still caught by the runner like any step's.
     /// `deploymentWiring` is bounded at its call site (`AetherNode.stopDeploymentWiring`, #4232).
-    record Steps(Supplier<Promise<Unit>> leaveQuorum,
+    record Steps(Supplier<Promise<Unit>> prologue,
+                 Supplier<Promise<Unit>> leaveQuorum,
                  Supplier<Promise<Unit>> deploymentWiring,
                  Supplier<Promise<Unit>> nodeComponents,
+                 Supplier<Promise<Unit>> streamStorage,
                  Supplier<Promise<Unit>> deactivateDeployment,
                  Supplier<Promise<Unit>> managementServer,
                  Supplier<Promise<Unit>> appHttpServer,
@@ -71,9 +75,11 @@ sealed interface NodeStopSequence {
                  Supplier<Promise<Unit>> sharedResources,
                  Supplier<Unit> storage,
                  Supplier<Promise<Unit>> clusterNode) {
-        static Steps steps(Supplier<Promise<Unit>> leaveQuorum,
+        static Steps steps(Supplier<Promise<Unit>> prologue,
+                           Supplier<Promise<Unit>> leaveQuorum,
                            Supplier<Promise<Unit>> deploymentWiring,
                            Supplier<Promise<Unit>> nodeComponents,
+                           Supplier<Promise<Unit>> streamStorage,
                            Supplier<Promise<Unit>> deactivateDeployment,
                            Supplier<Promise<Unit>> managementServer,
                            Supplier<Promise<Unit>> appHttpServer,
@@ -81,9 +87,11 @@ sealed interface NodeStopSequence {
                            Supplier<Promise<Unit>> sharedResources,
                            Supplier<Unit> storage,
                            Supplier<Promise<Unit>> clusterNode) {
-            return new Steps(leaveQuorum,
+            return new Steps(prologue,
+                             leaveQuorum,
                              deploymentWiring,
                              nodeComponents,
+                             streamStorage,
                              deactivateDeployment,
                              managementServer,
                              appHttpServer,
@@ -97,9 +105,11 @@ sealed interface NodeStopSequence {
         /// this one has settled. Every stage is one step but the HTTP listeners (#4232, C-4232-1.am2): the management server and the app
         /// HTTP server stop beside each other, because they share nothing (each closes only its own channels and ports; both BORROW the cluster server's Netty groups, which neither stop shuts).
         List<List<Step>> stages() {
-            return List.of(List.of(Step.step("Leave quorum", leaveQuorum)),
+            return List.of(List.of(Step.step("Stop prologue", prologue)),
+                           List.of(Step.step("Leave quorum", leaveQuorum)),
                            List.of(Step.step("Deployment wiring", deploymentWiring)),
                            List.of(Step.step("Node components", nodeComponents)),
+                           List.of(Step.step("Stream storage", streamStorage)),
                            List.of(Step.step("Deployment deactivation", deactivateDeployment)),
                            List.of(Step.step("Management server", managementServer),
                                    Step.step("App HTTP server", appHttpServer)),
@@ -145,6 +155,32 @@ sealed interface NodeStopSequence {
     /// The promise `action` returns, or the failure of an action that threw instead of returning one.
     static Promise<Unit> called(Supplier<Promise<Unit>> action) {
         return Result.lift(Threw::threw, action::get).fold(Cause::promise, promise -> promise);
+    }
+
+    /// Runs every call, in order, whatever an earlier one threw, and returns the first failure. The later ones are only logged, under `name`.
+    static Result<Unit> inOrder(String name, List<Runnable> calls) {
+        var results = calls.stream().map(NodeStopSequence::called).toList();
+
+        results.stream()
+               .filter(Result::isFailure)
+               .skip(1)
+               .forEach(result -> result.onFailure(cause -> logged(name, cause)));
+
+        return Result.firstFailureOf(results).mapToUnit();
+    }
+
+    /// [#inOrder] over `closers`, then `release`, which runs whatever they did: also after a `VirtualMachineError`, which
+    /// `Result.lift` rethrows. So whatever `release` gives up is not kept by a failed close (#3923).
+    static Result<Unit> closeThenRelease(String name, List<Runnable> closers, Runnable release) {
+        try {
+            return inOrder(name, closers);
+        } finally {
+            release.run();
+        }
+    }
+
+    private static Result<Unit> called(Runnable call) {
+        return Result.lift(Threw::threw, call::run);
     }
 
     /// `failures` plus the failures of a settled stage's steps, logged, in step order.

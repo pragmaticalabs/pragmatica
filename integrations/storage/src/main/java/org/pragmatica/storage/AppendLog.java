@@ -243,6 +243,7 @@ public final class AppendLog implements AutoCloseable {
     private volatile Supplier<Result<Unit>> promiseWindowProbe = Result::unitResult;  // test seam: runs between an instance read's promise and its file open
     private volatile Supplier<Result<Unit>> swapWindowProbe = Result::unitResult;  // test seam: runs three times in a compaction swap: before the rename, between the rename and the reopen, after the reopen
     private final TornTailSink sink;
+    private volatile Option<WriterGate.Permit> permit = Option.none();  // held from the open until close has returned; none for a log opened without a gate
 
     private AppendLog(Path file,
                       FileChannel channel,
@@ -549,8 +550,30 @@ public final class AppendLog implements AutoCloseable {
                                                  long processPromise) {
         return existed
                ? recover(file, sink, sidecarWriter, markerWriter, processPromise)
-               : recover(file, sink, sidecarWriter, markerWriter, processPromise).flatMap(AppendLog::bornWithMarker)
-                        .flatMap(AppendLog::forceCreatedEntry);
+               : recover(file, sink, sidecarWriter, markerWriter, processPromise).flatMap(AppendLog::bornDurably);
+    }
+
+    /// A created log that cannot be made durable is closed: its file may not survive a power loss, so it is not handed out.
+    private static Result<AppendLog> bornDurably(AppendLog log) {
+        return closingOnFailure(log::close, () -> bornWithMarker(log).flatMap(AppendLog::forceCreatedEntry));
+    }
+
+    /// Runs one step of an open. A step that fails or throws ends the open, so `close` runs and no descriptor of the file is
+    /// left behind; a throw becomes the failure, except a `VirtualMachineError`, which propagates after the close.
+    private static Result<AppendLog> closingOnFailure(Runnable close, Supplier<Result<AppendLog>> step) {
+        var succeeded = false;
+
+        try {
+            var result = Result.lift(Causes::fromThrowable, step::get).flatMap(opened -> opened);
+
+            succeeded = result.isSuccess();
+
+            return result;
+        } finally {
+            if (!succeeded) {
+                close.run();
+            }
+        }
     }
 
     /// A log this call CREATES has acked nothing: it is born with a durable `-1` marker (know `6665558916`, S6), so a
@@ -576,12 +599,8 @@ public final class AppendLog implements AutoCloseable {
                  cause.message());
     }
 
-    /// A failed force closes the log it just opened: its file may not survive a power loss, so it is
-    /// not handed out.
     private static Result<AppendLog> forceCreatedEntry(AppendLog log) {
-        return FileOps.forceDirectory(log.file.getParent())
-                      .onFailure(_ -> log.close())
-                      .map(_ -> log);
+        return FileOps.forceDirectory(log.file.getParent()).map(_ -> log);
     }
 
     /// Append a record and GROUP-COMMIT fsync: [#write] in the caller's thread, then [#commit]. The
@@ -994,7 +1013,12 @@ public final class AppendLog implements AutoCloseable {
     /// Delete the log's files -- the log, its epoch history, its acked marker, its tail index, any stale temp and its fail-stop mark -- after
     /// [#close], when the log itself is being discarded (a deleted stream). The mark goes too, so a log later created at the same
     /// path does not report the recovery of a fail-stop it never had. Best effort per file; the first failure is returned.
+    /// Fails with [WriterGate.Closed], deleting nothing, once the gate the log was opened through is closed.
     public Result<Unit> deleteFiles() {
+        return whilePermitted("delete of " + file, this::deleteEveryFile);
+    }
+
+    private Result<Unit> deleteEveryFile() {
         var sidecar = EpochHistory.sidecarOf(file);
         var marker = acked.sidecar();
 
@@ -1124,17 +1148,39 @@ public final class AppendLog implements AutoCloseable {
     /// thrown — and the `force` and `close` are chained INDEPENDENTLY, so a failed close-time
     /// fsync never leaks the channel. A fail-stopped WAL SKIPS the close-time force entirely —
     /// that would be the retried fsync the fail-stop exists to prevent.
+    ///
+    /// The log's [WriterGate.Permit] is returned last, once the channel is closed, whatever the close did: until then the
+    /// log may still write. A second close returns it again, which changes nothing.
     @Contract
     @Override
     public void close() {
         closing = true;
-        synchronized (writeLock) {
-            synchronized (syncLock) {
-                synchronized (markerLock) {
-                    closeLocked();
+        try {
+            synchronized (writeLock) {
+                synchronized (syncLock) {
+                    synchronized (markerLock) {
+                        closeLocked();
+                    }
                 }
             }
+        } finally {
+            permit.onPresent(WriterGate.Permit::giveBack);
         }
+    }
+
+    /// Runs `operation`, a change to a file that belongs to this log but is not written through it, under a permit of its own at the
+    /// gate the log was opened through ([WriterGate#whilePermitted]). The log's own permit does not cover such a file: the log
+    /// may be closed already. A log opened without a gate has nothing to ask and runs it.
+    public <T> Result<T> whilePermitted(String writer, Supplier<Result<T>> operation) {
+        return permit.map(held -> held.whilePermitted(writer, operation))
+                     .or(operation);
+    }
+
+    /// Ties `held` to this log, which returns it when it closes. Called once, by [WriterGate], before the log is handed out.
+    AppendLog holding(WriterGate.Permit held) {
+        permit = some(held);
+
+        return this;
     }
 
     /// Runs under `writeLock`, `syncLock` and `markerLock` (#2855, #2859): an in-flight write or group commit finishes before
@@ -2000,16 +2046,17 @@ public final class AppendLog implements AutoCloseable {
                                              Fn2<Result<Unit>, Path, byte[]> sidecarWriter,
                                              Fn2<Result<Unit>, Path, byte[]> markerWriter,
                                              long processPromise) {
-        return openChannel(file).flatMap(channel -> recoverFrom(file,
-                                                                channel,
-                                                                sink,
-                                                                sidecarWriter,
-                                                                markerWriter,
-                                                                processPromise));
+        return openChannel(file).flatMap(channel -> closingOnFailure(() -> closeQuietly(file, channel),
+                                                                     () -> recoverFrom(file,
+                                                                                       channel,
+                                                                                       sink,
+                                                                                       sidecarWriter,
+                                                                                       markerWriter,
+                                                                                       processPromise)));
     }
 
     /// The epoch history is loaded before the torn tail is cut: a sidecar that cannot be read refuses the
-    /// open (closing the channel) with the log file untouched -- the ranking it feeds cannot be trusted, and
+    /// open with the log file untouched -- the ranking it feeds cannot be trusted, and
     /// an operator must look before anything is discarded.
     private static Result<AppendLog> recoverFrom(Path file,
                                                  FileChannel channel,
@@ -2017,14 +2064,14 @@ public final class AppendLog implements AutoCloseable {
                                                  Fn2<Result<Unit>, Path, byte[]> sidecarWriter,
                                                  Fn2<Result<Unit>, Path, byte[]> markerWriter,
                                                  long processPromise) {
-        return EpochHistory.load(file, sidecarWriter)
-                           .onFailure(_ -> closeQuietly(file, channel))
-                           .flatMap(history -> recoverWith(file,
-                                                           channel,
-                                                           sink,
-                                                           history,
-                                                           AckedMarker.load(file, markerWriter, FileOps::writeBytes),
-                                                           processPromise));
+        return EpochHistory.load(file, sidecarWriter).flatMap(history -> recoverWith(file,
+                                                                                     channel,
+                                                                                     sink,
+                                                                                     history,
+                                                                                     AckedMarker.load(file,
+                                                                                                      markerWriter,
+                                                                                                      FileOps::writeBytes),
+                                                                                     processPromise));
     }
 
     private static Result<AppendLog> recoverWith(Path file,

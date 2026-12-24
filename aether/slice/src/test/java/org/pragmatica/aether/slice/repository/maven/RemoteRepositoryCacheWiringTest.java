@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.sun.net.httpserver.HttpServer;
 import org.pragmatica.http.JdkHttpOperations;
@@ -36,6 +37,8 @@ class RemoteRepositoryCacheWiringTest {
     Path localRepo;
 
     private final AtomicInteger jarRequests = new AtomicInteger();
+    private final AtomicInteger anyRequests = new AtomicInteger();
+    private final AtomicReference<byte[]> served = new AtomicReference<>(JAR);
     private HttpServer server;
     private String previousRepoProperty;
 
@@ -44,10 +47,18 @@ class RemoteRepositoryCacheWiringTest {
         previousRepoProperty = System.getProperty("maven.repo.local");
         System.setProperty("maven.repo.local", localRepo.toString());
         server = HeldPort.httpServer();
-        var sha256 = ArtifactCache.digest(JAR, "SHA-256").unwrap().getBytes(StandardCharsets.US_ASCII);
+        server.createContext("/", exchange -> {
+            anyRequests.incrementAndGet();
+            exchange.sendResponseHeaders(404, -1);
+            exchange.close();
+        });
         server.createContext(JAR_PATH, exchange -> {
+            anyRequests.incrementAndGet();
             var path = exchange.getRequestURI().getPath();
-            var body = path.endsWith(".sha256") ? sha256 : JAR;
+            var jar = served.get();
+            var body = path.endsWith(".sha256")
+                       ? ArtifactCache.digest(jar, "SHA-256").unwrap().getBytes(StandardCharsets.US_ASCII)
+                       : jar;
             if (!path.endsWith(".sha256")) {
                 jarRequests.incrementAndGet();
             }
@@ -165,6 +176,41 @@ class RemoteRepositoryCacheWiringTest {
         assertThat(repository().locate(artifact()).await(timeSpan(10).seconds()).isSuccess()).isTrue();
 
         assertThat(jarRequests.get()).isEqualTo(1);
+    }
+
+    /// #1746 — a remote coordinate is immutable: what was fetched first is what every later resolve returns, even when
+    /// the remote has since started serving other bytes under the same name.
+    @Test
+    void secondResolve_returnsTheCachedBytes_afterTheRemoteChanged() throws IOException {
+        assertThat(repository().locate(artifact()).await(timeSpan(10).seconds()).isSuccess()).isTrue();
+        served.set("PK\u0003\u0004 republished under the same coordinates".getBytes(StandardCharsets.UTF_8));
+
+        var location = repository().locate(artifact()).await(timeSpan(10).seconds()).unwrap();
+
+        assertThat(Files.readAllBytes(Path.of(location.url().getPath()))).isEqualTo(JAR);
+        assertThat(jarRequests.get()).as("the remote is not asked again").isEqualTo(1);
+    }
+
+    /// #1746 — a SNAPSHOT is refused without asking the remote, and also when a jar of that name is already in the
+    /// local Maven repository: the remote repository never serves one.
+    @Test
+    void snapshotVersion_isRefused_namingTheLocalRepository() throws IOException {
+        var snapshot = Artifact.artifact("org.example:demo:1.0.0-SNAPSHOT").unwrap();
+        var cached = localRepo.resolve("org/example/demo/1.0.0-SNAPSHOT/demo-1.0.0-SNAPSHOT.jar");
+
+        var fetched = repository().locate(snapshot).await(timeSpan(10).seconds());
+        Files.createDirectories(cached.getParent());
+        Files.write(cached, JAR);
+        var installed = repository().locate(snapshot).await(timeSpan(10).seconds());
+
+        for (var location : java.util.List.of(fetched, installed)) {
+            assertThat(location.isFailure()).as("refused: %s", location).isTrue();
+            location.onFailure(cause -> assertThat(cause).isInstanceOf(RemoteRepository.RemoteRepositoryError.SnapshotRefused.class)
+                                                         .extracting(c -> c.message())
+                                                         .asString()
+                                                         .contains("local repository", "1.0.0-SNAPSHOT"));
+        }
+        assertThat(anyRequests.get()).as("the remote is never asked").isZero();
     }
 
     private RemoteRepository repository() {

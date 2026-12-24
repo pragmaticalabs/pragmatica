@@ -265,6 +265,10 @@ class DeploymentManagerImplStatusTest {
 
     @SuppressWarnings("unchecked")
     private static Object applyCommitting(KVStore<AetherKey, AetherValue> kvStore, String methodName, Object[] args) {
+        if ("self".equals(methodName)) {
+            return SliceTargetOverridePreservationTest.SELF;
+        }
+
         if (!"apply".equals(methodName)) {
             throw new UnsupportedOperationException("Not touched by DeploymentManagerImpl: " + methodName);
         }
