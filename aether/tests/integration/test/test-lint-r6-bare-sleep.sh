@@ -1,10 +1,11 @@
 #!/bin/bash
-# test-lint-r6-bare-sleep.sh — pins lint-tests.sh R6 (#3424): a bare sleep in a stub suite (test/*.sh) is a finding.
+# test-lint-r6-bare-sleep.sh — pins lint-tests.sh R6 (#3424, #3792): a bare sleep in the integration shell scripts is a finding.
 # Each planted form runs the REAL lint-tests.sh over a scratch tree holding only that line, so a miss names the form:
 #   R1 every way to write a bare sleep is flagged (a weakened sleep regex, a comment-strip that eats the line, or a path
 #      prefix the regex excludes turns the matching form green and fails here);
 #   R2 the forms that must NOT be flagged stay clean (a sleep inside quoted text or a real comment, a marked `# sleep-ok: why`);
-#   R3 the real test/*.sh tree carries no R6 finding.
+#   R3 the real tree carries no R6 finding;
+#   R4 lib/, suites/ (any depth, any .sh) and scripts/ are covered too (#3792).
 #
 #   bash aether/tests/integration/test/test-lint-r6-bare-sleep.sh
 set -uo pipefail
@@ -72,9 +73,22 @@ clean "double-quoted text around a \$( ) that has no sleep" 'x="a sleep 3 $(date
 clean "an escaped quote keeps the string open: sleep text inside it"  'echo "a \" sleep 3"'
 clean "poll_until"                       'poll_until 5 true'
 
+# R4 — every directory R6 covers (#3792): a planted bare sleep in each is one finding, and a marked one is none
+rm -f "${IT}/test/test-fixture.sh"
+for rel in lib/fixture.sh suites/01-stability/test-fixture.sh suites/01-stability/helper.sh scripts/fixture.sh; do
+    mkdir -p "$(dirname "${IT}/${rel}")"
+    printf 'sleep 2\n' > "${IT}/${rel}"
+    n=$(bash "${IT}/lint-tests.sh" --capture 2>&1 | grep -c "^\[R6\] .*/${rel} ")
+    if [ "$n" = "1" ]; then ok "R4 flagged in ${rel}"; else fail "R4 not flagged ($n findings) in ${rel}"; fi
+    printf 'sleep 2  # sleep-ok: paces the stub\n' > "${IT}/${rel}"
+    n=$(bash "${IT}/lint-tests.sh" --capture 2>&1 | grep -c '^\[R6\]')
+    if [ "$n" = "0" ]; then ok "R4 marked sleep clean in ${rel}"; else fail "R4 marked sleep flagged ($n findings) in ${rel}"; fi
+    rm -f "${IT}/${rel}"
+done
+
 # R3 — the real tree
 real=$(bash "$LINT" --capture 2>&1 | grep -c '^\[R6\]')
-if [ "$real" = "0" ]; then ok "R3 the real test/*.sh tree has no R6 finding"; else fail "R3 the real tree carries $real R6 finding(s)"; fi
+if [ "$real" = "0" ]; then ok "R3 the real tree has no R6 finding"; else fail "R3 the real tree carries $real R6 finding(s)"; fi
 
 echo ""
 echo "  ----"

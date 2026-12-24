@@ -65,6 +65,7 @@ jobs:
     outputs:
       skip: ${{ steps.lookup.outputs.skip }}
       skip_tests: ${{ steps.lookup.outputs.skip_tests }}
+      docs_only: ${{ steps.docs.outputs.docs_only }}
     steps:
       - name: Is this push already covered by a pull_request run or a passed merge-queue run of the same commit?
         id: lookup
@@ -109,6 +110,23 @@ jobs:
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
           echo "skip_tests=$skip_tests" >> "$GITHUB_OUTPUT"
           echo "skip=$skip skip_tests=$skip_tests"
+      # A change that touches documentation only skips forge-tests, the ember and consensus shards, stub-suites and quarantine
+      # (tools/ci/docs-only.py). Neither step may fail this job: with no answer every job runs.
+      - name: Checkout the commit and its parents, for the documentation check
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        continue-on-error: true
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          sparse-checkout: tools/ci
+      - name: Does this change touch documentation only?
+        id: docs
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        continue-on-error: true
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: python3 -I -B tools/ci/docs-only.py
   # #3745: a dependency the restored cache lacks (cache keys are pom hashes, and only a push to the release branch saves one, so
   # a change that adds a dependency has no cache holding it) was fetched from Central by every job at once, and one 429 that
   # outlasted the #3280 retries failed a required check. This job fetches the missing part ONCE, with a longer retry budget, and
@@ -235,6 +253,9 @@ jobs:
       # test job must honour skip_tests while static-gates and forge-tests keep running.
       - name: Push dedupe pins
         run: python3 -B -m unittest discover -s tools -p test_ci_push_dedupe.py
+
+      - name: Documentation-only shortcut pins
+        run: python3 -B -m unittest discover -s tools -p test_ci_docs_only.py
 
       # Release checksums (#2235): SHA256SUMS covers every published asset by bare name; the check goes red when one is dropped.
       - name: Release checksums pins
@@ -531,7 +552,7 @@ jobs:
   forge-tests:
     name: ${{ github.event.pull_request.draft == true && 'forge-tests (draft PR, skipped)' || needs.push-dedupe.outputs.skip == 'true' && 'forge-tests (duplicate push run, skipped)' || 'forge-tests' }}
     needs: [push-dedupe, deps-prime]
-    if: ${{ !cancelled() && github.event.pull_request.draft != true && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
 
@@ -672,15 +693,18 @@ jobs:
 
     steps:
       - name: Checkout code
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         uses: actions/checkout@v5
 
       - name: Set up Java 25
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         uses: actions/setup-java@v5
         with:
           java-version: '25'
           distribution: 'temurin'
 
       - name: Restore Maven repository (full-set cache, saved by forge-tests)
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
@@ -695,16 +719,20 @@ jobs:
 
       # #3338: a failed-download marker (restored from an older entry) would make this job skip the retry of a 429.
       - name: Drop failed-download markers from the restored repository
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         run: .github/scripts/drop-failed-download-markers.sh
 
       - name: Apply the dependency delta fetched once by deps-prime (#3745)
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         uses: ./.github/actions/apply-m2-delta
 
       - name: Bootstrap annotation processors and Maven plugins
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         run: mvn install -B -DskipTests -pl jbct/jbct-maven-plugin,jbct/slice-processor,aether/pg-tools/pg-codegen -am
 
       # Prints every shard's predicted total; fails if one is over budget (raise the matrix list) or this shard is empty.
       - name: Plan this shard
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         id: plan
         run: |
           python3 -B -m unittest discover -s tools -p test_ember_shard.py
@@ -712,19 +740,22 @@ jobs:
           echo "classes=$classes" >> "$GITHUB_OUTPUT"
 
       - name: Install Ember's upstream modules
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         run: mvn install -B -DskipTests -pl aether/ember -am
 
       - name: Run Ember tests (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         run: mvn test -B -pl aether/ember -Dtest="${{ steps.plan.outputs.classes }}" -Dsurefire.failIfNoSpecifiedTests=false
         timeout-minutes: 30
 
       # The plan-completed gate passes a run with zero tests; this fails one. Every class assigned to this shard must have reported.
       - name: Verify this shard ran its classes
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         run: python3 -B tools/ember-shard.py --shards "$SHARDS" --index "$SHARD" --verify aether/ember/target/surefire-reports
 
       - name: Upload Ember test results
         uses: actions/upload-artifact@v6
-        if: always()
+        if: always() && needs.push-dedupe.outputs.docs_only != 'true'
         with:
           name: ember-test-results-${{ matrix.shard }}
           if-no-files-found: error
@@ -751,15 +782,18 @@ jobs:
 
     steps:
       - name: Checkout code
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         uses: actions/checkout@v5
 
       - name: Set up Java 25
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         uses: actions/setup-java@v5
         with:
           java-version: '25'
           distribution: 'temurin'
 
       - name: Restore Maven repository (full-set cache, saved by forge-tests)
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
@@ -774,16 +808,20 @@ jobs:
 
       # #3338: a failed-download marker (restored from an older entry) would make this job skip the retry of a 429.
       - name: Drop failed-download markers from the restored repository
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         run: .github/scripts/drop-failed-download-markers.sh
 
       - name: Apply the dependency delta fetched once by deps-prime (#3745)
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         uses: ./.github/actions/apply-m2-delta
 
       - name: Bootstrap annotation processors and Maven plugins
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         run: mvn install -B -DskipTests -pl jbct/jbct-maven-plugin,jbct/slice-processor,aether/pg-tools/pg-codegen -am
 
       # Prints every shard's predicted total; fails if one is over budget (raise the matrix list) or this shard is empty.
       - name: Plan this shard
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         id: plan
         run: |
           python3 -B -m unittest discover -s tools -p test_consensus_shard.py
@@ -791,19 +829,22 @@ jobs:
           echo "classes=$classes" >> "$GITHUB_OUTPUT"
 
       - name: Install Consensus's upstream modules
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         run: mvn install -B -DskipTests -pl integrations/consensus -am
 
       - name: Run Consensus tests (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         run: mvn test -B -pl integrations/consensus -Dtest="${{ steps.plan.outputs.classes }}" -Dsurefire.failIfNoSpecifiedTests=false
         timeout-minutes: 25
 
       # The plan-completed gate passes a run with zero tests; this fails one. Every class assigned to this shard must have reported.
       - name: Verify this shard ran its classes
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         run: python3 -B tools/ember-shard.py --module consensus --shards "$SHARDS" --index "$SHARD" --verify integrations/consensus/target/surefire-reports
 
       - name: Upload Consensus test results
         uses: actions/upload-artifact@v6
-        if: always()
+        if: always() && needs.push-dedupe.outputs.docs_only != 'true'
         with:
           name: consensus-test-results-${{ matrix.shard }}
           if-no-files-found: error
@@ -816,7 +857,7 @@ jobs:
   # job excludes the tag (tools/check-quarantine.py); this job clears each exclusion and selects only the tag.
   quarantine:
     needs: push-dedupe
-    if: github.event.pull_request.draft != true && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true'
+    if: github.event.pull_request.draft != true && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true' && needs.push-dedupe.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -917,7 +958,7 @@ jobs:
   stub-suites:
     name: ${{ github.event.pull_request.draft == true && 'stub-suites (draft PR, skipped)' || needs.push-dedupe.outputs.skip == 'true' && 'stub-suites (duplicate push run, skipped)' || needs.push-dedupe.outputs.skip_tests == 'true' && 'stub-suites (merge queue tested this commit, skipped)' || 'stub-suites' }}
     needs: push-dedupe
-    if: github.event.pull_request.draft != true && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true'
+    if: github.event.pull_request.draft != true && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true' && needs.push-dedupe.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
