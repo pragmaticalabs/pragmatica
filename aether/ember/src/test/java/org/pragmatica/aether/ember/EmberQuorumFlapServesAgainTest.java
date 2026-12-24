@@ -19,6 +19,9 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.config.RepositoryType;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
+import org.pragmatica.aether.deployment.cluster.fsm2.SlicePair;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.Slice;
@@ -135,20 +138,39 @@ class EmberQuorumFlapServesAgainTest {
         assertThat(ids(cluster.allNodes())).as("the same nodes run: none drained").isEqualTo(ids(nodes));
     }
 
-    private static void assertEveryNodeAnswers(List<AetherNode> nodes) {
+    private void assertEveryNodeAnswers(List<AetherNode> nodes) {
         var deadline = System.currentTimeMillis() + STATE_BOUND_MS;
 
         while (!nodes.stream().allMatch(node -> "served".equals(call(node))) && System.currentTimeMillis() < deadline) {
             StreamTripwireSupport.sleepQuietly(200L);
         }
-        assertThat(nodes).as("every node listed ACTIVE answers with its own instance: %s", nodes.stream().map(EmberQuorumFlapServesAgainTest::described).toList())
+        assertThat(nodes).as("every node listed ACTIVE answers with its own instance: %s", nodes.stream().map(this::described).toList())
                          .allMatch(node -> "served".equals(call(node)));
     }
 
-    /// The answer of a node and what its machine holds for the slice.
-    private static String described(AetherNode node) {
+    /// The answer of a node, what its machine holds for the slice, and what the leader holds for the node.
+    private String described(AetherNode node) {
         return "\n" + node.self() + " call=" + call(node) + " local=" + serves(node) + " held=" + HELD.get() + " record="
-               + node.deploymentWiring().system().map(system -> String.valueOf(system.nodeInterpreter().model().instances().get(SLICE))).or("no system");
+               + node.deploymentWiring().system().map(system -> String.valueOf(system.nodeInterpreter().model().instances().get(SLICE))).or("no system")
+               + " leaderView=" + leaderView(node.self());
+    }
+
+    /// The goal, the committed row and the departure record of a node, as the leader sees them.
+    private String leaderView(NodeId node) {
+        return cluster.currentLeader()
+                      .flatMap(cluster::getNode)
+                      .map(leader -> leader.self() + ": " + leader.deploymentWiring().system().map(system -> seen(system.clusterInterpreter().state(), node)).or("no system"))
+                      .or("no leader");
+    }
+
+    private static String seen(ClusterState state, NodeId node) {
+        return state instanceof ClusterState.Active active
+               ? seen(active.model(), SlicePair.slicePair(node, SLICE))
+               : "not active: " + state.getClass().getSimpleName();
+    }
+
+    private static String seen(ClusterModel model, SlicePair pair) {
+        return "goal=" + model.desired(pair) + " pendingGoal=" + model.hasPendingGoal(pair) + " row=" + model.observed(pair) + " departure=" + model.record(pair.node());
     }
 
     private void startWithTheSlice() throws IOException {
@@ -176,9 +198,10 @@ class EmberQuorumFlapServesAgainTest {
         return created;
     }
 
-    /// Every node goes silent at once, so each finds itself isolated and reports the loss in about 6 s; a node that still hears a peer waits
-    /// about 10 s more. The heal must come before the split timeout (15 s) drains a node. A node that has not readmitted its peers yet
-    /// notices a new loss much later, so the views are complete first.
+    /// Every node goes silent at once. A node that finds itself isolated reports the loss in about 6 s; one that keeps a peer SUSPECT reports it
+    /// only when the split timeout (15 s) evicts the peer, 16 to 18 s in all, so such a loss can also start the split drain. The same setting
+    /// drives both, so a longer split timeout only makes that loss longer. A node that has not readmitted its peers yet notices a new loss much
+    /// later, so the views are complete first.
     private static void loseQuorum(List<AetherNode> nodes) {
         awaitUntil(() -> nodes.stream().allMatch(EmberQuorumFlapServesAgainTest::seesEveryNode), STATE_BOUND_MS, "every node sees the others before the loss");
         var before = nodes.stream().map(EmberQuorumFlapServesAgainTest::losses).toList();
