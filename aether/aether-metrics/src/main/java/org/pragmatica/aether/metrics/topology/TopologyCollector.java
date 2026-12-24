@@ -18,9 +18,11 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.TopologyManager;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -100,6 +102,8 @@ public final class TopologyCollector {
         return unitResult();
     }
 
+    /// Current topology. Fails with [SliceInfoUnavailable] when the slice rows cannot be read: a topology without them
+    /// would read as a cluster that runs no slices.
     public Result<ClusterTopology> snapshot() {
         var topology = option(topologyManager.get());
         var leader = option(leaderManager.get());
@@ -112,20 +116,27 @@ public final class TopologyCollector {
         }
 
         Option<String> leaderId = leader.flatMap(LeaderManager::leader).map(NodeId::id);
+        int quorumSize = topology.map(TopologyManager::quorumSize).or(0);
+
+        return rows.map(this::collectSliceInfo)
+                   .or(success(Map.of()))
+                   .map(sliceInfos -> assembleTopology(leaderId, quorumSize, sliceInfos));
+    }
+
+    private ClusterTopology assembleTopology(Option<String> leaderId,
+                                             int quorumSize,
+                                             Map<String, ClusterTopology.SliceInfo> sliceInfos) {
         var nodeInfos = buildNodeInfos(leaderId);
         int healthyCount = countHealthyNodes();
-        Map<String, ClusterTopology.SliceInfo> sliceInfos = rows.map(this::collectSliceInfo).or(Map.of());
-        int totalNodes = nodeInfos.size();
-        int quorumSize = topology.map(TopologyManager::quorumSize).or(0);
         boolean hasQuorum = healthyCount >= quorumSize;
 
-        return success(new ClusterTopology(totalNodes,
-                                           healthyCount,
-                                           quorumSize,
-                                           hasQuorum,
-                                           leaderId,
-                                           nodeInfos,
-                                           sliceInfos));
+        return new ClusterTopology(nodeInfos.size(),
+                                   healthyCount,
+                                   quorumSize,
+                                   hasQuorum,
+                                   leaderId,
+                                   nodeInfos,
+                                   sliceInfos);
     }
 
     private void registerSelf(TopologyManager m) {
@@ -159,18 +170,16 @@ public final class TopologyCollector {
                                .count();
     }
 
-    private Map<String, ClusterTopology.SliceInfo> collectSliceInfo(SliceRows rows) {
+    private Result<Map<String, ClusterTopology.SliceInfo>> collectSliceInfo(SliceRows rows) {
+        return Result.lift(SliceInfoUnavailable::sliceInfoUnavailable, () -> readSliceInfo(rows));
+    }
+
+    private Map<String, ClusterTopology.SliceInfo> readSliceInfo(SliceRows rows) {
+        var sliceCounts = new HashMap<String, Map<String, Integer>>();
         Map<String, ClusterTopology.SliceInfo> sliceInfos = new HashMap<>();
 
-        try {
-            var sliceCounts = new HashMap<String, Map<String, Integer>>();
-
-            rows.source().forEachRow(rows.store(), (node, artifact, _) -> countSlice(sliceCounts, node, artifact));
-            sliceCounts.forEach((artifact, distribution) -> sliceInfos.put(artifact,
-                                                                           buildSliceInfo(artifact, distribution)));
-        } catch (Exception e) {
-            log.debug("Failed to collect slice info: {}", e.getMessage());
-        }
+        rows.source().forEachRow(rows.store(), (node, artifact, _) -> countSlice(sliceCounts, node, artifact));
+        sliceCounts.forEach((artifact, distribution) -> sliceInfos.put(artifact, buildSliceInfo(artifact, distribution)));
 
         return sliceInfos;
     }
@@ -183,5 +192,17 @@ public final class TopologyCollector {
 
     private void countSlice(Map<String, Map<String, Integer>> sliceCounts, NodeId node, Artifact artifact) {
         sliceCounts.computeIfAbsent(artifact.asString(), _ -> new HashMap<>()).merge(node.id(), 1, Integer::sum);
+    }
+
+    /// The slice rows could not be read, so no topology is reported.
+    public record SliceInfoUnavailable(Cause origin) implements Cause.Wrapped {
+        public static SliceInfoUnavailable sliceInfoUnavailable(Throwable failure) {
+            return new SliceInfoUnavailable(Causes.fromThrowable(failure));
+        }
+
+        @Override
+        public String message() {
+            return "Slice information is unavailable: " + origin.message();
+        }
     }
 }

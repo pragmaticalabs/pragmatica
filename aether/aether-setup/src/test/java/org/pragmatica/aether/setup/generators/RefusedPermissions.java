@@ -23,9 +23,7 @@ import static org.assertj.core.api.Assertions.fail;
 
 /// #4548: generates into a zip file system, which has no POSIX permissions: every write succeeds there and every
 /// permission change is refused.
-final class RefusedPermissions {
-    private RefusedPermissions() {}
-
+sealed interface RefusedPermissions {
     static void assertGenerationFails(Generator generator, AetherConfig config, Path tempDir, String... scripts) {
         try (var zip = zipFileSystem(tempDir.resolve("output.zip"))) {
             var outputDir = zip.getPath("/out");
@@ -42,16 +40,16 @@ final class RefusedPermissions {
         assertThat(cause.stream()).as(cause.message())
                   .allSatisfy(each -> assertThat(each).isInstanceOf(FileError.PermissionFailed.class))
                   .extracting(each -> ((FileError.PermissionFailed) each).path())
-                  .containsExactlyInAnyOrder(Arrays.stream(scripts)
-                                                             .map(outputDir::resolve)
-                                                             .toArray(Path[]::new));
-
+                  .containsExactlyInAnyOrder(Arrays.stream(scripts).map(outputDir::resolve).toArray(Path[]::new));
         for (var script : scripts) {
             assertThat(Files.exists(outputDir.resolve(script))).as("control: %s was written", script).isTrue();
         }
     }
 
     private static FileSystem zipFileSystem(Path archive) throws IOException {
-        return FileSystems.newFileSystem(URI.create("jar:" + archive.toUri()), Map.of("create", "true"));
+        return FileSystems.newFileSystem(URI.create("jar:" + archive.toUri()),
+                                         Map.of("create", "true"));
     }
+
+    record unused() implements RefusedPermissions {}
 }
