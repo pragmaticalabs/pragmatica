@@ -600,7 +600,7 @@ class EntityCommittedReadTest {
         var candidate = fold.checkpointCandidate(0, -1L).unwrap();
 
         assertThat(candidate.throughOffset()).as("control: the claim is below the uncommitted record").isEqualTo(0L);
-        substrate.saveCheckpoint(KEYSPACE, 0, candidate.throughOffset(), candidate.snapshot(), candidate.lineage()).await();
+        substrate.saveCheckpoint(KEYSPACE, 0, candidate.throughOffset(), candidate.snapshot(), candidate.lineage(), candidate.generation()).await();
     }
 
     /// The failover: the uncommitted record at offset 1 is gone, the successor's own record takes the offset and commits, and a fresh fold (another
