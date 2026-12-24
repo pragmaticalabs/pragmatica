@@ -292,6 +292,22 @@ class BackupRemoteRegistrarTest {
         assertThat(warnings).isEmpty();
     }
 
+    /// A node that hands leadership to another one before "no remote" is replaced is a follower of that setting, and warns at that change.
+    @Test
+    void lossOfTheOwnLeadership_toAnotherNode_whileNoRemoteStands_warnsOnce() {
+        commitSetting(NO_REMOTE);
+        var registrar = registrar(true, this::countedFailure);
+
+        lead(registrar);
+        assertThat(submitted).as("precondition: the replacement was submitted and did not land").hasSize(1);
+        assertThat(warnings).isEmpty();
+
+        commitLeader(OTHER);
+        follow(registrar);
+
+        assertWarnedOnce();
+    }
+
     @Test
     void follower_withTheCommittedSetting_doesNotWarn() {
         commitSetting(REMOTE);
