@@ -13,15 +13,19 @@ import java.util.concurrent.CountDownLatch;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.pragmatica.aether.node.StorageFactory.StorageSetup;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.storage.MetadataSnapshot;
 import org.pragmatica.storage.SnapshotManager;
 
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #4419: the volume of an instance is given up by the end of its final snapshot, so a start of the snapshots that throws must not keep the
 /// volume of an instance it did not reach. A missing setup stands in for whatever throws there.
@@ -52,6 +56,18 @@ class FinalSnapshotsTest {
         held.countDown();
 
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(ended).containsOnlyOnce(STREAMS));
+    }
+
+    /// The stop cannot tell a write that did not happen from one it did not hear of in time, so it claims neither.
+    @Test
+    @Timeout(value = 30, unit = SECONDS)
+    void anOverrun_isReportedAsNotConfirmed_notAsNotWritten() {
+        var snapshots = FinalSnapshots.started(Map.of(STREAMS, streams()), timeSpan(50).millis(), this::awaitRelease, ended::add);
+        var said = snapshots.settled().await().fold(Cause::message, _ -> "no failure");
+
+        assertThat(said).contains("final metadata snapshot of storage '" + STREAMS + "' was not confirmed written within 50 ms",
+                                  "may still have been written")
+                        .doesNotContain("is not written");
     }
 
     private void start(Map<String, StorageSetup> setups) {

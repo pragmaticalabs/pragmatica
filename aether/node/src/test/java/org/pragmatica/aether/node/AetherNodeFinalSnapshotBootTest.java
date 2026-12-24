@@ -18,6 +18,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.pragmatica.aether.node.storage.StorageIdentityLock;
 import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.config.ConfigurationProvider;
@@ -25,6 +26,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.MountClaim;
+import org.pragmatica.storage.SnapshotManager;
 import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.testlogging.SourceWalk;
 
@@ -104,18 +106,38 @@ class AetherNodeFinalSnapshotBootTest {
     /// One instance's snapshot directory cannot be written: the stop names it once and the other instances are written.
     @Test
     @Timeout(value = 90, unit = SECONDS)
-    void stop_withAFinalSnapshotThatFails_goesOn_andWarnsOnceAboutThatInstance() throws IOException {
+    void stop_withAFinalSnapshotThatFails_goesOn_isReportedWithItsCause_andWarnsOnceAboutThatInstance() throws IOException {
         node = boot();
         replaceWithAFile(tempDir.resolve("metadata-snapshots"));
 
         try (var logs = LogCapture.capture(NODE_PACKAGE, Level.WARN, false)) {
-            node.stop().await(AetherNode.STOP_BUDGET).unwrap();
+            var report = node.stop().await(AetherNode.STOP_BUDGET).unwrap();
 
+            assertThat(report.isClean()).as("a stop that did not save the metadata is not clean").isFalse();
+            assertThat(report.summary()).contains("final metadata snapshot of storage 'artifacts' was not written", "metadata-snapshots");
             assertThat(finalSnapshotLines(logs, "artifacts")).hasSize(1);
             assertThat(finalSnapshotLines(logs, StorageFactory.STREAMS_NAME)).isEmpty();
         }
 
         assertThat(claimedVolumes()).as("every claim is given up").isNotEmpty().allMatch(AetherNodeFinalSnapshotBootTest::isFree);
+    }
+
+    /// A node without a storage id keeps no stream data on disk, so its streams instance expects no snapshot, and the stop says nothing.
+    @Test
+    @Timeout(value = 90, unit = SECONDS)
+    void stop_ofANodeThatKeepsNoStreamDataOnDisk_isClean_andSaysNothingOfItsSnapshot() throws IOException {
+        Files.writeString(tempDir.resolve(StorageIdentityLock.CLAIM_DIR), "not a directory");
+        node = boot();
+
+        assertThat(node.storageSetups().get(StorageFactory.STREAMS_NAME).snapshotManager()).as("fixture: streams keeps nothing on disk")
+                                                                                          .isSameAs(SnapshotManager.NOOP);
+
+        try (var logs = LogCapture.capture(NODE_PACKAGE, Level.WARN, false)) {
+            var report = node.stop().await(AetherNode.STOP_BUDGET).unwrap();
+
+            assertThat(report.isClean()).as(report.summary()).isTrue();
+            assertThat(finalSnapshotLines(logs, StorageFactory.STREAMS_NAME)).isEmpty();
+        }
     }
 
     private static List<String> finalSnapshotLines(LogCapture logs, String instance) {
