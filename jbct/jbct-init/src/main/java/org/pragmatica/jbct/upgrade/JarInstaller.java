@@ -38,6 +38,11 @@ public final class JarInstaller {
         return new JarInstaller(HttpClients.httpOperations());
     }
 
+    /// Create a JAR installer over the given HTTP operations (for testing).
+    static JarInstaller jarInstaller(HttpOperations http) {
+        return new JarInstaller(http);
+    }
+
     /// Get the default installation path (~/.jbct/lib/jbct.jar).
     public static Path defaultInstallPath() {
         return Option.option(System.getProperty("user.home"))
