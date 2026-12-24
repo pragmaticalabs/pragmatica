@@ -1091,8 +1091,12 @@ class RebuildEquivalenceTest {
 
     /// The counted nodes follow their goals and drop the row of an instance they unloaded, one tick a round.
     private static void play(FsmHarness h, int rounds) {
+        play(h, rounds, SLICES);
+    }
+
+    private static void play(FsmHarness h, int rounds, List<Artifact> followed) {
         for (var round = 0; round < rounds; round++) {
-            nodes(h).forEach(node -> SLICES.forEach(node::follows));
+            nodes(h).forEach(node -> followed.forEach(node::follows));
             h.drain();
             dropUnloadedRows(h);
             tick(h);
@@ -1120,7 +1124,7 @@ class RebuildEquivalenceTest {
 
         publishNext(h, "1.0.0", "a1", Option.none(), ORDERS);
         publishNext(h, "2.0.0", "a2", Option.none(), ORDERS_V2);
-        play(h, SETTLED);
+        playWhileOrdersV1DoesNotStart(h);
         assertThat(outcomeOf(h, "2.0.0").status()).as("control: 2.0.0 is closed").isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
         assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("control: 1.0.0 is open").isTrue();
         changeLeader(h, Order.SORTED);
@@ -1256,12 +1260,17 @@ class RebuildEquivalenceTest {
         return h;
     }
 
+    /// The nodes report nothing for the slice of 1.0.0: one ACTIVE instance of it would close the apply that the scenario needs open.
+    private static void playWhileOrdersV1DoesNotStart(FsmHarness h) {
+        play(h, SETTLED, SLICES.stream().filter(slice -> !slice.equals(ORDERS)).toList());
+    }
+
     /// 1.0.0 over `old`, then 2.0.0 over 1.0.0; 2.0.0 is deployed and the deadline of 1.0.0 passes.
     private static void overtake(FsmHarness h, AppBlueprintValue old, boolean takeover, Artifact... slices) {
         var first = publishNext(h, "1.0.0", "a1", Option.some(old), slices);
 
         publishNext(h, "2.0.0", "a2", Option.some(first), ORDERS_V2);
-        play(h, SETTLED);
+        playWhileOrdersV1DoesNotStart(h);
         assertThat(outcomeOf(h, "1.0.0").status()).as("control: 1.0.0 is open").isEqualTo(DeploymentOutcomeStatus.IN_PROGRESS);
         assertThat(outcomeOf(h, "2.0.0").status()).as("control: 2.0.0 is deployed").isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
         if (takeover) {
