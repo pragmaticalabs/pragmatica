@@ -40,6 +40,8 @@ import org.pragmatica.lang.Functions.*;
 import org.pragmatica.lang.Tuple.*;
 import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.HeldAwait;
+import org.pragmatica.lang.utils.TaskCount;
 import org.pragmatica.lang.utils.Time;
 import org.pragmatica.lang.utils.Causes;
 
@@ -3326,7 +3328,7 @@ enum AsyncExecutor {
             return;
         }
 
-        var counted = control.task(task);
+        var counted = TaskCount.submitted(task);
         var accepted = false;
 
         try {
@@ -3464,7 +3466,7 @@ final class PromiseImpl<T> implements Promise<T> {
         var control = Time.control();
 
         if (control != null) {
-            return awaitOn(control.waiter(), Long.MAX_VALUE);
+            return awaitOn(HeldAwait.heldAwait(control), Long.MAX_VALUE);
         }
 
         push(new CompletionJoin<>(thread));
@@ -3509,7 +3511,7 @@ final class PromiseImpl<T> implements Promise<T> {
         var control = Time.control();
 
         if (control != null) {
-            return awaitOn(control.waiter(), timeout.nanos());
+            return awaitOn(HeldAwait.heldAwait(control), timeout.nanos());
         }
 
         push(new CompletionJoin<>(thread));
@@ -3531,7 +3533,7 @@ final class PromiseImpl<T> implements Promise<T> {
     }
 
     /// Both forms of `await` under a controlling clock: the waiter parks, and measures the timeout, on that clock.
-    private Result<T> awaitOn(Time.Waiter waiter, long timeoutNanos) {
+    private Result<T> awaitOn(HeldAwait waiter, long timeoutNanos) {
         push(new CompletionJoin<>(Thread.currentThread(), waiter));
         waiter.await(() -> result != null, timeoutNanos);
         if (result != null) {
@@ -3945,13 +3947,13 @@ final class PromiseImpl<T> implements Promise<T> {
 
     final static class CompletionJoin<T> extends Completion<T> implements CompletionMarker {
         private final Thread thread;
-        private final Time.Waiter waiter;
+        private final HeldAwait waiter;
 
         CompletionJoin(Thread thread) {
             this(thread, null);
         }
 
-        CompletionJoin(Thread thread, Time.Waiter waiter) {
+        CompletionJoin(Thread thread, HeldAwait waiter) {
             this.waiter = waiter;
             this.thread = thread;
         }

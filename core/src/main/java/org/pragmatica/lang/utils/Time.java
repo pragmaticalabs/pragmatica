@@ -40,26 +40,16 @@ public final class Time {
                                Executor runner,
                                Function<Runnable, ScheduledFuture<?>> system);
 
-        /// A task that counts as running from this call until it returns from `run`, or is abandoned.
-        Task task(Runnable body);
-        /// The calling thread, about to wait for a promise.
-        Waiter waiter();
-    }
+        /// True on the thread that holds time: its `await` moves time instead of parking.
+        boolean holdsOnThisThread();
 
-    public interface Task extends Runnable {
-        /// The task was never started (its executor refused it).
-        Unit abandon();
-    }
-
-    public interface Waiter {
-        /// Returns when `resolved` holds, when `timeoutNanos` has passed on this clock (`Long.MAX_VALUE`: never), or when
-        /// the thread is interrupted (the flag stays set).
+        /// `await` on the holding thread, with `timeoutNanos` of held time (`Long.MAX_VALUE`: no limit of its own).
         @Contract
-        void await(BooleanSupplier resolved, long timeoutNanos);
+        void drive(BooleanSupplier resolved, long timeoutNanos);
 
-        /// The promise was resolved: the waiter counts as running again, then wakes.
-        @Contract
-        void wake();
+        /// Arms `expire` after `timeoutNanos` of held time; null when time is not held.
+        @NullReturn
+        ScheduledFuture<?> limit(long timeoutNanos, Runnable expire);
     }
 
     /// The controlling clock, or null on the system clock.
@@ -107,7 +97,7 @@ public final class Time {
 
         return CONTROL == null
                ? builder.start(task)
-               : builder.start(CONTROL.task(task));
+               : builder.start(TaskCount.submitted(task));
     }
 
     @NullReturn

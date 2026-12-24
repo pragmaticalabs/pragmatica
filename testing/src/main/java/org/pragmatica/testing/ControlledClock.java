@@ -2,10 +2,8 @@ package org.pragmatica.testing;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Random;
-import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.Executor;
@@ -19,30 +17,29 @@ import java.util.stream.Stream;
 
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.TaskCount;
 import org.pragmatica.lang.utils.Time;
 
 
 /// The [Time.Control] of this module, found by `ServiceLoader` wherever the module is on the class path.
 ///
 /// Until a test holds it (see [ControlledTime]) time is the system's and every timer goes to the system scheduler; only
-/// the running tasks are counted. While held, time stands still, timers are kept here, and they run only when the
-/// holding thread moves time. **Quiet** means no counted task is running: a task counts from its submission to its end,
-/// except while it is parked in `await`, and counts again before whoever resolves the promise wakes it.
+/// the running tasks are counted ([TaskCount]). While held, time stands still, timers are kept here, and they run only
+/// when the holding thread moves time. **Quiet** means the count is zero.
 ///
-/// All state is one per JVM, guarded by `LOCK`. A thread that the library did not start (Netty, QUIC, a test's own
-/// `new Thread`) is not seen.
+/// The clock and the timers are one per JVM, guarded by `LOCK`. A thread that the library did not start (Netty, QUIC, a
+/// test's own `new Thread`) is not seen.
 public final class ControlledClock implements Time.Control {
     /// Timers that may run at one instant before the run is taken for an endless loop.
     private static final int SAME_INSTANT_LIMIT = 10_000;
     private static final Object LOCK = new Object();
-    private static final ThreadLocal<Counted> CURRENT = new ThreadLocal<>();
-    private static final Set<Counted> RUNNING = new LinkedHashSet<>();
     private static final TreeMap<Long, List<Timer>> TIMERS = new TreeMap<>();
     private static volatile long offsetNanos;
     private static volatile Thread holder;
     private static long heldNanos;
     private static long baseNanos;
     private static long baseMillis;
+    private static long wallStepMillis;
     private static long quietLimitNanos;
     private static long seed;
     private static Random random;
@@ -60,7 +57,7 @@ public final class ControlledClock implements Time.Control {
         synchronized (LOCK) {
             return holder == null
                    ? System.currentTimeMillis() + TimeUnit.NANOSECONDS.toMillis(offsetNanos)
-                   : baseMillis + TimeUnit.NANOSECONDS.toMillis(heldNanos - baseNanos);
+                   : baseMillis + TimeUnit.NANOSECONDS.toMillis(heldNanos - baseNanos) + wallStepMillis;
         }
     }
 
@@ -81,32 +78,67 @@ public final class ControlledClock implements Time.Control {
             }
         }
 
-        return system.apply(() -> task(body).run());
+        return system.apply(() -> TaskCount.submitted(body).run());
     }
 
     @Override
-    public Time.Task task(Runnable body) {
-        var task = new Counted(body);
+    public boolean holdsOnThisThread() {
+        return Thread.currentThread() == holder;
+    }
 
-        synchronized (LOCK) {
-            RUNNING.add(task);
+    /// `await` on the holding thread moves time, as `ControlledTime.until` does.
+    @Override
+    @Contract
+    public void drive(BooleanSupplier resolved, long timeoutNanos) {
+        var end = nanosAfter(timeoutNanos);
+        var started = System.nanoTime();
+        // A task run inline on the holding thread must not wait for itself to become quiet.
+        var own = TaskCount.current() == null
+                  ? 0
+                  : 1;
+
+        awaitQuiet(own);
+        while (!resolved.getAsBoolean() && !Thread.currentThread().isInterrupted()) {
+            var fired = fireNext(end);
+
+            if (!fired && end != Long.MAX_VALUE) {
+                moveTo(end);
+
+                return;
+            }
+
+            if (end == Long.MAX_VALUE && System.nanoTime() - started > quietLimitNanos) {
+                throw failure("await() on the holding thread did not return; " + pendingTimers()
+                             + " timers armed, none of them resolves the promise");
+            }
+
+            if (!fired) {
+                // Only a thread the library did not start can still resolve it.
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+            }
+
+            awaitQuiet(own);
         }
-
-        return task;
     }
 
     @Override
-    public Time.Waiter waiter() {
-        return new Parker(Thread.currentThread(), CURRENT.get());
+    public ScheduledFuture<?> limit(long timeoutNanos, Runnable expire) {
+        synchronized (LOCK) {
+            return holder == null
+                   ? null
+                   : add(new Timer(expire, heldNanos + Math.max(0L, timeoutNanos), 0L, Runnable::run, true));
+        }
     }
 
     static Unit hold(long chosenSeed, long limitNanos) {
         synchronized (LOCK) {
             if (holder != null) {
+    @Contract
                 throw new IllegalStateException("Time is already held by " + holder.getName()
                                                + ": one controlled test at a time per JVM");
             }
 
+            wallStepMillis = 0;
             baseNanos = now();
             baseMillis = System.currentTimeMillis() + TimeUnit.NANOSECONDS.toMillis(offsetNanos);
             heldNanos = baseNanos;
@@ -136,6 +168,16 @@ public final class ControlledClock implements Time.Control {
         return Unit.unit();
     }
 
+    /// Steps the wall clock alone; timers and `nanos` do not move. It lasts until time is released.
+    static Unit stepWall(long millis) {
+        synchronized (LOCK) {
+            requireHolder();
+            wallStepMillis += millis;
+        }
+
+        return Unit.unit();
+    }
+
     static int pendingTimers() {
         synchronized (LOCK) {
             return TIMERS.values()
@@ -145,19 +187,13 @@ public final class ControlledClock implements Time.Control {
         }
     }
 
-    static int runningTasks() {
-        synchronized (LOCK) {
-            return RUNNING.size();
-        }
-    }
-
     /// Runs every timer due in the span, one at a time, each followed by quiet and by `stop`. Returns true as soon as
     /// `stop` holds; otherwise moves time to the end of the span and returns false.
     static boolean drive(long spanNanos, BooleanSupplier stop) {
         requireHolder();
         var end = nanosAfter(spanNanos);
 
-        awaitQuiet();
+        awaitQuiet(0);
         while (!stop.getAsBoolean()) {
             if (!fireNext(end)) {
                 moveTo(end);
@@ -165,7 +201,7 @@ public final class ControlledClock implements Time.Control {
                 return false;
             }
 
-            awaitQuiet();
+            awaitQuiet(0);
         }
 
         return true;
@@ -187,6 +223,7 @@ public final class ControlledClock implements Time.Control {
 
     private static void requireHolder() {
         if (Thread.currentThread() != holder) {
+    @Contract
             throw new IllegalStateException("Only the thread that holds time may move it");
         }
     }
@@ -206,40 +243,48 @@ public final class ControlledClock implements Time.Control {
         return timer;
     }
 
+    /// Waits until no counted task runs but the `own` ones of the calling thread. The count is polled: a test waits
+    /// microseconds, and nothing has to signal it.
     @Contract
-    private static void awaitQuiet() {
+    private static void awaitQuiet(int own) {
         var started = System.nanoTime();
 
-        synchronized (LOCK) {
-            while (!RUNNING.isEmpty()) {
-                var left = quietLimitNanos - (System.nanoTime() - started);
+        for (var spins = 0; TaskCount.running() > own; spins++) {
+            if (System.nanoTime() - started > quietLimitNanos) {
+                throw failure("Not quiet after " + TimeUnit.NANOSECONDS.toMillis(quietLimitNanos)
+                             + " ms of real time; still running:\n" + describeRunning());
+            }
 
-                if (left <= 0) {
-                    throw failure("Not quiet after " + TimeUnit.NANOSECONDS.toMillis(quietLimitNanos)
-                                 + " ms of real time; still running:\n" + describeRunning());
-                }
+            if (Thread.currentThread().isInterrupted()) {
+                throw failure("Interrupted while waiting for quiet");
+            }
 
-                pause(left);
+            if (spins < 100) {
+                Thread.yield ();
+            } else {
+                LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(50));
             }
         }
     }
 
-    /// Called with `LOCK` held. An interrupt of the holder ends the test.
-    @Contract
-    private static void pause(long nanos) {
-        try {
-            TimeUnit.NANOSECONDS.timedWait(LOCK, nanos);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-
-            throw failure("Interrupted while waiting for quiet");
-        }
+    private static String describeRunning() {
+        return TaskCount.tasks()
+                        .stream()
+                        .map(ControlledClock::describe)
+                        .collect(Collectors.joining("\n"));
     }
 
-    private static String describeRunning() {
-        return RUNNING.stream()
-                      .map(Counted::describe)
-                      .collect(Collectors.joining("\n"));
+    private static String describe(TaskCount.Task task) {
+        var name = task.body().getClass().getName();
+        var running = task.thread();
+
+        return running == null
+               ? "  not started: " + name
+               : "  " + running
+                + " " + name + Stream.of(running.getStackTrace())
+                                     .limit(12)
+                                     .map(frame -> "\n      at " + frame)
+                                     .collect(Collectors.joining());
     }
 
     private static AssertionError failure(String message) {
@@ -249,7 +294,7 @@ public final class ControlledClock implements Time.Control {
     /// Runs the earliest timer due by `end`; of several due at one instant, a random one. False if there is none.
     private static boolean fireNext(long end) {
         Timer timer;
-        Time.Task task;
+        TaskCount.Task task;
 
         synchronized (LOCK) {
             var first = TIMERS.firstEntry();
@@ -259,8 +304,15 @@ public final class ControlledClock implements Time.Control {
             }
 
             var due = first.getValue();
+            var chosen = random.nextInt(due.size());
 
-            timer = due.remove(random.nextInt(due.size()));
+            timer = due.get(chosen);
+            // Counted before it leaves the queue. As on the system scheduler, a periodic body still running (parked in
+            // await) is not started again.
+            task = timer.inFlight
+                   ? null
+                   : TaskCount.submitted(timer::fire);
+            due.remove(chosen);
             if (due.isEmpty()) {
                 TIMERS.remove(first.getKey());
             }
@@ -269,6 +321,7 @@ public final class ControlledClock implements Time.Control {
                           ? 1
                           : sameInstant + 1;
             if (sameInstant > SAME_INSTANT_LIMIT) {
+    @Contract
                 throw failure("More than " + SAME_INSTANT_LIMIT
                              + " timers ran at one instant: a timer re-arms itself "
                              + "with no delay");
@@ -279,233 +332,29 @@ public final class ControlledClock implements Time.Control {
                 timer.due += timer.period;
                 add(timer);
             }
-            // As on the system scheduler, a periodic body still running (parked in await) is not started again.
-            if (timer.inFlight) {
+
+            if (task == null) {
                 return true;
             }
 
             timer.inFlight = true;
-            task = new Counted(timer::fire);
-            RUNNING.add((Counted) task);
         }
 
-        timer.runner.execute(task);
+        start(timer.runner, task);
 
         return true;
     }
 
-    private static final class Counted implements Time.Task {
-        private final Runnable body;
-        private volatile Thread thread;
+    @Contract
+    private static void start(Executor runner, TaskCount.Task task) {
+        var accepted = false;
 
-        private Counted(Runnable body) {
-            this.body = body;
-        }
-
-        @Override
-        @Contract
-        public void run() {
-            // Run inline by a counted task (a direct executor): the outer task already stands for this thread.
-            if (CURRENT.get() != null) {
-                abandon();
-                body.run();
-
-                return;
-            }
-
-            thread = Thread.currentThread();
-            CURRENT.set(this);
-            try {
-                body.run();
-            } finally {
-                CURRENT.remove();
-                abandon();
-            }
-        }
-
-        @Override
-        public Unit abandon() {
-            synchronized (LOCK) {
-                RUNNING.remove(this);
-                LOCK.notifyAll();
-            }
-
-            return Unit.unit();
-        }
-
-        private String describe() {
-            var running = thread;
-
-            return running == null
-                   ? "  not started: " + body.getClass()
-                                             .getName()
-                   : "  " + running
-                    + " " + body.getClass()
-                                .getName() + Stream.of(running.getStackTrace())
-                                                   .limit(12)
-                                                   .map(frame -> "\n      at " + frame)
-                                                   .collect(Collectors.joining());
-        }
-    }
-
-    private enum Wake {
-        NONE,
-        PARKED,
-        WOKEN
-    }
-
-    private static final class Parker implements Time.Waiter {
-        private final Thread thread;
-        private final Counted task;
-        private Wake state = Wake.NONE;
-        private boolean expired;
-
-        private Parker(Thread thread, Counted task) {
-            this.thread = thread;
-            this.task = task;
-        }
-
-        @Override
-        @Contract
-        public void await(BooleanSupplier resolved, long timeoutNanos) {
-            if (thread == holder) {
-                drive(resolved, timeoutNanos);
-            } else {
-                park(resolved, timeoutNanos);
-            }
-        }
-
-        @Override
-        @Contract
-        public void wake() {
-            synchronized (LOCK) {
-                if (state == Wake.PARKED && task != null) {
-                    RUNNING.add(task);
-                }
-
-                state = Wake.WOKEN;
-            }
-
-            LockSupport.unpark(thread);
-        }
-
-        /// `await` on the holding thread moves time, as `ControlledTime.until` does.
-        @Contract
-        private void drive(BooleanSupplier resolved, long timeoutNanos) {
-            var end = nanosAfter(timeoutNanos);
-            var started = System.nanoTime();
-            // A task run inline on the holding thread must not wait for itself to become quiet.
-            suspend();
-            try {
-                awaitQuiet();
-                while (!resolved.getAsBoolean() && !thread.isInterrupted()) {
-                    var fired = fireNext(end);
-
-                    if (!fired && end != Long.MAX_VALUE) {
-                        moveTo(end);
-
-                        return;
-                    }
-
-                    if (end == Long.MAX_VALUE && System.nanoTime() - started > quietLimitNanos) {
-                        throw failure("await() on the holding thread did not return; " + pendingTimers()
-                                     + " timers armed, none of them resolves the promise");
-                    }
-
-                    if (!fired) {
-                        // Only a thread the library did not start can still resolve it.
-                        idle();
-                    }
-
-                    awaitQuiet();
-                }
-            } finally {
-                resume();
-            }
-        }
-
-        @Contract
-        private void idle() {
-            synchronized (LOCK) {
-                pause(TimeUnit.MILLISECONDS.toNanos(1));
-            }
-        }
-
-        @Contract
-        private void park(BooleanSupplier resolved, long timeoutNanos) {
-            var timed = timeoutNanos != Long.MAX_VALUE;
-            var deadline = System.nanoTime() + timeoutNanos;
-            var timer = timed
-                        ? heldDeadline(timeoutNanos)
-                        : null;
-
-            while (!thread.isInterrupted()) {
-                synchronized (LOCK) {
-                    if (state == Wake.WOKEN || expired || resolved.getAsBoolean()) {
-                        break;
-                    }
-
-                    suspend();
-                    state = Wake.PARKED;
-                    LOCK.notifyAll();
-                }
-
-                if (timed && timer == null) {
-                    LockSupport.parkNanos(this, deadline - System.nanoTime());
-                } else {
-                    LockSupport.park(this);
-                }
-
-                resume();
-                if (timed && timer == null && System.nanoTime() - deadline >= 0) {
-                    break;
-                }
-            }
-
-            if (timer != null) {
-                timer.cancel(false);
-            }
-        }
-
-        /// The timeout on held time, or null on system time, where the caller measures it.
-        private Timer heldDeadline(long timeoutNanos) {
-            synchronized (LOCK) {
-                return holder == null
-                       ? null
-                       : add(new Timer(this::expire, heldNanos + Math.max(0L, timeoutNanos), 0L, Runnable::run, true));
-            }
-        }
-
-        @Contract
-        private void expire() {
-            synchronized (LOCK) {
-                expired = true;
-            }
-
-            wake();
-        }
-
-        @Contract
-        private void suspend() {
-            if (task != null) {
-                synchronized (LOCK) {
-                    RUNNING.remove(task);
-                    LOCK.notifyAll();
-                }
-            }
-        }
-
-        /// Back from a park that may have ended without `wake`: count again.
-        @Contract
-        private void resume() {
-            synchronized (LOCK) {
-                if (task != null) {
-                    RUNNING.add(task);
-                }
-
-                if (state == Wake.PARKED) {
-                    state = Wake.NONE;
-                }
+        try {
+            runner.execute(task);
+            accepted = true;
+        } finally {
+            if (!accepted) {
+                task.abandon();
             }
         }
     }

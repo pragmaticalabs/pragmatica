@@ -1,5 +1,6 @@
 package org.pragmatica.testing;
 
+import java.time.Duration;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BooleanSupplier;
 
@@ -52,6 +53,13 @@ public final class ControlledTime implements BeforeEachCallback, AfterTestExecut
     @Contract
     public void advance(TimeSpan span) {
         ControlledClock.drive(span.nanos(), () -> false);
+    }
+
+    /// Steps the wall clock (`Time.millis`, `Time.instant`) alone, forward or back, as a corrected or wrong host clock
+    /// does. `Time.nanos` and the timers do not move; [#advance] moves both clocks.
+    @Contract
+    public void stepWall(Duration step) {
+        ControlledClock.stepWall(step.toMillis());
     }
 
     /// Moves from timer to timer until `condition` holds; fails if it does not within `limit`.

@@ -8,6 +8,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.SharedScheduler;
+import org.pragmatica.lang.utils.TaskCount;
 import org.pragmatica.lang.utils.Time;
 import org.pragmatica.lang.utils.TimeSource;
 
@@ -208,7 +210,143 @@ class ControlledTimeTest {
             time.advance(timeSpan(1).seconds());
 
             assertThat(timedOut).isTrue();
-            assertThat(ControlledClock.runningTasks()).isZero();
+            assertThat(TaskCount.running()).isZero();
+        }
+
+        @Test
+        void advance_taskThatThrows_leavesTheCountAtZero() {
+            Time.start("throws", () -> {
+                throw new IllegalStateException("expected by the test");
+            });
+            SharedScheduler.schedule(() -> {
+                throw new IllegalStateException("expected by the test");
+            }, timeSpan(1).seconds());
+            Promise.<Unit>promise()
+                   .async(_ -> {
+                       throw new IllegalStateException("expected by the test");
+                   });
+
+            time.advance(timeSpan(1).seconds());
+
+            assertThat(TaskCount.running()).isZero();
+        }
+
+        @Test
+        void await_foreignThread_isNotCounted() throws InterruptedException {
+            var promise = Promise.<Unit>promise();
+            var foreign = new Thread(promise::await);
+
+            foreign.start();
+            parked(foreign);
+
+            assertThat(TaskCount.running()).isZero();
+            promise.succeed(Unit.unit());
+            foreign.join();
+            time.advance(timeSpan(1).millis());
+            assertThat(TaskCount.running()).isZero();
+        }
+
+        @Test
+        void await_resolveRacingTimeout_keepsTheCountExact() {
+            var finished = new AtomicInteger();
+
+            for (var round = 0; round < 2_000; round++) {
+                var promise = Promise.<Unit>promise();
+
+                Time.start("waiter", () -> {
+                    promise.await(timeSpan(1).millis());
+                    finished.incrementAndGet();
+                });
+                SharedScheduler.schedule(() -> promise.succeed(Unit.unit()), timeSpan(1).millis());
+
+                time.advance(timeSpan(1).millis());
+
+                assertThat(TaskCount.running()).describedAs("round %d", round)
+                                               .isZero();
+                assertThat(finished.get()).describedAs("round %d", round)
+                                          .isEqualTo(round + 1);
+            }
+        }
+
+        /// An interrupt does not go through the library, so the waiter is joined before the count is read.
+        @Test
+        void await_interruptRacingResolve_neitherDoublesNorLosesTheCount() throws InterruptedException {
+            for (var round = 0; round < 2_000; round++) {
+                var promise = Promise.<Unit>promise();
+                var waiter = Time.start("waiter", () -> promise.await());
+
+                SharedScheduler.schedule(() -> promise.succeed(Unit.unit()), timeSpan(1).millis());
+                SharedScheduler.schedule(waiter::interrupt, timeSpan(1).millis());
+
+                time.advance(timeSpan(1).millis());
+                waiter.join();
+
+                assertThat(TaskCount.running()).describedAs("round %d", round)
+                                               .isZero();
+            }
+        }
+
+        @Test
+        void stepWall_movesTheWallClockAlone_advanceMovesBoth() {
+            var millis = Time.millis();
+            var nanos = Time.nanos();
+            var fired = new AtomicBoolean();
+
+            SharedScheduler.schedule(() -> fired.set(true), timeSpan(30).seconds());
+            time.stepWall(Duration.ofMinutes(5));
+
+            assertThat(Time.millis() - millis).isEqualTo(300_000);
+            assertThat(Time.instant()
+                           .toEpochMilli()).isEqualTo(Time.millis());
+            assertThat(Time.nanos()).isEqualTo(nanos);
+            assertThat(fired).isFalse();
+
+            time.stepWall(Duration.ofMinutes(-10));
+            time.advance(timeSpan(30).seconds());
+
+            assertThat(Time.millis() - millis).isEqualTo(-270_000);
+            assertThat(Time.nanos() - nanos).isEqualTo(timeSpan(30).seconds()
+                                                                   .nanos());
+            assertThat(fired).isTrue();
+        }
+
+        @Test
+        void getDelay_isMeasuredOnHeldTime() {
+            var handle = SharedScheduler.schedule(() -> {}, timeSpan(30).seconds());
+
+            time.advance(timeSpan(10).seconds());
+
+            assertThat(handle.getDelay(TimeUnit.SECONDS)).isEqualTo(20);
+        }
+
+        @Test
+        void advance_periodicBodyStillRunning_skipsTheRun() {
+            var starts = new AtomicInteger();
+            var release = Promise.<Unit>promise();
+            var handle = SharedScheduler.scheduleAtFixedRate(() -> {
+                starts.incrementAndGet();
+                release.await();
+            }, timeSpan(1).seconds());
+
+            time.advance(timeSpan(5).seconds());
+
+            assertThat(starts.get()).isEqualTo(1);
+            handle.cancel(false);
+            release.succeed(Unit.unit());
+            time.advance(timeSpan(1).seconds());
+        }
+
+        @Test
+        void advance_firedTimeout_runsOnTheTimeoutScheduler() {
+            var thread = new AtomicReference<String>();
+
+            Promise.<Unit>promise()
+                   .async(timeSpan(1).seconds(),
+                          _ -> thread.set(Thread.currentThread()
+                                                .getName()));
+            time.advance(timeSpan(1).seconds());
+
+            assertThat(thread.get()).startsWith("promise-timeout-scheduler-");
         }
 
         @Test
@@ -309,6 +447,12 @@ class ControlledTimeTest {
             }
 
             return List.copyOf(order);
+        }
+    }
+
+    private static void parked(Thread thread) {
+        while (thread.getState() != Thread.State.WAITING) {
+            Thread.onSpinWait();
         }
     }
 
