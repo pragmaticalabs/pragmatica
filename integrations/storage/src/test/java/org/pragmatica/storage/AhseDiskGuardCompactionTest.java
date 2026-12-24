@@ -8,9 +8,11 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn0;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -76,7 +78,15 @@ class AhseDiskGuardCompactionTest {
     }
 
     private AhseDiskGuard newGuard(long critical, long maxBlockBytes) {
-        return AhseDiskGuard.ahseDiskGuard(() -> Result.success(room.get() - used()),
+        return newGuard(() -> Result.success(room.get() - used()), critical, maxBlockBytes);
+    }
+
+    private AhseDiskGuard newGuard(Fn0<Result<Long>> reading) {
+        return newGuard(reading, CRITICAL, BLOCK);
+    }
+
+    private AhseDiskGuard newGuard(Fn0<Result<Long>> reading, long critical, long maxBlockBytes) {
+        return AhseDiskGuard.ahseDiskGuard(reading,
                                            nanos::get,
                                            AhseDiskGuard.Watermarks.watermarks(critical * 2, critical, HARD_FLOOR).unwrap(),
                                            maxBlockBytes,
@@ -102,6 +112,15 @@ class AhseDiskGuardCompactionTest {
 
         IntStream.range(0, RECORDS).forEach(i -> append(wal, i));
         wal.markSealed(SEALED);
+
+        return wal;
+    }
+
+    /// [#sealedLog] sealed through its last record.
+    private AppendLog logSealedInFull(String name) {
+        var wal = sealedLog(name);
+
+        wal.markSealed(RECORDS - 1);
 
         return wal;
     }
@@ -258,10 +277,78 @@ class AhseDiskGuardCompactionTest {
             assertThat(sizeOf(dir.resolve("a.wal"))).isEqualTo(SUFFIX);
             wal.close();
         }
+
+        /// A log sealed in full keeps nothing, so its compaction writes no bytes and gives back the whole file: it runs on a volume
+        /// with nothing left.
+        @Test
+        void truncate_ofALogSealedInFullOnAFullVolume_compacts() {
+            var wal = logSealedInFull("a.wal").withDiskGuard(guardAt(0));
+
+            assertDone(wal.truncate(RECORDS - 1));
+            assertThat(sizeOf(dir.resolve("a.wal"))).isZero();
+            wal.close();
+        }
+
+        /// The same on a volume that cannot be measured any more, where every write that takes room fails with the reading's cause.
+        @Test
+        void truncate_ofALogSealedInFullOnAVolumeThatCannotBeRead_compacts() {
+            var reading = new AtomicReference<Result<Long>>(Result.success(HARD_FLOOR));
+            var guard = newGuard(reading::get);
+            var wal = logSealedInFull("a.wal").withDiskGuard(guard);
+
+            reading.set(StorageError.WriteError.writeError("unreadable").result());
+            nanos.addAndGet(AhseDiskGuard.REFRESH_NANOS);
+            assertThat(failureOf(guard.admit(new AhseDiskGuard.LogRewrite(), 1))).isInstanceOf(StorageError.WriteError.class);
+            assertDone(wal.truncate(RECORDS - 1));
+            assertThat(sizeOf(dir.resolve("a.wal"))).isZero();
+            wal.close();
+        }
+
+        /// Only a log's own rewrite of no bytes passes: an anchor put asks for its value's length and writes a frame around it, so an
+        /// empty one still takes room.
+        @Test
+        void admit_ofNoBytesOfAnotherClass_keepsItsFloor() {
+            var guard = guardAt(HARD_FLOOR - 1);
+
+            assertRefusedForSpace(guard.admit(AhseDiskGuard.NORMAL, 0));
+            assertRefusedForSpace(guard.admit(new AhseDiskGuard.ReclaimProgress(), 0));
+        }
     }
 
     @Nested
     class ManyLogs {
+        /// Two seals at once, neither in a turn, take the room of a compaction (#4212): what is left above the hard floor is less than
+        /// one seal. Both logs were sealed in full, so both still shrink, and that space is what ends the shortage.
+        @Test
+        void truncate_ofTwoLogsWhoseSealsTookTheRoomOfACompaction_compactsBoth() {
+            var first = logSealedInFull("a.wal");
+            var second = logSealedInFull("b.wal");
+            var guard = guardAt(CRITICAL);
+
+            first.withDiskGuard(guard);
+            second.withDiskGuard(guard);
+            var seals = List.of(admittedSeal(guard), admittedSeal(guard));
+
+            writeSeal("a.block", seals.getFirst());
+            writeSeal("b.block", seals.getLast());
+            nanos.addAndGet(AhseDiskGuard.REFRESH_NANOS);
+            assertRefusedForSpace(guard.admit(new AhseDiskGuard.LogRewrite(), 1));
+            assertDone(first.truncate(RECORDS - 1));
+            assertDone(second.truncate(RECORDS - 1));
+            assertThat(sizeOf(dir.resolve("a.wal"))).as("the first log").isZero();
+            assertThat(sizeOf(dir.resolve("b.wal"))).as("the second log").isZero();
+            first.close();
+            second.close();
+        }
+
+        private static AhseDiskGuard.Reservation admittedSeal(AhseDiskGuard guard) {
+            return guard.admit(new AhseDiskGuard.ReclaimProgress(), BLOCK + ANCHOR).unwrap();
+        }
+
+        private void writeSeal(String name, AhseDiskGuard.Reservation seal) {
+            assertDone(seal.settle(Result.lift(() -> Files.write(dir.resolve(name), new byte[(int) (BLOCK + ANCHOR)]))));
+        }
+
         /// Must-fail (iv): two logs on one volume are given one guard, so what one has in flight the other cannot have: with room
         /// for one suffix above the seal, the second compaction is refused while the first holds its temp file.
         @Test
