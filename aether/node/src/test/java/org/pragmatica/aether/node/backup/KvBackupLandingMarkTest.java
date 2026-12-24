@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.backup;
 
+import java.io.File;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -269,6 +270,19 @@ class KvBackupLandingMarkTest {
         commitMeta(0, started(TERM, 7));
         assertThat(service.markLanded(markKey(0)).await().isFailure()).isTrue();
         assertThat(mark(0)).isEqualTo(Option.none());
+    }
+
+    @Test
+    void aNewLeadership_forgetsTheEarlierLanding_soARequestFails() {
+        commitMeta(0, started(TERM, 7));
+        var service = leader(Option.some(remote), this::applyToStore);
+
+        assertThat(mark(0)).isEqualTo(marked(TERM, 7));
+        service.onLeaderChange(LeaderNotification.leaderChange(Option.some(OTHER), false));
+        assertThat(new File(remote).renameTo(temp.resolve("gone.git").toFile())).as("the remote is gone").isTrue();
+        service.onLeaderChange(LeaderNotification.leaderChange(Option.some(SELF), true));
+        scheduler.advance(TIMING.quietMillis());
+        assertThat(service.markLanded(markKey(0)).await().isFailure()).isTrue();
     }
 
     @Test
