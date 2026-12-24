@@ -62,6 +62,7 @@ import org.pragmatica.aether.deployment.validation.ReplicationPreflight;
 import org.pragmatica.aether.deployment.validation.StreamValidationWarning;
 import org.pragmatica.aether.slice.ReplicationContext;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
+import org.pragmatica.aether.slice.kvstore.CommittedReads;
 import org.pragmatica.aether.deployment.validation.StreamValidationFailure;
 import org.pragmatica.aether.deployment.validation.StreamValidationFailures;
 import org.pragmatica.aether.slice.repository.Location;
@@ -70,9 +71,10 @@ import org.pragmatica.aether.slice.topology.SliceTopology;
 import org.pragmatica.aether.slice.topology.TopologyParser;
 import org.pragmatica.aether.resource.artifact.ArtifactStore;
 import org.pragmatica.aether.update.BlueprintDelete;
-import org.pragmatica.aether.update.SliceOwnershipCheck;
+import org.pragmatica.aether.update.BlueprintPublish;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVCommand.Mutation;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Put;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.config.ConfigurationProvider;
@@ -159,14 +161,14 @@ public interface BlueprintService {
     ///
     /// #759 review round 2, BLOCKING 1/2 (scope extended): the same-batch Remove above originally
     /// covered only `buildAllCommands` (`publishFromArtifact`). Two other live paths write or remove
-    /// `AppBlueprintKey` without going through it — DSL `publish(String)` (`SliceRoutes.handleBlueprint`)
-    /// via `storeBlueprintWithKey`, and `delete(id)` via `removeFromStore` — and both left the same
+    /// `AppBlueprintKey` without going through it — DSL `publish(String)` (`SliceRoutes.handleBlueprint`),
+    /// and `delete(id)` via `removeFromStore` — and both left the same
     /// stale-outcome gap open (a deleted id's outcome record never clears at all, since nothing ever
-    /// writes that id's `AppBlueprintKey` again to trigger it). Both methods now bundle the same
-    /// `DeploymentOutcomeKey` Remove into their own single-`apply` batch, so the guarantee above holds
+    /// writes that id's `AppBlueprintKey` again to trigger it). Each now changes the outcome in the
+    /// same commit, so the guarantee above holds
     /// for all three ways `AppBlueprintKey` changes on a live path: `publishFromArtifact`, DSL
-    /// `publish`, and `delete`. [mechanism: same-batch `cluster.apply` in `buildAllCommands`,
-    /// `storeBlueprintWithKey`, `removeFromStore`]
+    /// `publish`, and `delete`. [mechanism: one leader transaction each, `BlueprintPublish` with the rows of
+    /// `buildAllCommands`, and `BlueprintDelete`]
     ///
     /// **Scope — one documented exception:** `ClusterDeploymentState.restorePreviousBlueprint`. An
     /// ALL_OR_NOTHING rollback with a previous blueprint re-Puts `previous.id()`'s `AppBlueprintKey`
@@ -538,10 +540,11 @@ class BlueprintServiceInstance implements BlueprintService {
     /// state, so this bounds CONTENTION, not transport failure.
     int MAX_OUTCOME_START_ATTEMPTS = 5;
 
-    private AetherValue.DeploymentOutcomeValue startedOutcome(BlueprintId id, String attemptId) {
-        var successor = outcome(id).map(AetherValue.DeploymentOutcomeValue::outcomeVersion)
-                               .map(version -> version + 1)
-                               .or(AetherValue.DeploymentOutcomeValue.FIRST_VERSION);
+    private AetherValue.DeploymentOutcomeValue startedOutcome(Option<AetherValue.DeploymentOutcomeValue> committed,
+                                                              String attemptId) {
+        var successor = committed.map(AetherValue.DeploymentOutcomeValue::outcomeVersion)
+                                 .map(version -> version + 1)
+                                 .or(AetherValue.DeploymentOutcomeValue.FIRST_VERSION);
 
         return AetherValue.DeploymentOutcomeValue.inProgress(System.currentTimeMillis(), successor, attemptId);
     }
@@ -597,7 +600,7 @@ class BlueprintServiceInstance implements BlueprintService {
                   attempt);
 
         return cluster.apply(List.<KVCommand<AetherKey>> of(new Put<>(DeploymentOutcomeKey.deploymentOutcomeKey(expanded.id()),
-                                                                      startedOutcome(expanded.id(),
+                                                                      startedOutcome(outcome(expanded.id()),
                                                                                      attemptId))))
                       .flatMap(_ -> confirmOutcomeStart(expanded, attemptId, attempt + 1));
     }
@@ -677,25 +680,23 @@ class BlueprintServiceInstance implements BlueprintService {
                                                               boolean force) {
         var expanded = preflighted.expanded();
 
-        return ensureMigrationOwnership(expanded.id(),
-                                        migrations).flatMap(_ -> SliceOwnershipCheck.ensureMayOwnSlices(store, expanded))
-                                       .flatMap(_ -> ensureNoUndoneReapplied(migrations, force))
-                                       .flatMap(_ -> StreamResourceValidator.ensureHonourableConsistency(resourcesConfig))
-                                       .flatMap(_ -> replicationContext())
-                                       .flatMap(replication -> streamBindings(expanded.id(),
-                                                                              resourcesConfig,
-                                                                              roleHints,
-                                                                              replication,
-                                                                              this::committedStreamConfig))
-                                       .map(bindings -> bindings.withWarnings(preflighted.replicationWarnings()))
-                                       .map(bindings -> bindings.withWarnings(deploymentTableWarnings(resourcesConfig)))
-                                       .async()
-                                       .flatMap(bindings -> applyAllCommands(expanded,
-                                                                             preflighted.declaredRoutes(),
-                                                                             bindings,
-                                                                             migrations,
-                                                                             artifactCoords,
-                                                                             registerOnly));
+        return StreamResourceValidator.ensureHonourableConsistency(resourcesConfig)
+                                      .flatMap(_ -> replicationContext())
+                                      .flatMap(replication -> streamBindings(expanded.id(),
+                                                                             resourcesConfig,
+                                                                             roleHints,
+                                                                             replication,
+                                                                             this::committedStreamConfig))
+                                      .map(bindings -> bindings.withWarnings(preflighted.replicationWarnings()))
+                                      .map(bindings -> bindings.withWarnings(deploymentTableWarnings(resourcesConfig)))
+                                      .async()
+                                      .flatMap(bindings -> applyAllCommands(expanded,
+                                                                            preflighted.declaredRoutes(),
+                                                                            bindings,
+                                                                            migrations,
+                                                                            artifactCoords,
+                                                                            registerOnly,
+                                                                            force));
     }
 
     private Promise<PublishedBlueprint> applyAllCommands(ExpandedBlueprint expanded,
@@ -703,24 +704,39 @@ class BlueprintServiceInstance implements BlueprintService {
                                                          StreamBindings bindings,
                                                          Map<String, List<MigrationEntry>> migrations,
                                                          String artifactCoords,
-                                                         boolean registerOnly) {
+                                                         boolean registerOnly,
+                                                         boolean force) {
         var attemptId = newAttemptId();
-        var record = applyRecord(expanded, attemptId);
-        var commands = buildAllCommands(expanded,
-                                        declaredRoutes,
-                                        streamBindingsPut(expanded.id(), bindings.bound()),
-                                        migrations,
-                                        artifactCoords,
-                                        registerOnly,
-                                        attemptId,
-                                        record);
+        var record = applyRecord(expanded, attemptId, store::get);
 
-        return cluster.apply(commands)
-                      .flatMap(_ -> confirmOutcomeStart(expanded, attemptId, 0))
-                      .flatMap(stored -> confirmApplyRecord(stored, attemptId, record, 0))
-                      .map(stored -> PublishedBlueprint.publishedBlueprint(stored,
-                                                                           bindings.rejected(),
-                                                                           bindings.warnings()));
+        return BlueprintPublish.publish(cluster,
+                                        store,
+                                        expanded,
+                                        reads -> ensureMigrationsAllowed(reads,
+                                                                         expanded.id(),
+                                                                         migrations,
+                                                                         force).map(_ -> buildAllCommands(reads,
+                                                                                                          expanded,
+                                                                                                          declaredRoutes,
+                                                                                                          bindings,
+                                                                                                          migrations,
+                                                                                                          artifactCoords,
+                                                                                                          registerOnly,
+                                                                                                          attemptId)))
+                               .flatMap(_ -> confirmOutcomeStart(expanded, attemptId, 0))
+                               .flatMap(stored -> confirmApplyRecord(stored, attemptId, record, 0))
+                               .map(stored -> PublishedBlueprint.publishedBlueprint(stored,
+                                                                                    bindings.rejected(),
+                                                                                    bindings.warnings()));
+    }
+
+    private Result<Unit> ensureMigrationsAllowed(CommittedReads reads,
+                                                 BlueprintId owner,
+                                                 Map<String, List<MigrationEntry>> migrations,
+                                                 boolean force) {
+        return ensureMigrationOwnership(reads, owner, migrations).flatMap(_ -> ensureNoUndoneReapplied(reads,
+                                                                                                       migrations,
+                                                                                                       force));
     }
 
     // -- the apply record (phase-3 design 8.3 B17, spec Q8, R-4.1.1..R-4.1.3, NT-86, NT-118) -----------------------------
@@ -728,42 +744,50 @@ class BlueprintServiceInstance implements BlueprintService {
     /// would sit IN_PROGRESS for good. Reported to the publisher instead of confirming a publish that cannot complete.
     private static final Fn1<Cause, String> APPLY_RECORD_NOT_CONFIRMED = Causes.forOneValue("Blueprint %s is published but its apply record did not land; it would never complete");
 
-    private Option<KVCommand<AetherKey>> applyRecord(ExpandedBlueprint expanded, String attemptId) {
+    private Option<Put<AetherKey, AetherValue>> applyRecord(ExpandedBlueprint expanded,
+                                                            String attemptId,
+                                                            Fn1<Option<AetherValue>, AetherKey> read) {
         return recordsApply
-               ? Option.some(applyRecordPut(expanded, attemptId))
+               ? Option.some(applyRecordPut(expanded, attemptId, read))
                : Option.none();
     }
 
-    private KVCommand<AetherKey> applyRecordPut(ExpandedBlueprint expanded, String attemptId) {
+    private static Put<AetherKey, AetherValue> applyRecordPut(ExpandedBlueprint expanded,
+                                                              String attemptId,
+                                                              Fn1<Option<AetherValue>, AetherKey> read) {
         return new Put<>(AetherKey.DeploymentApplyKey.deploymentApplyKey(expanded.id()),
                          new AetherValue.DeploymentApplyValue(attemptId,
-                                                              previousBlueprint(expanded),
+                                                              previousBlueprint(expanded, read),
                                                               System.currentTimeMillis()));
     }
 
     /// R-4.1.2: what a rollback restores: the same-id overwritten value; otherwise the blueprint of the committed target's prior version;
     /// otherwise none (delete).
-    private Option<AppBlueprintValue> previousBlueprint(ExpandedBlueprint expanded) {
-        return committedBlueprint(expanded.id()).orElse(() -> priorActiveBlueprint(expanded));
+    private static Option<AppBlueprintValue> previousBlueprint(ExpandedBlueprint expanded,
+                                                               Fn1<Option<AetherValue>, AetherKey> read) {
+        return committedBlueprint(expanded.id(), read).orElse(() -> priorActiveBlueprint(expanded, read));
     }
 
-    private Option<AppBlueprintValue> committedBlueprint(BlueprintId id) {
-        return store.get(AetherKey.AppBlueprintKey.appBlueprintKey(id))
-                    .filter(AppBlueprintValue.class::isInstance)
-                    .map(AppBlueprintValue.class::cast);
+    private static Option<AppBlueprintValue> committedBlueprint(BlueprintId id,
+                                                                Fn1<Option<AetherValue>, AetherKey> read) {
+        return read.apply(AetherKey.AppBlueprintKey.appBlueprintKey(id))
+                   .filter(AppBlueprintValue.class::isInstance)
+                   .map(AppBlueprintValue.class::cast);
     }
 
-    private Option<AppBlueprintValue> priorActiveBlueprint(ExpandedBlueprint expanded) {
+    private static Option<AppBlueprintValue> priorActiveBlueprint(ExpandedBlueprint expanded,
+                                                                  Fn1<Option<AetherValue>, AetherKey> read) {
         return Option.from(expanded.loadOrder().stream().findFirst())
                      .map(slice -> slice.artifact()
                                         .base())
-                     .flatMap(base -> store.get(AetherKey.SliceTargetKey.sliceTargetKey(base)))
+                     .flatMap(base -> read.apply(AetherKey.SliceTargetKey.sliceTargetKey(base)))
                      .filter(AetherValue.SliceTargetValue.class::isInstance)
                      .map(AetherValue.SliceTargetValue.class::cast)
                      .map(AetherValue.SliceTargetValue::currentVersion)
                      .flatMap(prior -> committedBlueprint(BlueprintId.blueprintId(expanded.id()
                                                                                           .base()
-                                                                                          .withVersion(prior))));
+                                                                                          .withVersion(prior)),
+                                                          read));
     }
 
     /// The existing re-read, extended to the apply record: it landed (this attempt's record is committed), or it already did its job (the apply
@@ -772,7 +796,7 @@ class BlueprintServiceInstance implements BlueprintService {
     /// blueprint this publish just committed.
     private Promise<ExpandedBlueprint> confirmApplyRecord(ExpandedBlueprint expanded,
                                                           String attemptId,
-                                                          Option<KVCommand<AetherKey>> record,
+                                                          Option<Put<AetherKey, AetherValue>> record,
                                                           int attempt) {
         if (record.isEmpty() || applyRecordSettled(expanded.id(), attemptId)) {
             return Promise.success(expanded);
@@ -782,7 +806,7 @@ class BlueprintServiceInstance implements BlueprintService {
             return APPLY_RECORD_NOT_CONFIRMED.apply(expanded.id().asString()).promise();
         }
 
-        return record.map(put -> cluster.apply(List.of(put))
+        return record.map(put -> cluster.apply(List.<KVCommand<AetherKey>> of(put))
                                         .flatMap(_ -> confirmApplyRecord(expanded, attemptId, record, attempt + 1)))
                      .or(Promise.success(expanded));
     }
@@ -815,16 +839,18 @@ class BlueprintServiceInstance implements BlueprintService {
     /// and a composite is not `HttpStatusAware` — the publish endpoint would answer 500 instead of
     /// the 409 the typed cause declares. The first conflict is also the whole answer, since the
     /// publish is refused outright either way.
-    private Result<Unit> ensureMigrationOwnership(BlueprintId owner, Map<String, List<MigrationEntry>> migrations) {
+    private Result<Unit> ensureMigrationOwnership(CommittedReads reads,
+                                                  BlueprintId owner,
+                                                  Map<String, List<MigrationEntry>> migrations) {
         return Result.firstFailureOf(migrations.keySet()
                                                .stream()
-                                               .map(datasource -> ensureDatasourceUnclaimed(owner, datasource))
+                                               .map(datasource -> ensureDatasourceUnclaimed(reads, owner, datasource))
                                                .toList()).mapToUnit();
     }
 
-    private Result<Unit> ensureDatasourceUnclaimed(BlueprintId owner, String datasource) {
-        return currentMigrationOwner(datasource).filter(current -> !current.base()
-                                                                           .equals(owner.base()))
+    private Result<Unit> ensureDatasourceUnclaimed(CommittedReads reads, BlueprintId owner, String datasource) {
+        return currentMigrationOwner(reads, datasource).filter(current -> !current.base()
+                                                                                  .equals(owner.base()))
                                     .map(current -> ownershipConflict(datasource, current, owner))
                                     .or(Result::unitResult);
     }
@@ -837,18 +863,21 @@ class BlueprintServiceInstance implements BlueprintService {
     /// ON PURPOSE, and a publish declaring a higher one makes `migrate()` re-apply every version the history table no longer
     /// holds. Refused before any command is applied, naming the versions that would come back, unless `force`. First failure only,
     /// for the same reason as [#ensureMigrationOwnership]: a composite cause is not `HttpStatusAware`.
-    private Result<Unit> ensureNoUndoneReapplied(Map<String, List<MigrationEntry>> migrations, boolean force) {
+    private Result<Unit> ensureNoUndoneReapplied(CommittedReads reads,
+                                                 Map<String, List<MigrationEntry>> migrations,
+                                                 boolean force) {
         return force
                ? Result.unitResult()
                : Result.firstFailureOf(migrations.entrySet()
                                                  .stream()
-                                                 .map(entry -> ensureDatasourceNotReapplied(entry.getKey(),
+                                                 .map(entry -> ensureDatasourceNotReapplied(reads,
+                                                                                            entry.getKey(),
                                                                                             declaredVersions(entry.getValue())))
                                                  .toList()).mapToUnit();
     }
 
-    private Result<Unit> ensureDatasourceNotReapplied(String datasource, List<Integer> declared) {
-        return interventionRecord(datasource).flatMap(record -> reapplication(record, declared))
+    private Result<Unit> ensureDatasourceNotReapplied(CommittedReads reads, String datasource, List<Integer> declared) {
+        return interventionRecord(reads, datasource).flatMap(record -> reapplication(record, declared))
                                  .map(BlueprintServiceInstance::refused)
                                  .or(Result::unitResult);
     }
@@ -857,10 +886,9 @@ class BlueprintServiceInstance implements BlueprintService {
         return cause.result();
     }
 
-    private Option<SchemaVersionValue> interventionRecord(String datasource) {
-        return store.get(SchemaVersionKey.schemaVersionKey(datasource))
-                    .filter(SchemaVersionValue.class::isInstance)
-                    .map(SchemaVersionValue.class::cast)
+    private static Option<SchemaVersionValue> interventionRecord(CommittedReads reads, String datasource) {
+        return reads.get(SchemaVersionKey.schemaVersionKey(datasource),
+                         SchemaVersionValue.class)
                     .filter(record -> record.reachedBy()
                                             .guardsRepublish());
     }
@@ -876,22 +904,22 @@ class BlueprintServiceInstance implements BlueprintService {
                                                                                               versions));
     }
 
-    private Option<BlueprintId> currentMigrationOwner(String datasource) {
-        return store.get(SchemaVersionKey.schemaVersionKey(datasource))
-                    .filter(SchemaVersionValue.class::isInstance)
-                    .map(SchemaVersionValue.class::cast)
+    private static Option<BlueprintId> currentMigrationOwner(CommittedReads reads, String datasource) {
+        return reads.get(SchemaVersionKey.schemaVersionKey(datasource),
+                         SchemaVersionValue.class)
                     .map(SchemaVersionValue::owningBlueprint);
     }
 
-    private List<KVCommand<AetherKey>> buildAllCommands(ExpandedBlueprint expanded,
-                                                        Map<Artifact, List<DeclaredRoute>> declaredRoutes,
-                                                        KVCommand<AetherKey> streamBindings,
-                                                        Map<String, List<MigrationEntry>> migrations,
-                                                        String artifactCoords,
-                                                        boolean registerOnly,
-                                                        String attemptId,
-                                                        Option<KVCommand<AetherKey>> record) {
-        var commands = new ArrayList<KVCommand<AetherKey>>();
+    private List<Mutation<AetherKey, AetherValue>> buildAllCommands(CommittedReads reads,
+                                                                    ExpandedBlueprint expanded,
+                                                                    Map<Artifact, List<DeclaredRoute>> declaredRoutes,
+                                                                    StreamBindings bindings,
+                                                                    Map<String, List<MigrationEntry>> migrations,
+                                                                    String artifactCoords,
+                                                                    boolean registerOnly,
+                                                                    String attemptId) {
+        var commands = new ArrayList<Put<AetherKey, AetherValue>>();
+        var outcomeKey = DeploymentOutcomeKey.deploymentOutcomeKey(expanded.id());
 
         commands.add(buildBlueprintPutCommand(expanded, registerOnly, attemptId, declaredRoutes));
         // #759 review, BLOCKING: a fresh publish reuses `expanded.id()` on a retry after a prior
@@ -909,10 +937,10 @@ class BlueprintServiceInstance implements BlueprintService {
         // #963: was a bare Remove. A Put of IN_PROGRESS clears the stale terminal exactly as the
         // Remove did AND records that THIS attempt started, so "no terminal yet" is a positive fact
         // rather than an absence. Absence was what five rounds of #924 condemned deployments on.
-        commands.add(new Put<>(DeploymentOutcomeKey.deploymentOutcomeKey(expanded.id()),
-                               startedOutcome(expanded.id(), attemptId)));
+        commands.add(new Put<>(outcomeKey,
+                               startedOutcome(reads.get(outcomeKey, AetherValue.DeploymentOutcomeValue.class), attemptId)));
         // Q8 (FSM2 only): the open apply, and what a rollback restores, ride the same batch.
-        record.onPresent(commands::add);
+        applyRecord(expanded, attemptId, reads::get).onPresent(commands::add);
         // Slice META-INF/resources.toml is intentionally NOT published to KV — it is local to
         // each node and applied via the per-slice intrinsic config layer at slice load
         // (see SliceStore.loadSlice). The resourcesConfig parameter is kept here because the
@@ -926,12 +954,16 @@ class BlueprintServiceInstance implements BlueprintService {
         // refused the publish, so no batch reaches here for it. #1262's STRONG refusal
         // (StreamResourceValidator.ensureHonourableConsistency in storeAllInSingleBatch) runs before
         // that derivation — registerOnly included: a STRONG blueprint is not even registered.
-        commands.add(streamBindings);
+        // #1066: a node treats a slice target without its bindings as fatal, and the FSM writes a new target only after this commit.
+        commands.add(streamBindingsPut(expanded.id(), bindings.bound()));
         if (!migrations.isEmpty()) {
             commands.addAll(buildSchemaMigrationCommands(migrations, artifactCoords, expanded.id()));
         }
 
-        return commands;
+        return commands.stream()
+                       .map(put -> reads.put(put.key(),
+                                             put.value()))
+                       .toList();
     }
 
     /// #1336 — one derivation's answer: the aliases that bind and the declarations that did not, by
@@ -1040,7 +1072,7 @@ class BlueprintServiceInstance implements BlueprintService {
                                                                                       partition.warnings()));
     }
 
-    private static KVCommand<AetherKey> streamBindingsPut(BlueprintId blueprintId, List<NamedAddress> bindings) {
+    private static Put<AetherKey, AetherValue> streamBindingsPut(BlueprintId blueprintId, List<NamedAddress> bindings) {
         return new Put<>(BlueprintStreamBindingsKey.blueprintStreamBindingsKey(blueprintId),
                          BlueprintStreamBindingsValue.blueprintStreamBindingsValue(bindings));
     }
@@ -1075,10 +1107,10 @@ class BlueprintServiceInstance implements BlueprintService {
         };
     }
 
-    private static KVCommand<AetherKey> buildBlueprintPutCommand(ExpandedBlueprint expanded,
-                                                                 boolean registerOnly,
-                                                                 String attemptId,
-                                                                 Map<Artifact, List<DeclaredRoute>> declaredRoutes) {
+    private static Put<AetherKey, AetherValue> buildBlueprintPutCommand(ExpandedBlueprint expanded,
+                                                                        boolean registerOnly,
+                                                                        String attemptId,
+                                                                        Map<Artifact, List<DeclaredRoute>> declaredRoutes) {
         return new Put<>(AppBlueprintKey.appBlueprintKey(expanded.id()),
                          AppBlueprintValue.appBlueprintValue(expanded,
                                                              registerOnly,
@@ -1092,18 +1124,18 @@ class BlueprintServiceInstance implements BlueprintService {
         return Promise.success(resourcesConfig.map(rc -> expanded.withResourcesConfig(Option.some(rc))).or(expanded));
     }
 
-    private List<KVCommand<AetherKey>> buildSchemaMigrationCommands(Map<String, List<MigrationEntry>> migrations,
-                                                                    String artifactCoords,
-                                                                    BlueprintId owningBlueprint) {
+    private List<Put<AetherKey, AetherValue>> buildSchemaMigrationCommands(Map<String, List<MigrationEntry>> migrations,
+                                                                           String artifactCoords,
+                                                                           BlueprintId owningBlueprint) {
         return migrations.entrySet()
                          .stream()
                          .map(entry -> buildMigrationCommand(entry, artifactCoords, owningBlueprint))
                          .toList();
     }
 
-    private KVCommand<AetherKey> buildMigrationCommand(Map.Entry<String, List<MigrationEntry>> entry,
-                                                       String artifactCoords,
-                                                       BlueprintId owningBlueprint) {
+    private Put<AetherKey, AetherValue> buildMigrationCommand(Map.Entry<String, List<MigrationEntry>> entry,
+                                                              String artifactCoords,
+                                                              BlueprintId owningBlueprint) {
         var datasource = entry.getKey();
         var migrationList = entry.getValue();
         var maxVersion = declaredVersions(migrationList).stream().mapToInt(Integer::intValue).max().orElse(0);
@@ -1292,14 +1324,13 @@ class BlueprintServiceInstance implements BlueprintService {
         var expanded = preflighted.expanded();
 
         return sliceStreamBindings(expanded).map(bindings -> bindings.withWarnings(preflighted.replicationWarnings()))
-                                  .ensureWith(_ -> SliceOwnershipCheck.ensureMayOwnSlices(store, expanded).async())
-                                  .flatMap(bindings -> storeBlueprintWithKey(AetherKey.AppBlueprintKey.appBlueprintKey(expanded.id()),
-                                                                             expanded,
-                                                                             preflighted.declaredRoutes(),
-                                                                             streamBindingsPut(expanded.id(),
-                                                                                               bindings.bound())).map(stored -> PublishedBlueprint.publishedBlueprint(stored,
-                                                                                                                                                                      bindings.rejected(),
-                                                                                                                                                                      bindings.warnings())));
+                                  .flatMap(bindings -> applyAllCommands(expanded,
+                                                                        preflighted.declaredRoutes(),
+                                                                        bindings,
+                                                                        Map.of(),
+                                                                        "",
+                                                                        false,
+                                                                        false));
     }
 
     /// #1066 — the TOML body publish's stream bindings, derived from its slice jars.
@@ -1464,42 +1495,6 @@ class BlueprintServiceInstance implements BlueprintService {
         }
 
         return Option.none();
-    }
-
-    private Promise<ExpandedBlueprint> storeBlueprintWithKey(AetherKey.AppBlueprintKey key,
-                                                             ExpandedBlueprint expanded,
-                                                             Map<Artifact, List<DeclaredRoute>> declaredRoutes,
-                                                             KVCommand<AetherKey> streamBindings) {
-        var attemptId = newAttemptId();
-        var value = AppBlueprintValue.appBlueprintValue(expanded,
-                                                        false,
-                                                        attemptId,
-                                                        declaredRoutes,
-                                                        System.currentTimeMillis());
-        KVCommand<AetherKey> command = new Put<>(key, value);
-        // #759 review round 2, BLOCKING 1: `publish(String dsl)` is a live republish path
-        // (SliceRoutes.handleBlueprint) that bypasses buildAllCommands, so without this it kept the
-        // same stale-outcome gap buildAllCommands already closed for publishFromArtifact — a DSL
-        // republish of a previously FAILED/ROLLED_BACK id left that terminal record in place until
-        // the new attempt's own terminal write. Bundled into the SAME batch as the Put for the same
-        // reason as buildAllCommands's Remove: no FSM event is wired to DeploymentOutcomeKey, so
-        // position within the batch is not load-bearing.
-        // #963: same substitution as buildAllCommands — the stale terminal is replaced by a positive
-        // IN_PROGRESS marking this attempt's start, in the SAME batch as the blueprint Put.
-        KVCommand<AetherKey> outcomeStart = new Put<>(DeploymentOutcomeKey.deploymentOutcomeKey(expanded.id()),
-                                                      startedOutcome(expanded.id(), attemptId));
-        // #1066: the stream bindings ride the SAME batch as the blueprint Put, exactly as in
-        // buildAllCommands. The FSM writes each slice's `SliceTargetKey` only after applying this
-        // blueprint, so no node can see a slice target without its bindings — the ordering
-        // `StreamAddressError` rests on when it treats missing bindings as fatal rather than retryable.
-        var batch = new ArrayList<KVCommand<AetherKey>>(List.of(command, outcomeStart, streamBindings));
-        var record = applyRecord(expanded, attemptId);
-
-        record.onPresent(batch::add);
-
-        return cluster.apply(batch)
-                      .flatMap(_ -> confirmOutcomeStart(expanded, attemptId, 0))
-                      .flatMap(stored -> confirmApplyRecord(stored, attemptId, record, 0));
     }
 
     private Option<ExpandedBlueprint> extractBlueprint(AetherValue value) {
