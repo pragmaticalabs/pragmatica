@@ -9,6 +9,7 @@ import java.util.function.Supplier;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
 import org.pragmatica.aether.config.cluster.ClusterUpgradeToml;
+import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
@@ -154,10 +155,15 @@ class ClusterUpgradeCommand implements Callable<Integer> {
         var override = ClusterHttpClient.ENDPOINT_OVERRIDE.get();
         var fromContext = ClusterHttpClient.ENDPOINT_FROM_CONTEXT.get() || override == null || override.isBlank();
 
+        // The cluster this run belongs to, as the endpoint in force names it; unnamed or unanswered, no member is followed.
+        var cluster = DestroyRequests.servedName()
+                                     .flatMap(ClusterName::clusterName);
+
         return ClusterHttpClient.resolveEndpoint().<Supplier<Result<String>>> fold(_ -> () -> ClusterHttpClient.fetch(UPGRADE_STATUS),
                                                                                    primary -> UpgradeStatusPoll.upgradeStatusPoll(primary,
                                                                                                                                   () -> ClusterHttpClient.fetch(UPGRADE_STATUS),
                                                                                                                                   () -> ClusterHttpClient.fetch(CLUSTER_TOPOLOGY),
+                                                                                                                                  () -> cluster.flatMap(DestroyRequests::requireServes),
                                                                                                                                   endpoint -> switchEndpoint(endpoint,
                                                                                                                                                              fromContext),
                                                                                                                                   System.out::println));

@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.Test;
@@ -34,13 +35,21 @@ class UpgradeStatusPollTest {
     private final AtomicReference<String> inForce = new AtomicReference<>(A);
     private final Set<String> alive = new HashSet<>(Set.of(A, B, C));
     private final List<String> notes = new ArrayList<>();
+    private final Set<String> foreign = new HashSet<>();
 
     private UpgradeStatusPoll poll(String topology) {
         return UpgradeStatusPoll.upgradeStatusPoll(A,
                                                    this::status,
                                                    () -> Result.success(topology),
+                                                   this::sameCluster,
                                                    inForce::set,
                                                    notes::add);
+    }
+
+    private Result<Unit> sameCluster() {
+        return foreign.contains(inForce.get())
+               ? Causes.cause("another cluster at " + inForce.get()).result()
+               : Result.unitResult();
     }
 
     private Result<String> status() {
@@ -115,6 +124,7 @@ class UpgradeStatusPollTest {
         var poll = UpgradeStatusPoll.upgradeStatusPoll(A,
                                                        () -> bodyFor(calls.incrementAndGet()),
                                                        () -> Result.success(TOPOLOGY),
+                                                       Result::unitResult,
                                                        inForce::set,
                                                        notes::add);
 
@@ -134,5 +144,17 @@ class UpgradeStatusPollTest {
         return A.equals(inForce.get())
                ? Causes.cause("connection refused").result()
                : Result.success("{\"present\":true,\"state\":\"COMPLETED\",\"targetVersion\":\"2\"}");
+    }
+
+    @Test
+    void poll_memberServingAnotherCluster_isPassedOverForOneOfThisCluster() {
+        var poll = poll(TOPOLOGY);
+
+        poll.get();
+        foreign.add(B);
+        alive.remove(A);
+
+        assertThat(poll.get().unwrap()).contains(C);
+        assertThat(inForce.get()).isEqualTo(C);
     }
 }

@@ -448,8 +448,9 @@ class ClusterDestroyCommand implements Callable<Integer> {
                                                 ClusterName clusterName,
                                                 Result<String> endpoint) {
         if (forceUndrained) {
-            System.out.println("  --force-undrained: continuing with an EMPTY node list. Drain and shutdown are"
-                              + " skipped and the VMs are deleted without a graceful drain, as requested.");
+            System.out.printf("  --force-undrained: The cluster did not confirm its name '%s' and list its nodes, so NOTHING was"
+                             + " drained or shut down. Its VMs are deleted anyway, as requested.%n",
+                              clusterName);
 
             return destroyEnumerated(registry, clusterName, List.of());
         }

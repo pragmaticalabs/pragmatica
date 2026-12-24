@@ -62,11 +62,15 @@ final class DestroyRequests {
     /// The one test an address passes before a destroy uses it: the node at the endpoint in force names `cluster`. No
     /// answer, no name and another name all fail it.
     static Result<Unit> requireServes(ClusterName cluster) {
+        return servedName().flatMap(name -> requireName(cluster, name));
+    }
+
+    /// What the node at the endpoint in force calls its cluster; blank when it names none.
+    static Result<String> servedName() {
         return ClusterHttpClient.fetch(ManagementRoute.CLUSTER_STATUS)
                                 .flatMap(ClusterDestroyCommand.MAPPER::readTree)
                                 .map(status -> status.path("clusterName")
-                                                     .asText(""))
-                                .flatMap(name -> requireName(cluster, name));
+                                                     .asText(""));
     }
 
     private static Result<Unit> requireName(ClusterName cluster, String name) {
