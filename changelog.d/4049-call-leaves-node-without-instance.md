@@ -1,0 +1,4 @@
+### Fixed (2026-12-24 — #4049: a call failed when its own node was listed without an instance)
+- **Right after a quorum return a node can be listed ACTIVE before its slice instance is registered again. A typed slice call made there that picked the node itself failed with "Slice not found locally" although other nodes served the slice.** The call now moves to another instance, within `timeouts.invocation.max_retries` and the call's deadline. With no other instance the error is the same as before. `[verified: SliceInvokerNotSentRerouteTest]`
+- **Limit:** a call that picks ANOTHER node listed ACTIVE without an instance still fails with "Slice not found: <artifact>" and is not moved. Calls without a typed response (fire-and-forget, completion-awaited) are not moved either.
+- **Operator:** no action.
