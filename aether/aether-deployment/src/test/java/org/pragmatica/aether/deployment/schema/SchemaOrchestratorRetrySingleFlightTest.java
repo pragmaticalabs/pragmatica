@@ -18,6 +18,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -62,6 +63,10 @@ import org.pragmatica.serialization.Serializer;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite;
+import org.pragmatica.cluster.state.kvstore.EnsureWrite;
+import org.pragmatica.cluster.state.kvstore.StaleSubmission;
+import org.pragmatica.utility.ULID;
 
 import io.netty.buffer.ByteBuf;
 
@@ -162,6 +167,31 @@ class SchemaOrchestratorRetrySingleFlightTest {
 
         assertThat(schemaManager.invocations).hasSize(3);
         assertThat(statusesWrittenToKv()).contains(SchemaStatus.COMPLETED);
+    }
+
+    /// #4334: a COMPLETED refused as older on every submission leaves the record PENDING with no attempt consumed, and the run after it
+    /// records COMPLETED.
+    @Test
+    void completedRefusedOnEverySubmission_returnsToPending_andTheSecondRunRecordsCompleted() {
+        seedSchemaVersion(DECLARED_VERSION, LAST_MIGRATION, COORDS);
+        schemaManager.failures = 0;
+        cluster.completedRefusalsLeft.set(DecidedWrite.MAX_SUBMISSIONS);
+        var orchestrator = orchestrator();
+
+        orchestrator.migrateIfNeeded(DATASOURCE)
+                    .await()
+                    .onSuccess(_ -> Assertions.fail("Expected the first run to end unrecorded"))
+                    .onFailure(cause -> assertThat(cause).isInstanceOf(EnsureWrite.NotSettled.class));
+
+        assertThat(storedRecord().status()).isEqualTo(SchemaStatus.PENDING);
+        assertThat(storedRecord().attemptCount()).isZero();
+
+        orchestrator.migrateIfNeeded(DATASOURCE)
+                    .await()
+                    .onFailure(SchemaOrchestratorRetrySingleFlightTest::failOnUnexpectedFailure);
+
+        assertThat(schemaManager.invocations).hasSize(2);
+        assertThat(storedRecord().status()).isEqualTo(SchemaStatus.COMPLETED);
     }
 
     /// #760/#724 review round 2 item c, part 1 — pre-fix, `executeMigrationFlow` ran `finalizeAttempt`
@@ -389,6 +419,11 @@ class SchemaOrchestratorRetrySingleFlightTest {
                                                           OWNER));
     }
 
+    private SchemaVersionValue storedRecord() {
+        return (SchemaVersionValue) kvStore.get(SchemaVersionKey.schemaVersionKey(DATASOURCE))
+                                           .unwrap();
+    }
+
     private List<SchemaStatus> statusesWrittenToKv() {
         return cluster.schemaVersionPuts()
                       .stream()
@@ -515,6 +550,7 @@ class SchemaOrchestratorRetrySingleFlightTest {
     /// scheduled retries), then succeeds — used only to let the test clean up its own scheduled task.
     private static final class FlakySchemaManager implements AetherSchemaManager {
         final List<String> invocations = Collections.synchronizedList(new ArrayList<>());
+        volatile int failures = 2;
 
         @Override
         public Promise<SchemaResult> migrate(String datasource,
@@ -524,7 +560,7 @@ class SchemaOrchestratorRetrySingleFlightTest {
                                              BlueprintId owner) {
             invocations.add(datasource);
 
-            return invocations.size() < 3
+            return invocations.size() <= failures
                    ? SchemaError.DatasourceUnreachable.datasourceUnreachable(datasource, "connection refused").promise()
                    : Promise.success(SchemaResult.schemaResult(scripts.size(), DECLARED_VERSION, 1L));
         }
@@ -616,6 +652,8 @@ class SchemaOrchestratorRetrySingleFlightTest {
         private final CountDownLatch blockedEntered;
         private final CountDownLatch blockedRelease;
         private final AtomicBoolean firstApply = new AtomicBoolean(true);
+        /// How many of the next writes of a COMPLETED record are refused as older.
+        final AtomicInteger completedRefusalsLeft = new AtomicInteger();
 
         RecordingClusterNode(NodeId self, InMemoryKvStore kvStore) {
             this(self, kvStore, null, null);
@@ -648,10 +686,32 @@ class SchemaOrchestratorRetrySingleFlightTest {
                 awaitBlockedRelease();
             }
 
+            if (batch.stream().allMatch(KVCommand.Get.class::isInstance)) {
+                return Promise.success(held(batch));
+            }
+
+            if (writesCompleted(batch) && completedRefusalsLeft.getAndDecrement() > 0) {
+                return StaleSubmission.staleSubmission(SchemaVersionKey.schemaVersionKey(DATASOURCE), ULID.NIL, 1).promise();
+            }
+
             commands.addAll(batch);
             kvStore.apply(batch);
 
             return Promise.success(Collections.emptyList());
+        }
+
+        @SuppressWarnings("unchecked")
+        private <R> List<R> held(List<KVCommand<AetherKey>> reads) {
+            return reads.stream()
+                        .map(read -> (R) kvStore.get(((KVCommand.Get<AetherKey>) read).key()))
+                        .toList();
+        }
+
+        private static boolean writesCompleted(List<KVCommand<AetherKey>> batch) {
+            return batch.stream()
+                        .map(RecordingClusterNode::schemaVersionOf)
+                        .flatMap(Option::stream)
+                        .anyMatch(value -> value.status() == SchemaStatus.COMPLETED);
         }
 
         private void awaitBlockedRelease() {
