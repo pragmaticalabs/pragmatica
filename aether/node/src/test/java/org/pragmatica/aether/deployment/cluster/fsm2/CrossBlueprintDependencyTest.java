@@ -697,7 +697,8 @@ class CrossBlueprintDependencyTest {
         assertLostPutLeaves(Option.some(blueprintId(PAYMENTS)));
     }
 
-    /// The shop has no open apply, so nothing but the awaited-target watch sends its put again.
+    /// The shop has no open apply, so nothing but the awaited-target watch sends its put again. The other blueprint is published: the target of
+    /// an owner that is not published is removed as an orphan.
     private void assertLostPutLeaves(Option<BlueprintId> owner) throws IOException {
         var committed = SliceTargetValue.sliceTargetValue(ORDERS_V2.version(), 3, owner);
 
@@ -709,6 +710,7 @@ class CrossBlueprintDependencyTest {
         var put = h.submits(ClusterModel.SubmitKind.TARGETS).getFirst();
 
         assertThat(h.model().pendingTargetPuts.containsKey(ORDERS.base())).as("control: the put is watched").isTrue();
+        owner.onPresent(id -> h.seed(new AppBlueprintKey(id), payments("attempt-p")));
         h.seed(new SliceTargetKey(ORDERS.base()), committed);
         h.drain();
         h.holdKinds = Set.of();
