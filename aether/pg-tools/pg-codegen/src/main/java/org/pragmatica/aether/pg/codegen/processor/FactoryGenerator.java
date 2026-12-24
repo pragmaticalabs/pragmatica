@@ -83,6 +83,14 @@ public final class FactoryGenerator {
                                String fieldName,
                                String typeArg,
                                String liftExpr) implements RowRead {
+        public static MapperColumn mapperColumn(String columnName,
+                                                String accessorMethod,
+                                                String fieldName,
+                                                String typeArg,
+                                                String liftExpr) {
+            return new MapperColumn(columnName, accessorMethod, fieldName, typeArg, liftExpr);
+        }
+
         public static MapperColumn plain(String columnName, String accessorMethod, String fieldName, String typeArg) {
             return new MapperColumn(columnName, accessorMethod, fieldName, typeArg, "");
         }

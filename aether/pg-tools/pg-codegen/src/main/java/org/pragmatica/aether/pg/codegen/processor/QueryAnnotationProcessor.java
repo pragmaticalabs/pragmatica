@@ -19,6 +19,7 @@ import org.pragmatica.aether.pg.schema.model.Schema;
 import org.pragmatica.aether.pg.schema.validator.OutputNullability;
 import org.pragmatica.aether.pg.schema.validator.QueryValidator;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.NullReturn;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
@@ -1035,7 +1036,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
     // A malformed composite stays one field here; binding the columns reports it.
     private static List<TypeMirrorResolver.FieldInfo> fieldsOf(Element component) {
         var name = component.getSimpleName().toString();
-        var plain = List.of(new TypeMirrorResolver.FieldInfo(name, component.asType().toString()));
+        var plain = List.of(TypeMirrorResolver.FieldInfo.fieldInfo(name, component.asType().toString()));
 
         return compositeDescriptor(component).fold(() -> plain,
                                                    descriptor -> partFields(descriptor, component).or(plain));
@@ -1051,6 +1052,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
 
     /// `info` with the read of a composite result in place of a row mapper, and `info` itself for any other result.
     /// Null, with the error reported, when the composite cannot be read.
+    @NullReturn
     private FactoryGenerator.MethodInfo readingResult(ExecutableElement execElement,
                                                       String methodName,
                                                       FactoryGenerator.MethodInfo info) {
@@ -1058,6 +1060,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
                                                  descriptor -> readingComposite(execElement, methodName, descriptor, info));
     }
 
+    @NullReturn
     private FactoryGenerator.MethodInfo readingComposite(ExecutableElement execElement,
                                                          String methodName,
                                                          ValueMappingResolver.Descriptor descriptor,

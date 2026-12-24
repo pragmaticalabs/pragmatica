@@ -145,7 +145,7 @@ record CompositeMapping(String voName, List<Part> parts, boolean optional) {
                    ? "org.pragmatica.lang.Option<" + part.typeName() + ">"
                    : part.typeName();
 
-        return new TypeMirrorResolver.FieldInfo(name, type);
+        return TypeMirrorResolver.FieldInfo.fieldInfo(name, type);
     }
 
     /// The expression reading the value, as a `Result`, from `columns` (one per part, in part order). `columnsFactory`
@@ -208,11 +208,11 @@ record CompositeMapping(String voName, List<Part> parts, boolean optional) {
         var accessor = binding.map(ColumnRepr::pAccessor).or(() -> requiredAccessor(part.columnType()));
         var lift = binding.map(ColumnRepr::liftExpr).or("");
 
-        return FactoryGenerator.columnExpr(new FactoryGenerator.MapperColumn(column,
-                                                                             accessor.method(),
-                                                                             part.name(),
-                                                                             accessor.typeArg(),
-                                                                             lift));
+        return FactoryGenerator.columnExpr(FactoryGenerator.MapperColumn.mapperColumn(column,
+                                                                                      accessor.method(),
+                                                                                      part.name(),
+                                                                                      accessor.typeArg(),
+                                                                                      lift));
     }
 
     // A string or byte array read of SQL NULL yields an empty value, so a required part is read as an object, which fails.
@@ -222,7 +222,7 @@ record CompositeMapping(String voName, List<Part> parts, boolean optional) {
         return accessor.method()
                        .equals("getString") || accessor.method()
                                                        .equals("getBytes")
-               ? new JavaTypeAccessor.AccessorInfo("getObject", columnType + ".class", "")
+               ? JavaTypeAccessor.AccessorInfo.object(columnType)
                : accessor;
     }
 
