@@ -1,0 +1,5 @@
+### Changed (2026-12-24 — #4530, #4527: a stored stream position carries the epoch it was taken under)
+- **`Streams.EntityCheckpointValue` gains `OwnerEpoch ownerEpoch` and advances in the order `(ownerEpoch, throughOffset)`.** Within one epoch a lower offset is refused as before; a later epoch may claim a lower one, because its log may have begun again; an earlier epoch is refused at any offset. [verified: `StreamsEntityCheckpointValueTest`]
+- **`StoredPosition` judges a position against the committed epoch starts**: invalid when it covers a record that a later epoch replaced, with the lowest such start as its effective offset, and not judged while no start of the present term is committed. No production code calls it yet. [verified: `StoredPositionTest`]
+- **A restore from backup withholds `Streams.EntityCheckpointValue`** and names each one in `BACKUP_RESTORE_ENTITY_CHECKPOINTS_DROPPED`, as it does the older checkpoint value. [verified: `BackupRestoreCoordinatorTest`]
+- The wire and backup encoding of the value changes by the added field. The wire generation and the backup format version stay as they are: no production code writes this value yet.

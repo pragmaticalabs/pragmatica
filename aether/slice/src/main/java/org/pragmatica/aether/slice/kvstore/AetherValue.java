@@ -50,7 +50,6 @@ import org.pragmatica.cluster.state.kvstore.AssignmentTokenBearing;
 import org.pragmatica.cluster.state.kvstore.CommunityFenced;
 import org.pragmatica.cluster.state.kvstore.IncarnationFenced;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
-import org.pragmatica.cluster.state.kvstore.MonotonicFenced;
 import org.pragmatica.cluster.state.kvstore.EpochBearing;
 import org.pragmatica.cluster.state.kvstore.GrowOnlyMergeable;
 import org.pragmatica.cluster.state.kvstore.HolderBound;
@@ -6166,19 +6165,31 @@ public sealed interface AetherValue {
             }
         }
 
-        /// The durable fold checkpoint of one entity partition (spec 3.2, `EntityCheckpointKey`). [MonotonicFenced]: `throughOffset` never
-        /// regresses, because the retention floor reclaims the log below it. `blockId` is the SHA-256 of the checkpoint block as a parsed
+        /// The durable fold checkpoint of one entity partition (spec 3.2, `EntityCheckpointKey`). `throughOffset` is the LAST offset folded into the
+        /// block, `ownerEpoch` the owner epoch the checkpoint was taken under: the log can be lost and begun again under the same uid, and an offset
+        /// alone does not say which of the two logs it counts. It is an [OwnerEpoch], as in [PartitionEpochStart], so the two compare directly.
+        ///
+        /// [ScopedMonotonic] in the order `(ownerEpoch, throughOffset)`: within one epoch the claim never regresses, because the retention floor
+        /// reclaims the log below it; a later epoch may claim less, because its log may hold less; an earlier epoch is refused at any offset.
+        ///
+        /// `blockId` is the SHA-256 of the checkpoint block as a parsed
         /// [CheckpointBlockId], where the legacy [EntityFoldCheckpointValue] carries the hex text: a decoded value is therefore always a
         /// well-formed id.
-        record EntityCheckpointValue(long throughOffset, CheckpointBlockId blockId, long timestampMs) implements AetherValue, MonotonicFenced {
+        record EntityCheckpointValue(long throughOffset, OwnerEpoch ownerEpoch, CheckpointBlockId blockId, long timestampMs) implements AetherValue, ScopedMonotonic<OwnerEpoch> {
             public static EntityCheckpointValue entityCheckpointValue(long throughOffset,
+                                                                      OwnerEpoch ownerEpoch,
                                                                       CheckpointBlockId blockId,
                                                                       long timestampMs) {
-                return new EntityCheckpointValue(throughOffset, blockId, timestampMs);
+                return new EntityCheckpointValue(throughOffset, ownerEpoch, blockId, timestampMs);
             }
 
             @Override
-            public long fenceWatermark() {
+            public OwnerEpoch scope() {
+                return ownerEpoch;
+            }
+
+            @Override
+            public long watermark() {
                 return throughOffset;
             }
         }
