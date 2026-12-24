@@ -59,7 +59,7 @@ public final class ConsensusBatchCounters {
     }
 
     /// `writer`, counting every batch it is handed and every command in it before passing the batch on unchanged.
-    public Fn1<Promise<Unit>, List<KVCommand<AetherKey>>> counting(Fn1<Promise<Unit>, List<KVCommand<AetherKey>>> writer) {
+    public <T> Fn1<Promise<T>, List<KVCommand<AetherKey>>> counting(Fn1<Promise<T>, List<KVCommand<AetherKey>>> writer) {
         return batch -> writer.apply(counted(batch));
     }
 

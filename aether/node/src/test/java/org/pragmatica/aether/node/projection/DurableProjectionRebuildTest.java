@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -75,6 +76,7 @@ import org.pragmatica.aether.stream.topic.DurableTopicPublisher;
 import org.pragmatica.aether.stream.topic.TopicCodecsStream;
 import org.pragmatica.aether.stream.topic.TopicEventEnvelope;
 import org.pragmatica.aether.update.DeploymentManager;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
@@ -190,6 +192,10 @@ class DurableProjectionRebuildTest {
     private final AtomicInteger poisonSeq = new AtomicInteger(-1);
     private final AtomicInteger attempts = new AtomicInteger();
     private final AtomicReference<Runnable> afterRewind = new AtomicReference<>();
+    /// #4334: how many of the next rewind submissions a newer checkpoint overtakes, and how many the applier refused as older.
+    private final AtomicInteger overtakes = new AtomicInteger();
+    private final AtomicInteger refusedRewinds = new AtomicInteger();
+    private final AtomicLong rewindSlot = new AtomicLong();
     private final InMemoryProjectionStore<Long> store = InMemoryProjectionStore.inMemoryProjectionStore();
     private final InMemoryClusterCursorStore localCursors = new InMemoryClusterCursorStore();
     /// #3283: the manager's rewind check reads through the production epoch source; while this is false the node is a
@@ -265,7 +271,7 @@ class DurableProjectionRebuildTest {
                                                               hook::reportFailureCount,
                                                               _ -> Option.some(1),
                                                               PartitionBounds.routed(StreamReadRouter.localOnly(partitions)),
-                                                              this::applyAll,
+                                                              this::applyRewind,
                                                               authority,
                                                               this::committedAssignment,
                                                               () -> INCARNATION,
@@ -792,6 +798,39 @@ class DurableProjectionRebuildTest {
                   .isFalse();
     }
 
+    /// #4334: a consumer checkpoint minted after the rewind and decided before it makes the applier refuse the rewind as older. The
+    /// rewind is submitted again and the rebuild ends as if it had not been overtaken.
+    @Test
+    void rebuild_whoseRewindIsOvertakenByANewerCheckpoint_submitsItAgain_andGoesLive() throws InterruptedException {
+        publishAll(1, 3);
+        awaitModel(123L, 15_000);
+        overtakes.set(1);
+        projection.rebuild().await().onFailure(cause -> fail("the overtaken rewind must be submitted again: " + cause.message()));
+        assertThat(refusedRewinds).as("control: the applier refused the first submission").hasValue(1);
+        awaitLive(20_000);
+        assertThat(model()).isEqualTo(Option.some(123L));
+    }
+
+    /// #4334: a rebuild whose rewind gives up has cleared the read model already, so it must be repeatable: nothing of the failed one
+    /// refuses the next, which rebuilds the whole model.
+    @Test
+    void rebuild_afterOneWhoseRewindGaveUp_isAccepted_andGoesLive() throws InterruptedException {
+        publishAll(1, 3);
+        awaitModel(123L, 15_000);
+        overtakes.set(DecidedWrite.MAX_SUBMISSIONS);
+
+        var givenUp = projection.rebuild().await();
+
+        givenUp.onSuccess(_ -> fail("every submission of the rewind was refused"))
+               .onFailure(cause -> assertThat(cause).isInstanceOf(NodeReplayCursor.RewindError.RewindNotSettled.class));
+        assertThat(refusedRewinds).as("control: the applier refused each submission").hasValue(DecidedWrite.MAX_SUBMISSIONS);
+        assertThat(replayStatus().isLive()).as("the model is cleared and nothing replays it").isFalse();
+
+        projection.rebuild().await().onFailure(cause -> fail("the repeated rebuild was refused: " + cause.message()));
+        awaitLive(20_000);
+        assertThat(model()).isEqualTo(Option.some(123L));
+    }
+
     /// Between the mint and the put, a competing rebuild commits a rewind record under the SAME epoch.
     private final class RacingCursor implements Projection.ReplayCursor {
         private final StreamCursorCheckpointValue competitor = new StreamCursorCheckpointValue(0L, 1L, selfToken(), INCARNATION, 1L, 1L, true, Epoch.ZERO);
@@ -1196,6 +1235,27 @@ class DurableProjectionRebuildTest {
             afterRewindApply(commands);
             promise.succeed(Unit.unit());
         }));
+    }
+
+    /// The rewind's writer: the applier's answers, or its refusal of the submission. While [#overtakes] is above zero, a checkpoint
+    /// minted after the rewind is applied before it.
+    private Promise<List<Object>> applyRewind(List<KVCommand<AetherKey>> commands) {
+        return Promise.promise(promise -> consensus.execute(() -> {
+            var batch = kv.createBatch(commands);
+
+            overtakeRewind(commands);
+            var outcome = kv.<Object> applyCommitted(batch, rewindSlot.incrementAndGet())
+                            .onFailure(_ -> refusedRewinds.incrementAndGet());
+
+            afterRewindApply(commands);
+            promise.resolve(outcome);
+        }));
+    }
+
+    private void overtakeRewind(List<KVCommand<AetherKey>> commands) {
+        if (commands.stream().anyMatch(DurableProjectionRebuildTest::isRewindRecord) && overtakes.getAndUpdate(left -> Math.max(0, left - 1)) > 0) {
+            kv.process(kv.createBatch(List.of(checkpoint(3L, committedEpoch().or(RewindEpoch.NONE)))));
+        }
     }
 
     /// When armed, the next applied batch that carries a rewind record is followed, on the consensus thread and

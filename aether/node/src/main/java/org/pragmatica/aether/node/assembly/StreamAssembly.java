@@ -1418,6 +1418,8 @@ public sealed interface StreamAssembly {
         var consensusBatchCounters = ConsensusBatchCounters.consensusBatchCounters();
         Fn1<Promise<Unit>, List<KVCommand<AetherKey>>> cursorCommandWriter = consensusBatchCounters.counting(commands -> switchableCluster.apply(commands)
                                                                                                                                           .mapToUnit());
+        // #4334: a rewind reads the applier's answers, because a rewind refused as older reads the cursors again before it decides.
+        Fn1<Promise<List<Object>>, List<KVCommand<AetherKey>>> rewindCommandWriter = consensusBatchCounters.counting(commands -> switchableCluster.<Object> apply(commands));
         // #3283: a worker's replica excludes cursor checkpoints, so its resume and its rewind check read them through
         // consensus (a KVCommand.Get forwarded to a core), never from its own mirror. A core node keeps its local read.
         BooleanSupplier forwardingCluster = () -> switchableCluster.current() instanceof ForwardingClusterNode;
@@ -1540,7 +1542,7 @@ public sealed interface StreamAssembly {
                                                                                 streamClusterCursorStore::reportFailureCount,
                                                                                 streamConsumerOwnership::partitionCount,
                                                                                 PartitionBounds.routed(streamReadRouter),
-                                                                                cursorCommandWriter,
+                                                                                rewindCommandWriter,
                                                                                 committedCursorAuthority,
                                                                                 committedConsumerAssignments,
                                                                                 epochSources.incarnation()::current,
