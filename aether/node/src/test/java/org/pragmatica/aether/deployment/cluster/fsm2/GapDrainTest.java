@@ -610,8 +610,10 @@ class GapDrainTest {
         activeOn(h, CORE_1, 11L);
         activeOn(h, CORE_2, 12L);
         h.activate();
+        h.seed(new SliceTargetKey(ORDERS.base()), target(ORDERS, 2, 1, "CORE_ONLY"));
         h.seedRemove(new VersionRoutingKey(ORDERS.base()));
-        desire(h, 2);
+        h.drain();
+        steps(h);
         assertThat(hosts(h, ORDERS)).as("control: the target's count is placed").containsExactly(CORE_1, CORE_2);
         rowAppears(h, CORE_3, ORDERS, 13L);
         assertGoal(h, CORE_3, SliceGoal.UNLOADED, "two desired, two placed");
