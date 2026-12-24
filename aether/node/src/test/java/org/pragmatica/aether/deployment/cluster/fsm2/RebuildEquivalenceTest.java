@@ -106,6 +106,7 @@ class RebuildEquivalenceTest {
     private static final Artifact ORDERS_V3 = artifact("org.example:orders:3.0.0");
     private static final Artifact ORDERS_OLD = artifact("org.example:orders:0.9.0");
     private static final List<Artifact> SLICES = List.of(ORDERS_OLD, ORDERS, ORDERS_V2, ORDERS_V3, BILLING);
+    private static final BlueprintId FOREIGN = BlueprintId.blueprintId("org.example:other:1.0.0").unwrap();
     private static final NodeId WORKER = NodeId.nodeId("worker-1").unwrap();
 
     private static final ResourceAddress TOPIC = ResourceAddress.resourceAddress("org.example", "orders", "1.0.0").unwrap();
@@ -1298,6 +1299,18 @@ class RebuildEquivalenceTest {
         assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS.version()));
     }
 
+    /// The later blueprint is refused, it declares a slice that 1.0.0 owns: it deploys nothing, so the slice is still for 1.0.0 to drive.
+    @Test
+    void redrive_newerBlueprintRefused_runsTheOwner() {
+        var h = undeclared(held -> {
+            publishNext(held, "1.0.0", "a1", Option.none(), ORDERS);
+            publishForeign(held);
+        });
+
+        assertThat(Blueprints.isRefused(h.model(), FOREIGN)).as("control: the later blueprint is refused").isTrue();
+        assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS.version()));
+    }
+
     @Test
     void redrive_equalTimes_runsTheHigherId() {
         var h = undeclared(held -> {
@@ -1331,6 +1344,30 @@ class RebuildEquivalenceTest {
         assertThat(versionOf(h, ORDERS)).as("0.9.0 has its slice back").isEqualTo(Option.some(ORDERS_OLD.version()));
         assertThat(versionOf(h, BILLING)).as("the slice both versions declare stays")
                   .isEqualTo(Option.some(BILLING.version()));
+    }
+
+    /// 0.9.0 runs, 1.0.0 does not start, and a blueprint published after it is refused for the slice: 0.9.0 comes back.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollback_newerBlueprintRefused_restoresThePrevious(boolean takeover) {
+        var h = world();
+        var old = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD);
+
+        play(h, SETTLED);
+        publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS);
+        playWhileOrdersV1DoesNotStart(h);
+        publishForeign(h);
+        if (takeover) {
+            changeLeader(h, Order.SORTED);
+        }
+
+        assertThat(Blueprints.isRefused(h.model(), FOREIGN)).as("control: the later blueprint is refused").isTrue();
+        assertThat(versionOf(h, ORDERS)).as("control: 1.0.0 is the target").isEqualTo(Option.some(ORDERS.version()));
+        passDeadline(h,
+                     SLICES.stream().filter(slice -> !slice.equals(ORDERS)).toList());
+        assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+        assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo("apply-deadline-exceeded");
+        assertThat(versionOf(h, ORDERS)).as("0.9.0 has its slice back").isEqualTo(Option.some(ORDERS_OLD.version()));
     }
 
     /// 0.9.0 runs, 1.0.0 is overtaken by 2.0.0 and ends at its deadline: its rollback does not put 0.9.0 over 2.0.0.
@@ -1456,6 +1493,13 @@ class RebuildEquivalenceTest {
         publish(h, value, previous);
 
         return value;
+    }
+
+    /// Another blueprint that declares ORDERS.
+    private static void publishForeign(FsmHarness h) {
+        publish(h,
+                publishedNow(h, blueprint(FOREIGN.asString(), false, "a9", slice(ORDERS_V2, 1, 1, Set.of()))),
+                Option.none());
     }
 
     /// Every publish is a millisecond after the one before it.
