@@ -23,7 +23,8 @@ import org.pragmatica.lang.Result;
 ///
 /// For the first instance on the node, a replacement is placed on the least-loaded eligible node that does not hold the
 /// artifact; the original gets goal UNLOADED (NT-41) once the ACTIVE instances elsewhere reach the desired count (for the old version of a
-/// rollout: the count it has, `heldOld`), or the number of eligible nodes, ready or not, when that is smaller. The loop steps every
+/// rollout: the count it has, `heldOld`), or the number of eligible nodes, ready or not, when that is smaller. Once the loop has run for
+/// `drainTimeout`, one ACTIVE instance elsewhere is enough, so a node that never becomes ready does not hold the drain. The loop steps every
 /// `drainStep` (2 s) until the node holds nothing, and is abandoned when the node is no longer draining. A drain report
 /// that repeats while the loop runs starts nothing new (the loop is a set member).
 public sealed interface Drains {
@@ -49,6 +50,7 @@ public sealed interface Drains {
         }
 
         m.drainLoops = m.drainLoops.add(node);
+        m.drainStarted = m.drainStarted.put(node, ctx.nowMs());
 
         return advance(m, ctx, node);
     }
@@ -59,6 +61,7 @@ public sealed interface Drains {
 
     private static ClusterModel endLoop(ClusterModel m, NodeId node) {
         m.drainLoops = m.drainLoops.remove(node);
+        m.drainStarted = m.drainStarted.remove(node);
         m.drainReplacements.keys()
                            .stream()
                            .filter(original -> original.node()
@@ -119,7 +122,10 @@ public sealed interface Drains {
         var artifact = original.artifact();
         var policy = policy(m.targets.get(artifact.base()));
         var elsewhere = instancesElsewhere(m, artifact);
-        var required = required(desired(m, artifact, elsewhere.size()), Placement.eligibleCount(m, policy));
+        var full = required(desired(m, artifact, elsewhere.size()), Placement.eligibleCount(m, policy));
+        var required = overdue(m, ctx, original.node())
+                       ? Math.min(full, 1)
+                       : full;
 
         if (activeAmong(m, elsewhere) >= required) {
             Outbox.goal(m, original, SliceGoal.UNLOADED, GoalMode.FRESH, Option.none(), "drain");
@@ -134,6 +140,16 @@ public sealed interface Drains {
         }
 
         return m;
+    }
+
+    /// C-4049-DRAIN am1: the loop of `node` has run for `drainTimeout`. A leader change
+    /// starts the clock again. The last ACTIVE instance still stays, however long the drain takes.
+    private static boolean overdue(ClusterModel m, Ctx ctx, NodeId node) {
+        return m.drainStarted.get(node)
+                             .map(started -> ctx.nowMs() - started >= ctx.settings()
+                                                                         .timing()
+                                                                         .drainTimeout())
+                             .or(false);
     }
 
     /// The count to hold: the committed target's when it names this exact version; for the old version of a rollout, whose target names the

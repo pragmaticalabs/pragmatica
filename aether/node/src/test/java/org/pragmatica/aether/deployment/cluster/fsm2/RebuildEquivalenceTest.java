@@ -186,7 +186,9 @@ class RebuildEquivalenceTest {
                                                                       Map.entry("schemaDispatchedAt",
                                                                                 "the successor dispatches a pending migration again and stamps it (#2773); read only at Schemas.java:206, the start of the quiet time"),
                                                                       Map.entry("drainReplacements",
-                                                                                "leader memory; decides only the count held for the old version of a rollout (Drains.heldOld): a takeover before the replacement is ACTIVE holds one more old instance for each waiting original, never one fewer; pinned by GapDrainTest.rollout_leaderChangesBeforeTheReplacementIsActive_oneMoreOldInstanceIsKept_untilTheRolloutEnds"));
+                                                                                "leader memory; decides only the count held for the old version of a rollout (Drains.heldOld): a takeover before the replacement is ACTIVE holds one more old instance for each waiting original, never one fewer; pinned by GapDrainTest.rollout_leaderChangesBeforeTheReplacementIsActive_oneMoreOldInstanceIsKept_untilTheRolloutEnds"),
+                                                                      Map.entry("drainStarted",
+                                                                                "when this leader started the loop of a draining node; read only at Drains.overdue: a takeover counts the drain's deadline again, so a held drain ends later, never earlier"));
 
     /// The fields of which only a part may differ: what is compared of them.
     private static final Map<String, UnaryOperator<Object>> COMPARED_PART = Map.of("leader",
