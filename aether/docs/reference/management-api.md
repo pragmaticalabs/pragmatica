@@ -5568,6 +5568,7 @@ refusal names the stage (after the second check the database baseline has alread
 > | `undo` against a target version with no matching `U<version>__*.sql` script in the artifact (#543) | `422 Unprocessable Entity` | ``Undo script not available for datasource '<name>' at version <version>`` — publish a blueprint revision carrying the missing script, or choose a target version the artifact can actually undo to |
 > | `undo` against a version whose recorded checksum no longer matches the script content (#543) | `422 Unprocessable Entity` | ``Checksum mismatch for datasource '<name>' at version <version>: expected <expected> but found <actual>`` — the migration script was edited after being applied; restore its original content, or baseline past the drifted version |
 > | `baseline` against a datasource with versioned migrations already applied past the requested version (#543) | `409 Conflict` | ``Baseline conflict for datasource '<name>': versioned migrations already applied up to version <existingVersion>`` — undo to the target version instead, or baseline at (or above) `<existingVersion>` |
+> | The schema record was changed by somebody else (a republish, an operator) while `undo` or `baseline` was writing its status (#4334) | `409 Conflict` | ``The schema record of datasource '<name>' changed while <STATUS> was being written; the newer record (<STATUS>) was kept. The older status was not recorded; scripts this attempt already ran stay applied to the database.`` — read the schema status; repeat the operation if it is still wanted |
 > | A concurrent attempt already holds the in-process fence or the cluster-wide migration lock for the datasource (#543) | `409 Conflict` | ``Failed to acquire migration lock for datasource '<name>'`` — no operator action; retry once the in-flight attempt finishes and releases the lock |
 > | The schema version record declares a migration set but carries no artifact coordinates (#543) | `422 Unprocessable Entity` | ``Migration artifact unresolved for datasource '<name>' at version <version>: <declaredMigration>`` — publish a blueprint revision recording the artifact coordinates, or re-run baseline against the datasource's actual state |
 > | The resolved artifact holds no migration scripts for a datasource that declared them (#543) | `422 Unprocessable Entity` | ``Migration set unavailable for datasource '<name>' from artifact '<coords>' at version <version>`` — publish a blueprint revision whose artifact actually carries the declared migration scripts |
@@ -5585,6 +5586,11 @@ refusal names the stage (after the second check the database baseline has alread
 > repository's current code, so they cannot yet surface through any route; a genuinely unmapped
 > failure, or either of these two should one day be wired up, still answers `500`.
 > [design intent — unverified]**
+>
+> **Limit (#4334): a migration record can stay `MIGRATING`.** A status write that the cluster refuses as older than a
+> recorded write is submitted again, at most three times, and the record is then written back to `PENDING` to be
+> dispatched again. If that write is refused too, the record stays `MIGRATING` until the next leader change, when the new
+> leader resets it once its migration lock has expired.
 >
 > **Two variants, `DatasourceOwnershipConflict` and `RepublishWouldReapply` (#834), are deliberately absent from this table** —
 > they are publish-time blueprint-validation checks (the first compares datasource *names* across blueprints, the second compares
@@ -6154,6 +6160,7 @@ Outcomes, by status:
 |---|---|---|
 | Created — config and catalog entry both committed | `200` | `{"name", "partitions", "status": "created"}` |
 | Already in the catalog (idempotent repeat) | `200` | `{"name", "partitions": <the existing count>, "status": "exists"}` |
+| Already in the catalog, or registered by another node while this create ran, and the body declares a retention that differs from the committed one | `409` | names both retentions; change retention through the stream declaration |
 | `name` missing | `400` | `Missing stream name` |
 | `name` is not a catalog address (a bare name such as `my-stream`) | `400` | names the `namespace:stream:version` form to retype — a bare name has no catalog address, so nothing could list, read or delete the stream it would mint |
 | `name` carries a reserved stream-kind prefix (`system:`, `topic:`, `entity:`) | `400` | `ReservedStreamName`, naming the prefix; nothing is created — see [Reserved stream-name prefixes](#reserved-stream-name-prefixes-400). Runs before the existence check, so a reserved name is never answered `"exists"`. |
@@ -6434,7 +6441,8 @@ POST /api/v1/streams/{namespace}/{stream}/{version}
 
 **Auth:** OPERATOR_AND_ABOVE. Materializes the stream under the address's engine key and registers
 an `OPERATOR` catalog entry (`aether stream create`). Idempotent: an already-registered address
-reports `"exists"`. Optional body `{"partitions": <int>}`. An address whose engine key carries a
+reports `"exists"`, or `409 Conflict` when the body declares a retention that differs from the committed one. A create
+that loses to another node's registration of the same address is answered the same way. Optional body `{"partitions": <int>}`. An address whose engine key carries a
 reserved stream-kind prefix — a `topic` or `entity` namespace — is refused with `400 Bad Request`
 before anything is materialized or registered; see
 [Reserved stream-name prefixes](#reserved-stream-name-prefixes-400). A `system`-namespace address
