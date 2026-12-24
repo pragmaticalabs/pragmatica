@@ -281,7 +281,7 @@ class AhsePartitionStorageRestartTest {
         var fixture = StreamsFixture.over(root);
 
         try (var storage = filled(fixture)) {
-            fixture.getOverride = get -> storage.restartAt(START, some(LAST)).flatMap(_ -> get.get());
+            fixture.getOverride = get -> () -> storage.restartAt(START, some(LAST)).flatMap(_ -> get.get());
 
             assertExpired(storage, 0L);
         }
