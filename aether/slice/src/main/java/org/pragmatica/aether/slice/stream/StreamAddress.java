@@ -60,6 +60,7 @@ public sealed interface StreamAddress {
     }
 
     /// An address that can have dead letters. A dead-letter stream and an entity stream are not sources, so neither can have any.
+    @Codec
     sealed interface Source extends StreamAddress {
         private static Result<Source> source(String text) {
             return text.startsWith(TOPIC_PREFIX)
