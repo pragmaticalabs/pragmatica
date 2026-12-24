@@ -921,7 +921,9 @@ public sealed interface Outbox {
     }
 
     /// A blueprint removal is decided anew, key by key ([#stillWanted]), because the blueprint can have been published again since the delete.
-    /// Nothing else derives it: the deleted blueprint is already unindexed.
+    /// Nothing else derives it: the deleted blueprint is already unindexed. It witnesses the blueprint key as the mirror holds it now, the value
+    /// this decision is made on: absent, or a blueprint that does not declare the keys (a registration, a republish without the slice). A
+    /// refusal corrects the mirror, so the next decision drops the keys the blueprint declares, and is refused again only if the key moved again.
     private static Option<TxDraft> refreshedRemoval(ClusterModel m, TxDraft draft) {
         var current = draft.mutations().stream().flatMap(mutation -> stillWanted(m, mutation).stream()).toList();
 
@@ -930,11 +932,15 @@ public sealed interface Outbox {
                : Option.some(new TxDraft(draft.kind(),
                                          current.getFirst().key(),
                                          current,
-                                         List.of(),
+                                         draft.guards().stream().map(guard -> witnessNow(m, guard.key())).toList(),
                                          Set.of(),
                                          draft.node(),
                                          draft.attempt() + 1,
                                          List.of()));
+    }
+
+    private static KVCommand.ReadWitness<AetherKey> witnessNow(ClusterModel m, AetherKey key) {
+        return new KVCommand.ReadWitness<>(key, mirrored(m, key).map(value -> (Object) value));
     }
 
     /// The removal of one key, if it still stands: the key is present and no published blueprint declares it. A target or an apply record is

@@ -193,15 +193,20 @@ public sealed interface Blueprints {
                : List.of(targetPut(m, base, target));
     }
 
-    private static ClusterModel submitAll(ClusterModel m,
-                                          SubmitKind kind,
-                                          List<KVCommand.Mutation<AetherKey, AetherValue>> mutations) {
+    /// #4049: a removal batch commits only while its blueprint is still absent, as the mirror holds it when the batch is built: a republish
+    /// that commits first makes the applier refuse the batch, so it deletes no target of a present blueprint. The expected values alone do
+    /// not see the republish: it leaves the target as it is until the leader declares it. The refused batch is decided anew by
+    /// `Outbox.refreshedRemoval`.
+    private static ClusterModel submitRemoval(ClusterModel m,
+                                              BlueprintId removed,
+                                              List<KVCommand.Mutation<AetherKey, AetherValue>> mutations) {
         return mutations.isEmpty()
                ? m
                : Outbox.direct(m,
-                               TxDraft.draft(kind,
+                               TxDraft.draft(SubmitKind.BLUEPRINT_REMOVAL,
                                              mutations.getFirst().key(),
-                                             mutations));
+                                             mutations)
+                                      .withGuards(List.of(ownerWitness(m, removed))));
     }
 
     /// The removal of the artifact's committed judgment, at its exact value.
@@ -305,7 +310,7 @@ public sealed interface Blueprints {
                  .onPresent(apply -> mutations.add(new KVCommand.Mutation<>(new DeploymentApplyKey(id),
                                                                             Option.some((AetherValue) apply),
                                                                             Option.none())));
-        submitAll(m, SubmitKind.BLUEPRINT_REMOVAL, mutations);
+        submitRemoval(m, id, mutations);
 
         return Lifecycle.schedule(m,
                                   ctx,
