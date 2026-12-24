@@ -41,6 +41,7 @@ import org.pragmatica.serialization.Serializer;
 import org.pragmatica.swim.AesGcmGossipEncryptor;
 import org.pragmatica.swim.GossipEncryptor;
 import org.pragmatica.swim.RotatingGossipEncryptor;
+import org.pragmatica.swim.SwimError;
 import org.pragmatica.portbind.HeldPort;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -114,6 +115,30 @@ class AetherNodeStartSwimTest {
         assertThat(failures.get()).as("a stopping node must not be failed or halted").isZero();
         assertThat(announcements.get()).isZero();
         assertThat(outcome.isResolved()).as("the start outcome is left to consensus formation").isFalse();
+    }
+
+    /// #4329 on the shared port (#3899): the node's stop overtakes a start in flight and closes the socket under it. The start then
+    /// fails because of the stop, which is no SWIM failure: `failNode` must not run and no join is announced.
+    @Test
+    void startSwim_stopOvertakesTheStartInFlight_doesNotFailTheNodeOrAnnounce() throws Exception {
+        var clusterPort = ClusterTestPorts.freeClusterPort();
+        var detector = detectorFor(clusterPort);
+        var outcome = Promise.<Unit>promise();
+
+        detector.afterBindForTest(() -> stoppedUnderTheStart(detector));
+
+        var result = AetherNode.startSwim(detector, network(boundFixture(clusterPort)), encryptor(), this::announce, this::fail, this::diverge, outcome);
+
+        assertThat(result.await().isSuccess()).as("a start its node's stop overtook is a no-op success").isTrue();
+        assertThat(failures.get()).as("a stopping node must not be failed or halted").isZero();
+        assertThat(announcements.get()).as("a stopped detector has nothing to announce").isZero();
+        assertThat(outcome.isResolved()).as("the start outcome is left to consensus formation").isFalse();
+    }
+
+    private static Result<Unit> stoppedUnderTheStart(CoreSwimHealthDetector detector) {
+        detector.stop();
+
+        return SwimError.General.TRANSPORT_NOT_STARTED.result();
     }
 
     @Test

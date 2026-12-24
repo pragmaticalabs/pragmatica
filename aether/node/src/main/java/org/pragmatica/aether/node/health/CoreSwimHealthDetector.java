@@ -32,6 +32,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.topology.TopologyConfig;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -414,6 +415,11 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
         return lifecycleState() instanceof SwimHealthState.Stopped(_, var closed) && closed;
     }
 
+    /// True while a started protocol is owned. False after a start that resolved as a no-op because `stop()` won.
+    public boolean isRunning() {
+        return lifecycleState() instanceof SwimHealthState.Running;
+    }
+
     @SuppressWarnings({"JBCT-RET-01", "JBCT-EX-01"})
     private Promise<Unit> startOpen(Option<SharedUdpPort> sharedUdpPort, GossipEncryptor gossipEncryptor) {
         context.dispatch(new SwimHealthEvents.StartRequested());
@@ -422,10 +428,27 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
         return createTransport(sharedUdpPort, gossipEncryptor).onSuccess(this::observeDecryption)
                               .onSuccessRun(transportCreations::incrementAndGet)
                               .flatMap(transport -> createAndStartProtocol(transport, selfAddress, gossipEncryptor))
-                              .async()
-                              .withSuccess(context::dispatch)
-                              .withFailure(_ -> context.dispatch(new SwimHealthEvents.StartFailed()))
-                              .mapToUnit();
+                              .onSuccess(context::dispatch)
+                              .mapToUnit()
+                              .fold(this::startFailed, Result::success)
+                              .async();
+    }
+
+    /// FER (degrade forward): a start that fails once `stop()` has run is absorbed as the no-op success a refused start is, and
+    /// logged. A node stop stops the detector before it closes the shared UDP socket (#3899), so a start still in flight can find the
+    /// socket gone; reported as a failure it would run `failNode` (production: `Runtime.halt(2)`) under a graceful stop.
+    /// Guarantee earned: a failure caused by the node's stop fails nobody. Mechanism: the stop leaves the detector in `Stopped`
+    /// before the socket goes, and only [SwimHealthEvents.StartFailed] below or a stop leaves `Starting` for it.
+    private Result<Unit> startFailed(Cause cause) {
+        if (lifecycleState() instanceof SwimHealthState.Stopped) {
+            log.info("SWIM start abandoned: stop() ran while it was in flight ({})", cause.message());
+
+            return Result.unitResult();
+        }
+
+        context.dispatch(new SwimHealthEvents.StartFailed());
+
+        return cause.result();
     }
 
     @Contract
@@ -453,7 +476,7 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
     }
 
     @Contract
-    void afterBindForTest(Supplier<Result<Unit>> hook) {
+    public void afterBindForTest(Supplier<Result<Unit>> hook) {
         afterBind = hook;
     }
 
