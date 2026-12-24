@@ -247,7 +247,7 @@ public final class ApiKeyRoutes implements RouteSource {
 
     /// A refused revocation is decided again from the committed key (#4334), so it never answers for a row that does not show it: a revocation
     /// that ends the key no later than this one is the result asked for, an active key or a longer grace is revoked again, and an expired or
-    /// removed key is reported, never written over (a grace period would make an expired key valid again).
+    /// removed key is reported, never written over.
     private static Decision<AetherKey, Object> revocationOver(String keyId,
                                                               RevokeKeyRequest request,
                                                               Option<ApiKeyValue> held) {

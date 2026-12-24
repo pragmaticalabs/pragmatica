@@ -221,7 +221,9 @@ org.pragmatica.aether.http.handler.security.RoleEnforcer$AuthorizationError$unus
 # about:blank: HttpStatusAware causes with no sealed Cause root, one group per reason; none is skipped.
 # single record implementing Cause/HttpStatusAware only: no sealed Cause root
 org.pragmatica.aether.api.routes.ApiKeyRoutes$ConfigDeclaredKeyError=about:blank
+org.pragmatica.aether.api.routes.ApiKeyRoutes$KeyExpiredError=about:blank
 org.pragmatica.aether.api.routes.ApiKeyRoutes$KeyNotFoundError=about:blank
+org.pragmatica.aether.api.routes.ApiKeyRoutes$KeyNotRevokedError=about:blank
 org.pragmatica.aether.api.routes.ManagementRouter$DuplicateRoute=about:blank
 org.pragmatica.aether.api.routes.NodeLifecycleRoutes$LeaderCannotBeDrained=about:blank
 org.pragmatica.aether.api.routes.NodeLifecycleRoutes$LeaderCannotBeShutDown=about:blank
