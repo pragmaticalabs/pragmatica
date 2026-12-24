@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.slice.ConsistencyMode;
+import org.pragmatica.aether.slice.SliceCodecsSliceApi;
 import org.pragmatica.aether.slice.StreamCompression;
 import org.pragmatica.aether.slice.StreamDeclaration;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamSettings;
@@ -49,8 +50,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// [FenceTarget] turns its row (and the rows that carry it) red. The rows cover `Option` some and none and non-empty `Map`, `Set` and `List`
 /// fields; [#everyNestedType_hasARow] pins that a type added to [Streams] without a row fails here.
 class StreamsAllValuesRoundTripTest {
-    private static final SliceCodec CODEC = SliceCodec.sliceCodec(SliceCodec.sliceCodec(FrameworkCodecs.frameworkCodecs(), StreamCodecsSlice.CODECS),
-                                                                   KvstoreCodecsSlice.CODECS);
+    private static final SliceCodec CODEC = SliceCodec.sliceCodec(SliceCodec.sliceCodec(SliceCodec.sliceCodec(FrameworkCodecs.frameworkCodecs(),
+                                                                                                             SliceCodecsSliceApi.CODECS),
+                                                                                       StreamCodecsSlice.CODECS),
+                                                                  KvstoreCodecsSlice.CODECS);
     private static final StorageId A = StorageId.storageId("00000000-0000-0000-0000-000000000001").unwrap();
     private static final StorageId B = StorageId.storageId("00000000-0000-0000-0000-000000000002").unwrap();
     private static final OwnerEpoch E = OwnerEpoch.ownerEpoch(1, 2).unwrap();
