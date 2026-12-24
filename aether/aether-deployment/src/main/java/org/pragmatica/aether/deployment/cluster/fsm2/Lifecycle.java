@@ -247,7 +247,8 @@ public sealed interface Lifecycle {
 
         return switch (timer.kind()) {
             case TICK -> tick(m, ctx);
-            case POST_ACTIVATION, RECONCILE -> Reconcile.request(m, ctx);
+            case POST_ACTIVATION -> Reconcile.request(m, ctx);
+            case RECONCILE -> Reconcile.request(Failures.dropElapsedDelays(m, ctx), ctx);
             case DEPARTING_REREAD -> DepartureFlow.reread(m, ctx, timer.subject());
             case DRAIN_STEP -> Drains.step(m, ctx, timer.subject());
             case JOIN_TIMEOUT -> joinTimedOut(m, ctx, timer.subject());

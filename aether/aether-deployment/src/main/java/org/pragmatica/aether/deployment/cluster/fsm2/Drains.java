@@ -23,7 +23,7 @@ import org.pragmatica.lang.Result;
 ///
 /// For the first instance on the node, a replacement is placed on the least-loaded eligible node that does not hold the
 /// artifact; the original gets goal UNLOADED (NT-41) once the ACTIVE instances elsewhere reach the desired count, or the number of
-/// eligible nodes when that is smaller. The loop steps every
+/// eligible nodes, ready or not, when that is smaller. The loop steps every
 /// `drainStep` (2 s) until the node holds nothing, and is abandoned when the node is no longer draining. A drain report
 /// that repeats while the loop runs starts nothing new (the loop is a set member).
 public sealed interface Drains {
@@ -110,8 +110,8 @@ public sealed interface Drains {
     private static ClusterModel evict(ClusterModel m, Ctx ctx, SlicePair original) {
         var artifact = original.artifact();
         var target = committedTarget(m, artifact);
-        var eligible = eligible(m, target);
-        var required = required(target, eligible.size());
+        var policy = policy(target);
+        var required = required(target, Placement.eligibleCount(m, policy));
         var elsewhere = instancesElsewhere(m, artifact);
 
         if (activeAmong(m, elsewhere) >= required) {
@@ -121,7 +121,10 @@ public sealed interface Drains {
         }
 
         if (elsewhere.size() < required && !Slices.permanentlyFailed(m, artifact)) {
-            replacementNode(m, ctx, artifact, eligible).onPresent(node -> deployReplacement(m, ctx, artifact, node));
+            replacementNode(m, ctx, artifact, Placement.audience(m, policy)).onPresent(node -> deployReplacement(m,
+                                                                                                                 ctx,
+                                                                                                                 artifact,
+                                                                                                                 node));
         }
 
         return m;
@@ -134,20 +137,20 @@ public sealed interface Drains {
                                                 .equals(artifact.version()));
     }
 
-    /// The nodes a replacement may run on: the audience of the target's placement; the cores without a target or when it does not parse
-    /// (FER: the drain goes on; the reconcile reports the unparsable placement, `Placement.reconcileTarget`).
-    private static List<NodeId> eligible(ClusterModel m, Option<SliceTargetValue> target) {
+    /// The target's placement; the cores without a target or when it does not parse (FER: the drain goes on; the reconcile reports the
+    /// unparsable placement, `Placement.reconcileTarget`).
+    private static PlacementPolicy policy(Option<SliceTargetValue> target) {
         return target.flatMap(Drains::policyOf)
-                     .map(policy -> Placement.audience(m, policy))
-                     .or(() -> Placement.cores(m));
+                     .or(PlacementPolicy.CORE_ONLY);
     }
 
     private static Option<PlacementPolicy> policyOf(SliceTargetValue target) {
         return Result.lift(() -> PlacementPolicy.valueOf(target.effectivePlacement())).option();
     }
 
-    /// The desired count, capped by the eligible nodes: without the cap a slice on every node would hold the drain for ever. At least one while
-    /// any is desired, so with no eligible node the last ACTIVE instance stays. No target counts as one desired.
+    /// The desired count, capped by the eligible nodes, ready or not (`Placement.eligibleCount`): without the cap a slice on every node would
+    /// hold the drain for ever. At least one while any is desired, so with no eligible node the last ACTIVE instance stays. No target counts
+    /// as one desired.
     private static int required(Option<SliceTargetValue> target, int eligible) {
         var desired = target.map(SliceTargetValue::targetInstances).or(1);
 
