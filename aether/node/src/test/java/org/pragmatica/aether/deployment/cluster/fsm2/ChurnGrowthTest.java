@@ -15,6 +15,7 @@ import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.FsmWarningKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
@@ -44,7 +45,7 @@ import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
 /// included ([ModelWeights#paths]), is then within the bound [#BOUNDS] states for it, the same version deployed each time or a new one.
 class ChurnGrowthTest {
     private static final int ROUNDS = 500;
-    /// Fewer: a round costs more while [#WARNING_HISTORY] grows. A collection that keeps one entry per version still ends far above its bound.
+    /// Fewer: a round costs more while [#PER_HUNDRED_VERSIONS] grows. A collection that keeps one entry per version still ends far above its bound.
     private static final int VERSION_ROUNDS = 100;
     private static final long TICK_MS = Timing.DEFAULT.tick();
     /// Past every expiry the model schedules: retry, schema and departure clocks included.
@@ -81,17 +82,18 @@ class ChurnGrowthTest {
                                                                    Map.entry("openText", 1),
                                                                    Map.entry("warningRows", 3), // one per warning ever raised
                                                                    Map.entry("fresh", 20)); // one per warning and slice, node or blueprint judged
-    /// The collections of the model that are empty once the churn is over.
+    /// The collections of the model that are empty once the churn is over, or absent: a part this world never sets (an [Option] left empty).
     private static final Set<String> EMPTY = Set.of("absentSince", "activationDeadline", "admittedAt", "announcementSeenAt", "applies",
                                                       "applyClocks", "applyDeadlineWarned", "artifactIntents", "assignedByCommunity",
                                                       "assignmentRefusals", "awaitedTargets", "blockingSchemasByOwner", "blueprints",
-                                                      "blueprintsByArtifact", "closeText", "communities", "communityPlacements",
+                                                      "blueprintsByArtifact", "closeText", "clusterConfig.desiredTopology", "communities", "communityPlacements",
                                                       "declaredByArtifact", "declaredByOwner", "declaredRoutes", "departing", "dependencies",
                                                       "dependents", "desired", "desiredByArtifact", "desiredByNode", "directives",
                                                       "divergent", "drainLoops", "emptyAudienceWarned", "exclusionEndReasons", "failedPairs",
                                                       "goalIntents", "growthBlocked", "heldByArtifact", "holdSignatures", "imbalancedTicks",
                                                       "inherited", "invalidPlacementWarned", "joined", "judgments", "livenessSince",
-                                                      "livenessVetoed", "membership.committed", "membership.committedRings",
+                                                      "livenessVetoed", "membership.committed", "membership.committedHeartbeat.ballots",
+                                                      "membership.committedHeartbeat.voters", "membership.committedRings",
                                                       "membership.state.commanded", "membership.state.deadLives",
                                                       "membership.state.nextDrainSeq", "membership.state.records",
                                                       "membership.state.replicaReported", "membership.state.ringEpoch",
@@ -102,13 +104,15 @@ class ChurnGrowthTest {
                                                       "redriveAt", "reissues", "retryAt", "retryExhaustedWarned", "rosterCount", "rosters",
                                                       "routes", "routesByArtifact", "routesByNode", "routings", "schemaLocks",
                                                       "schemaStalledWarned", "schemaUnknownWarned", "seams.coreRoleMembers", "seams.coreView",
-                                                      "seams.draining", "seams.localAlive", "seams.memberSource", "seams.superseded",
+                                                      "seams.draining", "seams.localAlive", "seams.memberSource", "seams.rabiaVoters.roster.members",
+                                                      "seams.superseded",
                                                       "seenAt", "stray", "strayWarned", "submitted", "suppressedWarned", "targets",
                                                       "topicRows", "topicRowsByNode", "transitionedAt", "unforeseenJoins", "unloadedDesired",
                                                       "unmatchedWarned", "unnotifiedAttempts", "unplacedWarned", "unresponsiveByNode",
                                                       "versionsByBase", "withheldBlocked");
-    /// #3274 keeps these per warning subject, and a versioned artifact is a subject, so they grow with every new version.
-    private static final Set<String> WARNING_HISTORY = Set.of("fresh", "warningRows", "closeText");
+    /// What #3274 keeps per warning subject, and a versioned artifact is a subject: the growth allowed per 100 rounds, each with a new version
+    /// of the application (two artifacts), as measured. #3281 is to bound it. `fresh` holds one entry per code, artifact version and node.
+    private static final Map<String, Integer> PER_HUNDRED_VERSIONS = Map.of("fresh", 700, "warningRows", 200, "closeText", 10);
     /// What the run must have filled, or the bounds say nothing.
     private static final Set<String> EXERCISED = Set.of("routes", "topicRows", "judgments", "holdSignatures", "retryAt", "seenAt", "observed", "applies");
 
@@ -122,22 +126,20 @@ class ChurnGrowthTest {
 
     @Test
     void churn_leavesEveryCollectionOfTheModelWithinItsBound() {
-        assertThat(overBound(churned(ROUNDS, false))).isEmpty();
+        assertThat(overBound(churned(ROUNDS, false), 0)).isEmpty();
     }
 
+    /// Red when: a collection outside [#PER_HUNDRED_VERSIONS] keeps an entry per version, or one inside it keeps more than its rate; the same
+    /// for the rows left in the store.
     @Test
-    void churnOfVersions_leavesEveryCollectionButTheWarningHistoryWithinItsBound() {
-        var over = overBound(churned(VERSION_ROUNDS, true));
+    void churnOfVersions_growsOnlyTheWarningHistory_atItsRate() {
+        var over = overBound(churned(VERSION_ROUNDS, true), VERSION_ROUNDS);
+        Map<?, ?> rows = h.store.snapshot();
+        var warnings = rows.keySet().stream().filter(FsmWarningKey.class::isInstance).count();
 
-        over.keySet().removeAll(WARNING_HISTORY);
         assertThat(over).isEmpty();
-    }
-
-    /// Tripwire: asserts the growth as it is. When it fails, the warning history is bounded: delete it with [#WARNING_HISTORY] and assert
-    /// `over` whole above.
-    @Test
-    void churnOfVersions_growsTheWarningHistory() {
-        assertThat(overBound(churned(VERSION_ROUNDS, true))).as("bounded now: remove WARNING_HISTORY").containsKeys("fresh", "warningRows", "closeText");
+        assertThat(warnings).as("warning rows in the store").isLessThanOrEqualTo(allowed("warningRows", VERSION_ROUNDS));
+        assertThat(rows.size() - warnings).as("other rows: leader, departure, schema").isLessThanOrEqualTo(3L);
     }
 
     @Test
@@ -168,10 +170,14 @@ class ChurnGrowthTest {
         return quiet();
     }
 
-    private static TreeMap<String, Integer> overBound(TreeMap<String, Integer> weights) {
-        weights.entrySet().removeIf(entry -> entry.getValue() <= HELD.getOrDefault(entry.getKey(), 0));
+    private static TreeMap<String, Integer> overBound(TreeMap<String, Integer> weights, int versions) {
+        weights.entrySet().removeIf(entry -> entry.getValue() <= allowed(entry.getKey(), versions));
 
         return weights;
+    }
+
+    private static int allowed(String path, int versions) {
+        return HELD.getOrDefault(path, 0) + PER_HUNDRED_VERSIONS.getOrDefault(path, 0) * versions / 100;
     }
 
     // -- one round -------------------------------------------------------------------------------------------------

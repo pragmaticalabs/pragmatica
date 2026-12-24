@@ -46,6 +46,31 @@ class RetryDelayTest {
         assertThat(h.model().retryAt.isEmpty()).as("the delay is over").isTrue();
     }
 
+    /// Red when: the version published again within the delay finds none (placement would load it on the node at once).
+    @Test
+    void republish_withinTheDelay_findsTheSameDelay() {
+        failOnce();
+        var delay = h.model().retryAt.get(PAIR);
+
+        h.seedRemove(new AppBlueprintKey(blueprintId("org.example:app:1.0.0")));
+        h.drain();
+        publish(h, blueprint("org.example:app:1.0.0", false, "attempt-2", slice(ORDERS, 1, 1, Set.of())));
+        h.drain();
+        assertThat(h.model().retryAt.get(PAIR)).isEqualTo(delay);
+    }
+
+    /// Red when: a late failure of a deleted version leaves a delay that never goes.
+    @Test
+    void lateFailure_afterTheDelete_leavesNoDelayBehind() {
+        failOnce();
+        h.seedRemove(new AppBlueprintKey(blueprintId("org.example:app:1.0.0")));
+        h.drain();
+        node.writes(ORDERS, SliceObservedState.LOADING).fails(ORDERS, false);
+        h.drain();
+        h.advance(120_000L);
+        assertThat(h.model().retryAt.isEmpty()).isTrue();
+    }
+
     private void failOnce() {
         h.activate();
         publish(h, blueprint("org.example:app:1.0.0", false, ATTEMPT, slice(ORDERS, 1, 1, Set.of())));

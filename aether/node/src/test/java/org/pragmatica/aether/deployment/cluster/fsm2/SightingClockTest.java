@@ -53,6 +53,19 @@ class SightingClockTest {
         assertThat(m.seenAt.get(PAIR)).isEqualTo(Option.some(7L));
     }
 
+    /// Red when: a late row of a removed version is not sighted at its arrival, or its sighting outlives it.
+    @Test
+    void indexObserved_lateRowOfARemovedPair_isSightedUntilItGoes() {
+        desiredAt(1L);
+        observedAt(2L);
+        Indexer.removeDesired(m, PAIR);
+        Indexer.removeObserved(m, PAIR);
+        observedAt(5L);
+        assertThat(m.seenAt.get(PAIR)).isEqualTo(Option.some(5L));
+        Indexer.removeObserved(m, PAIR);
+        assertThat(m.seenAt.containsKey(PAIR)).isFalse();
+    }
+
     private void desiredAt(long monoNs) {
         Indexer.indexDesired(m, at(monoNs), PAIR, desired(SliceGoal.LOADED, SlFixtures.G1));
     }
