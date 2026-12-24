@@ -124,16 +124,20 @@ org.pragmatica.aether.resource.token.JwtClaimsError$LifetimeOutOfRange=about:bla
 org.pragmatica.aether.resource.token.JwtClaimsError$ReservedClaims=about:blank
 org.pragmatica.aether.resource.token.JwtClaimsError$Several=about:blank
 
-# root org.pragmatica.aether.update.DeploymentError (9 leaves)
+# root org.pragmatica.aether.update.DeploymentError (13 leaves)
 org.pragmatica.aether.update.DeploymentError$BlueprintNotFound=urn:pragmatica:problem:deployment-error.blueprint-not-found
 org.pragmatica.aether.update.DeploymentError$ConsensusFailure=urn:pragmatica:problem:deployment-error.consensus-failure
 org.pragmatica.aether.update.DeploymentError$DeploymentAlreadyExists=urn:pragmatica:problem:deployment-error.deployment-already-exists
+org.pragmatica.aether.update.DeploymentError$DeploymentChanged=urn:pragmatica:problem:deployment-error.deployment-changed
 org.pragmatica.aether.update.DeploymentError$DeploymentNotFound=urn:pragmatica:problem:deployment-error.deployment-not-found
 org.pragmatica.aether.update.DeploymentError$General=urn:pragmatica:problem:deployment-error.general
+org.pragmatica.aether.update.DeploymentError$InvalidTransition=urn:pragmatica:problem:deployment-error.invalid-transition
 org.pragmatica.aether.update.DeploymentError$NoCurrentVersion=urn:pragmatica:problem:deployment-error.no-current-version
 org.pragmatica.aether.update.DeploymentError$SameVersionDeployment=urn:pragmatica:problem:deployment-error.same-version-deployment
 org.pragmatica.aether.update.DeploymentError$SliceOwnerUnknown=urn:pragmatica:problem:deployment-error.slice-owner-unknown
 org.pragmatica.aether.update.DeploymentError$SliceOwnershipConflict=urn:pragmatica:problem:deployment-error.slice-ownership-conflict
+org.pragmatica.aether.update.DeploymentError$StartBasisChanged=urn:pragmatica:problem:deployment-error.start-basis-changed
+org.pragmatica.aether.update.DeploymentError$TargetContended=urn:pragmatica:problem:deployment-error.target-contended
 
 # root org.pragmatica.aether.api.routes.SchemaRouteError (7 leaves)
 org.pragmatica.aether.api.routes.SchemaRouteError$InvalidVersionParameter=urn:pragmatica:problem:schema-route-error.invalid-version-parameter

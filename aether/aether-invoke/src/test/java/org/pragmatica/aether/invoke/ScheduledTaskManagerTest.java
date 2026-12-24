@@ -545,6 +545,19 @@ class ScheduledTaskManagerTest {
             assertThat(manager.schedulerPhase()).isEqualTo(ScheduledTaskManager.SchedulerPhase.LEADING);
         }
 
+        /// #2319 — the SINGLE-mode side of the diagnosis: this node leads, the task is eligible, and arming its timer
+        /// fails (the interval does not parse), so nothing will fire it.
+        @Test
+        void aLeaderWhoseSingleModeTimerCannotBeArmed_isTimerArmFailed() {
+            putTask("cleanup", artifact, method, self, "not-an-interval", ExecutionMode.SINGLE);
+            becomeLeader();
+            establishQuorum();
+
+            assertThat(manager.schedulerPhase()).isEqualTo(ScheduledTaskManager.SchedulerPhase.LEADING);
+            assertThat(manager.activeTimerCount()).isZero();
+            assertThat(reasonOf()).isEqualTo(Option.some(ScheduledTaskManager.Ineligibility.TIMER_ARM_FAILED));
+        }
+
         @Test
         void lostQuorum_returnsToSchedulerDormant() {
             putTask("cache", artifact, method, self, "30s", ExecutionMode.ALL);

@@ -101,6 +101,37 @@ class SliceRoutesScaleOrderingTest {
         assertThat(status(response)).isEqualTo(HttpStatus.OK);
     }
 
+    /// A republish raises the slice's minimum above the requested count after the first submission. The rebuild scales the moved target, so
+    /// it is held to that target's minimum: refused as if the minimum had been there from the start, and nothing is written.
+    @Test
+    void scale_republishRaisesTheMinimumFirst_refusedAndTargetUnchanged() {
+        commit(new KVCommand.Put<>(TARGET_KEY, ownedTarget(SLICE, 3)));
+
+        var response = scaleTo(4);
+        var republished = ownedTarget(V2, 5, 5);
+
+        commit(new KVCommand.Put<>(BLUEPRINT_KEY, blueprintOf(V2)));
+        commit(new KVCommand.Put<>(TARGET_KEY, republished));
+        commitAllAsTheyArrive();
+
+        assertThat(committedTarget()).as("the republished target is unchanged").isEqualTo(Option.some(republished));
+        assertBelowMinimum(response.join());
+    }
+
+    /// Nothing races: a count below the committed minimum is refused and nothing is submitted.
+    @Test
+    void scale_belowTheMinimum_refusedAndNothingSubmitted() {
+        var target = ownedTarget(SLICE, 5, 5);
+
+        commit(new KVCommand.Put<>(TARGET_KEY, target));
+
+        var response = SliceRoutesScaleFloorTest.scale(node(), 4);
+
+        assertBelowMinimum(response);
+        assertThat(heldCount()).as("submissions").isZero();
+        assertThat(committedTarget()).isEqualTo(Option.some(target));
+    }
+
     /// The blueprint is deleted after the read while its target is still committed (its removal has not committed yet). The scale is
     /// refused by the owner witness, and its rebuild refuses to write the orphan: the request answers 409 and the target is unchanged.
     @Test
@@ -172,12 +203,20 @@ class SliceRoutesScaleOrderingTest {
     }
 
     private CompletableFuture<SliceRoutesScaleFloorTest.RecordingResponseWriter> scaleTo(int instances) {
-        var node = new SliceRoutesScaleFloorTest.ScaleManageableNode(SliceRoutesScaleFloorTest.listingBlueprintService(), store, this::hold);
-        var response = CompletableFuture.supplyAsync(() -> SliceRoutesScaleFloorTest.scale(node, instances));
+        var response = CompletableFuture.supplyAsync(() -> SliceRoutesScaleFloorTest.scale(node(), instances));
 
         Awaitility.await().atMost(Duration.ofSeconds(5)).until(() -> heldCount() > 0);
 
         return response;
+    }
+
+    private SliceRoutesScaleFloorTest.ScaleManageableNode node() {
+        return new SliceRoutesScaleFloorTest.ScaleManageableNode(SliceRoutesScaleFloorTest.listingBlueprintService(), store, this::hold);
+    }
+
+    private static void assertBelowMinimum(SliceRoutesScaleFloorTest.RecordingResponseWriter response) {
+        assertThat(response.status.get()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.body()).contains("Requested 4 instances but the slice's minAvailable is 5");
     }
 
     private synchronized Promise<List<Object>> hold(List<KVCommand<AetherKey>> batch) {
@@ -225,7 +264,11 @@ class SliceRoutesScaleOrderingTest {
     }
 
     private static SliceTargetValue ownedTarget(Artifact slice, int instances) {
-        return SliceTargetValue.sliceTargetValue(slice.version(), instances, 1, Option.some(BLUEPRINT_ID), Option.none(), Option.none(), Option.none());
+        return ownedTarget(slice, instances, 1);
+    }
+
+    private static SliceTargetValue ownedTarget(Artifact slice, int instances, int minimum) {
+        return SliceTargetValue.sliceTargetValue(slice.version(), instances, minimum, Option.some(BLUEPRINT_ID), Option.none(), Option.none(), Option.none());
     }
 
     private static AppBlueprintValue blueprintOf(Artifact slice) {

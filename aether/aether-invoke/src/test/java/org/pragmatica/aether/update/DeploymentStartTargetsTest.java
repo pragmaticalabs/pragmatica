@@ -331,7 +331,14 @@ class DeploymentStartTargetsTest {
     private static void assertOverlappingStartRefused(KVStore<AetherKey, AetherValue> store,
                                                       DeploymentManager manager,
                                                       String blueprintId) {
-        assertStartRefused(store, manager, blueprintId, DeploymentError.DeploymentAlreadyExists.deploymentAlreadyExists(BLUEPRINT));
+        var holder = manager.list().getFirst();
+
+        assertStartRefused(store,
+                           manager,
+                           blueprintId,
+                           DeploymentError.DeploymentAlreadyExists.deploymentAlreadyExists(BLUEPRINT,
+                                                                                          holder.deploymentId(),
+                                                                                          holder.state()));
     }
 
     private static void assertStartRefused(KVStore<AetherKey, AetherValue> store,

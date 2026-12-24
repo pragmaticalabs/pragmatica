@@ -428,23 +428,25 @@ Get cluster events from the event aggregator. Returns structured events includin
 **Staleness:** a read served from a replica reflects that replica's CAUGHT_UP watermark, which may trail the owner by the in-flight replication window (typically sub-second under steady load). This is acceptable for observability and is preferable to a 503 during re-election. Reads are not linearizable across the partition.
 
 **Query Parameters:**
-- `sinceEpoch` (optional) -- Rabia term epoch for cursor-based pagination (default: 0).
-- `sinceSeq` (optional) -- Sequence number for cursor-based pagination (default: -1, meaning from the beginning).
+- `since` (optional) -- an ISO-8601 instant with a zone, `2024-01-15T10:30:00Z` or `2024-01-15T12:30:00+02:00`: keep only the events **strictly after** it. An event exactly at the instant is not returned. Events are compared at millisecond precision, the precision of an event's `at`. Percent-encode the value in the URL: a bare `+` in a query string reads as a space. A value that does not parse (empty, a date alone, a time without a zone, epoch milliseconds) is refused with `400` and no events are read. An instant later than every event answers `200` with an empty list.
 
-Both parameters must be used together to form a cursor. Clients should persist the `originEpoch` and `originSeq` fields from the last received event and pass them on the next request.
+`since` selects by event time; it is not a delivery cursor. An event that reaches the log late can carry an `at` earlier than one a client has already read. A polling client should therefore ask for a window that overlaps its previous one and drop the events it already holds, by `details.eventId` (by `at` for an event without one).
 
 - `code` (optional) -- keep only the events whose `details.code` equals this value. The match is exact and case-sensitive: a code is the stable kebab-case identifier of an operator warning (for example `swim-kill-gate-held`, see `OPERATOR_WARNING` under Event Types below), and `OPERATOR_WARNING` events are the ones that carry one. A code no event carries answers `200` with an empty list, not an error.
 - `severity` (optional) -- a minimum level: keep the events at this severity or above, in the order `INFO` < `WARNING` < `CRITICAL`. `severity=WARNING` keeps `WARNING` and `CRITICAL` events. The value is case-insensitive; anything other than `INFO`, `WARNING` or `CRITICAL` (including `UNKNOWN`, which only marks a level the answering node cannot name) is refused with `400` and no events are read. An event whose own severity is `UNKNOWN` passes every `severity` filter, because the node cannot rank it below the minimum.
 
-`code` and `severity` combine with AND, and apply to the events the cursor selected. They filter the answering node's view of the feed; the staleness and de-duplication rules below are unchanged.
+`code` and `severity` combine with AND, and apply to the events `since` selected. They filter the answering node's view of the feed; the staleness and de-duplication rules below are unchanged.
 
 **Examples:**
 ```bash
 # All events
 curl http://localhost:8080/api/v1/events
 
-# Events after a known cursor position
-curl "http://localhost:8080/api/v1/events?sinceEpoch=3&sinceSeq=42"
+# Events strictly after an instant
+curl "http://localhost:8080/api/v1/events?since=2024-01-15T10:30:00Z"
+
+# The same instant written with an offset: '+' is sent as %2B
+curl "http://localhost:8080/api/v1/events?since=2024-01-15T12:30:00%2B02:00"
 
 # One warning class
 curl "http://localhost:8080/api/v1/events?code=swim-kill-gate-held"
@@ -457,15 +459,18 @@ curl "http://localhost:8080/api/v1/events?code=core-absence-fence&severity=CRITI
 
 # 400: not a severity
 curl "http://localhost:8080/api/v1/events?severity=loud"
+
+# 400: not an instant
+curl "http://localhost:8080/api/v1/events?since=yesterday"
 ```
 
-CLI: `aether events [--code <code>] [--severity <level>]`.
+CLI: `aether events [--since <instant>] [--code <code>] [--severity <level>]`.
 
 **Response:**
 ```json
 [
   {
-    "timestamp": "2024-01-15T10:30:00Z",
+    "at": {"packed": 111759497625600000, "nodeId": {"id": "node-1"}},
     "type": "NODE_JOINED",
     "severity": "INFO",
     "summary": "Node node-2 joined cluster (now 3 nodes)",
@@ -475,7 +480,7 @@ CLI: `aether events [--code <code>] [--severity <level>]`.
     }
   },
   {
-    "timestamp": "2024-01-15T10:30:01Z",
+    "at": {"packed": 111759497691136000, "nodeId": {"id": "node-1"}},
     "type": "LEADER_ELECTED",
     "severity": "INFO",
     "summary": "Node node-1 elected as leader",
@@ -485,6 +490,8 @@ CLI: `aether events [--code <code>] [--severity <level>]`.
   }
 ]
 ```
+
+`at` is the event's hybrid logical clock stamp: `at.packed / 65536`, rounded down, is its time in epoch milliseconds (the two events above are `2024-01-15T10:30:00Z` and `2024-01-15T10:30:01Z`), and `at.nodeId` is the node that stamped it.
 
 **Event Types** (the 36 closed-set `ClusterEvent` variants; the `type` discriminator is the SCREAMING_SNAKE_CASE of the record name):
 
@@ -710,7 +717,7 @@ Storage recoveries follow their warnings in order: a storage condition is offere
 
 `DEPLOYMENT_FAILED` is emitted **once per (artifact, node) pair** whose deployment attempt failed — `ClusterEventAggregator.handleDeploymentFailed` fires on each node-artifact KV transition to `FAILED`, so a blueprint spread across N nodes that fails deterministically on all of them produces N separate events, each with its own `nodeId` in `details.nodeId` and the failure text in `details.reason`. Because `cluster-events` is a single replicated stream, all N events are visible from `GET /api/v1/events` on **any** node, not only the one that failed.
 
-This matters because most deploy-facing surfaces don't show it immediately: `POST /api/v1/blueprints` only reports `"status": "applied"` on **acceptance**, before deployment is attempted, and is never updated with the outcome. Under the default `ALL_OR_NOTHING` mode (see [02-deployment.md](../architecture/02-deployment.md#deployment-atomicity)), a deterministic slice-load failure rolls back the entire blueprint and removes the blueprint's key from the KV store outright (`ClusterDeploymentState.unloadBlueprintSlices`) — so `GET /api/v1/slices/status` shows nothing for the artifact, but the terminal `FAILED`/`ROLLED_BACK` outcome recorded at the same time survives that removal (#759 Phase 2 — see `SliceRoutes.handleGetBlueprintStatus`): `GET /api/v1/blueprints/status/{id}` answers `200` with `overallStatus` `FAILED` or `ROLLED_BACK`, `cause`, and `failingSlices`, not `404`. `404 BLUEPRINT_NOT_FOUND` now means only that neither a terminal outcome nor a live KV entry exists for that id. **`GET /api/v1/events` remains the per-node timeline of why a blueprint failed** — the query parameters (`sinceEpoch`/`sinceSeq`) are cursor-based, not artifact-based, so "filtering for `DEPLOYMENT_FAILED`" means fetching the feed and matching `details.artifact` yourself; the aggregator retains at most 10,000 events cluster-wide (`ClusterEventAggregator.MAX_RETAINED_EVENTS`), not per-artifact, so an individual event can roll off under high event volume before an operator looks — the durable outcome summary at `statusUrl` does not expire the same way. See the [Failure Almanac](failure-almanac.md#per-node-deployment-failure-under-all_or_nothing-rollback) for the worked example and operator playbook.
+This matters because most deploy-facing surfaces don't show it immediately: `POST /api/v1/blueprints` only reports `"status": "applied"` on **acceptance**, before deployment is attempted, and is never updated with the outcome. Under the default `ALL_OR_NOTHING` mode (see [02-deployment.md](../architecture/02-deployment.md#deployment-atomicity)), a deterministic slice-load failure rolls back the entire blueprint and removes the blueprint's key from the KV store outright (`ClusterDeploymentState.unloadBlueprintSlices`) — so `GET /api/v1/slices/status` shows nothing for the artifact, but the terminal `FAILED`/`ROLLED_BACK` outcome recorded at the same time survives that removal (#759 Phase 2 — see `SliceRoutes.handleGetBlueprintStatus`): `GET /api/v1/blueprints/status/{id}` answers `200` with `overallStatus` `FAILED` or `ROLLED_BACK`, `cause`, and `failingSlices`, not `404`. `404 BLUEPRINT_NOT_FOUND` now means only that neither a terminal outcome nor a live KV entry exists for that id. **`GET /api/v1/events` remains the per-node timeline of why a blueprint failed** — its `since` query parameter selects by event time, not by artifact, so "filtering for `DEPLOYMENT_FAILED`" means fetching the feed and matching `details.artifact` yourself; the aggregator retains at most 10,000 events cluster-wide (`ClusterEventAggregator.MAX_RETAINED_EVENTS`), not per-artifact, so an individual event can roll off under high event volume before an operator looks — the durable outcome summary at `statusUrl` does not expire the same way. See the [Failure Almanac](failure-almanac.md#per-node-deployment-failure-under-all_or_nothing-rollback) for the worked example and operator playbook.
 
 **Severity Levels:** `INFO`, `WARNING`, `CRITICAL`
 
@@ -1460,7 +1467,7 @@ Validate a blueprint without applying it.
 
 ### Security Overrides
 
-Operators can override per-route security policies at deploy time via the `[security]` section in blueprint.toml.
+Operators can override per-route security policies at deploy time via the `[security]` section in blueprint.toml. For a blueprint generated by `jbct:generate-blueprint`, write it in `src/main/blueprint/additions.toml`.
 
 #### TOML Syntax
 

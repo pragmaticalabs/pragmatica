@@ -184,8 +184,6 @@ public final class SliceRoutes implements RouteSource {
     private Promise<ValidatedScale> guardScaleConstraints(ValidatedScale vs) {
         return guardInstanceFloor(vs.params().instances()).async()
                                  .flatMap(_ -> guardBlueprintMembership(vs.artifact()))
-                                 .flatMap(_ -> guardMinInstances(vs.artifact(),
-                                                                 vs.params().instances()))
                                  .map(_ -> vs);
     }
 
@@ -202,20 +200,6 @@ public final class SliceRoutes implements RouteSource {
                                   vs.params().placement()).map(_ -> new ScaleResponse("scaled",
                                                                                       vs.artifact().asString(),
                                                                                       vs.params().instances()));
-    }
-
-    private Promise<Unit> guardMinInstances(Artifact artifact, int requestedInstances) {
-        var node = nodeSupplier.get();
-        var key = SliceTargetKey.sliceTargetKey(artifact.base());
-
-        return node.kvStore()
-                   .get(key)
-                   .filter(v -> v instanceof SliceTargetValue)
-                   .map(v -> ((SliceTargetValue) v).effectiveMinInstances())
-                   .map(min -> requestedInstances >= min
-                               ? Promise.unitPromise()
-                               : ScaleRouteError.InstancesBelowMinAvailable.FACTORY.apply(requestedInstances, min).<Unit> promise())
-                   .or(Promise.unitPromise());
     }
 
     private Promise<Unit> guardBlueprintMembership(Artifact artifact) {
@@ -691,15 +675,32 @@ public final class SliceRoutes implements RouteSource {
 
         return SliceTargetFence.committedTarget(store, key)
                                .fold(() -> createWrite(store, key, artifact, instances, placement),
-                                     read -> SliceTargetFence.targetWrite(store,
-                                                                          key,
-                                                                          Option.some(read),
-                                                                          applyScaleToExisting(read,
-                                                                                               instances,
-                                                                                               placement)))
+                                     read -> scaleWrite(store, key, read, instances, placement))
                                .flatMap(write -> SliceTargetFence.transaction(store,
                                                                               List.of(write),
                                                                               List.of()));
+    }
+
+    /// The minimum is checked on the target this write expects, so a rebuild over a republished target is held to the republished minimum.
+    private static Result<TargetWrite> scaleWrite(KVStore<AetherKey, AetherValue> store,
+                                                  SliceTargetKey key,
+                                                  SliceTargetValue read,
+                                                  int instances,
+                                                  Option<String> placement) {
+        return guardMinInstances(read, instances).flatMap(_ -> SliceTargetFence.targetWrite(store,
+                                                                                            key,
+                                                                                            Option.some(read),
+                                                                                            applyScaleToExisting(read,
+                                                                                                                 instances,
+                                                                                                                 placement)));
+    }
+
+    private static Result<Unit> guardMinInstances(SliceTargetValue target, int requestedInstances) {
+        return requestedInstances < target.effectiveMinInstances()
+               ? ScaleRouteError.InstancesBelowMinAvailable.FACTORY.apply(requestedInstances,
+                                                                          target.effectiveMinInstances())
+                                                                   .result()
+               : Result.unitResult();
     }
 
     /// The first write of a slice's target: expects it absent, witnessed by every committed blueprint declaring the slice.

@@ -25,7 +25,7 @@ import org.pragmatica.lang.Result;
 /// caller's mistake that answers 400. An event whose own severity is `UNKNOWN` passes every severity filter: the node
 /// cannot say it is below the minimum, and a filter must not hide what it cannot rank.
 ///
-/// Both filters combine with AND, and with the `sinceEpoch`/`sinceSeq` cursor, which still selects the events first.
+/// Both filters combine with AND, and with the `since` instant (#3733), which selects the events first.
 public record ClusterEventFilter(Option<String> code, Option<Severity> minimumSeverity) {
     static final String CODE_KEY = "code";
 
