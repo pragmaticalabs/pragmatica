@@ -4,17 +4,16 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.resource.entity;
 
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 
-import io.netty.buffer.ByteBuf;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.node.StreamEntityLogSubstrate;
 import org.pragmatica.aether.slice.ReplicationFactors;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -47,8 +46,14 @@ import org.pragmatica.storage.StorageInstance;
 import org.pragmatica.storage.StorageTier;
 import org.pragmatica.storage.TierLevel;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import io.netty.buffer.ByteBuf;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
 import static org.pragmatica.aether.stream.StreamPartitionManager.streamPartitionManager;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #1657: a keyspace log destroyed and created again under the same name starts a new life at offset 0. The checkpoint pointer is fenced
 /// to the highest offset it ever held, so a pointer left by the ended life would refuse every checkpoint of the new one below it.
@@ -60,6 +65,8 @@ class EntityCheckpointNewLifeTest {
     private static final int PARTITIONS = 2;
     private static final long ONE_GB = 1024L * 1024 * 1024;
     private static final TimeSpan WAIT = TimeSpan.timeSpan(15).seconds();
+    private static final long OLD_CHECKPOINT = 5L;
+    private static final long OLD_APPLIED = 9L;
 
     private KVStore<AetherKey, AetherValue> kv;
     private StreamPartitionManager manager;
@@ -77,14 +84,16 @@ class EntityCheckpointNewLifeTest {
         router.addRoute(ValueRemove.class, this::deliverRemove);
         kv = new KVStore<>(router, noopSerializer(), noopDeserializer());
         manager = streamPartitionManager(Long.MAX_VALUE, new ApplyingClusterNode());
-        manager.committedConfigSource(name -> kv.getTyped(StreamConfigKey.streamConfigKey(name), StreamConfigValue.class)
+        manager.committedConfigSource(name -> kv.getTyped(StreamConfigKey.streamConfigKey(name),
+                                                          StreamConfigValue.class)
                                                 .map(StreamConfigValue::config));
         tier = new HoldingTier();
         storage = StorageInstance.storageInstance("entity-new-life",
                                                   List.of(tier),
                                                   MetadataStore.inMemoryMetadataStore("entity-new-life"));
         substrate = StreamEntityLogSubstrate.streamEntityLogSubstrate(manager,
-                                                                      (_, _) -> new StreamPartitionManager.ReplicaCatchupSource.CatchupView(0, true),
+                                                                      (_, _) -> new StreamPartitionManager.ReplicaCatchupSource.CatchupView(0,
+                                                                                                                                            true),
                                                                       null,
                                                                       new SegmentIndex(),
                                                                       EvictionListener.NOOP,
@@ -105,13 +114,10 @@ class EntityCheckpointNewLifeTest {
         createLog();
         save(100L, "old life");
         assertThat(claim()).as("control: the pointer of the first life").isEqualTo(Option.some(100L));
-
         manager.destroyStream(STREAM).unwrap();
         createLog();
         assertThat(claim()).as("the new life reads no pointer of the ended one").isEqualTo(Option.none());
-
         save(5L, "new life");
-
         assertThat(claim()).as("a checkpoint below the ended life's offset is accepted").isEqualTo(Option.some(5L));
     }
 
@@ -132,11 +138,9 @@ class EntityCheckpointNewLifeTest {
 
     private void straddleADestroy() {
         createLog();
-
         var release = Promise.<Unit> promise();
 
         tier.hold = Option.some(release);
-
         var straddling = substrate.saveCheckpoint(KEYSPACE, 0, 100L, snapshot("old life"), Option.none());
 
         eventually("control: the block write is under way", () -> tier.puts.size() == 1);
@@ -144,8 +148,8 @@ class EntityCheckpointNewLifeTest {
         manager.destroyStream(STREAM).unwrap();
         createLog();
         release.succeed(Unit.unit());
-
-        assertThat(straddling.await().isSuccess()).as("nothing of this life is left to save, so the save is not retried").isTrue();
+        assertThat(straddling.await().isSuccess()).as("nothing of this life is left to save, so the save is not retried")
+                  .isTrue();
         assertThat(claim()).as("no pointer of the ended life in the new one").isEqualTo(Option.none());
         eventually("the block no pointer names is deleted", () -> tier.deletes.equals(tier.puts));
     }
@@ -154,19 +158,116 @@ class EntityCheckpointNewLifeTest {
     @Test
     void aCheckpointWhoseBlockWriteIsSlow_publishesItsPointer_inTheSameLife() {
         createLog();
-
         var release = Promise.<Unit> promise();
 
         tier.hold = Option.some(release);
-
         var slow = substrate.saveCheckpoint(KEYSPACE, 0, 100L, snapshot("one life"), Option.none());
 
         release.succeed(Unit.unit());
-
         assertThat(slow.await().isSuccess()).isTrue();
         assertThat(claim()).isEqualTo(Option.some(100L));
         assertThat(tier.deletes).isEmpty();
     }
+
+    /// An entity stays loaded while its log is destroyed, and its fold holds writes no checkpoint has covered yet: the driver's next
+    /// tick saves nothing.
+    @Test
+    void aLoadedEntityWhoseLogWasDestroyed_savesNoCheckpoint() {
+        var loaded = loadAheadOfItsCheckpoint();
+
+        manager.destroyStream(STREAM).unwrap();
+        loaded.driver().tick();
+        assertThat(loaded.saves()).as("no save after the destroy").containsExactly(OLD_CHECKPOINT);
+        assertThat(claim()).isEqualTo(Option.none());
+    }
+
+    /// The same entity after the name was created again: nothing of the ended life is published, below or above the offsets it had
+    /// reached, and the rebuilt fold holds the new log only.
+    @Test
+    void aLoadedEntityWhoseLogWasCreatedAgain_publishesNothingOfTheEndedLife() {
+        var loaded = loadAheadOfItsCheckpoint();
+
+        manager.destroyStream(STREAM).unwrap();
+        createLog();
+        loaded.driver().tick();
+        assertThat(claim()).as("tick on the empty new log").isEqualTo(Option.none());
+        assertThat(append("new", 3)).as("control: below the old checkpoint").isLessThan(OLD_CHECKPOINT);
+        loaded.driver().tick();
+        assertThat(claim()).as("tick below the old checkpoint").isEqualTo(Option.none());
+        var head = append("new", 9);
+
+        assertThat(head).as("control: above everything the ended life reached").isGreaterThan(OLD_APPLIED);
+        loaded.driver().tick();
+        assertThat(loaded.saves()).as("no save from the fold of the ended life").containsExactly(OLD_CHECKPOINT);
+        assertThat(claim()).isEqualTo(Option.none());
+        assertThat(loaded.fold().ready(0).await().isSuccess()).as("control: rebuilt").isTrue();
+        assertThat(loaded.fold().get(0, "old").isPresent()).as("no state of the ended life").isFalse();
+        assertThat(loaded.fold().get(0, "new").isPresent()).isTrue();
+        loaded.driver().tick();
+        eventually("the new life checkpoints from its own offsets",
+                   () -> claim().equals(Option.some(head)));
+        var seeded = EntityFold.entityFold(KEYSPACE, substrate);
+
+        assertThat(seeded.ready(0).await().isSuccess()).isTrue();
+        assertThat(seeded.get(0, "old").isPresent()).as("the new pointer names no state of the ended life").isFalse();
+    }
+
+    /// An entity whose checkpoint covers [#OLD_CHECKPOINT] and whose fold has applied through [#OLD_APPLIED].
+    private Loaded loadAheadOfItsCheckpoint() {
+        createLog();
+        var saves = new ArrayList<Long>();
+        var fold = EntityFold.entityFold(KEYSPACE, substrate);
+        var driver = EntityCheckpointDriver.entityCheckpointDriver();
+
+        driver.register(KEYSPACE, PARTITIONS, fold, recordingSaves(saves), partition -> partition == 0);
+        append("old", (int) OLD_CHECKPOINT + 1);
+        assertThat(fold.ready(0).await().isSuccess()).as("control: loaded").isTrue();
+        driver.tick();
+        eventually("control: the first checkpoint",
+                   () -> claim().equals(Option.some(OLD_CHECKPOINT)));
+        for (var written = OLD_CHECKPOINT; written < OLD_APPLIED; written++) {
+            fold.apply(0, append("old", 1), upsert("old"));
+        }
+
+        assertThat(fold.checkpointableThrough(0)).as("control: the fold is ahead of its checkpoint")
+                  .isEqualTo(OLD_APPLIED);
+
+        return new Loaded(fold, driver, saves);
+    }
+
+    /// Appends `count` upserts of `key` to partition 0, answering the last offset.
+    private long append(String key, int count) {
+        var last = -1L;
+
+        for (var i = 0; i < count; i++) {
+            last = substrate.append(KEYSPACE, 0, upsert(key).encode()).await().unwrap();
+        }
+
+        return last;
+    }
+
+    private static EntityLogRecord upsert(String key) {
+        return EntityLogRecord.upsert(key, "v".getBytes(StandardCharsets.UTF_8));
+    }
+
+    /// The substrate, noting the offset of every checkpoint it is asked to save: the driver asks on the ticking thread, so the list is
+    /// complete when a tick returns.
+    private EntityLogSubstrate recordingSaves(List<Long> saves) {
+        return (EntityLogSubstrate) Proxy.newProxyInstance(EntityLogSubstrate.class.getClassLoader(),
+                                                           new Class<?>[]{EntityLogSubstrate.class},
+                                                           (_, method, args) -> noteSave(saves, method, args).invoke(substrate,
+                                                                                                                     args));
+    }
+
+    private static Method noteSave(List<Long> saves, Method method, Object[] args) {
+        if (method.getName().equals("saveCheckpoint")) {
+            saves.add((Long) args[2]);
+        }
+
+        return method;
+    }
+
+    private record Loaded(EntityFold fold, EntityCheckpointDriver driver, List<Long> saves) {}
 
     /// The store tells the manager of an applied config, as the router of a node does.
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -192,7 +293,8 @@ class EntityCheckpointNewLifeTest {
     }
 
     private Option<Long> claim() {
-        return kv.getTyped(EntityCheckpointKey.entityCheckpointKey(KEYSPACE, 0), EntityFoldCheckpointValue.class)
+        return kv.getTyped(EntityCheckpointKey.entityCheckpointKey(KEYSPACE, 0),
+                           EntityFoldCheckpointValue.class)
                  .map(EntityFoldCheckpointValue::throughOffset);
     }
 
@@ -213,7 +315,8 @@ class EntityCheckpointNewLifeTest {
     }
 
     private static byte[] snapshot(String value) {
-        return EntityFoldSnapshot.encode(Map.of("k", value.getBytes(StandardCharsets.UTF_8)), Map.of());
+        return EntityFoldSnapshot.encode(Map.of("k", value.getBytes(StandardCharsets.UTF_8)),
+                                         Map.of());
     }
 
     /// Applies each batch to the shared store before it answers, as the consensus applier of this node does.
@@ -260,7 +363,8 @@ class EntityCheckpointNewLifeTest {
         public Promise<Unit> put(BlockId id, byte[] content) {
             puts.add(id);
 
-            return hold.or(Promise.unitPromise()).flatMap(_ -> delegate.put(id, content));
+            return hold.or(Promise.unitPromise())
+                       .flatMap(_ -> delegate.put(id, content));
         }
 
         @Override
