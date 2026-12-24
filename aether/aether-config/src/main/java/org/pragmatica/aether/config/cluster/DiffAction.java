@@ -94,7 +94,8 @@ public sealed interface DiffAction {
         }
     }
 
-    /// #1966: the content of a runtime profile (`[runtime.<name>]`: type, image, jvm_args, jar_url) differs between the
+    /// #1966: the content of a runtime profile (`[runtime.<name>]`: type, image, jvm_args, jar_url,
+    /// jar_sha256) differs between the
     /// committed and the desired config. `fields` names the changed keys, comma-separated.
     record RuntimeProfileChange(String profileName, String fields) implements DiffAction {
         @Override
