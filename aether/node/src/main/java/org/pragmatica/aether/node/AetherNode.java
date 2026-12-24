@@ -3547,6 +3547,7 @@ public interface AetherNode extends ManageableNode {
                                                                  admissionSeam,
                                                                  deploymentMeters,
                                                                  operatorWarningSink,
+                                                                 () -> drainProcedure.state() != DrainProcedure.DrainState.INACTIVE,
                                                                  identityRefusedExit);
 
         sliceRowsRef.set(deploymentWiring.sliceRows());
@@ -4568,6 +4569,16 @@ public interface AetherNode extends ManageableNode {
                                                                                        FsmTimers.sharedScheduler(),
                                                                                        configuredWorker(config))));
             deploymentWiring.bindNodeReady(clusterNode.network()::broadcast, delegateRouter::route);
+            // A lost report needs no handling of its send outcome: the next interval sends the whole set again.
+            deploymentWiring.bindSuspicionReports(DeploymentWiring.suspicionFacts(quorumLossDetector,
+                                                                                  membershipFsm::deadMembers,
+                                                                                  clusterNode.network()::connectedPeers,
+                                                                                  System::nanoTime),
+                                                  DeploymentWiring.SuspicionLinks.suspicionLinks(membershipFsm::coreMembers,
+                                                                                                 clusterNode.network()::connectedPeers,
+                                                                                                 clusterNode.network()::send,
+                                                                                                 delegateRouter::route),
+                                                  FsmTimers.sharedScheduler());
         }
         // Activation level-heal: a cold-start `restart_all_nodes` can drop the single CAS-latched
         // ClusterStateNotification.ACTIVE edge while the router delegate is being rebuilt, leaving NDM

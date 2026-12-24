@@ -74,11 +74,13 @@ boolean isLeader = leaderManager.isLeader();
 
 ## Dependencies
 
+Last published with 1.0.0-rc3; newer versions are not on Maven Central (#1989). Not tested together with a newer core.
+
 ```xml
 <dependency>
     <groupId>org.pragmatica-lite</groupId>
     <artifactId>consensus</artifactId>
-    <version>1.0.0-rc5</version>
+    <version>1.0.0-rc3</version>
 </dependency>
 ```
 
