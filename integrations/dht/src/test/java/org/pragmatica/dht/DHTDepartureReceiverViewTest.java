@@ -116,13 +116,14 @@ class DHTDepartureReceiverViewTest {
 
     /// #1818 L1, the receiver's half. A survivor that ignores the pusher's carried leaving set counts the co-drainers it has not heard
     /// of as replicas ahead of it, finds itself outside the replica set and refuses the page. With the pusher itself dropped either way,
-    /// that takes as many co-drainers as there are replicas, so one drainer more than the replication factor.
+    /// that takes as many co-drainers as there are replicas, so one drainer more than the replication factor. Counted by keys lost, not
+    /// by refusals: a receiver that has not heard of a drainer also refuses, correctly, its push of a copy it is not a replica of.
     @Test
-    void receiversKnowNothing_oneDrainerMoreThanReplicas_noSurvivorRefusesTheCopy() {
+    void receiversKnowNothing_oneDrainerMoreThanReplicas_losesNoKey() {
         var rnd = new Random(1821);
 
-        for (int t = 0; t < 3; t++) {
-            var names = IntStream.range(0, 9).mapToObj(_ -> "node-" + Integer.toString(rnd.nextInt(1 << 20), 36)).toList();
+        for (int t = 0; t < 4; t++) {
+            var names = IntStream.range(0, 8).mapToObj(_ -> "node-" + Integer.toString(rnd.nextInt(1 << 20), 36)).toList();
             var drainers = names.stream()
                                 .limit(CONFIG.effectiveReplicationFactor(names.size()) + 1)
                                 .map(NodeId::new)
@@ -130,7 +131,6 @@ class DHTDepartureReceiverViewTest {
             var outcome = losses(names, drainers, drainers, Set.of());
 
             assertThat(outcome.enumerated()).as("every push listed its keys: %s", outcome).isTrue();
-            assertThat(outcome.refused()).as("keys of pages a survivor refused: %s", outcome).isEmpty();
             assertThat(outcome.broken()).as("keys lost against the push's promise: %s", outcome).isEmpty();
         }
     }
