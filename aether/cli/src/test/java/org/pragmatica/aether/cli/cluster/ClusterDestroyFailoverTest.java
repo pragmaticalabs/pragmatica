@@ -464,6 +464,33 @@ class ClusterDestroyFailoverTest {
         assertThat(stdout()).doesNotContain("destroyed successfully");
     }
 
+    /// The cleanup deletes the ledger before the registry entry is removed, so a re-run after a failed save looks like
+    /// a renamed entry: it is refused the same way, and `--keep-resources` is what removes the entry.
+    @Test
+    void destroy_rerunAfterAFailedRegistrySave_isRefusedUntilKeepResourcesRemovesTheEntry() {
+        var removed = new ArrayList<ClusterName>();
+        ClusterDestroyCommand.stateLoader = name -> success(none());
+        ClusterDestroyCommand.registryRemover = (registry, name) -> {
+            removed.add(name);
+
+            return success(registry);
+        };
+        var gone = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withDeadHost("10.0.0.1");
+        var keepResources = new ClusterDestroyCommand();
+
+        keepResources.setForceUndrained(true);
+        keepResources.setKeepResources(true);
+
+        assertThat(performForcedDestroy(gone)).isEqualTo(ExitCode.ERROR);
+        assertThat(removed).isEmpty();
+        assertThat(stderr()).contains("already gone")
+                  .contains("--keep-resources");
+        assertThat(perform(keepResources, gone)).isEqualTo(ExitCode.SUCCESS);
+        assertThat(removed).containsExactly(CLUSTER);
+        assertThat(providerCalls).hasValue(0);
+        assertThat(stdout()).doesNotContain("VMs are deleted");
+    }
+
     private static Result<Unit> handed(List<BootstrapState> handed, BootstrapState state) {
         handed.add(state);
 
