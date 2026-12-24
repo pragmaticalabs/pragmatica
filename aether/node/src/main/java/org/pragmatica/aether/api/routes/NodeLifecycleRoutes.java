@@ -730,7 +730,7 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// Answering "unknown" makes a departure task already queued behind this entry read the log itself.
     private Promise<Unit> leaveToDeparture(String target, Remembered entry) {
         floorRefusals.remove(target, entry);
-        entry.open().resolve(Option.none());
+        entry.open().succeed(Option.none());
 
         return Promise.unitPromise();
     }
