@@ -4054,10 +4054,7 @@ with no `source` field comes from an older node and is treated as `cluster`.
 
 ### POST /api/v1/cluster/keys/revoke/{id}
 
-Revoke an API key. The key remains valid during its grace period, but never past its `expiresAt`. A key that has
-expired, or whose grace period has ended, does not become valid again. Revoking a key a second time can only bring its
-end closer: the listing keeps the first `revokedAt`, and `gracePeriodMs` is counted from there, so it can differ from
-the grace period the request asked for.
+Revoke an API key. The key remains valid during its grace period.
 
 **RBAC:** ADMIN
 
