@@ -703,8 +703,9 @@ public enum OperatorWarningCode {
     OBSERVER_CONSENSUS_RESUMED("observer-consensus-resumed", "consensus", WarningLevel.INFO, OBSERVER_CONSENSUS_LAGGING),
     /// A core's serving gate closed (#4271): it saw no majority quorum heartbeat within the quorum timeout, so it refuses new slice
     /// execution and stream delivery. Raised on every closing edge of an armed gate; the subject is the node and the message names
-    /// it and the action: if the majority removed the node, stop it or let the provider reap it; otherwise it resumes on the next
-    /// majority heartbeat. Management, DHT and stream reads keep answering. Closed by [#QUORUM_SERVING_GATE_REOPENED].
+    /// it and the action: none if the node was not removed, since it resumes after the next majority heartbeat, once a consensus read
+    /// shows its own record is not departed. A node the majority removed exits (code 78, [#NODE_REMOVED_BY_MAJORITY]) when it applies
+    /// that record, and has to be started under a fresh NodeId. Management, DHT and stream reads keep answering. Closed by [#QUORUM_SERVING_GATE_REOPENED].
     QUORUM_SERVING_GATE_CLOSED("quorum-serving-gate-closed", "consensus", WarningLevel.WARNING),
     /// The recovery of [#QUORUM_SERVING_GATE_CLOSED], same subject (#4271): a majority heartbeat reopened the gate and the node
     /// executes slices and delivers streams again.

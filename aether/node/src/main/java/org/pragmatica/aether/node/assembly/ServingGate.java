@@ -25,7 +25,8 @@ import org.slf4j.LoggerFactory;
 
 
 /// The node's reversible serving gate (#4271): an armed FSM2 core whose committed quorum heartbeat stops arriving refuses new
-/// slice execution and stream delivery, and serves again on the next majority heartbeat, without draining or exiting.
+/// slice execution and stream delivery, and serves again after the next majority heartbeat, once a consensus read shows its own record is
+/// not departed. Losing the quorum neither drains nor exits it; a core the majority removed exits when it applies its DEPARTED record.
 ///
 /// Refused: slice execution, through the node's one shared admission ([#admission], used by both `InvocationAdmission.gated`
 /// sites), and stream delivery ([#fence]: no consumer attaches or reads while the gate is closed).
@@ -139,7 +140,7 @@ public final class ServingGate {
                                warnings,
                                OperatorWarningCode.QUORUM_SERVING_GATE_CLOSED,
                                self.id(),
-                               "Node {} saw no majority quorum heartbeat within the quorum timeout and refuses slice execution and stream delivery. If the majority removed it, stop it or let the provider reap it; otherwise it resumes on the next majority heartbeat",
+                               "Node {} saw no majority quorum heartbeat within the quorum timeout and refuses slice execution and stream delivery. It resumes after the next majority heartbeat, once a consensus read of its own record shows it was not removed. If the majority removed it, it exits with code 78 when it applies that record: start it under a fresh NodeId",
                                self.id());
 
         return runAll(closingActions, "serving-gate-closed-");

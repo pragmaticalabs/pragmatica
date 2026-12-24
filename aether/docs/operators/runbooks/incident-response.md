@@ -95,7 +95,9 @@ The drain begins 18 to 19 s after the cut starts in every case that fired: the q
 
 **Cluster-wide outage.** The heartbeat is one commit written by the leader, so a commit stall of 16 to 29 s (a leader change, a slow commit) closes the gate on every armed core together: a cluster-wide serving outage that ends on the next heartbeat. Measured on three Ember cores, the longest gap between applied heartbeats across a leader kill was about 3.3 s, well under that window `[measured: EmberHeartbeatGapAcrossLeaderKillTest, 3 runs, 50 ms resolution]`.
 
-**A core the majority removed.** If the majority declared the core departed (its record is DEPARTED) while it was cut off, it stays closed and idle for good and no longer exits by itself. It is safe but serves nothing. Stop it yourself (`systemctl stop`, `docker stop`) or let the provider reap it; replace it as in the recovery below.
+**A core the majority removed.** If the majority declared the core departed (its record is DEPARTED) while it was cut off, its gate stays closed for as long as the cut lasts. When the link heals, the core applies that record, raises `node-removed-by-majority` and exits with code 78. A restart under the same NodeId exits again: start it under a fresh NodeId, or let the provider replace it. While the core is still cut off it does not know it was removed; you can stop it at once (`systemctl stop`, `docker stop`).
+
+**A core that hears the majority but stays closed.** Before a closed gate reopens, the core reads its own record through consensus. If that read keeps failing, or finds no record, the core raises `quorum-serving-gate-reopen-blocked` and keeps refusing. The usual cause is a core that is no longer a consensus voter. Check that it is a core voter and reaches the majority; restart it if it is not voted back in. `quorum-serving-gate-reopen-unblocked` ends the warning.
 
 **What is guaranteed and what is not.**
 

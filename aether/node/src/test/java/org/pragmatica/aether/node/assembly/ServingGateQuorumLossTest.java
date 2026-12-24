@@ -214,8 +214,8 @@ class ServingGateQuorumLossTest {
 
         assertThat(closed.subject()).isEqualTo(SELF.id());
         assertThat(closed.message()).contains(SELF.id())
-                                    .contains("stop it or let the provider reap it")
-                                    .contains("resumes on the next majority heartbeat");
+                                    .contains("exits with code 78 when it applies that record: start it under a fresh NodeId")
+                                    .contains("resumes after the next majority heartbeat, once a consensus read of its own record");
         fixture.close();
     }
 
