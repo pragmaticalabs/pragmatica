@@ -19,7 +19,7 @@ aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/TomlDocu
 aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/SourceComputeRegistry.java | 1 | named section of the composed node config
 aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/validation/StreamResourceValidator.java | 1 | slice resources.toml stream sections
 aether/cli/src/main/java/org/pragmatica/aether/cli/AetherCli.java | 1 | blueprint [[slices]]
-aether/cli/src/main/java/org/pragmatica/aether/cli/cluster/BootstrapPhaseFormation.java | 2 | cluster config, app-http keys
+aether/cli/src/main/java/org/pragmatica/aether/cli/cluster/BootstrapPhaseFormation.java | 1 | cluster config, app-http keys
 aether/cli/src/main/java/org/pragmatica/aether/cli/cluster/ClusterNameToml.java | 1 | [cluster] name of the operator config
 aether/cli/src/main/java/org/pragmatica/aether/cli/cluster/ClusterRegistry.java | 3 | ~/.aether/clusters.toml
 aether/cli/src/main/java/org/pragmatica/aether/cli/cluster/ProviderResolver.java | 2 | [backup] section of the cluster config
