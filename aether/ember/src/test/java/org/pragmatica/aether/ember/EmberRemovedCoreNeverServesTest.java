@@ -15,6 +15,7 @@ import org.pragmatica.aether.slice.kvstore.NodePhase;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.testing.PollUntil;
 
 import org.junit.jupiter.api.AfterEach;
@@ -83,31 +84,27 @@ class EmberRemovedCoreNeverServesTest {
                   .isGreaterThanOrEqualTo(MAJORITY);
     }
 
+    /// What an operator gets from restarting the stuck core in place: the cluster refuses the new process, because it carries a new boot
+    /// token under a known NodeId. Only a node under a fresh NodeId replaces the stuck core.
     @Test
     @Timeout(660)
-    void stuckCore_restartedUnderItsNodeId_isObserved() {
+    void stuckCore_restartedUnderItsNodeId_isRefusedWithTheIdentityExitCode() {
         var cut = cutUntilTheGateCloses(formedCluster());
         var last = healAndProbe(cut, HEALED_WINDOW);
 
         assertNothingServed(cut, last);
         assertThat(last.exited()).as("precondition: %s is stuck, not gone", cut.id()).isFalse();
         cut.running().killNode(cut.id().id()).await(ServingGateRig.STOP_BOUND).unwrap();
-        cut.running().relaunchNode(cut.id().id(),
-                                   true).await(ServingGateRig.STOP_BOUND).unwrap();
-        var restartedAt = System.nanoTime();
-        var restarted = cut.running().getNode(cut.id().id()).unwrap();
+        var launch = cut.running().relaunchNode(cut.id().id(),
+                                                true);
 
-        ServingGateRig.registerProbe(restarted);
-        var after = CutCore.cutCore(cut.running(), restarted, cut.survivors(), cut.cutAt());
-        var probing = PollUntil.pollUntil(() -> attempt(after),
-                                          sample -> sample.exited() || sample.served(),
-                                          RESTART_WINDOW,
-                                          ServingGateRig.POLL_INTERVAL);
-
-        System.out.println("restarted core: ended " + elapsedMs(restartedAt)
-                          + " ms after the restart, last " + probing.finalValue()
-                          + ", exit code " + cut.running().exitCodeOf(cut.id().id()));
-        report("restart end", after);
+        awaitTrue("the restarted " + cut.id() + " exits with code " + AetherNode.EXIT_IDENTITY_REFUSED,
+                  RESTART_WINDOW,
+                  () -> cut.running()
+                           .exitCodeOf(cut.id().id())
+                           .equals(some(AetherNode.EXIT_IDENTITY_REFUSED)));
+        assertThat(launch.await(TimeSpan.timeSpan(1).seconds()).isSuccess()).as("the refused process never completes a start")
+                  .isFalse();
     }
 
     /// The exit is not reached in every run: a core healed after its record committed learns the record only when it counts a majority of
