@@ -90,6 +90,7 @@ class CrossBlueprintDependencyTest {
     private static final String SHOP_V2 = "org.example:shop:2.0.0";
     private static final String SHOP_V3 = "org.example:shop:3.0.0";
     private static final Artifact ORDERS_V3 = artifact("org.example:orders:3.0.0");
+    private static final Artifact STOCK = artifact("org.example:stock:1.0.0");
     private static final String PAYMENTS_BEFORE = "org.example:payments:0.9.0";
     private static final String PAYMENTS = "org.example:payments:1.0.0";
     private static final Set<NodeId> CORES = Set.of(CORE_1, CORE_2, CORE_3);
@@ -631,6 +632,33 @@ class CrossBlueprintDependencyTest {
                       120);
         assertThat(Blueprints.isRefused(h.model(), blueprintId(SHOP))).as("shop refused").isFalse();
         assertThat(Blueprints.isRefused(h.model(), blueprintId(PAYMENTS))).as("payments refused").isTrue();
+    }
+
+    /// The open apply of the shop declares ORDERS, whose target names no owner and another version, and STOCK, which has no target.
+    /// Red when: a new leader gives a target without an owner to the blueprint that declares its slice, or sends the batch again at every bound
+    /// because that target never becomes the declared one.
+    @Test
+    void newLeader_leavesATargetWithoutAnOwner_andDeploysTheOtherSlices() throws IOException {
+        var ownerless = SliceTargetValue.sliceTargetValue(ORDERS_V2.version(), 3, Option.none());
+
+        emptyCluster();
+        changeLeader(() -> {
+            h.seed(new SliceTargetKey(ORDERS.base()), ownerless);
+            storeOpen(shopWithStock(), h.wallMs);
+        });
+
+        assertThat(Blueprints.isRefused(h.model(), blueprintId(SHOP))).as("shop refused").isFalse();
+        assertThat(target(ORDERS)).as("the target without an owner").isEqualTo(Option.some(ownerless));
+        assertThat(ownerOf(STOCK)).as("the slice without a target").isEqualTo(Option.some(blueprintId(SHOP)));
+
+        h.clearLog();
+        h.advanceBySeconds(300);
+        assertThat(h.submits(ClusterModel.SubmitKind.TARGETS)).as("target batches once every slice it may declare has a target").isEmpty();
+        assertThat(target(ORDERS)).as("the target without an owner, later").isEqualTo(Option.some(ownerless));
+    }
+
+    private static AppBlueprintValue shopWithStock() {
+        return blueprint(SHOP, false, "attempt-s", slice(ORDERS, 3, 2, Set.of()), slice(STOCK, 3, 2, Set.of()));
     }
 
     @Test
