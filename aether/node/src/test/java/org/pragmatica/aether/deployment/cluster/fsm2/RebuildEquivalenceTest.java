@@ -1460,7 +1460,8 @@ class RebuildEquivalenceTest {
         publishNext(h, "2.0.0", "a2", Option.some(first), ORDERS_V2);
         playWhileOrdersV1DoesNotStart(h);
         h.holdKinds = Set.of(SubmitKind.ROLLBACK);
-        for (var waited = 0L; waited <= 2 * h.settings.timing().applyDeadline() && h.held.isEmpty(); waited += h.settings.timing().tick()) {
+        for (var waited = 0L; waited <= 2 * h.settings.timing().applyDeadline() && h.held.isEmpty(); waited += h.settings.timing()
+                                                                                                                         .tick()) {
             play(h, 1, othersThanOrdersV1());
         }
 
@@ -1489,7 +1490,8 @@ class RebuildEquivalenceTest {
         h.holdKinds = Set.of(SubmitKind.TARGETS);
         var third = heldRollback(h);
 
-        h.settleHeld(third, h.applyHeld(third.correlationId()));
+        h.settleHeld(third,
+                     h.applyHeld(third.correlationId()));
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
         assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo(Outcomes.MARKED_CAUSE);
         assertThat(outcomeOf(h, "1.0.0").failingSlices()).isEqualTo(List.of(ORDERS.asString()));
@@ -1567,12 +1569,14 @@ class RebuildEquivalenceTest {
     void rollback_restoredVersionPublishedAgainMeanwhile_keepsTheNewerPublish() {
         var h = rolledBackBesideANewerPublish();
 
-        assertThat(h.store.get(new AppBlueprintKey(app("0.9.0"))).map(value -> ((AppBlueprintValue) value).attemptId()))
-                  .as("the attempt of the row of 0.9.0").isEqualTo(Option.some("a9"));
+        assertThat(h.store.get(new AppBlueprintKey(app("0.9.0"))).map(value -> ((AppBlueprintValue) value).attemptId())).as("the attempt of the row of 0.9.0")
+                  .isEqualTo(Option.some("a9"));
         assertThat(h.store.get(new AppBlueprintKey(app("1.0.0"))).isPresent()).as("1.0.0 is published").isFalse();
-        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("the apply of 1.0.0 is open").isFalse();
+        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("the apply of 1.0.0 is open")
+                  .isFalse();
         assertTarget(h, ORDERS_V3, 1, Option.some(app("0.9.0")));
-        assertThat(versionOf(h, BILLING)).as("a slice only the older publish of 0.9.0 declared").isEqualTo(Option.none());
+        assertThat(versionOf(h, BILLING)).as("a slice only the older publish of 0.9.0 declared")
+                  .isEqualTo(Option.none());
     }
 
     /// #4395: the slice of the newer publish never starts; its apply ends at the deadline, also under a new leader.
@@ -1605,8 +1609,7 @@ class RebuildEquivalenceTest {
         settleRefused(h, refusedHeld(h, rollback));
         play(h, SETTLED, othersThanOrdersV1());
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
-        assertThat(h.store.get(new AppBlueprintKey(app("0.9.0"))).map(value -> ((AppBlueprintValue) value).attemptId()))
-                  .isEqualTo(Option.some("a0"));
+        assertThat(h.store.get(new AppBlueprintKey(app("0.9.0"))).map(value -> ((AppBlueprintValue) value).attemptId())).isEqualTo(Option.some("a0"));
         assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
     }
 
@@ -1621,7 +1624,11 @@ class RebuildEquivalenceTest {
         publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS);
         playWhileOrdersV1DoesNotStart(h);
         h.seed(new AppBlueprintKey(app("0.9.0")),
-               AppBlueprintValue.appBlueprintValue(old.blueprint(), old.registerOnly(), "a9", old.declaredRoutes(), old.publishedAt()));
+               AppBlueprintValue.appBlueprintValue(old.blueprint(),
+                                                   old.registerOnly(),
+                                                   "a9",
+                                                   old.declaredRoutes(),
+                                                   old.publishedAt()));
         h.drain();
         passDeadline(h, othersThanOrdersV1());
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
@@ -1690,11 +1697,15 @@ class RebuildEquivalenceTest {
     private static void failOrdersHoldingTheRollback(FsmHarness h) {
         h.holdKinds = Set.of(SubmitKind.ROLLBACK);
         CORES.stream()
-             .filter(core -> h.store.get(new SliceDesiredKey(core, ORDERS)).isPresent())
+             .filter(core -> h.store.get(new SliceDesiredKey(core, ORDERS))
+                                    .isPresent())
              .limit(1)
-             .forEach(core -> node(h, core, h.admissions.get(core).token()).fails(ORDERS, true));
+             .forEach(core -> node(h,
+                                   core,
+                                   h.admissions.get(core).token()).fails(ORDERS, true));
         h.drain();
-        assertThat(h.model().judgments.get(ORDERS).isPresent()).as("control: the judgment of the failure is committed").isTrue();
+        assertThat(h.model().judgments.get(ORDERS).isPresent()).as("control: the judgment of the failure is committed")
+                  .isTrue();
     }
 
     private static FsmHarness rolledBackAfterTheFreeSliceWasTaken(boolean slowClock) {
@@ -1725,9 +1736,14 @@ class RebuildEquivalenceTest {
         var rollback = heldRollback(h);
         var other = blueprint(OTHER.asString(), false, "o1", slice(BILLING, 1, 1, Set.of()));
 
-        publish(h, slowClock
-                   ? AppBlueprintValue.appBlueprintValue(other.blueprint(), false, other.attemptId(), other.declaredRoutes(), 1L)
-                   : publishedNow(h, other));
+        publish(h,
+                slowClock
+                ? AppBlueprintValue.appBlueprintValue(other.blueprint(),
+                                                      false,
+                                                      other.attemptId(),
+                                                      other.declaredRoutes(),
+                                                      1L)
+                : publishedNow(h, other));
         assertTarget(h, BILLING, 1, Option.some(OTHER));
         assertThat(h.applyHeld(rollback.correlationId())).as("control: the rollback expected no target of BILLING")
                   .isInstanceOf(Settlement.Refused.class);
@@ -1746,7 +1762,8 @@ class RebuildEquivalenceTest {
                   .isInstanceOf(Settlement.Accepted.class);
         h.settleHeld(next, new Settlement.Accepted());
         play(h, SETTLED, List.of(ORDERS_OLD, BILLING));
-        assertThat(outcomeOf(h, "1.0.0").status()).as("control: 1.0.0 is rolled back").isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+        assertThat(outcomeOf(h, "1.0.0").status()).as("control: 1.0.0 is rolled back")
+                  .isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
 
         return h;
     }
@@ -1773,7 +1790,9 @@ class RebuildEquivalenceTest {
     private static ClusterEffect.Submit heldRollback(FsmHarness h) {
         assertThat(h.held.values()).as("control: one rollback is in flight").hasSize(1);
 
-        return h.held.values().iterator().next();
+        return h.held.values()
+                     .iterator()
+                     .next();
     }
 
     /// The target moves to `instances` while the rollback is in flight, so the applier refuses the rollback; its leader has not heard of it.
@@ -1842,7 +1861,8 @@ class RebuildEquivalenceTest {
     /// The deadline of 1.0.0 passes and no target batch commits meanwhile, the re-drive of its open apply included.
     private static void rollBackHoldingTargets(FsmHarness h) {
         h.holdKinds = Set.of(SubmitKind.TARGETS);
-        for (var waited = 0L; waited <= 2 * h.settings.timing().applyDeadline() && outcomeOf(h, "1.0.0").status() != DeploymentOutcomeStatus.ROLLED_BACK; waited += h.settings.timing().tick()) {
+        for (var waited = 0L; waited <= 2 * h.settings.timing().applyDeadline() && outcomeOf(h, "1.0.0").status() != DeploymentOutcomeStatus.ROLLED_BACK; waited += h.settings.timing()
+                                                                                                                                                                              .tick()) {
             play(h, 1, othersThanOrdersV1());
         }
 
@@ -1852,11 +1872,14 @@ class RebuildEquivalenceTest {
     }
 
     private static List<Artifact> othersThanOrdersV1() {
-        return SLICES.stream().filter(slice -> !slice.equals(ORDERS)).toList();
+        return SLICES.stream()
+                     .filter(slice -> !slice.equals(ORDERS))
+                     .toList();
     }
 
     private static void assertTarget(FsmHarness h, Artifact artifact, int instances, Option<BlueprintId> owner) {
-        assertThat(versionOf(h, artifact)).as("the version of %s", artifact.base())
+        assertThat(versionOf(h, artifact)).as("the version of %s",
+                                              artifact.base())
                   .isEqualTo(Option.some(artifact.version()));
         assertThat(targetOf(h, artifact).targetInstances()).as("the count of %s", artifact.base()).isEqualTo(instances);
         assertThat(targetOf(h, artifact).owningBlueprint()).as("the owner of %s", artifact.base()).isEqualTo(owner);
