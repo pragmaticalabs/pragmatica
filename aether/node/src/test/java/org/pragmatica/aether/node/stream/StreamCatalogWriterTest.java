@@ -322,7 +322,9 @@ class StreamCatalogWriterTest {
         var stored = config(ORDERS, FIRST);
 
         removeConfig(ORDERS);
-        put(ORDERS, stored.withPartitions(stored.partitions() + 1), 77L);
+        put(ORDERS,
+            stored.withPartitions(stored.partitions() + 1),
+            77L);
         writer.onStreamConfigChange();
         assertWarned(OperatorWarningCode.STREAM_SETTINGS_CHANGE_REFUSED, ORDERS, "keeps the earlier settings");
         warnings.clear();
@@ -581,7 +583,8 @@ class StreamCatalogWriterTest {
         return writer(applier, this::capture);
     }
 
-    private StreamCatalogWriter writer(Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier, RetryScheduler scheduler) {
+    private StreamCatalogWriter writer(Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
+                                       RetryScheduler scheduler) {
         return StreamCatalogWriter.streamCatalogWriter(SELF,
                                                        kvStore,
                                                        applier,
