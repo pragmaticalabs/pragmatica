@@ -252,7 +252,7 @@ class ServingGateQuorumLossTest {
         assertThat(fixture.warnings.get(1).subject()).isEqualTo(SELF.id());
         assertThat(fixture.warnings.get(1).message()).contains(SELF.id())
                                                      .contains("node is not a voter")
-                                                     .contains("fresh NodeId");
+                                                     .contains("fresh NodeId: a restart under this NodeId is refused with exit code 78");
         fixture.close();
     }
 
