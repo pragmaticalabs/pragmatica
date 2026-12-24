@@ -31,7 +31,6 @@ import org.pragmatica.aether.config.ApiKeyEntry;
 import org.pragmatica.aether.config.BackupConfig.RestoreMode;
 import org.pragmatica.aether.config.SecurityMode;
 import org.pragmatica.aether.node.BootstrapAdminKeyLeg;
-import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.node.backup.RestoreGate;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ApiKeyKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyValue;
@@ -72,12 +71,14 @@ class EmberConfigAdminKeyRecoveryTest {
     private static final String CLUSTER_SECRET = "ember-config-admin-key-recovery-secret";
     private static final String STORED_KEY = ClusterSecretDerivation.bootstrapAdminKey(CLUSTER_SECRET).unwrap();
     private static final String CONFIG_ADMIN_KEY = "ember-config-admin-key";
+    private static final String OPERATOR_KEY = "ember-stored-operator-key";
     private static final String NEW_ADMIN_KEY = "ember-new-admin-key";
     private static final String CONFIG_VIEWER_KEY = "ember-config-viewer-key";
     private static final Map<String, ApiKeyEntry> CONFIG_KEYS =
         Map.of(CONFIG_ADMIN_KEY, ApiKeyEntry.apiKeyEntry("way-back-admin", Set.of("service"), "ADMIN"),
                CONFIG_VIEWER_KEY, ApiKeyEntry.apiKeyEntry("way-back-viewer", Set.of("service"), "VIEWER"));
     private static final String KEYS_PATH = "/api/v1/cluster/keys";
+    private static final String REPLACE_PATH = "/api/v1/nodes/replace/";
     private static final String BACKUP_LINE_SUFFIX = " api-key/" + BootstrapAdminKeyLeg.KEY_ID;
 
     @TempDir
@@ -104,11 +105,13 @@ class EmberConfigAdminKeyRecoveryTest {
 
     /// Node after node is replaced by one whose configuration file declares the key, the leader last. Until the last one is in
     /// place the key is refused wherever a node without the entry owns the request, and that node's log says so; afterwards the
-    /// key authorizes through every node and creates a new ADMIN key.
+    /// key authorizes through every node and creates a new ADMIN key. Replacing a node takes role OPERATOR, so this way needs a
+    /// stored key of that role; without one the whole cluster restarts, as in the test below.
     @Test
     @Timeout(1200)
     void configFileAdminKey_afterARollingReplacementOfEveryNode_authorizesThroughEveryNode() {
         startCluster("cwba", Map.of());
+        createStoredKey(leaderId(), STORED_KEY, "stored-operator", OPERATOR_KEY, "OPERATOR");
         revokeStoredKey();
         cluster.withAppHttpSecurity(SecurityMode.API_KEY, CONFIG_KEYS);
 
@@ -157,7 +160,8 @@ class EmberConfigAdminKeyRecoveryTest {
         var victim = NodeId.nodeId(original).unwrap();
         var fewest = new AtomicInteger(Integer.MAX_VALUE);
 
-        awaitTrue("the replacement of " + original + " begins", () -> beginOnLeader(victim));
+        awaitTrue("the replacement of " + original + " begins",
+                  () -> send(leaderId(), "POST", REPLACE_PATH + original, OPERATOR_KEY, "{}").status() == 200);
         awaitTrue("the replacement of " + original + " is done",
                   REPLACEMENT_BUDGET_MS,
                   () -> {
@@ -166,15 +170,6 @@ class EmberConfigAdminKeyRecoveryTest {
                       return ReplacementSignal.settledOnLeader(cluster.allNodes(), victim) && !nodeIds().contains(original);
                   });
         assertThat(fewest.get()).as("nodes in place while %s was replaced", original).isGreaterThanOrEqualTo(CLUSTER_SIZE);
-    }
-
-    private boolean beginOnLeader(NodeId victim) {
-        return cluster.allNodes()
-                      .stream()
-                      .filter(ManageableNode::isLeader)
-                      .findFirst()
-                      .filter(leader -> leader.nodeReplacementService().begin(victim, "").await(START_BOUND).isSuccess())
-                      .isPresent();
     }
 
     /// The refusing node's line and the entry node's audit line name the same request, and the latter names the key id.
@@ -197,15 +192,21 @@ class EmberConfigAdminKeyRecoveryTest {
     }
 
     private void assertANewAdminKeyAuthenticatesEverywhere() {
-        var created = send(nodeIds().getFirst(),
-                           "POST",
-                           KEYS_PATH,
-                           CONFIG_ADMIN_KEY,
-                           newKey("new-admin", BootstrapAdminKeyLeg.hashKey(NEW_ADMIN_KEY), "ADMIN"));
-
-        assertThat(created.status()).as("create: %s", created.body()).isEqualTo(200);
+        createStoredKey(nodeIds().getFirst(), CONFIG_ADMIN_KEY, "new-admin", NEW_ADMIN_KEY, "ADMIN");
         nodeIds().forEach(nodeId -> awaitTrue("the new ADMIN key authenticates on " + nodeId,
                                               () -> send(nodeId, "GET", KEYS_PATH, NEW_ADMIN_KEY, "").status() == 200));
+    }
+
+    private void createStoredKey(String nodeId, String adminKey, String keyId, String key, String authorizationRole) {
+        awaitTrue("the ADMIN key authenticates", () -> send(nodeId, "GET", KEYS_PATH, adminKey, "").status() == 200);
+
+        var created = send(nodeId, "POST", KEYS_PATH, adminKey, newKey(keyId, BootstrapAdminKeyLeg.hashKey(key), authorizationRole));
+
+        assertThat(created.status()).as("create %s: %s", keyId, created.body()).isEqualTo(200);
+    }
+
+    private String leaderId() {
+        return cluster.currentLeader().unwrap();
     }
 
     private void assertStoredKeyRefused(String nodeId) {
@@ -229,7 +230,7 @@ class EmberConfigAdminKeyRecoveryTest {
     }
 
     private void revokeStoredKey() {
-        var leader = cluster.currentLeader().unwrap();
+        var leader = leaderId();
 
         awaitTrue("the stored key authenticates", () -> send(leader, "GET", KEYS_PATH, STORED_KEY, "").status() == 200);
 
@@ -283,7 +284,7 @@ class EmberConfigAdminKeyRecoveryTest {
     }
 
     private String nonLeaderOf(List<String> candidates) {
-        var leader = cluster.currentLeader().unwrap();
+        var leader = leaderId();
 
         return candidates.stream().filter(nodeId -> !nodeId.equals(leader)).findFirst().orElseThrow();
     }
