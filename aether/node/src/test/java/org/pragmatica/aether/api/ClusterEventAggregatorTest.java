@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Timeout;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.controller.RollbackEvent;
+import org.pragmatica.aether.controller.ScalingEvent;
 import org.pragmatica.aether.invoke.SliceFailureEvent;
 import org.pragmatica.aether.metrics.deployment.ReconciliationAdjustment;
 import org.pragmatica.aether.node.NodeCodecs;
@@ -70,6 +71,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -617,7 +619,7 @@ class ClusterEventAggregatorTest {
                               .containsExactlyInAnyOrder("same-put", "next-put", "refusal");
     }
 
-    // --- owner-gated emit (operational events: config/deploy/scale/blueprint stay owner-gated) -----
+    // --- owner-gated emit (facts every node computes for itself) ----------------------------------
 
     @Test
     void owner_emits() {
@@ -629,11 +631,132 @@ class ClusterEventAggregatorTest {
     @Test
     void nonOwner_suppressesEmit() {
         var h = Harness.create(Harness.defaultRetention(), NOT_OWNER);
-        h.aggregator().onConfigChanged(OperationalEvent.ConfigChanged.configChanged("retention", "node", "update", "op"));
-        // Non-owner publishes nothing for OWNER-gated operational events — the partition stays empty.
+        h.aggregator().emit(new ClusterEvent.ThresholdBreached(h.hlc().now(), ClusterEvent.Severity.WARNING, "cpu", Map.of()));
+        // A fact every node computes for itself is published by the partition owner only.
         // (Cluster-canonical events — membership/leader/quorum/generation/lifecycle — are LEADER-gated;
         //  covered by the leader-gate tests below.)
         assertThat(h.events()).isEmpty();
+    }
+
+    /// Scaling and reconciliation are decided on the leader and routed in process there, so no other node raises them:
+    /// an owner gate drops them whenever the leader does not own the events partition. Red on that gate.
+    @Test
+    void scalingFacts_raisedByLeaderThatDoesNotOwnEventsPartition_reachLogOnce() {
+        var h = Harness.create(Harness.defaultRetention(), NOT_OWNER);
+
+        h.aggregator().onScaledUp(ScalingEvent.ScaledUp.scaledUp(ROLLBACK_ARTIFACT, 1, 2));
+        h.aggregator().onScaledDown(ScalingEvent.ScaledDown.scaledDown(ROLLBACK_ARTIFACT, 2, 1));
+        h.aggregator().onScaleCapped(ScalingEvent.ScaleCapped.scaleCapped(ROLLBACK_ARTIFACT, 5, 3, "max-instances"));
+        h.aggregator().onReconciliationAdjustment(ReconciliationAdjustment.reconciliationAdjustment(ROLLBACK_ARTIFACT, 1, 3));
+
+        assertThat(h.events()).extracting(event -> event.getClass().getSimpleName())
+                              .containsExactlyInAnyOrder("ScaleUp", "ScaleDown", "ScaleCapped", "ScaleUp");
+    }
+
+    // --- #2503: a fact raised only on the serving node is published by that node, owner or not ----
+
+    @Test
+    void configSet_servedByNonOwner_reachesLogOnce() {
+        assertReachesLogOnce(NOT_OWNER, ClusterEventAggregatorTest::raiseConfigSet, ClusterEvent.ConfigChanged.class);
+    }
+
+    @Test
+    void configSet_servedByOwner_reachesLogOnce() {
+        assertReachesLogOnce(OWNER, ClusterEventAggregatorTest::raiseConfigSet, ClusterEvent.ConfigChanged.class);
+    }
+
+    @Test
+    void configRemove_servedByNonOwner_reachesLogOnce() {
+        assertReachesLogOnce(NOT_OWNER, ClusterEventAggregatorTest::raiseConfigRemove, ClusterEvent.ConfigChanged.class);
+    }
+
+    @Test
+    void configRemove_servedByOwner_reachesLogOnce() {
+        assertReachesLogOnce(OWNER, ClusterEventAggregatorTest::raiseConfigRemove, ClusterEvent.ConfigChanged.class);
+    }
+
+    @Test
+    void blueprintDeploy_servedByNonOwner_reachesLogOnce() {
+        assertReachesLogOnce(NOT_OWNER, ClusterEventAggregatorTest::raiseDeploy, ClusterEvent.BlueprintDeployed.class);
+    }
+
+    @Test
+    void blueprintDeploy_servedByOwner_reachesLogOnce() {
+        assertReachesLogOnce(OWNER, ClusterEventAggregatorTest::raiseDeploy, ClusterEvent.BlueprintDeployed.class);
+    }
+
+    @Test
+    void blueprintDelete_servedByNonOwner_reachesLogOnce() {
+        assertReachesLogOnce(NOT_OWNER, ClusterEventAggregatorTest::raiseDelete, ClusterEvent.BlueprintDeleted.class);
+    }
+
+    @Test
+    void blueprintDelete_servedByOwner_reachesLogOnce() {
+        assertReachesLogOnce(OWNER, ClusterEventAggregatorTest::raiseDelete, ClusterEvent.BlueprintDeleted.class);
+    }
+
+    @Test
+    void accessDenied_servedByNonOwner_reachesLogOnce() {
+        assertReachesLogOnce(NOT_OWNER, ClusterEventAggregatorTest::raiseAccessDenied, ClusterEvent.AccessDenied.class);
+    }
+
+    @Test
+    void injectedAlert_servedByNonOwner_reachesLogOnce() {
+        assertReachesLogOnce(NOT_OWNER, ClusterEventAggregatorTest::raiseInjectedAlert, ClusterEvent.AlertInjected.class);
+    }
+
+    @Test
+    void injectedTrace_servedByNonOwner_reachesLogOnce() {
+        assertReachesLogOnce(NOT_OWNER, ClusterEventAggregatorTest::raiseInjectedTrace, ClusterEvent.TraceInjected.class);
+    }
+
+    /// An API request served during a snapshot/resync replay is a new fact, not a replayed one.
+    @Test
+    void configSet_servedDuringReplay_reachesLogOnce() {
+        var h = Harness.create(Harness.defaultRetention(), NOT_OWNER, () -> true);
+
+        raiseConfigSet(h);
+
+        assertThat(h.events()).hasSize(1);
+    }
+
+    private static void assertReachesLogOnce(BooleanSupplier ownership,
+                                             Consumer<Harness> raise,
+                                             Class<? extends ClusterEvent> type) {
+        var h = Harness.create(Harness.defaultRetention(), ownership);
+
+        raise.accept(h);
+
+        assertThat(h.events()).hasSize(1);
+        assertThat(h.events().getFirst()).isInstanceOf(type);
+    }
+
+    private static void raiseConfigSet(Harness h) {
+        h.aggregator().onConfigChanged(OperationalEvent.ConfigChanged.configChanged("retention", "node", "set", "api"));
+    }
+
+    private static void raiseConfigRemove(Harness h) {
+        h.aggregator().onConfigChanged(OperationalEvent.ConfigChanged.configChanged("retention", "cluster", "remove", "api"));
+    }
+
+    private static void raiseDeploy(Harness h) {
+        h.aggregator().onBlueprintDeployed(OperationalEvent.BlueprintDeployed.blueprintDeployed("org.example:app:1.0.0", "api"));
+    }
+
+    private static void raiseDelete(Harness h) {
+        h.aggregator().onBlueprintDeleted(OperationalEvent.BlueprintDeleted.blueprintDeleted("org.example:app:1.0.0", "api"));
+    }
+
+    private static void raiseAccessDenied(Harness h) {
+        h.aggregator().onAccessDenied(OperationalEvent.AccessDenied.accessDenied("viewer", "POST", "/api/config", "role", "viewer"));
+    }
+
+    private static void raiseInjectedAlert(Harness h) {
+        h.aggregator().emit(new ClusterEvent.AlertInjected(h.hlc().now(), ClusterEvent.Severity.INFO, "injected", Map.of()));
+    }
+
+    private static void raiseInjectedTrace(Harness h) {
+        h.aggregator().emit(new ClusterEvent.TraceInjected(h.hlc().now(), ClusterEvent.Severity.INFO, "injected", Map.of()));
     }
 
     // --- leader-gated departure emit (#94: NODE_FAILED delivery for replacement deaths) ----------
@@ -2161,7 +2284,77 @@ class ClusterEventAggregatorTest {
                 OperatorWarningCode.PLACEMENT_AUDIENCE_AVAILABLE,
                 // #2825: the warning belongs to an earlier boot; the raiser's marker file owns "is it open"
                 OperatorWarningCode.STREAM_DATA_ABANDONED_CLEARED,
+                // #2015: a new leader reads the open refusal from the retained event log
+                OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED,
             });
+    }
+
+    /// #2015: the retained log answers whether a refusal is open: the LAST of the pair about the subject decides.
+    @Test
+    void openInLog_answersByTheLastEventOfThePairAboutTheSubject() {
+        var physicalMillis = new AtomicLong(1_000_000L);
+        var h = Harness.create(Harness.defaultRetention(), OWNER, () -> false, LEADER,
+                               HlcClock.hlcClock(SELF, physicalMillis::get, Long.MAX_VALUE));
+
+        assertThat(refusalOpen(h, "node-2")).as("nothing logged").isFalse();
+        h.aggregator().onOperatorWarning(floor(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED, "node-2"));
+        assertThat(refusalOpen(h, "node-2")).isTrue();
+        assertThat(refusalOpen(h, "node-3")).as("another subject").isFalse();
+        physicalMillis.addAndGet(1_000L);
+        h.aggregator().onOperatorWarning(floor(OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED, "node-2"));
+        assertThat(refusalOpen(h, "node-2")).isFalse();
+    }
+
+    /// #2015: another leader closed the refusal this node raised. After reading that, this node's own refusal window is gone, so
+    /// its next refusal of the same target is published inside the 60 s of the first.
+    @Test
+    void openInLog_recoveryOfAnotherNode_dropsTheRefusalWindowOfThisOne() {
+        var physicalMillis = new AtomicLong(1_000_000L);
+        var h = Harness.create(Harness.defaultRetention(), OWNER, () -> false, LEADER,
+                               HlcClock.hlcClock(SELF, physicalMillis::get, Long.MAX_VALUE));
+        var otherLeader = ClusterEventAggregator.clusterEventAggregator(h.publisher()::get,
+                                                                       () -> null,
+                                                                       OWNER,
+                                                                       SELF,
+                                                                       h.hlc(),
+                                                                       () -> 1,
+                                                                       () -> false,
+                                                                       LEADER);
+        h.aggregator().onOperatorWarning(floor(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED, "node-2"));
+        physicalMillis.addAndGet(10_000L);
+        otherLeader.onOperatorWarning(floor(OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED, "node-2"));
+        physicalMillis.addAndGet(10_000L);
+
+        assertThat(refusalOpen(h, "node-2")).isFalse();
+        h.aggregator().onOperatorWarning(floor(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED, "node-2"));
+
+        assertThat(codes(h)).containsExactly("slice-floor-drain-refused", "slice-floor-drain-admitted", "slice-floor-drain-refused");
+    }
+
+    @Test
+    void openInLog_beforeTheLogIsBound_fails() {
+        var h = Harness.create();
+        var unbound = ClusterEventAggregator.clusterEventAggregator(h.publisher()::get,
+                                                                   () -> null,
+                                                                   OWNER,
+                                                                   SELF,
+                                                                   h.hlc(),
+                                                                   () -> 1,
+                                                                   () -> false,
+                                                                   LEADER);
+
+        assertThat(unbound.openInLog(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED,
+                                     OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED,
+                                     "node-2")
+                          .await()
+                          .isFailure()).isTrue();
+    }
+
+    private static boolean refusalOpen(Harness h, String subject) {
+        return h.aggregator()
+                .openInLog(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED, OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED, subject)
+                .await()
+                .unwrap();
     }
 
     /// #241: a parked placement operation is kept by the next leader, so either of its recoveries may come from a node that never raised the

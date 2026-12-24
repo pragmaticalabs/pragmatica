@@ -5470,6 +5470,50 @@ public sealed interface AetherValue {
         }
     }
 
+    /// #2981: whether a remote backup is configured for the cluster, as the leader committed it.
+    @Codec
+    enum BackupRemoteState {
+        NO_REMOTE,
+        REMOTE,
+        /// Wire sentinel required of every `@Codec` enum; not a state the leader records.
+        UNKNOWN
+    }
+
+    /// The committed fact "a remote backup is configured", under [AetherKey.BackupRemoteKey] (#2981). [LeaderAuthorized]: every write is a
+    /// `LeaderTransaction` mutation. [TransitionFenced]: once REMOTE is committed, NO_REMOTE is refused and so is the removal of the key.
+    /// A leader whose own configuration has no remote therefore cannot turn it off.
+    record BackupRemoteValue(BackupRemoteState state) implements AetherValue, LeaderAuthorized, TransitionFenced {
+        private static final Cause UNKNOWN_STATE = Causes.cause("The state of the remote backup setting is unknown");
+
+        public static BackupRemoteValue backupRemoteValue(BackupRemoteState state) {
+            return new BackupRemoteValue(state);
+        }
+
+        /// NO_REMOTE follows only itself or an absent key: over any other committed value, an undecodable state included, it could hide a remote.
+        @Override
+        public boolean admitsFrom(Option<Object> committed) {
+            return switch (state) {
+                case REMOTE -> true;
+                case NO_REMOTE -> committed.map(this::equals).or(true);
+                case UNKNOWN -> false;
+            };
+        }
+
+        /// Never: a removal followed by a first write of NO_REMOTE would be the refused step in two.
+        @Override
+        public boolean admitsRemoval() {
+            return false;
+        }
+
+        /// Only the codec sentinel is no legal state.
+        @Override
+        public Option<Cause> restoreRefusal() {
+            return state == BackupRemoteState.UNKNOWN
+                   ? Option.some(UNKNOWN_STATE)
+                   : Option.none();
+        }
+    }
+
     /// Where an admitted process stands (O3-1, q4 7.1): the identity facet of [NodeLifecycleValue]. `TERMINATED` is final (I-J8).
     @Codec
     enum IdentityState {
@@ -5925,6 +5969,30 @@ public sealed interface AetherValue {
             @Override
             public boolean admitsRemoval() {
                 return true;
+            }
+        }
+
+        /// How far the committed metadata of one partition has landed in the remote backup (#2981, `LandingMarkKey`): the term of the incarnation
+        /// whose backup carried it and the [PartitionMetaValue#revision] that backup held. [LeaderAuthorized]: only a leader transaction writes it.
+        /// [ScopedMonotonic] in the order `(term, revision)`: a mark of an older term, or of the same term at a lower revision, is refused; a newer
+        /// term may carry a lower revision.
+        ///
+        /// A removal followed by a first write cannot lower it either: the mark is removed only when the metadata of its partition is gone or goes in
+        /// the same transaction (`PresenceGuarded` on `LandingMarkKey`). No production code removes a partition's metadata. A removal of it must
+        /// remove this value in the same transaction, or a mark stays behind for a partition that is gone.
+        record LandingMarkValue(long term, long revision) implements AetherValue, LeaderAuthorized, ScopedMonotonic<Long> {
+            public static LandingMarkValue landingMarkValue(long term, long revision) {
+                return new LandingMarkValue(term, revision);
+            }
+
+            @Override
+            public Long scope() {
+                return term;
+            }
+
+            @Override
+            public long watermark() {
+                return revision;
             }
         }
 
