@@ -249,7 +249,8 @@ class MojoSharedRunTest {
 
         run(lint(biz, biz), true);
 
-        assertThat(findings()).containsExactlyInAnyOrder(ARCH_02 + "@biz", "JBCT-IO-02@biz", RET_03 + "@biz", NAM_07 + "@biz");
+        // A directory declared as main and test is a test root: no JBCT-IO-02 there (#2527, test roots are not judged)
+        assertThat(findings()).containsExactlyInAnyOrder(ARCH_02 + "@biz", RET_03 + "@biz", NAM_07 + "@biz");
         assertThat(count(String.join("\n", logs), "root=" + root(biz))).isEqualTo(1);
         assertThat(logs).anyMatch(line -> line.contains("root=" + root(biz)) && line.contains("1 files; lint: 1 linted"));
     }
