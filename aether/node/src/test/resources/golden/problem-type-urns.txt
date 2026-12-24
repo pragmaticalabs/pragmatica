@@ -125,6 +125,7 @@ org.pragmatica.aether.resource.token.JwtClaimsError$ReservedClaims=about:blank
 org.pragmatica.aether.resource.token.JwtClaimsError$Several=about:blank
 
 # root org.pragmatica.aether.update.DeploymentError (17 leaves)
+org.pragmatica.aether.update.DeploymentError$BlueprintApplyOpen=urn:pragmatica:problem:deployment-error.blueprint-apply-open
 org.pragmatica.aether.update.DeploymentError$BlueprintDeleteUnavailable=urn:pragmatica:problem:deployment-error.blueprint-delete-unavailable
 org.pragmatica.aether.update.DeploymentError$BlueprintInRollout=urn:pragmatica:problem:deployment-error.blueprint-in-rollout
 org.pragmatica.aether.update.DeploymentError$BlueprintNotFound=urn:pragmatica:problem:deployment-error.blueprint-not-found
