@@ -1231,7 +1231,8 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
             return new Decision.Done<>(unit());
         }
 
-        return held.filter(record -> isOwnRecord(base, record)).isPresent()
+        return held.filter(record -> isOwnRecord(base, record))
+                   .isPresent()
                ? write
                : new Decision.GiveUp<>(SchemaError.RecordSuperseded.recordSuperseded(base.datasourceName(),
                                                                                      updated.status(),

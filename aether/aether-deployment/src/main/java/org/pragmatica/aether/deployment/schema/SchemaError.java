@@ -425,8 +425,8 @@ public sealed interface SchemaError extends Cause {
     /// the newer record was kept. Recovery: read the schema status; repeat the undo or baseline if it is still wanted. A migration is
     /// dispatched again by itself when the newer record is PENDING.
     record RecordSuperseded(String datasource, SchemaStatus attempted, SchemaStatus committed, String message) implements SchemaError, HttpStatusAware {
-        static final Fn3<RecordSuperseded, String, SchemaStatus, SchemaStatus> FACTORY = Causes.forThreeValues("The schema record of datasource '%s' changed while %s was being written, so that status was not recorded: "
-                                                                                                             + "the newer record (%s) was kept. Scripts this attempt already ran stay applied to the database.",
+        static final Fn3<RecordSuperseded, String, SchemaStatus, SchemaStatus> FACTORY = Causes.forThreeValues("The schema record of datasource '%s' changed while %s was being written; the newer record (%s) was kept. "
+                                                                                                              + "The older status was not recorded; scripts this attempt already ran stay applied to the database.",
                                                                                                                RecordSuperseded::new);
 
         public static RecordSuperseded recordSuperseded(String datasource,
