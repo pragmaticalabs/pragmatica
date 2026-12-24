@@ -2567,6 +2567,8 @@ Destroy takes every slice below its `minAvailable` floor by definition (it drain
 
 The management API refuses a drain or a shutdown of the current leader or of the node handling the request (409; there is no way to stop a leader through it), so `destroy` cannot drain the leader. It reports that node as held (`leader held (<id>)` in the outcome line), sends it no shutdown, and does not treat the refusal as a failure: the teardown goes ahead and the leader's instance is deleted with the rest by the cloud cleanup, as for a node held for quorum. Any other refusal still stops the destroy unless `--force-undrained` is given.
 
+With `--force-undrained`, if the cluster cannot confirm its name and list its nodes, `destroy` drains and shuts down nothing, says so, and still deletes the cloud VMs. Those are the VMs the bootstrap ledger records and, on Hetzner, every other VM labelled `aether-cluster=<name>`: workers and healed nodes are never in the ledger. Before deleting by label, `destroy` lists each VM by name and address and marks the ones not in the cleanup ledger. **Limit: two clusters with the same name in one cloud account cannot be told apart by the label, so destroying one deletes the labelled VMs of both.**
+
 > **Cleanup failure is loud (#521).** If cloud resource termination fails, `destroy` exits
 > non-zero (`ExitCode.CLEANUP_FAILED`) and deliberately **keeps** the registry entry — the
 > summary prints `Registry entry: KEPT` with the retry command — so the cluster stays
