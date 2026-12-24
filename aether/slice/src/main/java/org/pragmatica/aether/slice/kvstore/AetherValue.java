@@ -3551,24 +3551,66 @@ public sealed interface AetherValue {
         }
 
         public boolean isInGracePeriod() {
-            return isRevoked()
-                   && revokedAt > 0
-                   && System.currentTimeMillis() < revokedAt + gracePeriodMs;
+            return isRevoked() && isValidForAuth();
         }
 
+        /// A key that has reached its end does not become valid again: neither [#withRevoked] nor [#withExpired] moves
+        /// the end later.
         public boolean isValidForAuth() {
-            return isActive() || isInGracePeriod();
+            return System.currentTimeMillis() < validUntil();
         }
 
+        /// The key stays valid for `gracePeriod` milliseconds from now, never past its expiry or the end of an earlier
+        /// revocation. A repeated revocation keeps the first `revokedAt`.
         public ApiKeyValue withRevoked(long gracePeriod) {
+            var now = System.currentTimeMillis();
+            var firstRevokedAt = isRevoked() && revokedAt > 0
+                                 ? revokedAt
+                                 : now;
+
             return new ApiKeyValue(keyId,
                                    keyHash,
                                    createdAt,
                                    expiresAt,
                                    REVOKED,
-                                   System.currentTimeMillis(),
-                                   gracePeriod,
+                                   firstRevokedAt,
+                                   graceFrom(firstRevokedAt, now, gracePeriod),
                                    authorizationRole);
+        }
+
+        private long graceFrom(long firstRevokedAt, long now, long requested) {
+            var end = Math.min(validUntil(), endOfGrace(now, requested));
+
+            return now < end
+                   ? Math.max(0L, end - firstRevokedAt)
+                   : 0L;
+        }
+
+        /// The first moment the key is no longer valid; 0 when it is not valid at any time.
+        private long validUntil() {
+            return switch (status) {
+                case ACTIVE -> expiry();
+                case REVOKED -> Math.min(expiry(), endOfGrace(revokedAt, gracePeriodMs));
+                case null, default -> 0L;
+            };
+        }
+
+        private long expiry() {
+            return expiresAt > 0
+                   ? expiresAt
+                   : Long.MAX_VALUE;
+        }
+
+        /// No grace means no validity, whatever the clock of the reading node says; a sum past the range of `long` is
+        /// an unbounded grace.
+        private static long endOfGrace(long from, long grace) {
+            if (from <= 0 || grace <= 0) {
+                return 0L;
+            }
+
+            return grace > Long.MAX_VALUE - from
+                   ? Long.MAX_VALUE
+                   : from + grace;
         }
 
         public ApiKeyValue withExpired() {

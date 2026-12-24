@@ -1,13 +1,14 @@
-// SPDX-License-Identifier: BUSL-1.1
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
-// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
-// See LICENSE in the repository root for full terms.
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.slice.kvstore;
 
-import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyValue;
 
+import org.junit.jupiter.api.Test;
+
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// The end of an API key is final: a revoked or expired key does not become valid again, and a later revocation can
 /// only bring the end closer.
@@ -43,6 +44,12 @@ class ApiKeyValueTest {
     @Test
     void isValidForAuth_unboundedGrace_isTrue() {
         assertThat(revoked(NEVER, now - HOUR, Long.MAX_VALUE).isValidForAuth()).isTrue();
+    }
+
+    /// The record may come from a node whose clock runs ahead of this one.
+    @Test
+    void isValidForAuth_revokedWithoutGraceAtALaterClock_isFalse() {
+        assertThat(revoked(NEVER, now + HOUR, 0L).isValidForAuth()).isFalse();
     }
 
     @Test
@@ -135,7 +142,14 @@ class ApiKeyValueTest {
     }
 
     private ApiKeyValue key(long expiresAt, String status, long revokedAt, long gracePeriodMs) {
-        return ApiKeyValue.apiKeyValue("key-1", "hash", now - 24 * HOUR, expiresAt, status, revokedAt, gracePeriodMs, "VIEWER");
+        return ApiKeyValue.apiKeyValue("key-1",
+                                       "hash",
+                                       now - 24 * HOUR,
+                                       expiresAt,
+                                       status,
+                                       revokedAt,
+                                       gracePeriodMs,
+                                       "VIEWER");
     }
 
     private static long endOf(ApiKeyValue key) {
