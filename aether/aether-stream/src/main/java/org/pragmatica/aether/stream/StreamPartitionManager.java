@@ -2449,7 +2449,8 @@ public final class StreamPartitionManager implements AutoCloseable {
         return DecidedWrite.<AetherKey, StreamConfigValue, Unit> decidedWrite(commands -> node.<Object> apply(commands),
                                                                               List.of(key),
                                                                               StreamConfigValue.class,
-                                                                              held -> removalDecision(removal,
+                                                                              held -> removalDecision(streamName,
+                                                                                                      removal,
                                                                                                       destroyedLife,
                                                                                                       held.getFirst()))
                            .submit(removal)
@@ -2460,7 +2461,8 @@ public final class StreamPartitionManager implements AutoCloseable {
 
     /// Nothing there, or another life: the destroyed life is gone. The destroyed life again: a newer republish of it won, so it is removed again.
     /// When this node never applied the config it cannot tell which life it was asked to destroy, and leaves the committed one.
-    private static Decision<AetherKey, Unit> removalDecision(Decision.Write<AetherKey, Unit> removal,
+    private static Decision<AetherKey, Unit> removalDecision(String streamName,
+                                                             Decision.Write<AetherKey, Unit> removal,
                                                              Option<Long> destroyedLife,
                                                              Option<StreamConfigValue> held) {
         return held.map(value -> value.config()
@@ -2469,7 +2471,14 @@ public final class StreamPartitionManager implements AutoCloseable {
                          life -> destroyedLife.fold(() -> new Decision.GiveUp<>(LIFE_UNKNOWN),
                                                     destroyed -> destroyed.equals(life)
                                                                  ? removal
-                                                                 : new Decision.Done<>(unit())));
+                                                                 : otherLifeLeft(streamName)));
+    }
+
+    /// The caller of the destroy was already answered, so the config that stays is only visible here.
+    private static Decision<AetherKey, Unit> otherLifeLeft(String streamName) {
+        log.info("Stream config removal for {}: the committed config holds another life than the destroyed one and stays", streamName);
+
+        return new Decision.Done<>(unit());
     }
 
     /// Test-only seam (#2972): called with the stream name at the start of [#onStreamConfigPut], before the stream is

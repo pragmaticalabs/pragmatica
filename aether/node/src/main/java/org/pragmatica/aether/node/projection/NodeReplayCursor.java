@@ -123,7 +123,7 @@ public record NodeReplayCursor(String topicStream,
                      + ". The applier refuses a rewind record unless its epoch is strictly newer than the committed"
                      + " one and its assignment token is the committed assignee's: another rebuild of this group"
                      + " committed first, the assignment moved, or the put did not apply. The read model is already"
-                     + " cleared: run the rebuild again, it mints past the committed epoch";
+                     + " cleared: run the rebuild again on this node, it mints past the committed epoch";
             }
         }
 
@@ -131,7 +131,7 @@ public record NodeReplayCursor(String topicStream,
         @SuppressWarnings("JBCT-CAUSE-04")
         record RewindNotSettled(String topicStream, String groupId, Cause origin, String message) implements RewindError, Cause.Wrapped {
             static final Fn3<RewindNotSettled, String, String, Cause> FACTORY = Causes.forThreeValues("Rewind of group %2$s on %1$s was not committed: newer writes of its cluster cursor won every attempt."
-                                                                                                     + " The read model is already cleared: run the rebuild again",
+                                                                                                     + " The read model is already cleared: run the rebuild again on this node",
                                                                                                       RewindNotSettled::new);
 
             static RewindNotSettled rewindNotSettled(String topicStream, String groupId, Cause origin) {

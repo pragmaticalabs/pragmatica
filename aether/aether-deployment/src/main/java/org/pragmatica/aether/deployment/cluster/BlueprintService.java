@@ -591,7 +591,7 @@ class BlueprintServiceInstance implements BlueprintService {
         }
 
         if (attempt >= MAX_OUTCOME_START_ATTEMPTS) {
-            return outcomeStartGivenUp(expanded, attempt);
+            return outcomeStartGivenUp(expanded, attempt, "fenced out by terminal writes for a previous apply");
         }
 
         log.debug("Apply-start record for blueprint {} was fenced out (attempt {}), retrying against the"
@@ -627,16 +627,19 @@ class BlueprintServiceInstance implements BlueprintService {
                                                                   int attempt,
                                                                   Cause cause) {
         return cause instanceof EnsureWrite.NotSettled
-               ? outcomeStartGivenUp(expanded, attempt)
+               ? outcomeStartGivenUp(expanded, attempt, "not settled: every submission of it was refused as older than a newer write")
                : cause.promise();
     }
 
-    private static Promise<ExpandedBlueprint> outcomeStartGivenUp(ExpandedBlueprint expanded, int attempt) {
-        log.warn("Blueprint {} is published; its apply-start record was fenced out after {} attempts by"
-                + " terminal writes for a previous apply. That terminal belongs to an earlier attempt, so"
-                + " this apply is still treated as in progress and records its own outcome when it settles.",
+    private static Promise<ExpandedBlueprint> outcomeStartGivenUp(ExpandedBlueprint expanded,
+                                                                  int attempt,
+                                                                  String reason) {
+        log.warn("Blueprint {} is published; after {} attempts its apply-start record was {}. A terminal"
+                + " record still in place belongs to an earlier attempt, so this apply is still treated as in"
+                + " progress and records its own outcome when it settles.",
                  expanded.id().asString(),
-                 attempt);
+                 attempt,
+                 reason);
 
         return Promise.success(expanded);
     }
