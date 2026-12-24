@@ -1724,7 +1724,7 @@ class StreamConsumerRuntimeTest {
 
             running.succeed(Unit.unit());
             manager.publishLocal("orders", 0, "event-2".getBytes(UTF_8), 1002L);
-            Thread.sleep(300);
+            Pause.pause(Duration.ofMillis(300));
 
             assertThat(delivered).describedAs("no event is delivered after the flush").containsExactly(0L);
             observedRuntime.close();
