@@ -400,7 +400,8 @@ public enum OperatorWarningCode {
     /// version, so the cluster runs mixed versions until it ends. The subject is always `upgrade` (there is one run). Closed by
     /// [#UPGRADE_COMPLETED] or [#UPGRADE_ABORTED].
     UPGRADE_STARTED("upgrade-started", "upgrade", WarningLevel.INFO),
-    /// The recovery of [#UPGRADE_STARTED]: every node reports the target version.
+    /// The recovery of [#UPGRADE_STARTED]: every node in the leader's view reports the target version, or the message names the nodes the
+    /// run did not see upgraded. A node absent from that view for the whole run is not named.
     UPGRADE_COMPLETED("upgrade-completed", "upgrade", WarningLevel.INFO, UPGRADE_STARTED),
     /// The recovery of [#UPGRADE_STARTED] for a run an operator abandoned: the cluster is left running the versions named in the
     /// message, and no replacement is left half-done (an abort waits for the replacement in flight to end).
