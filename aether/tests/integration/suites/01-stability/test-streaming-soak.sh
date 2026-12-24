@@ -64,7 +64,7 @@ test_sustained_publish() {
             log_info "Progress: ${count} messages (success=${success}, failure=${failure})"
         fi
 
-        sleep "$interval"
+        sleep "$interval"  # sleep-ok: load pacing: the request interval sets the rate
     done
 
     local result="${success}:${failure}"

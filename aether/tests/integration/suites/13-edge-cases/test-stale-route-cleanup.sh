@@ -157,7 +157,7 @@ await_killable_victim_available() {
                 return 0
             fi
         fi
-        sleep 3
+        sleep 3  # sleep-ok: poll interval of a loop with a deadline, waiting for two killable non-leaders
     done
     leader=$(cluster_leader) || leader=""
     log_fail "killable-victim barrier: fewer than 2 running non-leader cores within ${ROUTE_VICTIM_PICK_TIMEOUT:-180}s (leader='${leader}', running=[$(running_core_ids | tr '\n' ' ')])"
@@ -184,7 +184,7 @@ test_kill_node_hosting_routes() {
             fi
         fi
         victim=""
-        sleep 3
+        sleep 3  # sleep-ok: poll interval of a loop with a deadline, waiting for a live victim
     done
     if [ -z "$victim" ]; then
         log_info "victim-pick DIAG: leader='${leader}'"
@@ -197,7 +197,7 @@ test_kill_node_hosting_routes() {
     log_info "Killing node with potential routes: ${victim}"
     kill_node "$victim"
     # Legitimate chaos window: failure detection needs a few seconds.
-    sleep 5
+    sleep 5  # sleep-ok: failure detection needs a few seconds before the generation barrier is armed (guess)
 
     # ClusterGeneration barrier: routes are fenced by epoch. When the next
     # generation quiesces, stale-route cleanup is complete. Re-resolve the mgmt
@@ -233,7 +233,7 @@ test_no_502_504_after_cleanup() {
         if [ "$status" = "502" ] || [ "$status" = "503" ] || [ "$status" = "504" ]; then
             bad_status=$((bad_status + 1))
         fi
-        sleep 1
+        sleep 1  # sleep-ok: sample spacing of the ten-probe window in which no 502/503/504 may appear
     done
     assert_eq "$bad_status" "0" "No 502/503/504 on APP route /api/echo/health after cleanup (${bad_status}/10 bad)"
 }

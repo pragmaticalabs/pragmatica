@@ -132,7 +132,7 @@ test_rotation_under_load() {
     # APP_ENDPOINT is overridden to CLUSTER_ENDPOINT (mgmt host) so start_load's
     # internal http_status calls hit the TLS-served mgmt port.
     APP_ENDPOINT="${CLUSTER_ENDPOINT}" start_load "$LOAD_RPS" "$LOAD_DURATION" "GET" "/api/v1/cluster/status"
-    sleep 5
+    sleep 5  # sleep-ok: load must run for a while before the rotation (guess)
 
     log_info "Triggering certificate rotation"
     local rotation_status
