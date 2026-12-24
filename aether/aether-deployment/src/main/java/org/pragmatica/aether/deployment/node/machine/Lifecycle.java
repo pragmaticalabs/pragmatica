@@ -310,9 +310,9 @@ sealed interface Lifecycle {
     }
 
     // ---------------------------------------------------------------- Active to Dormant
-    /// A genuine quorum loss (a demotion is not one, `9454522a0`): serving instances are unpublished with no KV write and
-    /// carried as suspended; every other chain and write is dropped; parked starts are kept. Timers and steps of this
-    /// incarnation die with it (R-3.1.3).
+    /// A genuine quorum loss (a demotion is not one, `9454522a0`): serving instances, also those a running chain has up, are
+    /// unpublished with no KV write and carried as suspended; every chain and write is dropped; parked starts are kept.
+    /// Timers and steps of this incarnation die with it (R-3.1.3).
     static Transition disappeared(NodeFsm fsm, NodeFsmModel model) {
         var outcomes = model.instances()
                             .keySet()
@@ -349,14 +349,19 @@ sealed interface Lifecycle {
         return Suspension.suspension(artifact, dropped(rec, serves), ops);
     }
 
+    /// Whether anything of the instance is up. Under a chain the row does not tell: a reactivation runs with its row at ACTIVE,
+    /// and the bridge may be up from the step that registers it, before the serving flag is set (#4049).
     private static boolean isServing(NodeFsm fsm, InstanceRecord rec) {
-        return rec.serving()
-               && rec.chain()
-                     .isEmpty()
-               && Rows.current(fsm.config(),
-                               rec)
-                      .filter(row -> row.state() == SliceObservedState.ACTIVE)
-                      .isPresent();
+        return rec.chain()
+                  .fold(() -> rec.serving() && hasActiveRow(fsm, rec),
+                        chain -> rec.serving() || chain.isRunning(LocalStep.REGISTER_BRIDGE));
+    }
+
+    private static boolean hasActiveRow(NodeFsm fsm, InstanceRecord rec) {
+        return Rows.current(fsm.config(),
+                            rec)
+                   .filter(row -> row.state() == SliceObservedState.ACTIVE)
+                   .isPresent();
     }
 
     /// Only what survives the outage is kept: a park, the serving flag, a suspension. Chains, writes and owed failures are not
