@@ -128,6 +128,7 @@ class ChurnGrowthTest {
                                                     "divergent",
                                                     "drainLoops",
                                                     "drainReplacements",
+                                                    "drainStarted",
                                                     "emptyAudienceWarned",
                                                     "exclusionEndReasons",
                                                     "failedPairs",
