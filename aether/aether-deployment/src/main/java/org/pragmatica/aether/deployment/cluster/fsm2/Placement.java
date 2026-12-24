@@ -44,6 +44,7 @@ import org.pragmatica.lang.utils.Causes;
 public sealed interface Placement {
     /// Step 3: every committed target, in base order.
     static ClusterModel run(ClusterModel m, Ctx ctx) {
+        Rebalance.forgetReplaced(m);
         m.targets.entries()
                  .stream()
                  .sorted(Comparator.comparing(entry -> entry.getKey()

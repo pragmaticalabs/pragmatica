@@ -28,6 +28,24 @@ public sealed interface Rebalance {
                : moveOne(m, ctx, artifact, allocatable, hosts);
     }
 
+    /// A count is kept per version and only a pass over a target clears it, so the count of a version that is no longer the committed
+    /// target is dropped here (#4049).
+    static ClusterModel forgetReplaced(ClusterModel m) {
+        m.imbalancedTicks.keys()
+                         .stream()
+                         .filter(artifact -> !isTarget(m, artifact))
+                         .forEach(artifact -> level(m, artifact));
+
+        return m;
+    }
+
+    private static boolean isTarget(ClusterModel m, Artifact artifact) {
+        return m.targets.get(artifact.base())
+                        .filter(target -> target.currentVersion()
+                                                .equals(artifact.version()))
+                        .isPresent();
+    }
+
     private static ClusterModel moveOne(ClusterModel m,
                                         Ctx ctx,
                                         Artifact artifact,
