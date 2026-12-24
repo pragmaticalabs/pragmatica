@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.aether.config.StorageConfig;
+import org.pragmatica.aether.node.lifecycle.NodeState;
 import org.pragmatica.aether.node.storage.StorageIdentityLock;
 import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.config.ConfigService;
@@ -175,14 +176,15 @@ class AetherNodeFinalSnapshotBootTest {
         }
     }
 
-    /// The disk tier is unavailable and the snapshot directory is not: the block is in memory only, so the restart brings the name and
-    /// its record back without the bytes. The record is restored in doubt (#4427) and a tier is asked before it is believed.
+    /// The disk tier is unavailable and the snapshot directory is not: the block is in memory only (this node's and the DHT's), so the
+    /// restart brings the name and its record back without the bytes. The record is restored in doubt (#4427) and the tiers are asked
+    /// before it is believed. Both nodes are started: the DHT tier serves nothing before it.
     @Test
-    @Timeout(value = 90, unit = SECONDS)
+    @Timeout(value = 180, unit = SECONDS)
     void restart_withADegradedDiskTier_doesNotCountTheRestoredNameAsAHeldCopy() {
         var content = "held-in-memory-only".getBytes(UTF_8);
 
-        node = boot(degradedDiskTier());
+        node = started(boot(degradedDiskTier()));
 
         var before = node.storageSetups().get("artifacts").instance();
 
@@ -195,7 +197,7 @@ class AetherNodeFinalSnapshotBootTest {
         var report = node.stop().await(AetherNode.STOP_BUDGET).unwrap();
 
         assertThat(report.isClean()).as(report.summary()).isTrue();
-        node = boot(degradedDiskTier());
+        node = started(boot(degradedDiskTier()));
 
         var after = node.storageSetups().get("artifacts").instance();
 
@@ -253,6 +255,16 @@ class AetherNodeFinalSnapshotBootTest {
 
     private AetherNode boot() {
         return boot(HermeticStorage.storageConfigAt(tempDir, false));
+    }
+
+    /// Starts a lone node and waits until it is active, playing the leader it never elects.
+    private static AetherNode started(AetherNode booted) {
+        booted.start().await(AetherNode.STOP_BUDGET).unwrap();
+        LoneNodeGenesis.mintAsTheLeader(booted);
+        await().atMost(Duration.ofSeconds(60)).until(() -> booted.nodeLifecycle().currentState() == NodeState.ACTIVE);
+        OwnerEpochApplied.await(booted);
+
+        return booted;
     }
 
     /// A disk path the node cannot create, not set by an operator, beside a snapshot path it can write: the node boots degraded.
