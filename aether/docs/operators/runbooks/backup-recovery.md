@@ -203,6 +203,8 @@ writes what it has, over `NO_REMOTE` a leader with a remote writes `REMOTE`, and
 the remote by mistake therefore records `NO_REMOTE` until a node with the remote leads. Every node whose own `[backup]` differs logs
 `BACKUP_REMOTE_SETTING_DIFFERS` once per leadership `[verified: BackupRemoteRegistrarTest]`.
 Once the cluster is recorded as having a remote, this version has no command that turns it off; a cluster whose remote was removed on purpose keeps the warning.
+The setting is not part of a backup, so a cold start of the whole cluster clears it, and the first leader afterwards commits its own `[backup]` again.
+Restarting some of the nodes while the others keep the cluster running does not clear it.
 
 ## Storage metadata snapshots — a separate mechanism, per node, per storage instance
 
