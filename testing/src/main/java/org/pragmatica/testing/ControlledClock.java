@@ -32,6 +32,10 @@ import org.pragmatica.lang.utils.Time;
 ///
 /// The clock and the timers are one per JVM, guarded by `LOCK`. A thread that the library did not start (Netty, QUIC, a
 /// test's own `new Thread`) is not seen.
+///
+/// Limits: a task that its executor accepted and never runs (`shutdownNow`, a discarding rejection policy) stays counted
+/// until time is held again. Releasing time ends early, as a timeout, the `await` of a test running in parallel. An
+/// artifact that carries this module outside test scope can have its time held.
 public final class ControlledClock implements Time.Control {
     /// Timers that may run at one instant before the run is taken for an endless loop.
     private static final int SAME_INSTANT_LIMIT = 10_000;
@@ -59,7 +63,7 @@ public final class ControlledClock implements Time.Control {
     public long millis() {
         synchronized (LOCK) {
             return holder == null
-                   ? System.currentTimeMillis() + TimeUnit.NANOSECONDS.toMillis(offsetNanos)
+                   ? System.currentTimeMillis()
                    : baseMillis + TimeUnit.NANOSECONDS.toMillis(heldNanos - baseNanos) + wallStepMillis;
         }
     }
@@ -77,7 +81,7 @@ public final class ControlledClock implements Time.Control {
                                   Function<Runnable, ScheduledFuture<?>> system) {
         synchronized (LOCK) {
             if (holder != null) {
-                return add(new Timer(body, heldNanos + Math.max(0L, delayNanos), periodNanos, runner, false));
+                return add(new Timer(body, after(heldNanos, delayNanos), periodNanos, runner, false));
             }
         }
 
@@ -129,7 +133,7 @@ public final class ControlledClock implements Time.Control {
         synchronized (LOCK) {
             return holder == null
                    ? null
-                   : add(new Timer(expire, heldNanos + Math.max(0L, timeoutNanos), 0L, Runnable::run, true));
+                   : add(new Timer(expire, after(heldNanos, timeoutNanos), 0L, Runnable::run, true));
         }
     }
 
@@ -143,19 +147,21 @@ public final class ControlledClock implements Time.Control {
 
             wallStepMillis = 0;
             baseNanos = now();
-            baseMillis = System.currentTimeMillis() + TimeUnit.NANOSECONDS.toMillis(offsetNanos);
+            baseMillis = System.currentTimeMillis();
             heldNanos = baseNanos;
             quietLimitNanos = limitNanos;
             seed = chosenSeed;
             random = new SplittableRandom(chosenSeed);
             sameInstant = 0;
             holder = Thread.currentThread();
+            TaskCount.newGeneration();
         }
 
         return Unit.unit();
     }
 
-    /// Drops the remaining timers. Time continues from where the test left it, never from an earlier point.
+    /// Drops the remaining timers. `nanos` continues from where the test left it, never from an earlier point; the wall
+    /// clock is the system's again.
     static Unit release() {
         var dropped = new ArrayList<Timer>();
 
@@ -218,10 +224,17 @@ public final class ControlledClock implements Time.Control {
 
     private static long nanosAfter(long spanNanos) {
         synchronized (LOCK) {
-            return spanNanos >= Long.MAX_VALUE - heldNanos
-                   ? Long.MAX_VALUE
-                   : heldNanos + spanNanos;
+            return after(heldNanos, spanNanos);
         }
+    }
+
+    /// `from` plus the span, `Long.MAX_VALUE` when that does not fit. `System.nanoTime()` may be negative.
+    private static long after(long from, long spanNanos) {
+        var due = from + Math.max(0L, spanNanos);
+
+        return due < from
+               ? Long.MAX_VALUE
+               : due;
     }
 
     @Contract
@@ -327,6 +340,15 @@ public final class ControlledClock implements Time.Control {
             if (first == null || first.getKey() > end) {
                 return false;
             }
+            // Checked before the task is counted: a failure after that would leave it counted.
+            sameInstant = first.getKey() > heldNanos
+                          ? 1
+                          : sameInstant + 1;
+            if (sameInstant > SAME_INSTANT_LIMIT) {
+                throw failure("More than " + SAME_INSTANT_LIMIT
+                             + " timers ran at one instant: a timer re-arms itself "
+                             + "with no delay");
+            }
 
             var due = first.getValue();
             var chosen = random.nextInt(due.size());
@@ -340,15 +362,6 @@ public final class ControlledClock implements Time.Control {
             due.remove(chosen);
             if (due.isEmpty()) {
                 TIMERS.remove(first.getKey());
-            }
-
-            sameInstant = first.getKey() > heldNanos
-                          ? 1
-                          : sameInstant + 1;
-            if (sameInstant > SAME_INSTANT_LIMIT) {
-                throw failure("More than " + SAME_INSTANT_LIMIT
-                             + " timers ran at one instant: a timer re-arms itself "
-                             + "with no delay");
             }
 
             heldNanos = Math.max(heldNanos, timer.due);

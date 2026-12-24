@@ -11,8 +11,8 @@ import org.pragmatica.lang.Contract;
 /// One `Promise.await` under a [Time.Control]. It keeps the [TaskCount] right across the park.
 ///
 /// The state is `NEW`, `PARKED` or `WOKEN` and changes by CAS only. `NEW` to `PARKED` takes the task out of the count.
-/// `PARKED` to `WOKEN` puts it back, and only the winner of that change does: the resolver before it unparks, or the
-/// thread itself after a timeout or an interrupt. `NEW` to `WOKEN` counts nothing. A thread that was never counted (a
+/// Whoever ends the wait (the resolver before it unparks, or the thread itself after a timeout or an interrupt) first
+/// counts the task and then changes `PARKED` to `WOKEN`; the one that loses that change takes its count back. `NEW` to `WOKEN` counts nothing. A thread that was never counted (a
 /// foreign one, or the thread that holds time) counts nothing at all.
 ///
 /// `Thread.interrupt()` does not pass through this class, so an interrupted waiter counts itself once it runs. Until then
@@ -33,7 +33,11 @@ public final class HeldAwait {
     private final Runnable betweenSteps;
     private final AtomicReference<State> state = new AtomicReference<>(State.NEW);
 
-    private HeldAwait(Time.Control control, Thread thread, TaskCount.Task task, Consumer<Thread> unpark, Runnable betweenSteps) {
+    private HeldAwait(Time.Control control,
+                      Thread thread,
+                      TaskCount.Task task,
+                      Consumer<Thread> unpark,
+                      Runnable betweenSteps) {
         this.control = control;
         this.thread = thread;
         this.task = task;
@@ -47,21 +51,22 @@ public final class HeldAwait {
     }
 
     static HeldAwait heldAwait(Time.Control control, Consumer<Thread> unpark) {
-        return heldAwait(control, unpark, () -> {});
+        return heldAwait(control,
+                         unpark,
+                         () -> {});
     }
 
     static HeldAwait heldAwait(Time.Control control, Consumer<Thread> unpark, Runnable betweenSteps) {
         return new HeldAwait(control, Thread.currentThread(), TaskCount.current(), unpark, betweenSteps);
     }
 
-    /// Returns when `wake` was called or `resolved` already holds, when `timeoutNanos` has passed on the controlled clock
+    /// Returns true if the timeout was measured here, on the system clock, and has passed. Returns when `wake` was called or `resolved` already holds, when `timeoutNanos` has passed on the controlled clock
     /// (`Long.MAX_VALUE`: never), or when the thread is interrupted (the flag stays set).
-    @Contract
-    public void await(BooleanSupplier resolved, long timeoutNanos) {
+    public boolean await(BooleanSupplier resolved, long timeoutNanos) {
         if (control.holdsOnThisThread()) {
             control.drive(resolved, timeoutNanos);
 
-            return;
+            return false;
         }
 
         var timed = timeoutNanos != Long.MAX_VALUE;
@@ -78,6 +83,10 @@ public final class HeldAwait {
         if (limit != null) {
             limit.cancel(false);
         }
+
+        return timed
+               && limit == null
+               && System.nanoTime() - deadline >= 0;
     }
 
     /// The promise was resolved, or the limit on held time was reached: count the waiter again, then wake it.
@@ -111,9 +120,17 @@ public final class HeldAwait {
 
     @Contract
     private void recount() {
-        if (state.compareAndSet(State.PARKED, State.WOKEN) && task != null) {
-            betweenSteps.run();
+        if (state.get() != State.PARKED) {
+            return;
+        }
+        // Counted before WOKEN is visible: a waiter that sees it may run on and end at once.
+        if (task != null) {
             task.resume();
+            betweenSteps.run();
+        }
+
+        if (!state.compareAndSet(State.PARKED, State.WOKEN) && task != null) {
+            task.suspend();
         }
     }
 }

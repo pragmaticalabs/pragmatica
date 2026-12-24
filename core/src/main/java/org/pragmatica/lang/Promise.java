@@ -3516,8 +3516,8 @@ final class PromiseImpl<T> implements Promise<T> {
 
         push(new CompletionJoin<>(thread));
         var deadline = System.nanoTime() + timeout.nanos();
-
-        while (result == null && System.nanoTime() < deadline) {
+        // By difference: a timeout too large to add wraps the deadline around.
+        while (result == null && System.nanoTime() - deadline < 0) {
             if (thread.isInterrupted()) {
                 return interruptedUnlessResolved();
             }
@@ -3535,12 +3535,13 @@ final class PromiseImpl<T> implements Promise<T> {
     /// Both forms of `await` under a controlling clock: the waiter parks, and measures the timeout, on that clock.
     private Result<T> awaitOn(HeldAwait waiter, long timeoutNanos) {
         push(new CompletionJoin<>(Thread.currentThread(), waiter));
-        waiter.await(() -> result != null, timeoutNanos);
+        var timeOver = waiter.await(() -> result != null, timeoutNanos);
+
         if (result != null) {
             return result;
         }
-
-        return Thread.currentThread().isInterrupted()
+        // As on the system clock: a time already over is a timeout, whether or not the flag is set.
+        return ! timeOver && Thread.currentThread().isInterrupted()
                ? interruptedUnlessResolved()
                : new CoreError.Timeout("Promise is not resolved within specified timeout").result();
     }

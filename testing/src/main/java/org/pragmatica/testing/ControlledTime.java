@@ -26,16 +26,17 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// every timer the call waits until all is quiet. A run that is not quiet for [#QUIET_LIMIT] of real time fails and
 /// names the running tasks.
 ///
-/// Build the system under test inside the test or a `@BeforeEach`: a timer armed before time was held stays on the
-/// system clock. A test that opens sockets or does asynchronous disk work must not use this class, as the threads that
-/// serve them are not seen. Timers due at one instant run in a random order; the seed is printed when the test fails and
-/// `-Dpragmatica.time.seed` repeats it.
+/// Build every node after `hold()`, that is inside the test or a `@BeforeEach`: a timer armed before runs on real
+/// time. A test that opens sockets or does asynchronous disk work must not use this class, as the threads that
+/// serve them are not seen. Timers due at one instant run in a random order; the seed is printed when the test fails, and
+/// `-Dpragmatica.time.seed` repeats the choice among timers armed in the same order.
 public final class ControlledTime implements BeforeEachCallback, AfterTestExecutionCallback, AfterEachCallback {
     public static final TimeSpan QUIET_LIMIT = timeSpan(10).seconds();
     private static final String SEED_PROPERTY = "pragmatica.time.seed";
 
     private final TimeSpan quietLimit;
     private long seed;
+    private boolean holding;
 
     private ControlledTime(TimeSpan quietLimit) {
         this.quietLimit = quietLimit;
@@ -105,16 +106,25 @@ public final class ControlledTime implements BeforeEachCallback, AfterTestExecut
     /// For tests of this module, which choose the seed.
     @Contract
     void hold(long chosenSeed) {
+        if (Time.control() == null) {
+            throw new IllegalStateException("No Time.Control is on the class path");
+        }
+
         if (! (Time.control() instanceof ControlledClock)) {
             throw new IllegalStateException("Another Time.Control is on the class path: " + Time.control());
         }
 
         seed = chosenSeed;
         ControlledClock.hold(chosenSeed, quietLimit.nanos());
+        holding = true;
     }
 
     @Contract
     void release() {
-        ControlledClock.release();
+        // afterEach also runs when hold was refused: time then belongs to another test.
+        if (holding) {
+            holding = false;
+            ControlledClock.release();
+        }
     }
 }
