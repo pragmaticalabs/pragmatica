@@ -2,7 +2,6 @@ package com.example.voslice;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import org.pragmatica.aether.http.handler.RequestHeaders;
 import org.pragmatica.aether.slice.ConfigFacade;
@@ -131,8 +130,7 @@ public final class SeatSliceFactory {
                             var value = (UUID) codec.read(buf);
                             return new com.example.voslice.SeatId(value);
                         })
-                ),
-                    Set.of(java.util.UUID.class));
+                ));
             }
 
             @Override

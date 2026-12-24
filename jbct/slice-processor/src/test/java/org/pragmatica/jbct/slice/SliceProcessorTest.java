@@ -1367,13 +1367,14 @@ class SliceProcessorTest {
     }
 
     @Test
-    void codecClosure_warns_whenPackagePrivateRecordIsInAnotherPackage() {
+    void codecClosure_warns_whenPackagePrivateRecordIsInAnotherPackage() throws Exception {
         var outer = JavaFileObjects.forSourceString("other.Outer",
                                                     "package other;\npublic record Outer(Inner inner) {}\n"
                                                    + "record Inner(String a) {}");
         var compilation = compileClosureSlice("record Holder(other.Outer outer) {}", outer);
 
         assertWarning(compilation, "other.Inner", "Holder.outer.inner");
+        assertThat(factorySource(compilation)).doesNotContain("Outer.class");
     }
 
     @Test
