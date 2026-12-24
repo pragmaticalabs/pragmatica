@@ -1,0 +1,4 @@
+### Changed (2026-12-24 — a management WebSocket session ends with its API key)
+- **A session on `/ws/status` or `/ws/events` lasts no longer than the API key it was opened with.** The node re-checks its open sessions against the stored key record whenever an API-key record is written or removed, and on a 30-second tick (a chosen default) that also sees a grace period running out. When the key is revoked and its grace period is over, or its record is gone, the node sends `{"type":"AUTH_FAILED","reason":"key_ended"}` and closes the connection. `[mechanism: each node decides from its own copy of the record, so the session ends at the latest on the first tick after that copy shows the key as ended]`
+- A session opened with a key from the configuration file has no stored record and stays open.
+- Recovery: reconnect and authenticate with a valid key.

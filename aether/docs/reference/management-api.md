@@ -4462,6 +4462,8 @@ When API keys are configured, WebSocket connections require first-message authen
 
 If not authenticated within 5 seconds, the connection is closed.
 
+A session lasts no longer than the API key it was opened with. When that key is revoked and its grace period is over, or its record is removed, the server sends `{"type":"AUTH_FAILED","reason":"key_ended"}` and closes the connection. Each node checks its open sessions when an API-key record changes and every 30 seconds. To continue, reconnect with a valid key. A session opened with a key from the configuration file has no stored record and stays open.
+
 With `security_mode = "api-key"` (the default) and no key configured, the feeds are fail-closed: only the cluster bootstrap admin key authenticates. Connections are authorized immediately only under an explicit `security_mode = "none"`, which leaves the whole management plane open.
 
 ---
