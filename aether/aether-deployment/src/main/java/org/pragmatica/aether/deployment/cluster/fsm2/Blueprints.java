@@ -108,11 +108,12 @@ public sealed interface Blueprints {
         return SliceOwnership.foreignOwners(expanded, base -> ownerOf(m, base));
     }
 
-    /// The owner the committed target names; while no target names one, the blueprint whose declaration the mirror holds.
+    /// The owner the committed target names; without a target, the blueprint whose declaration the mirror holds. A target that names no owner
+    /// answers none: nobody knows whose it is, so it refuses no blueprint.
     private static Option<BlueprintId> ownerOf(ClusterModel m, ArtifactBase base) {
         return m.targets.get(base)
-                        .flatMap(SliceTargetValue::owningBlueprint)
-                        .orElse(() -> deployingOwner(m, base));
+                        .map(SliceTargetValue::owningBlueprint)
+                        .or(() -> deployingOwner(m, base));
     }
 
     /// `ownerByBase` holds the blueprint that last indexed the base. A `registerOnly` blueprint deploys nothing, so it owns nothing: behind it
