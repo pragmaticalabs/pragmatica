@@ -117,7 +117,8 @@ class DHTDepartureReceiverViewTest {
     /// #1818 L1, the receiver's half. A survivor that ignores the pusher's carried leaving set counts the co-drainers it has not heard
     /// of as replicas ahead of it, finds itself outside the replica set and refuses the page. With the pusher itself dropped either way,
     /// that takes as many co-drainers as there are replicas, so one drainer more than the replication factor. Counted by keys lost, not
-    /// by refusals: a receiver that has not heard of a drainer also refuses, correctly, its push of a copy it is not a replica of.
+    /// by refusals: by its sender check, a receiver that has not heard of a drainer also refuses any page of that drainer that
+    /// holds a copy the drainer is not a replica of.
     @Test
     void receiversKnowNothing_oneDrainerMoreThanReplicas_losesNoKey() {
         var rnd = new Random(1821);
