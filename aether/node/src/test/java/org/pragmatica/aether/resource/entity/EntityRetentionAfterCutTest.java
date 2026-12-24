@@ -17,7 +17,9 @@ import org.pragmatica.aether.node.assembly.StreamAssembly;
 import org.pragmatica.aether.slice.ReplicationFactors;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.EntityCheckpointKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.EntityFoldCheckpointValue;
 import org.pragmatica.aether.stream.StreamPartitionManager;
 import org.pragmatica.aether.stream.replication.ReplicaSetController;
 import org.pragmatica.aether.stream.replication.ReplicationManager;
@@ -34,6 +36,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.LocalDiskTier;
 import org.pragmatica.storage.MemoryTier;
 import org.pragmatica.storage.MetadataStore;
@@ -83,18 +86,23 @@ class EntityRetentionAfterCutTest {
 
     @BeforeEach
     void setUp() {
+        kv = new KVStore<>(MessageRouter.mutable(), noopSerializer(), noopDeserializer());
+        start(dir.resolve("first"));
+    }
+
+    /// A node over the logs and segments under `home`, with the cluster state `kv` holds.
+    private void start(Path home) {
         index = new SegmentIndex();
         storage = StorageInstance.storageInstance("entity-retention",
-                                                  List.of(MemoryTier.memoryTier(ONE_GB), LocalDiskTier.localDiskTier(dir.resolve("blocks"), ONE_GB).unwrap()),
+                                                  List.of(MemoryTier.memoryTier(ONE_GB), LocalDiskTier.localDiskTier(home.resolve("blocks"), ONE_GB).unwrap()),
                                                   MetadataStore.inMemoryMetadataStore("entity-retention"));
         sealer = SegmentSealer.segmentSealer(StorageSegmentSink.storageSegmentSink(storage, index));
         manager = StreamPartitionManager.streamPartitionManager(MANAGER_BUDGET_BYTES,
                                                                 sealer,
                                                                 ReplicationManager.NONE,
-                                                                Option.some(dir.resolve("wal")),
+                                                                Option.some(home.resolve("wal")),
                                                                 index::lastSealedOffset);
         manager.placementRoleSupplier((_, _) -> ReplicaSetController.Role.REPLICA);
-        kv = new KVStore<>(MessageRouter.mutable(), noopSerializer(), noopDeserializer());
         substrate = streamEntityLogSubstrate(manager,
                                              (_, _) -> new StreamPartitionManager.ReplicaCatchupSource.CatchupView(0, true),
                                              TieredStreamReader.tieredStreamReader(index, storage),
@@ -122,7 +130,7 @@ class EntityRetentionAfterCutTest {
     @Test
     void acknowledgedRecordsWrittenAfterACut_surviveRetention_whenTheOnlyCheckpointIsOfTheEarlierLineage() {
         landSmall(0L, CLAIM, E1);
-        checkpointAtClaim();
+        checkpointAt(CLAIM);
         cutBackTo(FIRST_LARGE - 1L);
         landLarge(E2);
         awaitSealed();
@@ -154,7 +162,7 @@ class EntityRetentionAfterCutTest {
         landLarge(E1);
         landSmall(LAST_LARGE + 1L, CLAIM, E1);
         awaitSealed();
-        checkpointAtClaim();
+        checkpointAt(CLAIM);
 
         assertThat(manager.earliestRetainedOffset(STREAM, PARTITION)).as("control: the first large record has left the ring").isGreaterThan(FIRST_LARGE);
         assertThat(checkpointIsUsable()).as("control: the checkpoint is of this log's lineage").isTrue();
@@ -166,12 +174,79 @@ class EntityRetentionAfterCutTest {
         assertThat(fold.get(PARTITION, "large-10").isPresent()).as("the first large record, from the checkpoint").isTrue();
     }
 
+    /// The logs are lost and the cluster state is restored: the pointer claims offset 199, the new log has only reached 109. Its records are
+    /// acknowledged and no checkpoint covers them.
+    @Test
+    void acknowledgedRecordsOfARestartedLog_surviveRetention_whileTheRestoredCheckpointClaimsMoreThanTheLogHolds() {
+        landSmall(0L, CLAIM, E1);
+        checkpointAt(CLAIM);
+        loseLogsAndRestoreClusterState();
+        landSmall("new-", 0L, FIRST_LARGE - 1L, E2);
+        landLarge(E2);
+        awaitSealed();
+
+        assertThat(rebuild(EntityFold.entityFold(KEYSPACE, substrate))).as("control: before retention runs, the log alone rebuilds the partition").isEqualTo("rebuilt");
+        var reclaimed = retentionPass();
+        var after = EntityFold.entityFold(KEYSPACE, substrate);
+
+        assertThat(rebuild(after)).as("rebuild after retention reclaimed %s segment(s), floor %s", reclaimed, retentionFloor(STREAM, PARTITION)).isEqualTo("rebuilt");
+        assertThat(after.get(PARTITION, "new-5").isPresent()).as("a record of the restarted log").isTrue();
+    }
+
+    /// The restarted log and its sealed floor have passed the restored claim (9). The writer of the checkpoint saw a sealed floor BELOW the claim, so
+    /// the claim is validated against the log.
+    @Test
+    void aRestoredCheckpointTheRestartedLogHasPassed_isNotSeeded_whenItsWriterSawALowerSealedFloor() {
+        landSmall(0L, FIRST_LARGE - 1L, E1);
+        assertThat(manager.sealedFloor(STREAM, PARTITION)).as("control: the writer's sealed floor").isLessThan(FIRST_LARGE - 1L);
+        checkpointAt(FIRST_LARGE - 1L);
+
+        assertTheRestartedLogAloneIsRebuilt();
+    }
+
+    /// The same, but the writer of the checkpoint saw a sealed floor AT OR ABOVE the claim: the log ran a ring ahead of its committed position.
+    @Test
+    void aRestoredCheckpointTheRestartedLogHasPassed_isNotSeeded_whenItsWriterSawAHigherSealedFloor() {
+        landSmall(0L, FIRST_LARGE - 1L, E1);
+        landLargeUncommitted(E1);
+        awaitSealed();
+        assertThat(manager.sealedFloor(STREAM, PARTITION)).as("control: the writer's sealed floor").isGreaterThanOrEqualTo(FIRST_LARGE - 1L);
+        checkpointAt(FIRST_LARGE - 1L);
+
+        assertTheRestartedLogAloneIsRebuilt();
+    }
+
+    private void assertTheRestartedLogAloneIsRebuilt() {
+        loseLogsAndRestoreClusterState();
+        landSmall("new-", 0L, FIRST_LARGE - 1L, E2);
+        landLarge(E2);
+        awaitSealed();
+        var fold = EntityFold.entityFold(KEYSPACE, substrate);
+
+        assertThat(rebuild(fold)).as("no retention ran: the restarted log is whole").isEqualTo("rebuilt");
+        assertThat(List.of(fold.get(PARTITION, "small-5").isPresent(), fold.get(PARTITION, "new-5").isPresent()))
+            .as("[a record of the lost log is served, an acknowledged record of the restarted log is served]").containsExactly(false, true);
+    }
+
     private void landSmall(long from, long through, Epoch epoch) {
+        landSmall("small-", from, through, epoch);
+    }
+
+    private void landSmall(String prefix, long from, long through, Epoch epoch) {
         for (var offset = from; offset <= through; offset++) {
-            land(offset, record("small-" + offset, 1), epoch);
+            land(offset, record(prefix + offset, 1), epoch);
         }
 
         commit(through, epoch);
+    }
+
+    /// The large records, received but not reported committed: the ring evicts and seals the oldest of them all the same.
+    private void landLargeUncommitted(Epoch epoch) {
+        for (var offset = FIRST_LARGE; offset <= LAST_LARGE; offset++) {
+            land(offset, record("large-rest", LARGE_BYTES), epoch);
+        }
+
+        manager.syncReplicated(STREAM, PARTITION).await();
     }
 
     /// Only the first large record has a key of its own, so the fold (and the checkpoint block) stays small.
@@ -213,15 +288,29 @@ class EntityRetentionAfterCutTest {
         assertThat(substrate.committedOffset(KEYSPACE, PARTITION)).as("the committed position reached " + through).isGreaterThanOrEqualTo(through);
     }
 
-    private void checkpointAtClaim() {
+    /// Every log and segment of the node is lost, and the cluster state comes back from a backup: the checkpoint pointer, and the block it names,
+    /// survive. The log starts again at offset 0.
+    private void loseLogsAndRestoreClusterState() {
+        var pointer = kv.getTyped(EntityCheckpointKey.entityCheckpointKey(KEYSPACE, PARTITION), EntityFoldCheckpointValue.class).unwrap();
+        var block = storage.get(BlockId.fromHex(pointer.blockIdHex()).unwrap()).await().unwrap().unwrap();
+
+        tearDown();
+        start(dir.resolve("restored"));
+        storage.put(block).await().unwrap();
+
+        assertThat(substrate.headOffset(KEYSPACE, PARTITION)).as("control: the log restarted empty").isEqualTo(-1L);
+        assertThat(substrate.loadCheckpoint(KEYSPACE, PARTITION).await().unwrap().isPresent()).as("control: the restored checkpoint is readable").isTrue();
+    }
+
+    private void checkpointAt(long claim) {
         var fold = EntityFold.entityFold(KEYSPACE, substrate);
 
         assertThat(rebuild(fold)).isEqualTo("rebuilt");
         var candidate = fold.checkpointCandidate(PARTITION, -1L).unwrap();
 
-        assertThat(candidate.throughOffset()).as("control: the claim").isEqualTo(CLAIM);
-        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, CLAIM, candidate.snapshot(), candidate.lineage()).await().isSuccess()).isTrue();
-        assertThat(retentionFloor(STREAM, PARTITION)).as("control: the floor follows the committed pointer").isEqualTo(CLAIM);
+        assertThat(candidate.throughOffset()).as("control: the claim").isEqualTo(claim);
+        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, claim, candidate.snapshot(), candidate.lineage()).await().isSuccess()).isTrue();
+        assertThat(retentionFloor(STREAM, PARTITION)).as("control: the floor follows the committed pointer").isEqualTo(claim);
     }
 
     /// The new owner's record at `keep + 1` differs from the one held here: the copy is quarantined there and repaired by cutting its tail.
