@@ -257,7 +257,8 @@ class RecreatedStreamCursorTest {
                                           ConsumerAssignmentValue.consumerAssignmentValue(SELF,
                                                                                           ASSIGNMENT,
                                                                                           1L,
-                                                                                          HlcTimestamp.ZERO))));
+                                                                                          HlcTimestamp.ZERO,
+                                                                                          Option.none()))));
     }
 
     private OwnerActivation activation() {
