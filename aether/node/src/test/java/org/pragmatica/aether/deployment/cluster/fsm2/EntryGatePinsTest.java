@@ -101,7 +101,8 @@ class EntryGatePinsTest {
         }
 
         h.activate();
-        h.deliver(new ClusterInput.Reconcile());
+        h.advance(h.settings.timing().tick());
+        h.advance(h.settings.timing().tick());
 
         assertThat(goalOf(h, CORE_1, A)).as("one artifact leaves the loaded core").isEqualTo(Option.some(SliceGoal.UNLOADED));
         assertThat(goalOf(h, CORE_2, A)).as("and loads on the other").isEqualTo(Option.some(SliceGoal.LOADED));
