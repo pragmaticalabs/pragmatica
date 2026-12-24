@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
+import org.pragmatica.dht.storage.MemoryStorageEngine;
+import org.pragmatica.dht.storage.StorageEngine;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -19,11 +21,13 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTAntiEntropy.dhtAntiEntropy;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancer.dhtRebalancer;
+import static org.pragmatica.dht.NeverClosedStorage.neverClosed;
 import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine;
 
 /// #1818 v1820 r5: a node joining concurrently with a drain, known to the receivers but not yet to the pusher,
@@ -34,7 +38,8 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 /// must still take the copy, because nothing retries a nacked departure batch. Real rings of 5–9 nodes,
 /// under-replicated keys (one responsible replica lacks each, as run 7's joiners left them), two or three
 /// concurrent drainers, 120 random topologies. The pre-#1818 arm (no co-drain exclusion anywhere) is the
-/// positive control. Without the carried leaving set, the receivers-know-nothing arm loses 527 keys.
+/// positive control; its nodes also keep taking writes while they leave ([NeverClosedStorage]), or a co-drainer would refuse the copy
+/// and the push would go on to the next node (#3256). Without the carried leaving set, the receivers-know-nothing arm loses 527 keys.
 class DHTDepartureConcurrentJoinTest {
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
     private static final byte[] V0 = "v0".getBytes(StandardCharsets.UTF_8);
@@ -61,8 +66,8 @@ class DHTDepartureConcurrentJoinTest {
                 var joiners = new ArrayList<String>();
                 for (int j = 0; j < joins; j++) joiners.add("join-" + Integer.toString(rnd.nextInt(1 << 20), 36));
                 trials++;
-                lost += losses(names, joiners, drainers, drainers);
-                control += losses(names, joiners, drainers, Set.of());
+                lost += losses(names, joiners, drainers, drainers, MemoryStorageEngine::memoryStorageEngine);
+                control += losses(names, joiners, drainers, Set.of(), () -> neverClosed(memoryStorageEngine()));
             }
             System.out.printf("joins=%d trials=%d lost=%d control(no co-drain exclusion)=%d%n", joins, trials, lost, control);
             lostWithJoins += lost;
@@ -73,8 +78,8 @@ class DHTDepartureConcurrentJoinTest {
     }
 
     /// Joiners are known to every non-draining receiver and to themselves, but not to the drainers (pushers).
-    private static int losses(List<String> names, List<String> joinerNames, Set<NodeId> drainers, Set<NodeId> coDeparting) {
-        var cluster = new Cluster(names, joinerNames, drainers);
+    private static int losses(List<String> names, List<String> joinerNames, Set<NodeId> drainers, Set<NodeId> coDeparting, Supplier<StorageEngine> storage) {
+        var cluster = new Cluster(names, joinerNames, drainers, storage);
         var rf = CONFIG.effectiveReplicationFactor(names.size());
         var keys = new ArrayList<byte[]>();
         var preJoin = ConsistentHashRing.<NodeId>consistentHashRing();
@@ -109,8 +114,10 @@ class DHTDepartureConcurrentJoinTest {
         /// The drain set every receiver has seen so far.
         final Set<NodeId> departing = new HashSet<>();
         volatile boolean queueing = false;
+        private final Supplier<StorageEngine> storage;
 
-        Cluster(List<String> names, List<String> joinerNames, Set<NodeId> drainers) {
+        Cluster(List<String> names, List<String> joinerNames, Set<NodeId> drainers, Supplier<StorageEngine> storage) {
+            this.storage = storage;
             var ids = names.stream().map(NodeId::new).toList();
             var all = new ArrayList<>(ids);
             joinerNames.forEach(j -> all.add(new NodeId(j)));
@@ -124,7 +131,7 @@ class DHTDepartureConcurrentJoinTest {
 
             ids.forEach(ring::addNode);
 
-            var node = dhtNode(id, memoryStorageEngine(), ring, CONFIG);
+            var node = dhtNode(id, storage.get(), ring, CONFIG);
             DHTNetwork network = AcceptingNetwork.accepting(this::deliver);
 
             return new Member(id, node, dhtRebalancer(node, network, CONFIG), dhtAntiEntropy(node, network, CONFIG, departing::contains));
@@ -170,8 +177,6 @@ class DHTDepartureConcurrentJoinTest {
                 case DHTMessage.MigrationDataResponse r -> m.antiEntropy().onMigrationDataResponse(r);
                 case DHTMessage.MigrationPageResponse r -> m.antiEntropy().onMigrationPageResponse(r);
                 case DHTMessage.MigrationDataAck a -> m.rebalancer().onMigrationDataAck(a);
-                case DHTMessage.ExistsRequest r -> m.node().handleExistsRequest(r, resp -> deliver(r.sender(), resp));
-                case DHTMessage.ExistsResponse r -> m.rebalancer().onExistsResponse(r);
                 default -> {}
             }
         }

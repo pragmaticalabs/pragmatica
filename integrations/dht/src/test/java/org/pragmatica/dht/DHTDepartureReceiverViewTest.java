@@ -22,11 +22,13 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTAntiEntropy.dhtAntiEntropy;
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancer.dhtRebalancer;
+import static org.pragmatica.dht.NeverClosedStorage.neverClosed;
 import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine;
 
 /// #1818 L1 (v1820 r4's probe): the drain set reaches the pusher and each receiver in separate leader pings,
@@ -34,7 +36,8 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 /// must still take the copy, because nothing retries a nacked departure batch. Real rings of 5–9 nodes,
 /// under-replicated keys (one responsible replica lacks each, as run 7's joiners left them), two or three
 /// concurrent drainers, 120 random topologies. The pre-#1818 arm (no co-drain exclusion anywhere) is the
-/// positive control. Without the carried leaving set, the receivers-know-nothing arm loses 527 keys.
+/// positive control; its nodes also keep taking writes while they leave ([NeverClosedStorage]), or a co-drainer would refuse the copy
+/// and the push would go on to the next node (#3256). Without the carried leaving set, the receivers-know-nothing arm loses 527 keys.
 class DHTDepartureReceiverViewTest {
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
     private static final byte[] V0 = "v0".getBytes(StandardCharsets.UTF_8);
@@ -168,14 +171,14 @@ class DHTDepartureReceiverViewTest {
         arms.firstOnlyKnown += arms.zeroLossArm(losses(names, drainers, drainers, first));
         arms.staleAtPusher += arms.zeroLossArm(losses(names, drainers, Set.copyOf(stale), drainers));
         arms.staleKnownByAll += arms.zeroLossArm(losses(names, drainers, Set.copyOf(stale), Set.copyOf(stale)));
-        arms.control += losses(names, drainers, Set.of(), Set.of()).lost();
+        arms.control += losses(names, drainers, Set.of(), Set.of(), new Cluster(names, _ -> neverClosed(memoryStorageEngine()))).lost();
     }
 
     /// Concurrent drain: every drainer pushes from its own pre-drain storage with `coDeparting` as the drain
     /// set it saw, while every receiver knows only `receiversKnow`. Pushes landing on a drainer die with it.
     /// Returns the keys no surviving node holds.
     private static Outcome losses(List<String> names, Set<NodeId> drainers, Set<NodeId> coDeparting, Set<NodeId> receiversKnow) {
-        return losses(names, drainers, coDeparting, receiversKnow, null);
+        return losses(names, drainers, coDeparting, receiversKnow, new Cluster(names, _ -> memoryStorageEngine()));
     }
 
     /// `slowEnumerator`'s storage answers `stamps()` only after the caller's attempts deadline has fired (the test-side seam of #4027,
@@ -185,7 +188,14 @@ class DHTDepartureReceiverViewTest {
                                   Set<NodeId> coDeparting,
                                   Set<NodeId> receiversKnow,
                                   NodeId slowEnumerator) {
-        var cluster = new Cluster(names, slowEnumerator);
+        return losses(names, drainers, coDeparting, receiversKnow, new Cluster(names, id -> Cluster.storage(id, slowEnumerator)));
+    }
+
+    private static Outcome losses(List<String> names,
+                                  Set<NodeId> drainers,
+                                  Set<NodeId> coDeparting,
+                                  Set<NodeId> receiversKnow,
+                                  Cluster cluster) {
         var rf = CONFIG.effectiveReplicationFactor(names.size());
         var keys = new ArrayList<byte[]>();
 
@@ -228,10 +238,10 @@ class DHTDepartureReceiverViewTest {
         final Set<NodeId> departing = new HashSet<>();
         volatile boolean queueing = false;
 
-        private final NodeId slowEnumerator;
+        private final Function<NodeId, StorageEngine> storage;
 
-        Cluster(List<String> names, NodeId slowEnumerator) {
-            this.slowEnumerator = slowEnumerator;
+        Cluster(List<String> names, Function<NodeId, StorageEngine> storage) {
+            this.storage = storage;
 
             var ids = names.stream().map(NodeId::new).toList();
 
@@ -243,13 +253,13 @@ class DHTDepartureReceiverViewTest {
 
             ids.forEach(ring::addNode);
 
-            var node = dhtNode(id, storage(id), ring, CONFIG);
+            var node = dhtNode(id, storage.apply(id), ring, CONFIG);
             DHTNetwork network = AcceptingNetwork.accepting(this::deliver);
 
             return new Member(id, node, dhtRebalancer(node, network, CONFIG), dhtAntiEntropy(node, network, CONFIG, departing::contains));
         }
 
-        private StorageEngine storage(NodeId id) {
+        private static StorageEngine storage(NodeId id, NodeId slowEnumerator) {
             StorageEngine real = memoryStorageEngine();
 
             if (!id.equals(slowEnumerator)) {
@@ -317,8 +327,6 @@ class DHTDepartureReceiverViewTest {
                 case DHTMessage.MigrationDataResponse r -> m.antiEntropy().onMigrationDataResponse(r);
                 case DHTMessage.MigrationPageResponse r -> m.antiEntropy().onMigrationPageResponse(r);
                 case DHTMessage.MigrationDataAck a -> m.rebalancer().onMigrationDataAck(a);
-                case DHTMessage.ExistsRequest r -> m.node().handleExistsRequest(r, resp -> deliver(r.sender(), resp));
-                case DHTMessage.ExistsResponse r -> m.rebalancer().onExistsResponse(r);
                 default -> {}
             }
         }

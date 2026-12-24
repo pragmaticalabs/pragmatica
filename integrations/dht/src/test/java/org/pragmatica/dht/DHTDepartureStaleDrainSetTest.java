@@ -23,6 +23,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTAntiEntropy.dhtAntiEntropy;
@@ -33,7 +34,8 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 /// Issue #1818: a node wrongly in the drain set must never cost the last copy. When the exclusion
 /// exhausts the ring, no node lies beyond the vacated slots, so the push must fall back to every
 /// remaining node instead of only the newcomers. Keys are under-replicated (one responsible replica
-/// lacks each), as run 7's joiners were; the empty-set arm is the positive control.
+/// lacks each), as run 7's joiners were; the empty-set arm is the positive control. Its nodes also keep taking writes while they
+/// leave ([NeverClosedStorage]), or a co-drainer would refuse the copy and the push would go on to the next node (#3256).
 @Timeout(30)
 class DHTDepartureStaleDrainSetTest {
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
@@ -92,7 +94,7 @@ class DHTDepartureStaleDrainSetTest {
             lossWithStale += losses(names, drainers, Set.copyOf(staleSet), BUDGET, 0L);
             lossWithExact += losses(names, drainers, drainers, BUDGET, 0L);
             lossWithEmpty += trials <= CONTROL_TRIALS
-                             ? losses(names, drainers, Set.of(), CONTROL_BUDGET, 0L)
+                             ? losses(names, drainers, Set.of(), CONTROL_BUDGET, 0L, NeverClosedStorage::neverClosed)
                              : 0;
         }
 
@@ -106,7 +108,16 @@ class DHTDepartureStaleDrainSetTest {
     /// Concurrent drain: every drainer pushes from its own pre-drain storage with `coDeparting` as the
     /// drain set it saw; pushes landing on any drainer die with it. Returns keys with no surviving holder.
     private static int losses(List<String> names, Set<NodeId> drainers, Set<NodeId> coDeparting, TimeSpan budget, long readStallMs) {
-        var cluster = new Cluster(names, Set.of(), readStallMs);
+        return losses(names, drainers, coDeparting, budget, readStallMs, UnaryOperator.identity());
+    }
+
+    private static int losses(List<String> names,
+                              Set<NodeId> drainers,
+                              Set<NodeId> coDeparting,
+                              TimeSpan budget,
+                              long readStallMs,
+                              UnaryOperator<StorageEngine> storageOf) {
+        var cluster = new Cluster(names, Set.of(), readStallMs, storageOf);
         cluster.hold();
         var rf = CONFIG.effectiveReplicationFactor(names.size());
         var keys = new ArrayList<byte[]>();
@@ -240,10 +251,10 @@ class DHTDepartureStaleDrainSetTest {
         private boolean queueing = false;
 
         Cluster(List<String> names, Set<String> partialRefusers) {
-            this(names, partialRefusers, 0L);
+            this(names, partialRefusers, 0L, UnaryOperator.identity());
         }
 
-        Cluster(List<String> names, Set<String> partialRefusers, long readStallMs) {
+        Cluster(List<String> names, Set<String> partialRefusers, long readStallMs, UnaryOperator<StorageEngine> storageOf) {
             var ids = names.stream().map(NodeId::new).toList();
             ids.forEach(id -> {
                 var ring = ConsistentHashRing.<NodeId>consistentHashRing();
@@ -253,7 +264,7 @@ class DHTDepartureStaleDrainSetTest {
                                       ? refusingBadPrefix(memoryStorageEngine(gate))
                                       : memoryStorageEngine(gate);
                 StorageEngine storage = readStallMs > 0 ? stallingReads(plain, readStallMs) : plain;
-                var node = dhtNode(id, storage, ring, CONFIG);
+                var node = dhtNode(id, storageOf.apply(storage), ring, CONFIG);
                 DHTNetwork net = AcceptingNetwork.accepting(this::deliver);
                 members.put(id, new Member(id, node, dhtRebalancer(node, net, CONFIG), dhtAntiEntropy(node, net, CONFIG, departing::contains), gate));
             });
@@ -315,8 +326,6 @@ class DHTDepartureStaleDrainSetTest {
                 case DHTMessage.MigrationDataResponse r -> m.antiEntropy().onMigrationDataResponse(r);
                 case DHTMessage.MigrationPageResponse r -> m.antiEntropy().onMigrationPageResponse(r);
                 case DHTMessage.MigrationDataAck a -> m.rebalancer().onMigrationDataAck(a);
-                case DHTMessage.ExistsRequest r -> m.node().handleExistsRequest(r, resp -> deliver(r.sender(), resp));
-                case DHTMessage.ExistsResponse r -> m.rebalancer().onExistsResponse(r);
                 default -> {}
             }
         }
