@@ -4,7 +4,6 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.ember;
 
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -18,29 +17,19 @@ import java.util.function.IntFunction;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.config.TimeoutsConfig;
 import org.pragmatica.aether.deployment.membership.ntt.QuorumLossSnapshot;
-import org.pragmatica.aether.environment.ComputeProvider;
-import org.pragmatica.aether.environment.InstanceId;
-import org.pragmatica.aether.environment.InstanceInfo;
-import org.pragmatica.aether.environment.ProviderDefaults;
-import org.pragmatica.aether.environment.ProvisionRequest;
-import org.pragmatica.aether.invoke.InvocationAdmission;
 import org.pragmatica.aether.node.AetherNode;
-import org.pragmatica.aether.slice.SliceBridge;
-import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
-import org.pragmatica.lang.Promise;
-import org.pragmatica.lang.Result;
-import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
-import org.pragmatica.lang.utils.Causes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
+import static org.pragmatica.aether.ember.ServingGateRig.probe;
+import static org.pragmatica.aether.ember.ServingGateRig.refusedByGate;
+import static org.pragmatica.aether.ember.ServingGateRig.registerProbe;
 import static org.pragmatica.lang.Option.some;
 
 /// #1560, #4271: a single black-holed core of a five-core cluster must fence itself within a bounded interval, whether or not
@@ -79,9 +68,7 @@ class EmberPartitionedCoreSelfFenceTest {
     private static final long FENCE_BOUND_MS = 30_000L;
     /// Past the point where a draining core was gone: it left about 19 s after the black-hole when quorum loss still drained it (#1560).
     private static final long OBSERVE_MS = 60_000L;
-    private static final TimeSpan PROBE_BOUND = TimeSpan.timeSpan(5).seconds();
     private static final long PROBE_EVERY_MS = 250L;
-    private static final Artifact PROBE = Artifact.artifact("org.example:serving-gate-probe:1.0.0").unwrap();
     /// How long one flap may stay black-holed while it arms. A flap is armed when a survivor sees the flapper
     /// SUSPECT AND the flapper's own quorum-loss detector has gone below threshold (it sees its peers SUSPECT
     /// too) — the path the #1560 re-check guards. It is healed the moment both hold, so it never reaches
@@ -258,7 +245,7 @@ class EmberPartitionedCoreSelfFenceTest {
     private static EmberCluster defaultCluster(int basePort) {
         var defaultCluster = emberCluster(CLUSTER_SIZE, basePort, basePort + MGMT_OFFSET, basePort + APP_HTTP_OFFSET, "psf");
 
-        defaultCluster.withComputeProviderDecorator(BlockedTermination::new);
+        defaultCluster.withComputeProviderDecorator(ServingGateRig.BlockedTermination::new);
 
         return defaultCluster;
     }
@@ -352,50 +339,6 @@ class EmberPartitionedCoreSelfFenceTest {
                  node.membershipFsm().memberStates());
     }
 
-    private static void registerProbe(AetherNode node) {
-        node.invocationHandler().registerSlice(PROBE, new ProbeSlice());
-    }
-
-    /// One call of the probe slice through the admission every slice call on `node` passes.
-    private static Result<byte[]> probe(AetherNode node) {
-        return node.invocationHandler()
-                   .localSlice(PROBE)
-                   .unwrap()
-                   .invoke("probe", new byte[0])
-                   .await(PROBE_BOUND);
-    }
-
-    private static boolean refusedByGate(Result<byte[]> outcome) {
-        return outcome.fold(InvocationAdmission.Error.QUORUM_UNAVAILABLE::equals, _ -> false);
-    }
-
-    private static final class ProbeSlice implements SliceBridge {
-        @Override
-        public Promise<byte[]> invoke(String methodName, byte[] input) {
-            return Promise.success("ok".getBytes(StandardCharsets.UTF_8));
-        }
-
-        @Override
-        public Promise<Unit> start() {
-            return Promise.unitPromise();
-        }
-
-        @Override
-        public Promise<Unit> stop() {
-            return Promise.unitPromise();
-        }
-
-        @Override
-        public ClassLoader classLoader() {
-            return EmberPartitionedCoreSelfFenceTest.class.getClassLoader();
-        }
-
-        @Override
-        public List<String> methodNames() {
-            return List.of("probe");
-        }
-    }
-
     /// Calls the probe slice on every node each [#PROBE_EVERY_MS] until stopped, and keeps which nodes admitted it and every
     /// refusal by the serving gate.
     private static final class GateSampler {
@@ -407,7 +350,7 @@ class EmberPartitionedCoreSelfFenceTest {
         static GateSampler gateSampler(List<AetherNode> nodes) {
             var sampler = new GateSampler();
 
-            nodes.forEach(EmberPartitionedCoreSelfFenceTest::registerProbe);
+            nodes.forEach(ServingGateRig::registerProbe);
             sampler.sampling = sampler.timer.scheduleWithFixedDelay(() -> nodes.forEach(sampler::sample),
                                                                     0L,
                                                                     PROBE_EVERY_MS,
@@ -443,42 +386,6 @@ class EmberPartitionedCoreSelfFenceTest {
 
         Map<String, AtomicInteger> refusals() {
             return refusals;
-        }
-    }
-
-    /// Refuses to terminate instances and delegates the rest, so no reap by the majority removes the core under test.
-    private static final class BlockedTermination implements ComputeProvider {
-        private static final Cause BLOCKED = Causes.cause("termination blocked by the test");
-
-        private final ComputeProvider delegate;
-
-        BlockedTermination(ComputeProvider delegate) {
-            this.delegate = delegate;
-        }
-
-        @Override
-        public ProviderDefaults providerDefaults() {
-            return delegate.providerDefaults();
-        }
-
-        @Override
-        public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
-            return delegate.createFrom(request);
-        }
-
-        @Override
-        public Promise<Unit> terminate(InstanceId instanceId) {
-            return BLOCKED.promise();
-        }
-
-        @Override
-        public Promise<List<InstanceInfo>> listInstances() {
-            return delegate.listInstances();
-        }
-
-        @Override
-        public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
-            return delegate.instanceStatus(instanceId);
         }
     }
 
