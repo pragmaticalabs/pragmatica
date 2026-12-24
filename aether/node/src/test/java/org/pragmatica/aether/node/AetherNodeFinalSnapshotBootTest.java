@@ -9,7 +9,6 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -27,6 +26,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.MountClaim;
 import org.pragmatica.testlogging.LogCapture;
+import org.pragmatica.testlogging.SourceWalk;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.TimeUnit.SECONDS;
@@ -43,6 +43,8 @@ class AetherNodeFinalSnapshotBootTest {
 
     @TempDir
     Path tempDir;
+    @TempDir
+    Path movedAway;
 
     private AetherNode node;
     /// Holds the final snapshot writes of a test that asks for it; released in tearDown, so no write outlives its test.
@@ -86,14 +88,17 @@ class AetherNodeFinalSnapshotBootTest {
                                                                                                                    .hasSize(1));
         }
 
-        assertThat(claimedVolumes()).as("fixture: volumes of several instances are claimed").hasSizeGreaterThan(1);
-        assertThat(claimedVolumes()).as("no claim is given up while the writes run").allMatch(volume -> !isFree(volume));
+        // Listed once, while the writes are held: a walk beside a running write would meet its temporary files.
+        var volumes = claimedVolumes();
+
+        assertThat(volumes).as("fixture: volumes of several instances are claimed").hasSizeGreaterThan(1);
+        assertThat(volumes).as("no claim is given up while the writes run").allMatch(volume -> !isFree(volume));
 
         held.countDown();
 
         await().atMost(Duration.ofSeconds(20))
-               .untilAsserted(() -> assertThat(claimedVolumes()).as("every claim is given up once its write has ended")
-                                                                 .allMatch(AetherNodeFinalSnapshotBootTest::isFree));
+               .untilAsserted(() -> assertThat(volumes).as("every claim is given up once its write has ended")
+                                                       .allMatch(AetherNodeFinalSnapshotBootTest::isFree));
     }
 
     /// One instance's snapshot directory cannot be written: the stop names it once and the other instances are written.
@@ -119,8 +124,8 @@ class AetherNodeFinalSnapshotBootTest {
 
     /// Every directory below the node's storage that a claim was taken on.
     private List<Path> claimedVolumes() {
-        try (var files = Files.walk(tempDir)) {
-            return files.filter(file -> file.endsWith(MountClaim.CLAIM_FILE)).map(Path::getParent).toList();
+        try {
+            return SourceWalk.files(tempDir).stream().filter(file -> file.endsWith(MountClaim.CLAIM_FILE)).map(Path::getParent).toList();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -131,11 +136,9 @@ class AetherNodeFinalSnapshotBootTest {
         return MountClaim.claim(volume, "another-node").onSuccess(MountClaim::release).isSuccess();
     }
 
-    private static void replaceWithAFile(Path directory) throws IOException {
+    private void replaceWithAFile(Path directory) throws IOException {
         if (Files.exists(directory)) {
-            try (var entries = Files.walk(directory)) {
-                entries.sorted(Comparator.reverseOrder()).forEach(entry -> entry.toFile().delete());
-            }
+            Files.move(directory, movedAway.resolve("directory"));
         }
 
         Files.writeString(directory, "not a directory");
