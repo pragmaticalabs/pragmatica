@@ -32,6 +32,7 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.cluster.state.kvstore.StaleSubmission;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -41,6 +42,7 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Retry;
 import org.pragmatica.lang.utils.Retry.BackoffStrategy;
+import org.pragmatica.utility.ULID;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
@@ -462,6 +464,28 @@ class TerminationRetirementTest {
         assertThat(submitted).as("refused under the old leader, then retried under the new one").hasSize(2);
         assertThat(store.get(DIRECTIVE)).isEqualTo(Option.none());
         assertThat(store.get(RECORD)).isEqualTo(Option.none());
+    }
+
+    /// #4334: the applier refuses a late retirement as older than a newer write of its keys. That refusal is terminal for its stamp only. Red
+    /// when it ends the retry: the directive and the departure record then stay, and nothing else removes them.
+    @Test
+    void aRetirementRefusedAsOlderThanANewerWrite_isRetried_andRetiresBoth() {
+        leaderAndBothKeys();
+
+        TerminationRetirement.directiveAndRecord(store, this::applyAfterOneStaleRefusal, SHORT_RETRY, this::isStopping)
+                             .retire(GONE)
+                             .await(BOUND)
+                             .onFailure(cause -> fail(cause.message()));
+
+        assertThat(retirementBatches).as("the refused submission, then a new one").hasValue(2);
+        assertThat(store.get(DIRECTIVE)).isEqualTo(Option.none());
+        assertThat(store.get(RECORD)).isEqualTo(Option.none());
+    }
+
+    private Promise<List<Object>> applyAfterOneStaleRefusal(List<KVCommand<AetherKey>> commands) {
+        return retirementBatches.incrementAndGet() == 1
+               ? StaleSubmission.staleSubmission(RECORD, ULID.NIL, 7).promise()
+               : Promise.success(apply(commands));
     }
 
     @Test
