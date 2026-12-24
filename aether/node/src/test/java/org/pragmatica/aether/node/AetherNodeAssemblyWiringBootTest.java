@@ -42,8 +42,8 @@ import org.pragmatica.cluster.metrics.MetricObservation;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.config.ConfigurationProvider;
+import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.consensus.leader.LeaderNotification;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.dht.DHTConfig;
 import org.pragmatica.hlc.HlcTimestamp;
@@ -188,7 +188,7 @@ class AetherNodeAssemblyWiringBootTest {
     }
 
     /// Red without `streamConsumerManager.setOperatorWarningSink(...)` (`StreamAssembly`): the warning of a group with no
-    /// live candidate is then dropped. Runs last: it makes the node the leader.
+    /// live candidate is then dropped. Runs last: it needs the node to be the leader.
     @Test
     @Order(7)
     @Timeout(value = 150, unit = SECONDS)
@@ -196,8 +196,7 @@ class AetherNodeAssemblyWiringBootTest {
         var artifact = Artifact.artifact("org.example:consumer-slice:1.0.0").unwrap();
         var stream = "wiring-stream";
 
-        node.route(LeaderNotification.leaderChange(Option.some(node.self()),
-                                                   true));
+        electLeader();
         commit(put(StreamConfigKey.streamConfigKey(stream),
                    StreamConfigValue.streamConfigValue(StreamConfig.streamConfig(stream))),
                put(StreamRegistrationKey.streamRegistrationKey(stream, "streams." + stream, artifact, METHOD),
@@ -214,6 +213,7 @@ class AetherNodeAssemblyWiringBootTest {
         var kvStore = this.<KVStore<AetherKey, AetherValue>> part("kvStore");
         var key = GovernorAnnouncementKey.forCommunity(community);
 
+        electLeader();
         await().atMost(BOUND).until(() -> kvStore.getTyped(LeaderKey.INSTANCE, LeaderValue.class)
                                                  .isPresent());
         var leader = kvStore.getTyped(LeaderKey.INSTANCE, LeaderValue.class).unwrap();
@@ -227,6 +227,20 @@ class AetherNodeAssemblyWiringBootTest {
                                                                                                         Option.some(GovernorAnnouncementValue.governorAnnouncementValue(governor,
                                                                                                                                                                         1))))));
         await().atMost(BOUND).untilAsserted(() -> assertThat(kvStore.get(key).isPresent()).isTrue());
+    }
+
+    /// A single node with no peer gets no view change to start the election, so the test starts it.
+    private void electLeader() {
+        var manager = AetherNodeAssemblyWiringBootTest.<LeaderManager> invoke(this.<Object> part("clusterNode"),
+                                                                              "leaderManager");
+
+        await().atMost(BOUND).until(() -> elected(manager));
+    }
+
+    private static boolean elected(LeaderManager manager) {
+        manager.triggerElection();
+
+        return manager.isLeader();
     }
 
     private static List<?> communityReportsAfterPong(NodeId governor) {
