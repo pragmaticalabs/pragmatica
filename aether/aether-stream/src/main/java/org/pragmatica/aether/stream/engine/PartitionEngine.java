@@ -75,7 +75,9 @@ import static org.pragmatica.lang.Option.some;
 /// **Not built yet.** These pairs change nothing and emit nothing:
 /// - `Owner` with [FenceProbed] and [LogDamaged]: `fencedAt` is respected, but no step sets it;
 /// - `Owner` with [ReplicateAppend], [RangeFetched] and [ProbeReplied];
-/// - every event in `Unproven`, `Follower` and `Promoting`. In `Closed` that is final.
+/// - every event in `Unproven`, `Follower` and `Promoting`.
+///
+/// The steps of `Closed` are in [ClosedStep].
 public record PartitionEngine(StorageId self, long leaseMarginMs, long isrLagTimeoutMs) {
     private static final Cause NEGATIVE_LEASE_MARGIN = Causes.cause("The lease margin must not be negative");
     private static final Cause NON_POSITIVE_LAG_TIMEOUT = Causes.cause("The ISR lag timeout must be positive");
@@ -92,7 +94,8 @@ public record PartitionEngine(StorageId self, long leaseMarginMs, long isrLagTim
     public StepResult step(PartitionState state, PartitionEvent event) {
         return switch (state) {
             case Owner owner -> ownerStep(owner, event);
-            case Unproven _, Follower _, Promoting _, Closed _ -> unchanged(state);
+            case Closed closed -> ClosedStep.step(closed, event);
+            case Unproven _, Follower _, Promoting _ -> unchanged(state);
         };
     }
 
@@ -266,6 +269,8 @@ public record PartitionEngine(StorageId self, long leaseMarginMs, long isrLagTim
     }
 
     /// A report above the high offset is cut to it: it would make a record durable before it is appended. A late one never moves the offset back.
+    /// One of another epoch is dropped: the records it names may have been cut when this epoch began, and the ones that took their offsets are
+    /// not durable yet.
     ///
     /// The model lets only an unfenced owner sync. Here the sync has already happened, so its report is taken as the fact it is; a fenced owner
     /// publishes nothing from it.
@@ -285,6 +290,13 @@ public record PartitionEngine(StorageId self, long leaseMarginMs, long isrLagTim
     ///                  servedAfterCut, crashes>>
     /// ```
     private StepResult synced(Owner owner, LocalSyncDone sync) {
+        return sync.epoch()
+                   .equals(owner.epoch())
+               ? durable(owner, sync)
+               : unchanged(owner);
+    }
+
+    private StepResult durable(Owner owner, LocalSyncDone sync) {
         var durable = Math.max(owner.durableOffset(),
                                Math.min(sync.durableOffset(), owner.highOffset()));
 

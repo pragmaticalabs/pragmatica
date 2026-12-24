@@ -18,6 +18,9 @@ import org.pragmatica.lang.Option;
 
 /// What a step asks its executor to do (streams spec 5.1). The executor resolves each [StorageId] to a node when it sends; when there is
 /// none it sends nothing, and reports nothing back that could be read as a removal (see [PartitionState]).
+///
+/// **Order.** The effects of a step run in the order given, each finished before the next one starts and before the next step of the partition
+/// runs. An effect on the storage that fails stops the partition: a later step would build on a log that does not exist.
 public sealed interface PartitionEffect {
     /// Append the admitted request `requestId` to the local log from `firstOffset` under `epoch`, then sync it.
     record AppendLocal(long requestId, OwnerEpoch epoch, long firstOffset, List<RawRecord> records) implements PartitionEffect {
@@ -30,6 +33,25 @@ public sealed interface PartitionEffect {
                                               long firstOffset,
                                               List<RawRecord> records) {
             return new AppendLocal(requestId, epoch, firstOffset, records);
+        }
+    }
+
+    /// Write the owner's `records`, with the offsets and epochs they carry, at the end of the local log, then sync it. The sync is reported under
+    /// `epoch`, the one this copy follows, which is not always the one that wrote the records.
+    record StoreCopy(OwnerEpoch epoch, List<StoredRecord> records) implements PartitionEffect {
+        public StoreCopy {
+            records = List.copyOf(records);
+        }
+
+        public static StoreCopy storeCopy(OwnerEpoch epoch, List<StoredRecord> records) {
+            return new StoreCopy(epoch, records);
+        }
+    }
+
+    /// Drop every local record and continue the log at `lowOffset`. `lastEpoch` is the epoch of the record before it, none when there is none.
+    record RestartLocal(long lowOffset, Option<OwnerEpoch> lastEpoch) implements PartitionEffect {
+        public static RestartLocal restartLocal(long lowOffset, Option<OwnerEpoch> lastEpoch) {
+            return new RestartLocal(lowOffset, lastEpoch);
         }
     }
 
@@ -62,7 +84,8 @@ public sealed interface PartitionEffect {
         }
     }
 
-    /// Tell owner `to` that this copy is durable up to `durableOffset`.
+    /// Tell owner `to` that this copy is durable up to `durableOffset`. The executor makes that offset durable as the promise of this copy before
+    /// it sends: after a restart, a log that ends below the promise is how the copy knows that it lost records.
     record SendReplicaAck(OwnerEpoch epoch, StorageId to, long durableOffset) implements PartitionEffect {
         public static SendReplicaAck sendReplicaAck(OwnerEpoch epoch, StorageId to, long durableOffset) {
             return new SendReplicaAck(epoch, to, durableOffset);

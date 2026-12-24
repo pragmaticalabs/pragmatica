@@ -14,6 +14,9 @@ import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.lang.Option;
 
+import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Option.some;
+
 
 /// The five states of one partition replica (streams spec 5.1). [PartitionEngine] holds the transitions; nothing in production creates
 /// a state yet.
@@ -33,22 +36,68 @@ public sealed interface PartitionState {
         }
     }
 
-    /// A replica that copies `owner`'s log under `epoch`.
+    /// A replica that copies the log of the owner `meta` names, under the epoch of `meta`, the metadata this copy last APPLIED.
+    ///
+    /// `leaderHighWatermark` is the highest record the owner is known to have published in this epoch, -1 while nothing was heard from it.
+    /// `openFetch` is the first offset of the one fetch still to be answered; an answer to any other request is dropped. `quietSinceMs` is when the
+    /// copy last made progress or asked for something, which is what a retry is timed from.
     record Follower(StreamUid uid,
                     int partition,
-                    OwnerEpoch epoch,
-                    StorageId owner,
+                    PartitionMetaValue meta,
+                    LocalLog log,
                     SyncPhase sync,
                     long leaderHighWatermark,
-                    long localDurable) implements PartitionState {
+                    Option<Long> openFetch,
+                    long quietSinceMs) implements PartitionState {
         public static Follower follower(StreamUid uid,
                                         int partition,
-                                        OwnerEpoch epoch,
-                                        StorageId owner,
+                                        PartitionMetaValue meta,
+                                        LocalLog log,
                                         SyncPhase sync,
                                         long leaderHighWatermark,
-                                        long localDurable) {
-            return new Follower(uid, partition, epoch, owner, sync, leaderHighWatermark, localDurable);
+                                        Option<Long> openFetch,
+                                        long quietSinceMs) {
+            return new Follower(uid, partition, meta, log, sync, leaderHighWatermark, openFetch, quietSinceMs);
+        }
+
+        public OwnerEpoch epoch() {
+            return meta.epoch();
+        }
+
+        public StorageId owner() {
+            return meta.owner();
+        }
+
+        Follower withMeta(PartitionMetaValue applied) {
+            return follower(uid, partition, applied, log, sync, leaderHighWatermark, openFetch, quietSinceMs);
+        }
+
+        Follower withLog(LocalLog next) {
+            return follower(uid, partition, meta, next, sync, leaderHighWatermark, openFetch, quietSinceMs);
+        }
+
+        Follower withSync(SyncPhase next) {
+            return follower(uid, partition, meta, log, next, leaderHighWatermark, openFetch, quietSinceMs);
+        }
+
+        /// The owner named `highWatermark` at `nowMs`. A late message never moves it back.
+        Follower heard(long highWatermark, long nowMs) {
+            return follower(uid,
+                            partition,
+                            meta,
+                            log,
+                            sync,
+                            Math.max(leaderHighWatermark, highWatermark),
+                            openFetch,
+                            nowMs);
+        }
+
+        Follower fetching(long fromOffset, long nowMs) {
+            return follower(uid, partition, meta, log, sync, leaderHighWatermark, some(fromOffset), nowMs);
+        }
+
+        Follower withoutFetch() {
+            return follower(uid, partition, meta, log, sync, leaderHighWatermark, none(), quietSinceMs);
         }
     }
 
@@ -271,6 +320,14 @@ public sealed interface PartitionState {
 
     /// How far a follower's copy is.
     sealed interface SyncPhase {
+        /// The applied metadata does not hold the start of its own epoch yet, so which records of the log are foreign is not known. Stores, fetches
+        /// and acks nothing.
+        record Aligning() implements SyncPhase {
+            public static Aligning aligning() {
+                return new Aligning();
+            }
+        }
+
         /// Fetching up to `targetOffset`; serves no read and sends no ack.
         record CatchingUp(long targetOffset) implements SyncPhase {
             public static CatchingUp catchingUp(long targetOffset) {
@@ -281,6 +338,13 @@ public sealed interface PartitionState {
         record InSync() implements SyncPhase {
             public static InSync inSync() {
                 return new InSync();
+            }
+        }
+
+        /// The copy holds less than it acknowledged. It was reported, and stores, fetches and acks nothing until metadata without it was applied.
+        record Lost() implements SyncPhase {
+            public static Lost lost() {
+                return new Lost();
             }
         }
     }
