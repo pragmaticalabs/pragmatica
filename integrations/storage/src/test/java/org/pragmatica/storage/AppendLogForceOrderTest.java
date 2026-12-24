@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
 
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Functions.Fn3;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -116,6 +117,71 @@ class AppendLogForceOrderTest {
         assertThat(seen).containsExactly("file durable=-1", "directory durable=-1");
         assertThat(wal.durableOffset()).isEqualTo(1L);
         wal.close();
+    }
+
+    @Test
+    void open_forcesTheFileOfAnExistingLog() {
+        var copy = logWithAnUnforcedRecord();
+        var forced = FileForceRecording.forcedFilesDuring(() -> AppendLog.open(copy)
+                                                                         .onSuccess(AppendLog::close)
+                                                                         .onFailure(c -> fail(c.message())));
+
+        assertThat(forced.stream().map(FileForceRecording.ForcedFile::path).toList()).contains(copy.toAbsolutePath());
+    }
+
+    @Test
+    void newLog_whoseFirstOpenFailedItsForce_stillHasABornMarkerAfterTheRetry() {
+        var path = dir.resolve("retry.wal");
+
+        AppendLog.forceSeam = (_, target, force) -> target.equals(dir)
+                                                    ? new FileError.WriteFailed(target, "injected").result()
+                                                    : force.get();
+        AppendLog.open(path).onSuccess(_ -> fail("the first open must fail"));
+        AppendLog.forceSeam = (_, _, force) -> force.get();
+        AppendLog.open(path).onSuccess(AppendLog::close).onFailure(c -> fail(c.message()));
+        assertThat(AppendLog.readAckedMarker(path).map(AppendLog.AckedMark::offset)).isEqualTo(Option.some(-1L));
+    }
+
+    @Test
+    void open_underABase_forcesEveryDirectoryUpToTheBase_andNoneAboveIt() {
+        var base = dir.resolve("walbase");
+        var forced = new ArrayList<Path>();
+        var opener = AppendLog.Opener.directory(base);
+
+        opener.open("orders/eu/0", AppendLog.NO_HELD_BOUND)
+              .onSuccess(AppendLog::close)
+              .onFailure(c -> fail(c.message()));
+        AppendLog.forceSeam = (_, target, force) -> {
+            forced.add(target);
+
+            return force.get();
+        };
+        opener.open("orders/eu/0", AppendLog.NO_HELD_BOUND)
+              .onSuccess(AppendLog::close)
+              .onFailure(c -> fail(c.message()));
+        assertThat(forced).containsExactly(base.resolve("orders/eu/0.wal"),
+                                           base.resolve("orders/eu"),
+                                           base.resolve("orders"),
+                                           base);
+    }
+
+    @Test
+    void openLog_ofAStorageInstance_forcesTheDirectoriesUpToItsLogRoot() {
+        var root = dir.resolve("logs");
+        var forced = new ArrayList<Path>();
+        var storage = StorageInstance.storageInstance("streams",
+                                                      List.of(MemoryTier.memoryTier(1 << 20)),
+                                                      MetadataStore.inMemoryMetadataStore("streams"),
+                                                      WritePolicy.WRITE_THROUGH,
+                                                      Option.some(root));
+
+        AppendLog.forceSeam = (_, target, force) -> {
+            forced.add(target);
+
+            return force.get();
+        };
+        storage.openLog("orders/0").onSuccess(AppendLog::close).onFailure(c -> fail(c.message()));
+        assertThat(forced).containsExactly(root.resolve("orders/0.wal"), root.resolve("orders"), root);
     }
 
     @Test

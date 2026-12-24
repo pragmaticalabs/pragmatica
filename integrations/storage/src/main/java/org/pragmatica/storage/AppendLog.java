@@ -162,7 +162,8 @@ import static org.pragmatica.lang.Unit.unit;
 ///   - Group commit and close: a power loss takes appended bytes that were only in the page cache.
 ///   - Creation: a power loss takes the new file's directory entry.
 ///   - Compaction, temp file then directory: a power loss after the rename brings back the old file, without later appends.
-///   - Open, file then directory: a record or a rename a dead process never forced is read back from the page cache.
+///   - Open, the file, then every directory from the log's own up to the log root: a record, a rename or a mkdir a dead
+///     process never forced is read back from the page cache.
 ///
 /// Not covered: a page an EARLIER failed fsync left clean in the cache. The open force reports success without writing it,
 /// so after a process restart without a reboot the record is published as durable. The fail-stop mark does not close this:
@@ -355,16 +356,32 @@ public final class AppendLog implements AutoCloseable {
                                   Fn2<Result<Unit>, Path, byte[]> sidecarWriter,
                                   Fn2<Result<Unit>, Path, byte[]> markerWriter,
                                   long processPromise) {
+        return openWithin(file.toAbsolutePath().getParent(),
+                          file,
+                          sink,
+                          sidecarWriter,
+                          markerWriter,
+                          processPromise);
+    }
+
+    /// [#open] for a log laid out under `walBase` ([StorageInstance#openLog]): every directory from the log's own up to
+    /// `walBase` is forced into place, and none above it. An open that names no base forces the log's own directory only.
+    static Result<AppendLog> openUnder(Path walBase, Path file, TornTailSink sink, long processPromise) {
+        return openWithin(walBase, file, sink, FileOps::writeBytesForced, FileOps::writeBytesForced, processPromise);
+    }
+
+    private static Result<AppendLog> openWithin(Path walBase,
+                                                Path file,
+                                                TornTailSink sink,
+                                                Fn2<Result<Unit>, Path, byte[]> sidecarWriter,
+                                                Fn2<Result<Unit>, Path, byte[]> markerWriter,
+                                                long processPromise) {
         var absolute = file.toAbsolutePath();
         var existed = Files.exists(absolute);
 
         return missingFileEnd(absolute, existed, processPromise).flatMap(_ -> FileOps.createDirectoriesDurable(absolute.getParent()))
-                             .flatMap(_ -> openDurably(absolute,
-                                                       existed,
-                                                       sink,
-                                                       sidecarWriter,
-                                                       markerWriter,
-                                                       processPromise));
+                             .flatMap(_ -> recover(absolute, sink, sidecarWriter, markerWriter, processPromise))
+                             .flatMap(log -> publishRecovered(log, existed, walBase));
     }
 
     /// A file that is not there ends every answer at `-1`, before any record ([#endAt]): under a published promise that is
@@ -561,20 +578,23 @@ public final class AppendLog implements AutoCloseable {
         return new LogExtent(low.get(), result.lastOffset(), result.validEnd(), bytes.length);
     }
 
-    private static Result<AppendLog> openDurably(Path file,
-                                                 boolean existed,
-                                                 TornTailSink sink,
-                                                 Fn2<Result<Unit>, Path, byte[]> sidecarWriter,
-                                                 Fn2<Result<Unit>, Path, byte[]> markerWriter,
-                                                 long processPromise) {
-        return existed
-               ? recover(file, sink, sidecarWriter, markerWriter, processPromise)
-               : recover(file, sink, sidecarWriter, markerWriter, processPromise).flatMap(AppendLog::bornDurably);
+    /// A created log gets its born marker BEFORE anything that can fail the open: a retry finds the file, and only a file
+    /// this call created is given one. A log that cannot be made durable is not handed out, and its descriptor is closed.
+    private static Result<AppendLog> publishRecovered(AppendLog log, boolean existed, Path walBase) {
+        return closingOnFailure(log::abandon,
+                                () -> withBornMarker(log, existed).flatMap(marked -> marked.forceRecovered(walBase)));
     }
 
-    /// A created log that cannot be made durable is closed: its file may not survive a power loss, so it is not handed out.
-    private static Result<AppendLog> bornDurably(AppendLog log) {
-        return closingOnFailure(log::close, () -> bornWithMarker(log).flatMap(AppendLog::forceCreatedEntry));
+    private static Result<AppendLog> withBornMarker(AppendLog log, boolean existed) {
+        return existed
+               ? Result.success(log)
+               : bornWithMarker(log);
+    }
+
+    @Contract
+    private void abandon() {
+        closeQuietly(file, channel);
+        tailIndex.close();
     }
 
     /// Runs one step of an open. A step that fails or throws ends the open, so `close` runs and no descriptor of the file is
@@ -616,10 +636,6 @@ public final class AppendLog implements AutoCloseable {
         log.warn("Append log {} was created without its acked marker; it reads the marker the volume holds: {}",
                  file,
                  cause.message());
-    }
-
-    private static Result<AppendLog> forceCreatedEntry(AppendLog log) {
-        return FileOps.forceDirectory(log.file.getParent()).map(_ -> log);
     }
 
     /// Append a record and GROUP-COMMIT fsync: [#write] in the caller's thread, then [#commit]. The
@@ -2364,19 +2380,24 @@ public final class AppendLog implements AutoCloseable {
                                              history,
                                              acked,
                                              tailIndex,
-                                             sink))
-                     .flatMap(AppendLog::forceRecovered);
+                                             sink));
     }
 
     /// The scan read through the page cache, so a record a dead process wrote and never forced is found like any other. Forces
-    /// the cut file and its directory entry (a process may have died between a compaction's rename and its directory force)
-    /// before any offset is published and before the log is handed out.
-    private static Result<AppendLog> forceRecovered(AppendLog log) {
-        return log.forced(log.file, log::forceFile)
-                  .flatMap(_ -> log.forceEntry())
-                  .onFailure(_ -> log.tailIndex.close())
-                  .onSuccess(_ -> log.advanceSynced(log.lastOffset))
-                  .map(_ -> log);
+    /// the cut file and then the directory entries naming it (a process may have died between a rename or a mkdir and its
+    /// directory force) before any offset is published and before the log is handed out.
+    private Result<AppendLog> forceRecovered(Path walBase) {
+        return forced(file, this::forceFile).flatMap(_ -> forceEntriesUpTo(file.getParent().normalize(),
+                                                                           walBase.toAbsolutePath().normalize()))
+                     .onSuccess(_ -> advanceSynced(lastOffset))
+                     .map(_ -> this);
+    }
+
+    private Result<Unit> forceEntriesUpTo(Path directory, Path walBase) {
+        return forced(directory, () -> FileOps.forceDirectory(directory)).flatMap(_ -> directory.equals(walBase)
+                                                                                       ? unitResult()
+                                                                                       : forceEntriesUpTo(directory.getParent(),
+                                                                                                          walBase));
     }
 
     private Result<Unit> forceFile() {
@@ -2709,7 +2730,10 @@ public final class AppendLog implements AutoCloseable {
             return new Opener() {
                 @Override
                 public Result<AppendLog> open(String name, long processPromise) {
-                    return AppendLog.open(root.resolve(name + LOG_SUFFIX), TornTailSink.logOnly(), processPromise);
+                    return AppendLog.openUnder(root,
+                                               root.resolve(name + LOG_SUFFIX),
+                                               TornTailSink.logOnly(),
+                                               processPromise);
                 }
 
                 @Override
