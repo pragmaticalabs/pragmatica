@@ -111,6 +111,8 @@ class RebuildEquivalenceTest {
     private static final BlueprintId OTHER = blueprintId("org.example:other:1.0.0");
     private static final BlueprintId OTHER_NEXT = blueprintId("org.example:other:2.0.0");
     private static final Artifact BILLING_NEXT = artifact("org.example:billing:7.0.0");
+    /// Only OTHER declares it.
+    private static final Artifact UNSHARED = artifact("org.example:unshared:1.0.0");
     private static final List<Artifact> SLICES = List.of(ORDERS_OLD, ORDERS, ORDERS_V2, ORDERS_V3, BILLING);
     private static final NodeId WORKER = NodeId.nodeId("worker-1").unwrap();
 
@@ -1719,7 +1721,7 @@ class RebuildEquivalenceTest {
         assertThat(h.warns("blueprint-rejected")).singleElement()
                   .satisfies(warn -> assertThat(warn.message()).contains(BILLING.base().asString(),
                                                                          OTHER.asString()));
-        assertThat(Blueprints.conflictingOwner(h.model(), app("1.0.0"), published.blueprint()))
+        assertThat(Blueprints.conflictingOwner(h.model(), published))
                   .isEqualTo(Option.some(Blueprints.SliceHeld.sliceHeld(BILLING.base(), OTHER)));
     }
 
@@ -1764,6 +1766,115 @@ class RebuildEquivalenceTest {
         publishOtherNext(h);
         assertThat(h.warns("blueprint-rejected")).isEmpty();
         assertTarget(h, BILLING_NEXT, 1, Option.some(OTHER_NEXT));
+    }
+
+    /// C-4395-OWNER am9: the place of OTHER is that of its first version, so its next version is held by nobody, also when a new leader judges it.
+    @Test
+    void publish_nextVersionOfTheFirstDeclarerJudgedByANewLeader_takesTheOwnerlessTarget() {
+        var h = otherRunsOnAnOwnerlessTarget();
+
+        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
+        holding(h, SubmitKind.TARGETS, held -> publishOther(held, OTHER_NEXT, "o2", Option.none(), BILLING_NEXT));
+        assertTarget(h, BILLING, 1, Option.none());
+        changeLeader(h, Order.SORTED);
+        play(h, 1, othersThanOrdersV1());
+        assertTarget(h, BILLING_NEXT, 1, Option.some(OTHER_NEXT));
+    }
+
+    /// C-4395-OWNER am9: the same version published again replaces its record; what it replaced is in its open apply, and that keeps the place.
+    @Test
+    void publish_firstDeclarerPublishesItsVersionAgainJudgedByANewLeader_takesTheOwnerlessTarget() {
+        var h = otherRunsOnAnOwnerlessTarget();
+        var first = h.store.get(new AppBlueprintKey(OTHER)).map(AppBlueprintValue.class::cast);
+
+        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
+        holding(h, SubmitKind.TARGETS, held -> publishOther(held, OTHER, "o2", first, BILLING_NEXT));
+        assertTarget(h, BILLING, 1, Option.none());
+        changeLeader(h, Order.SORTED);
+        play(h, 1, othersThanOrdersV1());
+        assertTarget(h, BILLING_NEXT, 1, Option.some(OTHER));
+    }
+
+    /// C-4395-OWNER am9: 1.0.0 was refused for OTHER, and so is the version after it.
+    @Test
+    void publish_nextVersionOfTheSecondDeclarer_isRefusedByName() {
+        var h = otherRunsOnAnOwnerlessTarget();
+
+        publishNext(h, "1.0.0", "a1", Option.none(), BILLING);
+        changeLeader(h, Order.SORTED);
+        h.clearLog();
+        publishNext(h, "1.1.0", "a2", Option.none(), BILLING_NEXT);
+        play(h, 1, othersThanOrdersV1());
+        assertRefusedForOther(h);
+        assertTarget(h, BILLING, 1, Option.none());
+    }
+
+    /// C-4395-OWNER am9: the last version of OTHER does not declare BILLING, so OTHER holds it no longer, although its first version is still stored.
+    @Test
+    void publish_nextVersionOfTheSecondDeclarerAfterTheFirstDroppedTheSlice_takesTheOwnerlessTarget() {
+        var h = otherRunsOnAnOwnerlessTarget();
+
+        publishNext(h, "1.0.0", "a1", Option.none(), BILLING);
+        publishOther(h, OTHER_NEXT, "o2", Option.none(), ORDERS_V2);
+        assertThat(h.store.get(new AppBlueprintKey(OTHER)).isPresent()).as("control: the first version of OTHER is stored").isTrue();
+        assertTarget(h, BILLING, 1, Option.none());
+        h.clearLog();
+        publishNext(h, "1.1.0", "a2", Option.none(), BILLING_NEXT);
+        play(h, 1, othersThanOrdersV1());
+        assertThat(h.warns("blueprint-rejected")).isEmpty();
+        assertTarget(h, BILLING_NEXT, 1, Option.some(app("1.1.0")));
+    }
+
+    /// C-4395-OWNER am9: 0.9.0 declared BILLING and 1.0.0 dropped it, so 2.0.0 declares it newly and does not get the place of 0.9.0 back.
+    @Test
+    void publish_applicationDeclaresTheOwnerlessTargetAgainAfterDroppingIt_isRefused() {
+        var h = world();
+
+        publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD, BILLING);
+        play(h, SETTLED);
+        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS_V2);
+        play(h, SETTLED);
+        disown(h, BILLING);
+        publishOther(h, OTHER, "o1", Option.none(), BILLING);
+        assertTarget(h, BILLING, 1, Option.some(OTHER));
+        disown(h, BILLING);
+        h.clearLog();
+        publishNext(h, "2.0.0", "a2", Option.none(), ORDERS_V3, BILLING_NEXT);
+        play(h, 1, othersThanOrdersV1());
+        assertRefusedForOther(h);
+        assertTarget(h, BILLING, 1, Option.none());
+    }
+
+    /// C-4395-OWNER am9: OTHER dropped BILLING after 1.0.0 was published, so 1.0.0 stays refused when a new leader judges it again.
+    @Test
+    void redrive_refusedBlueprintAfterTheFirstDeclarerDroppedTheSlice_staysRefused() {
+        var h = otherRunsOnAnOwnerlessTarget();
+
+        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
+        publishOther(h, OTHER_NEXT, "o2", Option.none(), UNSHARED);
+        changeLeader(h, Order.SORTED);
+        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("control: the apply of 1.0.0 is open").isTrue();
+        assertThat(versionOf(h, ORDERS)).as("control: nobody holds ORDERS, the other slice of 1.0.0").isEqualTo(Option.none());
+        play(h, SETTLED, List.of(ORDERS, BILLING, UNSHARED));
+        assertTarget(h, BILLING, 1, Option.none());
+    }
+
+    /// C-4395-OWNER am9: 1.0.0 declares BILLING newly while OTHER holds it. The clock of its node is behind the clock that stamped OTHER.
+    @Test
+    void publish_newlyDeclaringApplicationWithASlowClock_isRefusedByName() {
+        var h = otherRunsOnAnOwnerlessTarget();
+        var newcomer = blueprint("org.example:app:1.0.0", false, "a1", slice(BILLING_NEXT, 1, 1, Set.of()));
+
+        publish(h, AppBlueprintValue.appBlueprintValue(newcomer.blueprint(), false, newcomer.attemptId(), newcomer.declaredRoutes(), 1L));
+        play(h, 1, othersThanOrdersV1());
+        assertRefusedForOther(h);
+        assertTarget(h, BILLING, 1, Option.none());
+    }
+
+    private static void assertRefusedForOther(FsmHarness h) {
+        assertThat(h.warns("blueprint-rejected")).singleElement()
+                  .satisfies(warn -> assertThat(warn.message()).contains(BILLING.base().asString(),
+                                                                         OTHER.asString()));
     }
 
     /// 1.0.0 over 0.9.0 failed for good and its rollback has not committed.
@@ -1960,7 +2071,15 @@ class RebuildEquivalenceTest {
     }
 
     private static void publishOtherNext(FsmHarness h) {
-        publish(h, publishedNow(h, blueprint(OTHER_NEXT.asString(), false, "o2", slice(BILLING_NEXT, 1, 1, Set.of()))));
+        publishOther(h, OTHER_NEXT, "o2", Option.none(), BILLING_NEXT);
+    }
+
+    private static void publishOther(FsmHarness h,
+                                     BlueprintId id,
+                                     String attempt,
+                                     Option<AppBlueprintValue> previous,
+                                     Artifact artifact) {
+        publish(h, publishedNow(h, blueprint(id.asString(), false, attempt, slice(artifact, 1, 1, Set.of()))), previous);
         play(h, 1, othersThanOrdersV1());
     }
 
