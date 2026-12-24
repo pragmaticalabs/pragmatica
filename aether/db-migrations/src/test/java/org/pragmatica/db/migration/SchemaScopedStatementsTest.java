@@ -45,7 +45,7 @@ class SchemaScopedStatementsTest {
 
         assertThat(statements).as("the key change is checked, and it names the table's schema but none for the constraint")
                               .anyMatch(statement -> statement.startsWith("ALTER TABLE " + QUALIFIER
-                                                                          + "aether_schema_history DROP CONSTRAINT \"aether_schema_history_pkey\""));
+                                                                          + "history DROP CONSTRAINT \"aether_schema_history_pkey\""));
         assertThat(statements).as("the qualifier is present, not merely the names absent").anyMatch(statement -> statement.contains(QUALIFIER));
     }
 
