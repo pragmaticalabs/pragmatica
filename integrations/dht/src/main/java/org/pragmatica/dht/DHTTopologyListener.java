@@ -111,7 +111,7 @@ public final class DHTTopologyListener {
     ///     /\ x \notin pruned[o]
     ///     /\ pruned' = [pruned EXCEPT ![o] = @ \cup {x}]
     ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, known, flapped, store, phase, view, leaving, inv, rfAt, pages, claimed,
-    ///                strayNack, deliverers, acked, delivered>>
+    ///                strayNack, deliverers, lost, acked, delivered>>
     /// ```
     @Contract
     public void onNodeRemoved(MembershipDecision.NodeRemoved event) {
@@ -170,7 +170,7 @@ public final class DHTTopologyListener {
     ///     /\ pruned' = [pruned EXCEPT ![o] = @ \cup {x}]
     ///     /\ flapped' = IF x \in stale THEN [flapped EXCEPT ![o] = @ \cup {x}] ELSE flapped
     ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, known, store, phase, view, leaving, inv, rfAt, pages, claimed,
-    ///                strayNack, deliverers, acked, delivered>>
+    ///                strayNack, deliverers, lost, acked, delivered>>
     /// ```
     @Contract
     public void onNodeDeparting(NodeId departingNodeId) {
@@ -213,7 +213,7 @@ public final class DHTTopologyListener {
     ///     /\ x \in stale /\ x \in pruned[o]
     ///     /\ pruned' = [pruned EXCEPT ![o] = @ \ {x}]
     ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, known, flapped, store, phase, view, leaving, inv, rfAt, pages, claimed,
-    ///                strayNack, deliverers, acked, delivered>>
+    ///                strayNack, deliverers, lost, acked, delivered>>
     /// ```
     @Contract
     public void onNodeRecovered(NodeId recoveredNodeId) {

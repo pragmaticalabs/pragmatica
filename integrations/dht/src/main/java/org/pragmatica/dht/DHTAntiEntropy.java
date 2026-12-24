@@ -1296,21 +1296,27 @@ public final class DHTAntiEntropy {
     /// \* places it (stores, acks) or nacks it: the page stays pending and is resent. A nack of an accepted sender by a node that
     /// \* never drains is a stray refusal. A co-drainer (a final-primary candidate since #3225) that pruned itself on its own
     /// \* DEPARTING edge refuses too, but it halts, and the page goes once it leaves d's view: that refusal costs time only.
+    /// \* A closed receiver (its own push has started, #3256) refuses every page before any other check, with a "draining" nack: it
+    /// \* stores nothing, the page ends, and the target is lost to d for the rest of its run (recordAck, drained).
     /// \* d counts the applied ack (DeparturePushRun.recordAck: the page is current, its target in V); the ack ends the page.
     /// \* Without `exit` (the code before #3576) the ack also sets the report, from a deliverer, or from anyone without `deliverer`.
     /// Deliver(d, t) ==
     ///     /\ Pending(d, t)
     ///     /\ t \in view[d]
     ///     /\ phase[t] # "halted"
-    ///     /\ IF Accepted(t, d) /\ Placed(t, d)
+    ///     /\ IF Closed(t)
+    ///        THEN /\ pages' = pages \ {Page(d, t)}
+    ///             /\ lost' = [lost EXCEPT ![d] = @ \cup {t}]
+    ///             /\ UNCHANGED <<store, acked, delivered, strayNack>>
+    ///        ELSE IF Accepted(t, d) /\ Placed(t, d)
     ///        THEN /\ store' = [store EXCEPT ![t] = TRUE]
     ///             /\ pages' = pages \ {Page(d, t)}
     ///             /\ acked' = [acked EXCEPT ![d] = @ \cup {t}]
     ///             /\ delivered' = IF Fix("exit") THEN delivered
     ///                             ELSE [delivered EXCEPT ![d] = @ \/ ~Fix("deliverer") \/ t \in deliverers[d]]
-    ///             /\ UNCHANGED strayNack
+    ///             /\ UNCHANGED <<strayNack, lost>>
     ///        ELSE /\ strayNack' = (strayNack \/ (Accepted(t, d) /\ t \notin drainers))
-    ///             /\ UNCHANGED <<store, pages, acked, delivered>>
+    ///             /\ UNCHANGED <<store, pages, acked, delivered, lost>>
     ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, known, pruned, flapped, phase, view, leaving, inv, rfAt, claimed,
     ///                    deliverers>>
     /// ```

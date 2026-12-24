@@ -497,14 +497,14 @@ final class DeparturePushRun {
     /// \* called by the topology listener after each ring change: d's ring is no longer the V it observed) and an exit attempt
     /// \* that does not close (Claim, then afterReread re-reads the inventory and re-plans, and the key is not Safe in that
     /// \* observation: probeTargets is empty, the exit reopens and the re-plan's pages carry on; an exit that closes is Halt).
-    /// \* A holder lost to a "draining" nack or a token mismatch is the fourth trigger; the model's receivers never send either,
-    /// \* so it is not modelled.
+    /// \* A target that refused with a "draining" nack is the fourth trigger (Relearn: it joins L; #3256). An exit whose probe is
+    /// \* refused loses that holder the same way (`refused`). A token mismatch is not modelled: no receiver here restarts.
     /// \* observeView takes V (the ring) and L (the drain set d received, and self) together; every target, deliverer and Safe
     /// \* decision until the next re-plan comes from them. A holder outside V counts no more (Held). The key is owed to every
     /// \* target that is not a holder (owedTargets): a live page to such a target stays, any other page of d is cancelled
     /// \* (keepOrCancel; a cancelled page's late ack is not modelled: it only adds a holder whose copy is real), and an owed target
     /// \* without a page gets one. rf is fixed when the run is built (DHTRebalancer.pushOnDeparture).
-    /// Replanned(d, start, exit) ==
+    /// Replanned(d, start, exit, refused) ==
     ///     LET R    == Ring(d)
     ///         excl == Excl(d)
     ///         rf   == IF start THEN RFOf(R) ELSE rfAt[d]
@@ -515,9 +515,10 @@ final class DeparturePushRun {
     ///        /\ leaving' = [leaving EXCEPT ![d] = excl]
     ///        /\ rfAt' = [rfAt EXCEPT ![d] = rf]
     ///        /\ inv' = [inv EXCEPT ![d] = own]
-    ///        /\ acked' = [acked EXCEPT ![d] = held]
+    ///        /\ acked' = [acked EXCEPT ![d] = held \ refused]
+    ///        /\ lost' = [lost EXCEPT ![d] = @ \cup refused]
     ///        /\ claimed' = IF Fix("replan") THEN claimed ELSE [claimed EXCEPT ![d] = tgts]
-    ///        /\ pages' = {p \in pages : p.from # d} \cup {Page(d, t) : t \in tgts \ held}
+    ///        /\ pages' = {p \in pages : p.from # d} \cup {Page(d, t) : t \in (tgts \ held) \ lost[d]}
     ///        /\ deliverers' = [deliverers EXCEPT ![d] = IF own THEN Deliverers(R, d, excl, rf) ELSE {}]
     ///        \* Without `exit` the plan reports a key with no target delivered when it is replicated (before #3576).
     ///        /\ delivered' = IF start /\ ~Fix("exit")
@@ -542,13 +543,14 @@ final class DeparturePushRun {
     ///                /\ deliverers' = [deliverers EXCEPT ![d] = dl]
     ///                /\ delivered' = IF Fix("exit") THEN delivered
     ///                                ELSE [delivered EXCEPT ![d] = @ \/ dl \cap acked[d] # {}]
-    ///        /\ UNCHANGED <<rfAt, inv>>
+    ///        /\ UNCHANGED <<rfAt, inv, lost>>
     /// Replan(d) ==
     ///     /\ phase[d] \in {"draining", "pushing"}
     ///     /\ LET start == phase[d] = "draining"
     ///            exit  == Fix("exit") /\ ~start /\ Claim(d) /\ ~ExitSafe(d)
-    ///        IN /\ start \/ exit \/ view[d] # Ring(d)
-    ///           /\ IF start \/ Fix("replan") THEN Replanned(d, start, exit) ELSE Retargeted(d)
+    ///            refused == IF exit THEN {t \in SafeBy(d, Ring(d), ExitL(d)) : Closed(t)} ELSE {}
+    ///        IN /\ start \/ exit \/ view[d] # Ring(d) \/ Relearn(d)
+    ///           /\ IF start \/ Fix("replan") THEN Replanned(d, start, exit, refused) ELSE Retargeted(d)
     ///     /\ phase' = [phase EXCEPT ![d] = "pushing"]
     ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, known, pruned, flapped, store, strayNack>>
     /// ```
@@ -1423,7 +1425,7 @@ final class DeparturePushRun {
     /// \*   inventory and re-plans with V and L observed afresh, and the key is Safe through a probe there (probeTargets, probe,
     /// \*   closeIfClean). A page that re-plan registered does not hold the close (closeUnder drops it);
     /// \* - the deadline with nothing it could still send (`stuck`, closeUnder from onDeadline): no live page, the observation
-    /// \*   current, and no deliverer in it, so the key stays owed until the attempts deadline closes the run with it owed;
+    /// \*   current, no refusal still to re-plan, and no deliverer in it but refused ones, so the key stays owed until the attempts deadline closes the run with it owed;
     /// \* - with `Deadline`, the deadline at any point (onDeadline, a halted window, a page failed for good), from the last
     /// \*   observation: no re-read.
     /// \* Without `exit` (the code before #3576): the run halts once no page is pending, and the report is what the acks set
@@ -1432,9 +1434,9 @@ final class DeparturePushRun {
     ///     /\ phase[d] = "pushing"
     ///     /\ LET clean == Claim(d) /\ ExitSafe(d)
     ///            stuck == /\ \A p \in pages : p.from # d
-    ///                     /\ view[d] = Ring(d)
+    ///                     /\ view[d] = Ring(d) /\ ~Relearn(d)
     ///                     /\ inv[d] /\ SafeBy(d, view[d], leaving[d]) = {}
-    ///                     /\ Deliverers(view[d], d, leaving[d], rfAt[d]) = {}
+    ///                     /\ Deliverers(view[d], d, leaving[d], rfAt[d]) \ lost[d] = {}
     ///        IN /\ IF Fix("exit") THEN Deadline \/ clean \/ stuck ELSE Deadline \/ \A p \in pages : p.from # d
     ///           /\ delivered' = IF ~Fix("exit") THEN delivered
     ///                           ELSE [delivered EXCEPT ![d] = IF clean THEN store[d] /\ SafeAt(d, Ring(d), ExitL(d))
@@ -1452,6 +1454,7 @@ final class DeparturePushRun {
     ///     /\ rfAt' = [rfAt EXCEPT ![d] = 0]
     ///     /\ claimed' = [claimed EXCEPT ![d] = {}]
     ///     /\ deliverers' = [deliverers EXCEPT ![d] = {}]
+    ///     /\ lost' = [lost EXCEPT ![d] = {}]
     ///     /\ acked' = [acked EXCEPT ![d] = {}]
     ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, strayNack>>
     /// ```
