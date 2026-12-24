@@ -3126,11 +3126,6 @@ Requires leader node.
 ### POST /api/v1/deploy/rollback/{id}
 
 Rollback to old version. Requires leader node. It also works on a deployment whose record cannot be read, as long as the versions, state, strategy and slices in it are readable; otherwise it answers `500` and changes nothing.
-**Response:** Same as `GET /api/v1/deploy/{id}`.
-
-### POST /api/v1/deploy/rollback/{id}
-
-Rollback to old version.
 
 **Response:** Same as `GET /api/v1/deploy/{id}`.
 
