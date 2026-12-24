@@ -218,7 +218,7 @@ class NodeFsmGateTest {
         }
 
         /// Red when: a scheduled-task remove is made with another live current replica hosting the artifact; controls: it is
-        /// made with no replica, with a FAILED replica, and with a replica whose row is stale on positive evidence; an unknown
+        /// made with no replica, with a FAILED or an UNLOADING replica, and with a replica whose row is stale on positive evidence; an unknown
         /// token reads as current, so it is withheld.
         @Test
         @DisplayName("NT-62 B-145: the scheduled-task remove waits for the last live current replica")
@@ -244,6 +244,14 @@ class NodeFsmGateTest {
             failedPeer.goal(ARTIFACT, SliceGoal.LOADED, G2);
 
             assertThat(carries(failedPeer, SliceObservedState.DEACTIVATING, LegCommand.LegKind.SCHEDULED_TASK)).isTrue();
+
+            var unloadingPeer = activeWith(LegCommand.LegKind.SCHEDULED_TASK);
+
+            unloadingPeer.tokens.admit(PEER, PEER_TOKEN);
+            unloadingPeer.peerRow(PEER, ARTIFACT, SliceObservedState.UNLOADING, PEER_TOKEN, unloadingPeer.tokens.tokenOf(PEER));
+            unloadingPeer.goal(ARTIFACT, SliceGoal.LOADED, G2);
+
+            assertThat(carries(unloadingPeer, SliceObservedState.DEACTIVATING, LegCommand.LegKind.SCHEDULED_TASK)).isTrue();
 
             var stalePeer = activeWith(LegCommand.LegKind.SCHEDULED_TASK);
 
