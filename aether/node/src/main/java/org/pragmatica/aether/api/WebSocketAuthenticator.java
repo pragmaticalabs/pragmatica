@@ -87,7 +87,6 @@ public final class WebSocketAuthenticator {
         }
 
         recheckTask.set(Option.some(SharedScheduler.scheduleAtFixedRate(this::recheckSessions, recheckInterval)));
-
         // Read after the task is stored: a stop() that came before, or in between, found no task to cancel.
         if (stopped.get()) {
             cancelRecheck();
@@ -240,7 +239,6 @@ public final class WebSocketAuthenticator {
 
         pendingSessions.remove(session.id());
         authenticatedSessions.put(session.id(), authenticated);
-
         if (!credential.stillHolds()) {
             endSession(authenticated);
 
