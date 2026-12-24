@@ -3513,9 +3513,14 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         }
 
         /// The committed placement of one partition of a stream (spec 3.2), whose value is [AetherValue.Streams.PartitionMetaValue]. Cluster state,
-        /// backed up. A [LeaderAuthorizedKey].
-        record PartitionMetaKey(StreamUid uid, int partition) implements ClusterStateKey, LeaderAuthorizedKey {
+        /// backed up. A [LeaderAuthorizedKey]. A [ValueTypedKey]: it holds nothing but its own value type.
+        record PartitionMetaKey(StreamUid uid, int partition) implements ClusterStateKey, LeaderAuthorizedKey, ValueTypedKey {
             private static final String PREFIX = ROOT + "partition-meta/";
+
+            @Override
+            public Class<?> valueType() {
+                return AetherValue.Streams.PartitionMetaValue.class;
+            }
 
             @Override
             public String asString() {
