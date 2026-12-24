@@ -59,6 +59,22 @@ class GapRebalanceTest {
                   .isEqualTo(Option.some(SliceGoal.ACTIVE));
     }
 
+    /// Red when: a reconcile pass between two ticks (the activation's, the post-activation timer's, one an event queued) advances the
+    /// hysteresis, so the move is made before the imbalance was seen on two ticks (#4049, ruling C-4049-REBUILD).
+    @Test
+    void extraPassWithinOneTick_doesNotAdvanceTheHysteresis() {
+        var h = lopsided();
+
+        h.activate();
+        h.advance(h.settings.timing().tick());
+        h.deliver(new ClusterInput.Reconcile());
+        assertThat(h.submitsBesides(ClusterModel.SubmitKind.WARNINGS)).as("one tick and three other passes: no move")
+                  .isEmpty();
+        h.advance(h.settings.timing().tick());
+        assertThat(goalOf(h, CORE_1, A)).as("control: the second tick moves A")
+                  .isEqualTo(Option.some(SliceGoal.UNLOADED));
+    }
+
     /// Red when: a balanced cluster (spread within one) is moved.
     @Test
     void balanced_neverMoves() {
