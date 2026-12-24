@@ -214,13 +214,28 @@ class StreamsPartitionMetaValueGuardTest {
 
     @Test
     void commitEpochStart_ofAnotherEpoch_isRefused() {
-        var from = restarted();
-        var other = meta(B, B, E4, ABC, List.of(start(E1, 0), start(E2, 5), start(E4, 9)), Option.none(), 2);
+        var fenced = moved();
 
-        assertRefused(from, other, "P-1: the start names an epoch that is not the committed one");
+        // With a fence pending no row places the partition anew, so this is the start of a promoted owner and nothing else.
+        assertRefused(fenced,
+                      meta(B, B, E3, ABC, List.of(start(E1, 0), start(E3, 5)), fence(A), 2),
+                      "P-1: the start names an epoch that is not the committed one");
+
+        kv = new StreamsKvHarness();
+        var from = restarted();
+
         assertRefused(from,
                       meta(B, B, E4, ABC, List.of(start(E1, 0), start(E2, 5), start(E3, 9)), Option.none(), 2),
                       "a start raises no epoch, although the added start is of the committed one");
+    }
+
+    /// The values cannot tell a start that names a later epoch from the new beginning of a partition whose copies are lost: with no fence pending and
+    /// the owner in a full in-sync set, the table admits it as the latter.
+    @Test
+    void startOfALaterEpoch_onAFullyPlacedPartition_isAdmittedAsANewBeginning() {
+        var from = restarted();
+
+        assertThat(admits(from, meta(B, B, E4, ABC, List.of(start(E1, 0), start(E2, 5), start(E4, 9)), Option.none(), 2))).isTrue();
     }
 
     @Test
