@@ -119,7 +119,6 @@ class OperatorWarningsTest {
             .isEqualTo("[replica-fsync-failed] sync failed: java.lang.IllegalStateException: " + SENTINEL);
     }
 
-    /// #752: an INFO code (a recovery notice) is logged at INFO, not WARN, and still reaches the sink.
     @Test
     void recordedText_hiddenText_returnsClientText_logsFullMessage() {
         var cause = Causes.fromThrowable(new IllegalStateException(SENTINEL));
@@ -135,6 +134,24 @@ class OperatorWarningsTest {
         }
     }
 
+    @Test
+    void raise_splitTextAroundACause_eventCarriesClientText_logKeepsFullMessage() {
+        var cause = Causes.fromThrowable(new IllegalStateException(SENTINEL));
+
+        OperatorWarnings.raise(SITE_LOG,
+                               OperatorWarningSink.handingOffTo(emitted::add),
+                               REPLICA_FSYNC_FAILED,
+                               "orders[3]",
+                               "{}",
+                               OperatorWarnings.SplitText.splitText("sync failed (", cause, "); retrying"));
+
+        await(() -> !emitted.isEmpty());
+        assertThat(emitted.getFirst().message()).isEqualTo("sync failed (" + cause.clientMessage() + "); retrying")
+                                                .doesNotContain(SENTINEL);
+        assertThat(capture.entries().getFirst().message()).contains(SENTINEL);
+    }
+
+    /// #752: an INFO code (a recovery notice) is logged at INFO, not WARN, and still reaches the sink.
     @Test
     void raise_infoCode_logsAtInfo_notWarn() {
         OperatorWarnings.raise(SITE_LOG,

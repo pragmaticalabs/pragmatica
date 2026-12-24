@@ -145,6 +145,16 @@ class DrainPassEscapeRunTest {
         assertThat(warningsOf(OperatorWarningCode.STREAM_CONSUMER_DRAIN_RESTORED)).isEmpty();
     }
 
+    /// #4109: the warning's event is served by `GET /api/events`, so it names what was thrown by its type only.
+    @Test
+    void anEscapedThrow_keepsItsTextForTheLog_notForTheEvent() {
+        var escape = PassEscape.passEscape(new IllegalStateException("sentinel-4109"));
+
+        assertThat(escape.thrownText().message()).contains("sentinel-4109");
+        assertThat(escape.thrownText().clientMessage()).isEqualTo("java.lang.IllegalStateException");
+        assertThat(escape.clientMessage()).doesNotContain("sentinel-4109");
+    }
+
     @Test
     void aReadAfterAReportedRun_raisesDrainRestoredOnce_andAShortRunRaisesNothing() throws InterruptedException {
         subscribe(NOT_LOCAL);
