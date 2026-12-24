@@ -70,6 +70,18 @@ class GapPlacementTest {
         assertThat(hosts(w.h, ORDERS)).containsExactly(CORE_1, CORE_2);
     }
 
+    /// Red when: a committed target of zero instances places an instance.
+    @Test
+    void zeroInstanceTarget_placesNothing() {
+        var w = MbWorld.world(CORE_1, CORE_2, CORE_3)
+                       .target(ORDERS, 0, "CORE_ONLY")
+                       .target(BILLING, 1, "CORE_ONLY")
+                       .activate();
+
+        assertThat(hosts(w.h, BILLING)).as("control: the pass placed").hasSize(1);
+        assertThat(hosts(w.h, ORDERS)).isEmpty();
+    }
+
     /// Red when: an unparsable placement is placed anyway (as CORE_ONLY, say) instead of being reported and left alone.
     @Test
     void invalidPlacement_isReported_andNothingIsPlaced() {

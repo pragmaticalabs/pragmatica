@@ -188,6 +188,81 @@ class GapFailureTest {
         assertThat(merged.failingSlices()).containsExactlyInAnyOrder(ORDERS.asString(), BILLING.asString());
     }
 
+    /// Red when: under ALL_OR_NOTHING a transient failure rolls the blueprint back instead of being retried.
+    @Test
+    void transientFailure_allOrNothing_keepsTheBlueprintAndItsSlices() {
+        var h = publishedOrdersAndBilling(DeploymentAtomicity.ALL_OR_NOTHING);
+
+        failOnEveryHost(h, ORDERS, false);
+        h.drain();
+        assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK)).isEmpty();
+        assertThat(h.store.get(new AppBlueprintKey(blueprintId("org.example:app:1.0.0"))).isPresent()).isTrue();
+        assertThat(h.model().desiredByArtifact.get(BILLING).isPresent()).as("the other slice stays placed").isTrue();
+        assertThat(h.mutations(SliceDesiredKey.class)).noneMatch(mutation -> mutation.key().asString().contains(BILLING.asString()));
+    }
+
+    /// Red when: under BEST_EFFORT a fatal failure of one slice takes the healthy slices or the blueprint with it, or the
+    /// outcome does not carry the failure's own text.
+    @Test
+    void fatalFailure_bestEffort_leavesTheHealthySlicePlaced() {
+        var h = publishedOrdersAndBilling(DeploymentAtomicity.BEST_EFFORT);
+
+        failOnEveryHost(h, ORDERS, true);
+        h.drain();
+        assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK)).isEmpty();
+        assertThat(h.store.get(new AppBlueprintKey(blueprintId("org.example:app:1.0.0"))).isPresent()).isTrue();
+        assertThat(h.store.get(new SliceTargetKey(BILLING.base())).isPresent()).isTrue();
+        assertThat(h.model().desiredByArtifact.get(BILLING).isPresent()).as("the healthy slice stays placed").isTrue();
+        assertThat(h.store.get(new DeploymentOutcomeKey(blueprintId("org.example:app:1.0.0")))
+                          .map(value -> ((DeploymentOutcomeValue) value).cause())).isEqualTo(Option.some("boom"));
+    }
+
+    /// Red when: a failed slice that no blueprint declares or owns writes an outcome record.
+    @Test
+    void fatalFailure_bestEffort_withNoOwningBlueprint_writesNoOutcome() {
+        var h = LcSupport.leader(DeploymentAtomicity.BEST_EFFORT, 0.5d, CORE_1);
+
+        SlFixtures.seedTarget(h, ORDERS, 1, 1);
+        SlFixtures.seedGoal(h, CORE_1, ORDERS, SliceGoal.LOADED, SlFixtures.G1);
+        SlFixtures.seedRow(h, CORE_1, ORDERS, SliceObservedState.LOADING, SlFixtures.G1, 11L);
+        h.activate();
+        node(h, CORE_1, 11L).fails(ORDERS, true);
+        h.drain();
+        assertThat(h.model().judgment(ORDERS).isPresent()).as("control: the failure was judged").isTrue();
+        assertThat(h.mutations(DeploymentOutcomeKey.class)).isEmpty();
+    }
+
+    private FsmHarness publishedOrdersAndBilling(DeploymentAtomicity atomicity) {
+        var h = leader(atomicity);
+
+        h.activate();
+        LcSupport.publish(h,
+                          blueprint("org.example:app:1.0.0",
+                                    false,
+                                    ATTEMPT,
+                                    slice(ORDERS, 1, 1, Set.of()),
+                                    slice(BILLING, 1, 1, Set.of())));
+        for (var artifact : new Artifact[]{ORDERS, BILLING}) {
+            for (var node : h.model().desiredByArtifact.get(artifact).or(PSet.<NodeId> empty()).toList()) {
+                node(h, node, 11L).writes(artifact, SliceObservedState.LOADING);
+            }
+        }
+
+        h.drain();
+        h.clearLog();
+
+        return h;
+    }
+
+    private static void failOnEveryHost(FsmHarness h, Artifact artifact, boolean fatal) {
+        var hosts = h.model().desiredByArtifact.get(artifact).or(PSet.<NodeId> empty()).toList();
+
+        assertThat(hosts).as("control: the slice was placed").isNotEmpty();
+        for (var node : hosts) {
+            node(h, node, 11L).fails(artifact, fatal);
+        }
+    }
+
     /// Red when: a fatal failure with a prior version recorded under ANOTHER blueprint id restores it by overwriting the failed id
     /// (the failed blueprint stays) instead of putting the prior id and removing the failed one in the same transaction.
     @Test
@@ -215,6 +290,8 @@ class GapFailureTest {
         assertThat(h.store.get(new AppBlueprintKey(prior.blueprint().id()))).as("the prior one is restored under its own id")
                   .isEqualTo(Option.some((AetherValue) prior));
         assertThat(h.store.get(new DeploymentOutcomeKey(nextId)).map(value -> ((DeploymentOutcomeValue) value).status())).isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
+        assertThat(h.store.get(new DeploymentOutcomeKey(nextId)).map(value -> ((DeploymentOutcomeValue) value).cause())).as("the outcome says why")
+                  .isEqualTo(Option.some("boom"));
         assertThat(h.store.get(new DeploymentApplyKey(nextId)).isPresent()).as("the apply record goes with the rollback")
                   .isFalse();
     }
