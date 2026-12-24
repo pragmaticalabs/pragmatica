@@ -107,6 +107,23 @@ class BootstrapPhaseFormationDerivedKeyTest {
             .as("a VIEWER key must not be presented").isTrue();
     }
 
+    /// Only a rich entry with role ADMIN counts as configured.
+    @Test
+    void resolveManagementKey_viewerRichEntry_derivesFromTheClusterSecret() {
+        var toml = richKeyToml(Map.of("authorization_role", "VIEWER"));
+        var key = BootstrapPhaseFormation.resolveManagementKey(context(Option.some(toml), CLUSTER_SECRET));
+
+        assertThat(key.unwrap()).isEqualTo(ClusterSecretDerivation.bootstrapAdminKey(CLUSTER_SECRET).unwrap());
+    }
+
+    @Test
+    void resolveManagementKey_richEntryWithoutRole_derivesFromTheClusterSecret() {
+        var toml = richKeyToml(Map.of("name", "no-role-key"));
+        var key = BootstrapPhaseFormation.resolveManagementKey(context(Option.some(toml), CLUSTER_SECRET));
+
+        assertThat(key.unwrap()).isEqualTo(ClusterSecretDerivation.bootstrapAdminKey(CLUSTER_SECRET).unwrap());
+    }
+
     private static TomlDocument simpleKeyToml() {
         return new TomlDocument(Map.of("app-http", Map.of("api_keys", List.of("simple-viewer-key"))));
     }
@@ -121,6 +138,10 @@ class BootstrapPhaseFormationDerivedKeyTest {
     private static TomlDocument adminKeyToml() {
         return new TomlDocument(Map.of("app-http.api-keys.operator-admin-key",
                                        Map.of("authorization_role", "ADMIN")));
+    }
+
+    private static TomlDocument richKeyToml(Map<String, Object> entry) {
+        return new TomlDocument(Map.of("app-http.api-keys.operator-other-key", entry));
     }
 
     private static BootstrapContext context(Option<TomlDocument> nodeConfig, String clusterSecret) {
