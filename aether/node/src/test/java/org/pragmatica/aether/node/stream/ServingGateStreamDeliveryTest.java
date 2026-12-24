@@ -149,7 +149,7 @@ class ServingGateStreamDeliveryTest {
                                                             Runnable::run);
         monitor.onDelivered(majority(1));
         gate = ServingGate.servingGate(SELF);
-        gate.bind(monitor, OperatorWarningSink.logOnly());
+        gate.bind(monitor, Option::none, OperatorWarningSink.logOnly());
     }
 
     @AfterEach

@@ -5,6 +5,7 @@
 package org.pragmatica.aether.node.assembly;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -15,6 +16,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -60,6 +62,7 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.ClusterNetwork;
+import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.dht.DHTRebalancer;
 import org.pragmatica.dht.DHTTopologyListener;
 import org.pragmatica.lang.Option;
@@ -252,6 +255,46 @@ class ServingGateQuorumLossTest {
         fixture.close();
     }
 
+    /// The blocked warning says where the node stands: out of the installed voter roster and which one, the phase of the record it
+    /// applied, and since when it refuses. The record stays ACTIVE although the voters left the node behind.
+    @Test
+    void blockedReopening_ofACoreOutOfTheVoters_namesTheRosterTheRecordPhaseAndSinceWhen() {
+        var monitor = QuorumServingMonitor.quorumServingMonitor(NodeSideHolder.nodeSideHolder(activeSide()),
+                                                                () -> Causes.cause("node is inactive").promise(),
+                                                                Runnable::run);
+
+        monitor.onDelivered(majority(1));
+        var fixture = Fixture.bound(monitor);
+
+        fixture.installedVoters = VoterConfiguration.voterConfiguration(7, List.of(PEER_A, PEER_B, REMOTE)).option();
+        assertThat(fixture.installedVoters.isPresent()).isTrue();
+        var before = Instant.now();
+
+        fixture.tick(TIMEOUT.ticks());
+        var after = Instant.now();
+
+        for (var slot = 2; slot < 2 + TIMEOUT.ticks() * 2; slot++) {
+            fixture.heartbeat(slot);
+            fixture.tick(1);
+        }
+        await().atMost(5, TimeUnit.SECONDS).until(() -> fixture.warnings.size() == 2);
+        var blocked = fixture.warnings.get(1);
+
+        assertThat(blocked.code()).isEqualTo(OperatorWarningCode.QUORUM_SERVING_GATE_REOPEN_BLOCKED);
+        assertThat(blocked.message()).contains("out of the installed voter roster (epoch 7)")
+                                     .contains("applied record is ACTIVE")
+                                     .contains("node is inactive");
+        assertThat(refusingSince(blocked.message())).isBetween(before, after);
+        fixture.close();
+    }
+
+    private static Instant refusingSince(String message) {
+        var matcher = Pattern.compile("since (\\S+Z)").matcher(message);
+
+        assertThat(matcher.find()).as("the warning says since when: %s", message).isTrue();
+        return Instant.parse(matcher.group(1));
+    }
+
     static NodeSide activeSide() {
         var record = NodeRecord.nodeRecord(NodePhase.ACTIVE, 2, 1, 0xB1L, RingId.ringId(0), 0, DrainOutcome.NONE, Option.none(), Set.of());
 
@@ -284,10 +327,11 @@ class ServingGateQuorumLossTest {
         final DrainAssembly.QuorumLossDrain drain;
         final InvocationAdmission httpAdmission;
         int requests;
+        volatile Option<VoterConfiguration> installedVoters = Option.none();
 
         private Fixture(Option<QuorumServingMonitor> monitor) {
             this.monitor = monitor;
-            monitor.onPresent(bound -> gate.bind(bound, OperatorWarningSink.handingOffTo(warnings::add)));
+            monitor.onPresent(bound -> gate.bind(bound, () -> installedVoters, OperatorWarningSink.handingOffTo(warnings::add)));
             when(network.send(any(NodeId.class), any())).thenReturn(Promise.promise());
             handler.registerSlice(ARTIFACT, countingBridge());
             infrastructure = DrainAssembly.drainInfrastructure(infrastructureInputs());

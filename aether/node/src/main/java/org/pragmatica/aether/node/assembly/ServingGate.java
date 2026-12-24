@@ -8,11 +8,13 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingMonitor;
 import org.pragmatica.aether.invoke.InvocationAdmission;
 import org.pragmatica.aether.node.stream.StreamConsumerManager;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Unit;
@@ -46,6 +48,7 @@ public final class ServingGate {
     private final List<Runnable> closingActions = new CopyOnWriteArrayList<>();
     private final List<Runnable> reopeningActions = new CopyOnWriteArrayList<>();
     private volatile OperatorWarningSink warnings = OperatorWarningSink.logOnly();
+    private volatile Supplier<Option<VoterConfiguration>> voterRoster = Option::none;
 
     private ServingGate(NodeId self) {
         this.self = self;
@@ -58,9 +61,13 @@ public final class ServingGate {
 
     /// Binds the FSM2 core's quorum monitor, and the sink that carries the gate's warning and its resolved pair. Every closing
     /// edge of the armed gate raises one warning and runs the [#onClosing] actions; every reopening edge raises the resolved event
-    /// and runs the [#onReopening] actions. A reopening blocked by the read of the node's own record raises its own warning pair.
-    public Unit bind(QuorumServingMonitor quorumMonitor, OperatorWarningSink sink) {
+    /// and runs the [#onReopening] actions. A reopening blocked by the read of the node's own record raises its own warning pair, which
+    /// names the node's place in `installedVoters`, the voter roster its consensus engine has installed.
+    public Unit bind(QuorumServingMonitor quorumMonitor,
+                     Supplier<Option<VoterConfiguration>> installedVoters,
+                     OperatorWarningSink sink) {
         warnings = sink;
+        voterRoster = installedVoters;
         monitor.set(Option.some(quorumMonitor));
         quorumMonitor.onReopenBlocked(this::onReopenBlocked);
 
