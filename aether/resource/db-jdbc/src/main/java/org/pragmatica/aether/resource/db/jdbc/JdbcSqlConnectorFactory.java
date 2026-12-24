@@ -3,7 +3,11 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.resource.db.jdbc;
 
+import java.sql.DriverManager;
+
 import org.pragmatica.aether.resource.ResourceFactory;
+import org.pragmatica.aether.resource.ResourceHealth;
+import org.pragmatica.aether.resource.db.ConnectionHealth;
 import org.pragmatica.aether.resource.db.SqlConnectorView;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.Option;
@@ -63,6 +67,16 @@ public final class JdbcSqlConnectorFactory implements ResourceFactory<SqlConnect
     @Override
     public Option<Promise<ServerProbe>> probe(SqlConnector pool) {
         return SharedPoolSupport.probe(pool);
+    }
+
+    /// Asks the server over a connection of its own, with the settings the pool connects with.
+    @Override
+    public Promise<ResourceHealth> health(SqlConnector connector) {
+        return ConnectionHealth.health(ConnectionHealth.jdbcProbe(getClass(),
+                                                                  connector.config(),
+                                                                  properties -> DriverManager.getConnection(connector.config()
+                                                                                                                     .effectiveJdbcUrl(),
+                                                                                                            properties)));
     }
 
     @SuppressWarnings("JBCT-EX-01")

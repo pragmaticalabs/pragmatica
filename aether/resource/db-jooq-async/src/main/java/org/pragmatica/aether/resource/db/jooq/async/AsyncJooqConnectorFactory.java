@@ -6,6 +6,8 @@ package org.pragmatica.aether.resource.db.jooq.async;
 import java.util.function.Function;
 
 import org.pragmatica.aether.resource.ResourceFactory;
+import org.pragmatica.aether.resource.ResourceHealth;
+import org.pragmatica.aether.resource.db.ConnectionHealth;
 import org.pragmatica.aether.resource.db.jooq.JooqSharedPoolSupport;
 import org.pragmatica.aether.resource.db.jooq.JooqConnectorView;
 import org.pragmatica.lang.Unit;
@@ -18,6 +20,7 @@ import org.pragmatica.aether.resource.db.DatabaseConnectorConfig;
 import org.pragmatica.aether.resource.db.DatabaseConnectorError;
 import org.pragmatica.aether.resource.db.jooq.JooqConnector;
 import org.pragmatica.postgres.net.Connectible;
+import org.pragmatica.postgres.net.netty.ConnectionProbe;
 import org.pragmatica.postgres.net.netty.NettyConnectibleBuilder;
 import org.pragmatica.aether.resource.db.jooq.async.internal.postgres.PgAsyncConnectionFactory;
 import org.pragmatica.lang.Promise;
@@ -83,6 +86,14 @@ public final class AsyncJooqConnectorFactory implements ResourceFactory<JooqConn
         return JooqSharedPoolSupport.probe(pool);
     }
 
+    /// Asks the server over a connection of its own, with the settings the pool connects with.
+    @Override
+    public Promise<ResourceHealth> health(JooqConnector connector) {
+        return ConnectionHealth.health(ConnectionProbe.probe(configured(new NettyConnectibleBuilder(),
+                                                                        connector.config()),
+                                                             ConnectionHealth.LIMIT));
+    }
+
     /// BER (#3635): `builder.pool()` holds a lease from the moment it returns, so a failure of the connector built over it
     /// closes that pool before the failure is reported. Guarantee earned: no pool lease outlives a failed assembly; the
     /// close outcome is dropped, the assembly failure is the result. `over` is the construction of the connector over the pool
@@ -90,6 +101,15 @@ public final class AsyncJooqConnectorFactory implements ResourceFactory<JooqConn
     static Promise<JooqConnector> connector(DatabaseConnectorConfig config,
                                             NettyConnectibleBuilder builder,
                                             Function<Connectible, JooqConnector> over) {
+        var connectible = configured(builder, config).pool();
+
+        return releasingOnFailure(Promise.lift(DatabaseConnectorError::databaseFailure, () -> over.apply(connectible)),
+                                  connectible::close);
+    }
+
+    /// The settings the pool and the health check share. The validation query is one of them: a server that fails it hands
+    /// out no pool connection either.
+    private static NettyConnectibleBuilder configured(NettyConnectibleBuilder builder, DatabaseConnectorConfig config) {
         builder.hostname(config.effectiveHost(DatabaseConnectorConfig.Transport.ASYNC))
                .port(config.effectivePort(DatabaseConnectorConfig.Transport.ASYNC))
                .database(config.effectiveDatabase(DatabaseConnectorConfig.Transport.ASYNC));
@@ -97,10 +117,8 @@ public final class AsyncJooqConnectorFactory implements ResourceFactory<JooqConn
         config.effectivePassword(DatabaseConnectorConfig.Transport.ASYNC).onPresent(builder::password);
         builder.maxConnections(config.poolConfig().maxConnections());
         config.poolConfig().validationQuery().onPresent(builder::validationQuery);
-        var connectible = builder.pool();
 
-        return releasingOnFailure(Promise.lift(DatabaseConnectorError::databaseFailure, () -> over.apply(connectible)),
-                                  connectible::close);
+        return builder;
     }
 
     private static JooqConnector over(DatabaseConnectorConfig config, Connectible connectible) {
