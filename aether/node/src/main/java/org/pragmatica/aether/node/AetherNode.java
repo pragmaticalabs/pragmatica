@@ -3886,6 +3886,14 @@ public interface AetherNode extends ManageableNode {
         allEntries.addAll(aetherEntries);
         allEntries.addAll(activationKvRouter.asRouteEntries());
         allEntries.addAll(deploymentWiring.guardEntries());
+        // #4061: an undeployed slice's all-instances-failed episodes end with its deployment target.
+        allEntries.addAll(KVNotificationRouter.<AetherKey, AetherValue> builder(AetherKey.class)
+                                              .onPut(AetherKey.SliceTargetKey.class,
+                                                     allInstancesFailedDetector::onSliceTargetPut)
+                                              .onRemove(AetherKey.SliceTargetKey.class,
+                                                        allInstancesFailedDetector::onSliceTargetRemove)
+                                              .build()
+                                              .asRouteEntries());
         var swimDetectorOut = SwimAssembly.swimDetector(new SwimAssembly.SwimDetectorInputs(config,
                                                                                             delegateRouter,
                                                                                             clusterNode,
@@ -6022,6 +6030,8 @@ public interface AetherNode extends ManageableNode {
         entries.add(MessageRouter.Entry.route(RollbackEvent.AutoRollbackExecuted.class, eventAggregator::onAutoRollback));
         entries.add(MessageRouter.Entry.route(SliceFailureEvent.AllInstancesFailed.class,
                                               alertManager::onAllInstancesFailed));
+        entries.add(MessageRouter.Entry.route(SliceFailureEvent.AllInstancesFailureEnded.class,
+                                              alertManager::onAllInstancesFailureEnded));
         entries.add(MessageRouter.Entry.route(ScalingEvent.ScaledUp.class, eventAggregator::onScaledUp));
         entries.add(MessageRouter.Entry.route(ScalingEvent.ScaledDown.class, eventAggregator::onScaledDown));
         entries.add(MessageRouter.Entry.route(ScalingEvent.ScaleCapped.class, eventAggregator::onScaleCapped));

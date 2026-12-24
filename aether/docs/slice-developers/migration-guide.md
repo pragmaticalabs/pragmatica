@@ -543,9 +543,9 @@ The blueprint file declares the slices and their instance counts:
 
 ```toml
 # order-system.toml
-id = "order-system:1.0.0"
+id = "com.example:order-system:1.0.0"
 
-[slices.order_processor]
+[[slices]]
 artifact = "com.example:order-processor:1.0.0"
 instances = 3
 ```
@@ -554,13 +554,13 @@ Verify the deployment:
 
 ```bash
 # Check blueprint status
-aether blueprints status order-system:1.0.0
+aether blueprints status com.example:order-system:1.0.0
 
 # Or use the Management API directly
-curl http://localhost:5150/api/v1/blueprints/status/order-system:1.0.0
+curl http://localhost:5150/api/v1/blueprints/status/com.example:order-system:1.0.0
 
 # Or use the CLI:
-aether -c localhost:5150 blueprints status order-system:1.0.0
+aether -c localhost:5150 blueprints status com.example:order-system:1.0.0
 ```
 
 ## Step 5: Route Traffic
@@ -830,7 +830,7 @@ accepts 0.
 
 ```bash
 # Remove the blueprint; its slices are undeployed
-aether -c localhost:5150 blueprints delete order-system:1.0.0
+aether -c localhost:5150 blueprints delete com.example:order-system:1.0.0
 
 # Traffic automatically falls back to monolith
 # (if you kept the feature flag or fallback logic)
