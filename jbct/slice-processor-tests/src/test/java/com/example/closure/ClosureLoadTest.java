@@ -34,6 +34,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 
 /// #4004: a slice compiled by the processor loads over the codec a node really supplies, whatever its components reach.
@@ -109,6 +110,69 @@ class ClosureLoadTest {
         var diagnostics = compile(slice("public record Holder(" + type + " v) {}"));
 
         assertThat(diagnostics).contains("has no codec on a node").contains("Declare " + replacement + " instead.");
+    }
+
+    /// #4474: a subtype of `List`, `Set` or `Map` is written by that interface's codec and read back as the interface's
+    /// value, so the record cannot be built from what was read. The build names each such type.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            java.util.ArrayList<String>             | java.util.ArrayList     | java.util.List | new java.util.ArrayList<>(java.util.List.of("a"))
+            java.util.LinkedList<String>            | java.util.LinkedList    | java.util.List | new java.util.LinkedList<>(java.util.List.of("a"))
+            Items                                   | closureload.Items       | java.util.List | new Items()
+            java.util.HashSet<String>               | java.util.HashSet       | java.util.Set  | new java.util.HashSet<>(java.util.Set.of("a"))
+            java.util.LinkedHashSet<String>         | java.util.LinkedHashSet | java.util.Set  | new java.util.LinkedHashSet<>(java.util.Set.of("a"))
+            java.util.TreeSet<String>               | java.util.TreeSet       | java.util.Set  | new java.util.TreeSet<>(java.util.Set.of("a"))
+            java.util.SortedSet<String>             | java.util.SortedSet     | java.util.Set  | new java.util.TreeSet<>(java.util.Set.of("a"))
+            java.util.HashMap<String, String>       | java.util.HashMap       | java.util.Map  | new java.util.HashMap<>(java.util.Map.of("k", "v"))
+            java.util.LinkedHashMap<String, String> | java.util.LinkedHashMap | java.util.Map  | new java.util.LinkedHashMap<>(java.util.Map.of("k", "v"))
+            java.util.TreeMap<String, String>       | java.util.TreeMap       | java.util.Map  | new java.util.TreeMap<>(java.util.Map.of("k", "v"))
+            java.util.SortedMap<String, String>     | java.util.SortedMap     | java.util.Map  | new java.util.TreeMap<>(java.util.Map.of("k", "v"))
+            """)
+    void roundTrip_subtypeOfARegisteredCollection_failsAndTheBuildNamesIt(String type,
+                                                                          String named,
+                                                                          String readAs,
+                                                                          String sample) throws IOException {
+        var declarations = holding(type, sample);
+        var diagnostics = compile(slice(declarations));
+        var loaded = load(declarations);
+
+        assertThat(diagnostics).contains(named + ", reached via Holder.v, is read back as " + readAs + ", not as this type")
+                               .contains("Declare " + readAs + " instead.");
+        assertThatThrownBy(() -> loaded.codec().decode(loaded.codec().encode(loaded.sample()))).isInstanceOf(ClassCastException.class);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            java.util.List<String>        | java.util.List.of("a")
+            java.util.Set<String>         | java.util.Set.of("a")
+            java.util.Map<String, String> | java.util.Map.of("k", "v")
+            java.util.Collection<String>  | java.util.List.of("a")
+            Iterable<String>              | java.util.List.of("a")
+            """)
+    void roundTrip_typeTheRegisteredCodecReturns_succeedsWithoutThatWarning(String type, String sample) throws IOException {
+        var declarations = holding(type, sample);
+
+        assertThat(compile(slice(declarations))).doesNotContain("is read back as");
+        assertRoundTrip(load(declarations));
+    }
+
+    /// The load check accepts a type a signature names as long as a supertype has a codec, so the warning is the only
+    /// notice there too.
+    @Test
+    void compile_subtypeOfARegisteredCollectionNamedBySignature_warns() throws IOException {
+        var diagnostics = compile(List.of(source("Svc",
+                                                 "import org.pragmatica.aether.slice.annotation.Slice;\n"
+                                                + "import org.pragmatica.lang.Promise;\n"
+                                                + "@Slice public interface Svc {"
+                                                + " Promise<java.util.ArrayList<String>> echo(String request);"
+                                                + " static Svc svc() { return null; } }")));
+
+        assertThat(diagnostics).contains("java.util.ArrayList, reached via method 'echo' return, is read back as java.util.List");
+    }
+
+    private static String holding(String type, String sample) {
+        return "public record Holder(" + type + " v) { public static Object sample() { return new Holder(" + sample
+               + "); } }\n" + "class Items extends java.util.ArrayList<String> {}";
     }
 
     static Stream<String> componentTypes() {

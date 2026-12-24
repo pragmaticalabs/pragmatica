@@ -559,7 +559,7 @@ final class CodecOverrideGenerator {
     /// A subtype of a registered type (`class Items extends ArrayList<Leaf>`) is written by that type's codec, so what
     /// it holds is named by its supertypes' arguments, not by its own.
     private void followContents(Reach reach, TypeElement te, Walk walk) {
-        if (extendsRegisteredType(te.asType())) {
+        if (registeredSupertype(te.asType()).isPresent()) {
             followSupertypeArguments(reach, reach.type(), walk);
         }
     }
@@ -632,9 +632,9 @@ final class CodecOverrideGenerator {
         type.getTypeArguments().forEach(argument -> follow(reach.step(argument, container + " element"), walk));
     }
 
-    /// Neither record nor enum: a sealed type is its variants; an open interface or abstract class has no codec of its
-    /// own, which only the runtime's and the platform's polymorphic types may rely on; a concrete class has one only
-    /// through a registered supertype.
+    /// Neither record nor enum: a sealed type is its variants; a subtype of a registered type is written by that type's
+    /// codec; any other open interface or abstract class has no codec of its own, which only the runtime's and the
+    /// platform's polymorphic types may rely on; any other concrete class has none.
     ///
     /// A type the closure reaches is never put on the required-codec list: that list holds only what a signature names,
     /// filled by the collectors of the named types. A component without a codec is warned about, so that a slice which
@@ -652,27 +652,61 @@ final class CodecOverrideGenerator {
               .forEach(variant -> follow(reach.step(variant,
                                                     "variant of " + te.getSimpleName()),
                                          walk));
-        } else if (isAbstract(te)) {
+        } else {
+            registeredSupertype(te.asType()).onPresent(supertype -> warnReadAsSupertype(reach, supertype, walk))
+                               .onEmpty(() -> followUnregistered(reach, te, name, walk));
+        }
+    }
+
+    private void followUnregistered(Reach reach, TypeElement te, TypeRef name, Walk walk) {
+        if (isAbstract(te)) {
             if (!reach.isNamedBySignature() && !isSuppliable(te)) {
                 warnNoCodec(reach, name, walk);
             }
-        } else if (!"java.lang.Object".equals(fqn) && !extendsRegisteredType(te.asType())) {
+        } else if (!"java.lang.Object".equals(te.getQualifiedName().toString())) {
             warnNoCodec(reach, name, walk);
         }
     }
 
-    /// Whether the node may hold a codec for an implementation of this open type: a platform or runtime type, or a
-    /// subtype of one the runtime already registers.
+    /// #4474: a subtype of a registered type (`ArrayList`, `TreeMap`, `SortedSet`, `class Items extends
+    /// ArrayList<Leaf>`) is written by that type's codec and read back as that type's value, which is not an instance of
+    /// the subtype. A signature naming it is warned about too, because the load check accepts it.
+    private void warnReadAsSupertype(Reach reach, TypeMirror supertype, Walk walk) {
+        var type = types.erasure(reach.type()).toString();
+        var readAs = types.erasure(supertype).toString();
+
+        if (walk.warned().add(type)) {
+            processingEnv.getMessager()
+                         .printMessage(Diagnostic.Kind.WARNING,
+                                       "Slice %s: %s, reached via %s, is read back as %s, not as this type; a call that crosses nodes fails. Declare %s instead.".formatted(walk.model()
+                                                                                                                                                                                .simpleName(),
+                                                                                                                                                                            type,
+                                                                                                                                                                            reach.location(),
+                                                                                                                                                                            readAs,
+                                                                                                                                                                            readAs));
+        }
+    }
+
+    /// Whether the node may hold a codec for an implementation of this open type: a platform or runtime type.
     private boolean isSuppliable(TypeElement te) {
         var fqn = te.getQualifiedName().toString();
 
-        return PlatformTypes.isPlatformClass(fqn) || fqn.startsWith("org.pragmatica.") || extendsRegisteredType(te.asType());
+        return PlatformTypes.isPlatformClass(fqn) || fqn.startsWith("org.pragmatica.");
     }
 
-    private boolean extendsRegisteredType(TypeMirror type) {
-        return types.directSupertypes(type)
-                    .stream()
-                    .anyMatch(supertype -> RuntimeCodecs.isRegistered(TypeRef.of(types.erasure(supertype))) || extendsRegisteredType(supertype));
+    /// A type above `type` that the runtime registers a codec for, if there is one.
+    private Option<TypeMirror> registeredSupertype(TypeMirror type) {
+        for (var supertype : types.directSupertypes(type)) {
+            var found = RuntimeCodecs.isRegistered(TypeRef.of(types.erasure(supertype)))
+                        ? Option.<TypeMirror> some(supertype)
+                        : registeredSupertype(supertype);
+
+            if (found.isPresent()) {
+                return found;
+            }
+        }
+
+        return Option.none();
     }
 
     /// An array the runtime registers no codec for (only `byte[]` and the like are) has none anywhere: nothing

@@ -121,6 +121,10 @@ These have no codec on purpose. Declare the replacement:
 
 The build warns for a reachable type without a codec and names the type and the path to it.
 
+Declare a collection as `List`, `Set` or `Map`. A subtype (`ArrayList`, `TreeMap`, `SortedSet`, your own subclass) is
+written by the interface's codec and read back as its value, so a call that crosses nodes fails. The build warns and
+names the type and the path to it.
+
 ## @ResourceQualifier Meta-Annotation
 
 ```java
