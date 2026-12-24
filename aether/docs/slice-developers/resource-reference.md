@@ -479,7 +479,7 @@ column. That owner also determines whose slices wait: while a datasource's migra
 
 #### Migration Script Types
 
-Migration scripts use Flyway-style naming: versioned (`V`), repeatable (`R`), undo (`U`), and baseline (`B`). They are applied automatically when a blueprint is deployed. Schema history is tracked per datasource in the `aether_schema_history` table.
+Migration scripts use Flyway-style naming: versioned (`V`), repeatable (`R`), undo (`U`), and baseline (`B`). They are applied automatically when a blueprint is deployed. Schema history is tracked per datasource in the `aether_schema_history` table. A migration refused while it runs adds, changes or removes no migration entry, but the layout of an old history table may already have been changed.
 
 #### Database Fence (PostgreSQL, MySQL/MariaDB)
 
