@@ -5,6 +5,8 @@
 package org.pragmatica.aether.node;
 
 import io.netty.buffer.ByteBuf;
+import org.apache.logging.log4j.Level;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -17,15 +19,22 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyAuditValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.cluster.state.kvstore.StructuredKey;
+import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.security.ClusterSecretDerivation;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.testlogging.LogCapture;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -43,6 +52,8 @@ class BootstrapAdminKeyLegTest {
     private static final String SECRET = "leg-test-cluster-secret";
     private static final Option<String> NO_SECRET = Option.none();
 
+    private static final NodeId LEADER = NodeId.nodeId("leg-test-leader").unwrap();
+
     private MessageRouter router;
     private KVStore<AetherKey, AetherValue> kvStore;
     private List<KVCommand<AetherKey>> captured;
@@ -51,6 +62,7 @@ class BootstrapAdminKeyLegTest {
     void setUp() {
         router = MessageRouter.mutable();
         kvStore = new KVStore<>(router, stubSerializer(), stubDeserializer());
+        seedLeader(kvStore, 1L);
         captured = new ArrayList<>();
     }
 
@@ -199,10 +211,166 @@ class BootstrapAdminKeyLegTest {
         }
     }
 
+    /// A stored record is final: whatever its status, the leg writes nothing over it and creates nothing beside it. When no stored key is
+    /// valid it names the way back once, a key with role ADMIN in the configuration file.
+    @Nested
+    class StoredRecordsAreFinal {
+        private static final String WAY_BACK = "role ADMIN";
+
+        private LogCapture capture;
+
+        @BeforeEach
+        void attach() {
+            capture = LogCapture.capture(BootstrapAdminKeyLeg.class.getName(), Level.WARN, false);
+        }
+
+        @AfterEach
+        void detach() {
+            capture.close();
+        }
+
+        @Test
+        void leg_revokedRecord_staysRevoked_andTheWayBackIsNamedOnce() {
+            assertLeftAsStored(bootstrapRecord().withRevoked(0L));
+            assertThat(wayBackWarnings()).isEqualTo(1L);
+        }
+
+        @Test
+        void leg_expiredRecord_staysExpired_andTheWayBackIsNamedOnce() {
+            assertLeftAsStored(bootstrapRecord().withExpired());
+            assertThat(wayBackWarnings()).isEqualTo(1L);
+        }
+
+        @Test
+        void leg_activeRecordPastItsExpiry_isLeftAsStored() {
+            var now = System.currentTimeMillis();
+
+            assertLeftAsStored(ApiKeyValue.apiKeyValue(BootstrapAdminKeyLeg.KEY_ID, "deadbeef", now - 2_000L, now - 1_000L, "ACTIVE", -1L, 0L,
+                                                       AuthorizationRole.ADMIN.name()));
+        }
+
+        @Test
+        void leg_recordWithAnotherRole_isLeftAsStored_andTheWayBackIsNamedOnce() {
+            assertLeftAsStored(ApiKeyValue.apiKeyValue(BootstrapAdminKeyLeg.KEY_ID, "deadbeef", 0L, AuthorizationRole.VIEWER.name()));
+            assertThat(wayBackWarnings()).isEqualTo(1L);
+        }
+
+        @Test
+        void leg_revokedAdminKeyUnderAnotherId_nothingIsCreatedBesideIt() {
+            assertLeftAsStored(ApiKeyValue.apiKeyValue("operator-admin", "deadbeef", 0L, AuthorizationRole.ADMIN.name()).withRevoked(0L));
+            assertThat(kvStore.get(ApiKeyKey.apiKeyKey(BootstrapAdminKeyLeg.KEY_ID)).isEmpty()).isTrue();
+            assertThat(wayBackWarnings()).isEqualTo(1L);
+        }
+
+        /// The other half of the decision: a key without role ADMIN is no admin record, so a first start still creates the admin key.
+        @Test
+        void leg_onlyAViewerKeyUnderAnotherId_createsTheAdminKey() {
+            commit(List.of(put(ApiKeyKey.apiKeyKey("viewer"), ApiKeyValue.apiKeyValue("viewer", "deadbeef", 0L, AuthorizationRole.VIEWER.name()))));
+
+            assertThat(await(leg(BootstrapAdminKeyLegTest.this::applyAndSeed).get()).isPresent()).isTrue();
+            assertThat(wayBackWarnings()).isZero();
+        }
+
+        @Test
+        void leg_validAdminKey_isQuiet() {
+            seedAdminKey();
+
+            assertThat(await(leg(BootstrapAdminKeyLegTest.this::applyAndSeed).get()).isEmpty()).isTrue();
+            assertThat(wayBackWarnings()).isZero();
+        }
+
+        /// The record is committed after the leg read the store and before its own write is applied.
+        @Test
+        void leg_recordCommittedBeforeItsWriteApplies_isLeftAsStored() {
+            var revoked = bootstrapRecord().withRevoked(0L);
+            var result = leg(commands -> applyAfter(put(ApiKeyKey.apiKeyKey(BootstrapAdminKeyLeg.KEY_ID), revoked), commands)).get()
+                                                                                                                             .await();
+
+            assertThat(result.isFailure()).as("the registrar retries, and reads the record then").isTrue();
+            assertThat(stored(BootstrapAdminKeyLeg.KEY_ID)).isEqualTo(revoked);
+            assertThat(auditCount()).as("no audit entry without its record").isZero();
+        }
+
+        /// Another leader is committed after the leg read the store and before its own write is applied.
+        @Test
+        void leg_leaderChangedBeforeItsWriteApplies_writesNothing() {
+            var result = leg(commands -> applyAfter(put(LeaderKey.INSTANCE, LeaderValue.leaderValue(LEADER, 2L)), commands)).get()
+                                                                                                                            .await();
+
+            assertThat(result.isFailure()).isTrue();
+            assertThat(kvStore.get(ApiKeyKey.apiKeyKey(BootstrapAdminKeyLeg.KEY_ID)).isEmpty()).isTrue();
+        }
+
+        /// A refused pass is not the last one: the next pass reads the committed leader again.
+        @Test
+        void leg_nextPassAfterALeaderChange_createsTheAdminKey() {
+            leg(commands -> applyAfter(put(LeaderKey.INSTANCE, LeaderValue.leaderValue(LEADER, 2L)), commands)).get().await();
+
+            assertThat(await(leg(BootstrapAdminKeyLegTest.this::applyAndSeed).get()).isPresent()).isTrue();
+        }
+
+        /// A write whose outcome is not reported is not announced as a new key.
+        @Test
+        void leg_noResultForItsWrite_fails() {
+            assertThat(leg(_ -> Promise.success(List.of())).get().await().isFailure()).isTrue();
+        }
+
+        @Test
+        void leg_noCommittedLeader_failsWithoutWriting() {
+            var store = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), stubSerializer(), stubDeserializer());
+            var result = BootstrapAdminKeyLeg.bootstrapAdminKeyLeg(() -> store, () -> true, commands -> applyTo(store, commands), secret())
+                                             .get()
+                                             .await();
+
+            assertThat(result.isFailure()).isTrue();
+            assertThat(store.get(ApiKeyKey.apiKeyKey(BootstrapAdminKeyLeg.KEY_ID)).isEmpty()).isTrue();
+        }
+
+        private void assertLeftAsStored(ApiKeyValue record) {
+            commit(List.of(put(ApiKeyKey.apiKeyKey(record.keyId()), record)));
+
+            assertThat(await(leg(BootstrapAdminKeyLegTest.this::applyAndSeed).get()).isEmpty()).as("no new key").isTrue();
+            assertThat(captured).as("nothing is submitted").isEmpty();
+            assertThat(stored(record.keyId())).isEqualTo(record);
+        }
+
+        private Supplier<Promise<Option<String>>> leg(Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier) {
+            return BootstrapAdminKeyLeg.bootstrapAdminKeyLeg(() -> kvStore, () -> true, applier, secret());
+        }
+
+        private Promise<List<Object>> applyAfter(KVCommand<AetherKey> earlier, List<KVCommand<AetherKey>> commands) {
+            commit(List.of(earlier));
+
+            return applyTo(kvStore, commands);
+        }
+
+        private ApiKeyValue bootstrapRecord() {
+            return ApiKeyValue.apiKeyValue(BootstrapAdminKeyLeg.KEY_ID, "deadbeef", 0L, AuthorizationRole.ADMIN.name());
+        }
+
+        private AetherValue stored(String keyId) {
+            return kvStore.get(ApiKeyKey.apiKeyKey(keyId)).unwrap();
+        }
+
+        private int auditCount() {
+            var audits = new ArrayList<ApiKeyAuditValue>();
+
+            kvStore.forEach(ApiKeyAuditKey.class, ApiKeyAuditValue.class, (_, value) -> audits.add(value));
+
+            return audits.size();
+        }
+
+        private long wayBackWarnings() {
+            return capture.messages().stream().filter(message -> message.contains(WAY_BACK)).count();
+        }
+    }
+
     /// One leg over its OWN empty store, so determinism and separation are measured across
     /// independent registrations rather than against shared state.
     private static Promise<Option<String>> runFreshLeg(Option<String> clusterSecret) {
         var store = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), stubSerializer(), stubDeserializer());
+
+        seedLeader(store, 1L);
 
         return BootstrapAdminKeyLeg.bootstrapAdminKeyLeg(() -> store,
                                                          () -> true,
@@ -229,9 +397,17 @@ class BootstrapAdminKeyLegTest {
 
     private static Promise<List<Object>> applyTo(KVStore<AetherKey, AetherValue> store,
                                                  List<KVCommand<AetherKey>> commands) {
-        store.process(store.createBatch(commands));
+        return Promise.success(store.process(store.createBatch(commands)));
+    }
 
-        return Promise.success(List.of());
+    /// The committed leader the leg's transaction names: `viewSequence` tells one election from the next.
+    private static void seedLeader(KVStore<AetherKey, AetherValue> store, long viewSequence) {
+        store.process(store.createBatch(List.of(put(LeaderKey.INSTANCE, LeaderValue.leaderValue(LEADER, viewSequence)))));
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static KVCommand<AetherKey> put(StructuredKey key, Object value) {
+        return (KVCommand<AetherKey>) new KVCommand.Put(key, value);
     }
 
     private void commit(List<KVCommand<AetherKey>> commands) {
