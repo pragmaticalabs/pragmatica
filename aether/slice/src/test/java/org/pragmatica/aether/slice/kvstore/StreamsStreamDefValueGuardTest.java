@@ -5,6 +5,8 @@ package org.pragmatica.aether.slice.kvstore;
 
 import org.pragmatica.aether.slice.ConsistencyMode;
 import org.pragmatica.aether.slice.StreamCompression;
+import org.pragmatica.aether.slice.StreamDeclaration;
+import org.pragmatica.aether.slice.TruncationDeclaration;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionCombinator;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.RetentionPolicy;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamDefValue;
@@ -20,7 +22,8 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// #1883, durability only increases: `StreamDefValue.admitsFrom` is the one enforcer, so a leader transaction that lowers `rf` or `cf`, changes
-/// the partitions or the storage instance, or revives a tombstoned stream is refused by the applier and applies none of its mutations. Every
+/// the partitions or the storage instance, or revives a tombstoned stream is refused by the applier and applies none of its mutations. So is a
+/// change of maximum event size, encryption key id or truncation, which are fixed for a stream's life. Every
 /// refusal is paired with the legal twin that differs from it in one component.
 class StreamsStreamDefValueGuardTest {
     private static final long CREATED = 1_700_000_000_000L;
@@ -46,6 +49,26 @@ class StreamsStreamDefValueGuardTest {
 
     private static StreamSettings settings(long maxEventSizeBytes) {
         return StreamSettings.streamSettings(maxEventSizeBytes, ConsistencyMode.EVENTUAL, StreamCompression.NONE, Option.none(), Option.none());
+    }
+
+    private static StreamSettings encryptedWith(String keyId) {
+        return StreamSettings.streamSettings(1_048_576L,
+                                             ConsistencyMode.EVENTUAL,
+                                             StreamCompression.NONE,
+                                             Option.some(keyId),
+                                             Option.none());
+    }
+
+    /// A declaration with truncation after `groupIdleExpiryMs`, none for none, and the expected ingress, which is not a fixed setting.
+    private static StreamSettings declaring(Option<Long> groupIdleExpiryMs, long ingress) {
+        var truncation = groupIdleExpiryMs.map(idle -> TruncationDeclaration.truncationDeclaration(Option.none(), Option.some(idle)));
+        var declaration = StreamDeclaration.streamDeclaration(Option.none(), truncation, Option.none(), Option.some(ingress));
+
+        return StreamSettings.streamSettings(1_048_576L,
+                                             ConsistencyMode.EVENTUAL,
+                                             StreamCompression.NONE,
+                                             Option.none(),
+                                             Option.some(declaration));
     }
 
     private static StreamDefValue with(StreamDefValue from, long incarnation, StreamSettings settings) {
@@ -104,10 +127,51 @@ class StreamsStreamDefValueGuardTest {
     @Test
     void settingsChange_ofTheSameIncarnation_isAdmitted() {
         var from = active();
-        var to = with(from, INCARNATION, settings(4_096L));
+        var settings = StreamSettings.streamSettings(1_048_576L,
+                                                     ConsistencyMode.STRONG,
+                                                     StreamCompression.NONE,
+                                                     Option.none(),
+                                                     Option.none());
+        var to = with(from, INCARNATION, settings);
 
-        assertThat(kv.step(Option.some(from), to)).as("maxEventSizeBytes 1048576 -> 4096").isTrue();
+        assertThat(kv.step(Option.some(from), to)).as("consistencyMode EVENTUAL -> STRONG").isTrue();
         assertThat(kv.stored()).as("the new settings are committed").isEqualTo(to);
+    }
+
+    @Test
+    void maxEventSizeChange_isRefused() {
+        var from = active();
+
+        assertRefused(from, with(from, INCARNATION, settings(4_096L)), "maxEventSizeBytes 1048576 -> 4096");
+        assertRefused(from, with(from, INCARNATION, settings(2_097_152L)), "maxEventSizeBytes 1048576 -> 2097152");
+    }
+
+    @Test
+    void encryptionKeyIdChange_isRefused() {
+        var plain = active();
+        var encrypted = with(plain, INCARNATION, encryptedWith("key-1"));
+
+        assertRefused(plain, encrypted, "encryptionKeyId none -> key-1");
+        assertRefused(encrypted, plain, "encryptionKeyId key-1 -> none");
+        assertRefused(encrypted, with(plain, INCARNATION, encryptedWith("key-2")), "encryptionKeyId key-1 -> key-2");
+    }
+
+    @Test
+    void truncationChange_isRefused() {
+        var undeclared = active();
+        var truncated = with(undeclared, INCARNATION, declaring(Option.some(1_000L), 10L));
+
+        assertRefused(undeclared, truncated, "truncation none -> declared");
+        assertRefused(truncated, undeclared, "truncation declared -> none");
+        assertRefused(truncated, with(undeclared, INCARNATION, declaring(Option.some(2_000L), 10L)), "truncation 1000 -> 2000");
+    }
+
+    @Test
+    void declarationChange_keepingTruncation_isAdmitted() {
+        var from = with(active(), INCARNATION, declaring(Option.some(1_000L), 10L));
+        var to = with(from, INCARNATION, declaring(Option.some(1_000L), 20L));
+
+        assertThat(kv.step(Option.some(from), to)).as("expected ingress 10 -> 20, truncation unchanged").isTrue();
     }
 
     @Test
