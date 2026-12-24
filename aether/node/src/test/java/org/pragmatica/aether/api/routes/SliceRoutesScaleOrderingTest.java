@@ -188,18 +188,43 @@ class SliceRoutesScaleOrderingTest {
         assertThat(committedTarget().map(SliceTargetValue::owningBlueprint)).isEqualTo(Option.some(Option.some(BLUEPRINT_ID)));
     }
 
-    /// Two blueprints declare the slice and no target says which one owns it. Red when: the scale picks one of them by read order.
+    /// Two blueprints declare the slice and no target says which one owns it. A target created here would name no owner, and no blueprint
+    /// could change or remove it afterwards. Red when: the scale creates it, or picks one of the blueprints by read order.
     @Test
-    void scaleCreate_twoBlueprintsDeclareTheSlice_namesNoOwner() {
+    void scaleCreate_twoBlueprintsDeclareTheSlice_isRefusedAndCreatesNoTarget() {
         var other = BlueprintId.blueprintId("org.example:other-app:1.0.0").unwrap();
 
         commit(new KVCommand.Put<>(AppBlueprintKey.appBlueprintKey(other), blueprintOf(other, SLICE)));
-        var response = scaleTo(4);
+        var response = answeredOrSubmitted(4);
+
+        commitAllAsTheyArrive();
+
+        assertThat(status(response)).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(response.join().body()).contains(BLUEPRINT_ID.asString(), other.asString());
+        assertThat(committedTarget()).as("no target without an owner").isEqualTo(Option.none());
+    }
+
+    /// Versions of one blueprint are one owner. Red when: the refusal counts blueprint records instead of blueprints.
+    @Test
+    void scaleCreate_twoVersionsOfOneBlueprintDeclareTheSlice_createsATargetOwnedByTheBlueprint() {
+        var next = BlueprintId.blueprintId(BLUEPRINT_ID.base().asString() + ":9.0.0").unwrap();
+
+        commit(new KVCommand.Put<>(AppBlueprintKey.appBlueprintKey(next), blueprintOf(next, SLICE)));
+        var response = answeredOrSubmitted(4);
 
         commitAllAsTheyArrive();
 
         assertThat(status(response)).isEqualTo(HttpStatus.OK);
-        assertThat(committedTarget().map(SliceTargetValue::owningBlueprint)).isEqualTo(Option.some(Option.none()));
+        assertThat(committedTarget().flatMap(SliceTargetValue::owningBlueprint).map(BlueprintId::base)).isEqualTo(Option.some(BLUEPRINT_ID.base()));
+    }
+
+    /// A refusal answers without a submission, so waiting for one would time out.
+    private CompletableFuture<SliceRoutesScaleFloorTest.RecordingResponseWriter> answeredOrSubmitted(int instances) {
+        var response = CompletableFuture.supplyAsync(() -> SliceRoutesScaleFloorTest.scale(node(), instances));
+
+        Awaitility.await().atMost(Duration.ofSeconds(5)).until(() -> response.isDone() || heldCount() > 0);
+
+        return response;
     }
 
     private CompletableFuture<SliceRoutesScaleFloorTest.RecordingResponseWriter> scaleTo(int instances) {
