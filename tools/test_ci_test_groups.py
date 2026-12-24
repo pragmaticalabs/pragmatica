@@ -157,34 +157,35 @@ class CiTestGroupsTest(unittest.TestCase):
         report(reports, "nested-profile-free", "surefire-reports", "x.DeepIT", ("x.DeepIT", "t", False))  # surefire's, not failsafe's
         report(reports, "a", "failsafe-reports", "x.ShardIT", ("x.ShardIT", "t", False))  # another module's class of that name
         report(reports, "ember", "failsafe-reports", "x.ShardIT")  # a report without a testcase ran nothing
-        problems, *rest = groups.verify_its(reports, rows, self.root)
+        problems, *rest = groups.verify_its(reports, rows, self.root, {})
         self.assertEqual([p.split(" has no testcase")[0] for p in problems], ["ember: x.ShardIT", "nested-profile-free: x.DeepIT"])
         self.assertEqual(rest, [["LoaderIT"], [], []])
         report(reports, "ember", "failsafe-reports", "x.ShardIT", ("x.ShardIT", "t", False))
         report(reports, "nested-profile-free", "failsafe-reports", "x.DeepIT$Inner", ("x.DeepIT$Inner", "t", False))  # @Nested only
-        self.assertEqual(groups.verify_its(reports, rows, self.root), ([], ["x.ShardIT", "LoaderIT", "x.DeepIT"], [], []))
+        self.assertEqual(groups.verify_its(reports, rows, self.root, {}), ([], ["x.ShardIT", "LoaderIT", "x.DeepIT"], [], []))
 
     def test_an_it_class_in_a_module_no_group_tests_fails(self):
         write(self.root / "agg/c/src/test/java/OrphanIT.java", "class OrphanIT {}")
         reports = self.root / "reports"
-        problems, *rest = groups.verify_its(reports, [("g2", "nested-profile-free")], self.root)
+        problems, *rest = groups.verify_its(reports, [("g2", "nested-profile-free")], self.root, {})
         self.assertEqual([p.split(" has no testcase")[0] for p in problems], ["agg/c: OrphanIT"])
         self.assertEqual(rest, [[], [], ["LoaderIT (g2)"]])  # g2 left no plan file: it did not run, which is no evidence
 
-    def test_an_it_class_whose_every_testcase_was_skipped_fails_unless_its_source_marks_the_class(self):
+    def test_an_it_class_whose_every_testcase_was_skipped_needs_an_exception_that_dies_with_its_reason(self):
         reports, rows = self.root / "reports", [("g2", "nested-profile-free")]
         write(reports / "test-group-g2.txt", "nested-profile-free")
+
+        def verify(*exceptions):
+            return groups.verify_its(reports, rows, self.root, dict.fromkeys(exceptions, "why"))
+        self.assertIn("LoaderIT has no testcase", verify("LoaderIT")[0][0])  # failsafe reports a skipped class; no report is another defect
         report(reports, "nested-profile-free", "failsafe-reports", "LoaderIT", ("LoaderIT", "t", True), ("LoaderIT", "u", True))
-        loader = self.root / "nested-profile-free/src/test/java/LoaderIT.java"
-        for text in ("class LoaderIT {}", "class LoaderIT {\n    @Disabled\n    @Test void t() {}\n}"):
-            write(loader, text)
-            self.assertEqual(groups.verify_its(reports, rows, self.root), (
-                ["nested-profile-free: LoaderIT skipped every testcase and its source has no class-level @Disabled/@EnabledIf... mark"], [], [], []))
-        for mark in ("@Disabled", '@EnabledIfSystemProperty(named = "x", matches = ".+")'):
-            write(loader, f"{mark}\nclass LoaderIT {{}}")
-            self.assertEqual(groups.verify_its(reports, rows, self.root), ([], [], ["LoaderIT"], []), mark)
-        shutil.rmtree(reports / "nested-profile-free")  # a marked class still reports its skips, so no report means failsafe did not select it
-        self.assertIn("LoaderIT has no testcase", groups.verify_its(reports, rows, self.root)[0][0])
+        self.assertEqual(verify(), (["nested-profile-free: LoaderIT skipped every testcase: make it run, or add it to SKIPPED_ITS with "
+                                     "the reason"], [], [], []))
+        self.assertEqual(verify("LoaderIT"), ([], [], ["LoaderIT"], []))
+        self.assertEqual(verify("LoaderIT", "x.GoneIT"), (["x.GoneIT is in SKIPPED_ITS and is no *IT class of the reactor: remove its entry"],
+                                                          [], ["LoaderIT"], []))
+        report(reports, "nested-profile-free", "failsafe-reports", "LoaderIT", ("LoaderIT", "t", False), ("LoaderIT", "u", True))
+        self.assertEqual(verify("LoaderIT"), (["nested-profile-free: LoaderIT is in SKIPPED_ITS and runs: remove its entry"], ["LoaderIT"], [], []))
 
     def test_only_an_it_class_quarantined_as_a_whole_needs_no_report(self):
         loader = self.root / "nested-profile-free/src/test/java/LoaderIT.java"
@@ -192,7 +193,7 @@ class CiTestGroupsTest(unittest.TestCase):
         self.assertEqual(groups.it_classes(self.root), [])
         for text in ('class LoaderIT {\n    @Tag("quarantine")\n    @Test void t() {}\n}', '@Tag("Slow")\nclass LoaderIT {}'):
             write(loader, text)  # failsafe excludes only quarantine, and a method-level tag leaves the class's other tests
-            self.assertEqual(groups.it_classes(self.root), [("nested-profile-free", "LoaderIT", False)], text)
+            self.assertEqual(groups.it_classes(self.root), [("nested-profile-free", "LoaderIT")], text)
 
     def test_regenerate_balances_by_measured_time_and_keeps_examples_together(self):
         # names sort against their weights, so name order would give [135, 90], not LPT's [125, 100]

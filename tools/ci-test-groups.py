@@ -32,8 +32,12 @@ HAS_TESTS = re.compile(r"@(Test|ParameterizedTest|RepeatedTest|TestFactory|TestT
 # module whose every test class is tagged so writes no report: it is not a module with tests (ember-shard.py's same rule).
 EXCLUDED_CLASS_TAG = re.compile(r'^@Tag\("(Infinite|Slow|Benchmark|S3|quarantine)"\)', re.MULTILINE)
 QUARANTINED_CLASS = re.compile(r'^@Tag\("quarantine"\)', re.MULTILINE)  # the one tag the root pom's failsafe excludes
-# A class-level @Disabled, @DisabledIf..., @EnabledIf...: the source itself says that the whole class may be skipped.
-DISABLED_CLASS = re.compile(r"^@(Disabled|Enabled)\w*", re.MULTILINE)
+# *IT classes whose every testcase is skipped in CI, with the reason. An entry fails verify-reports once its class runs or is gone.
+SKIPPED_ITS = {
+    "org.pragmatica.aether.environment.hetzner.HetznerCloudIT": "needs a paid Hetzner Cloud account",
+    "org.pragmatica.terra.examples.DatabaseApplicationsIT":
+        "needs a PostgreSQL server named by -Dterra.test.jdbcUrl; no CI job starts one or passes the property",
+}
 
 
 def _pom_modules(text):
@@ -66,7 +70,7 @@ def modules_with_tests(root=ROOT):
 
 
 def it_classes(root=ROOT):
-    """(module, class name, marked disabled) of every src/test/java/**/*IT.java in the reactor that a CI group must run. A class tagged
+    """(module, class name) of every src/test/java/**/*IT.java in the reactor that a CI group must run. A class tagged
     quarantine at class level is the quarantine job's; every other *IT class counts, whatever its text says. The package is
     the declared one: javac accepts a source whose directory differs from it, and the report carries the declared name."""
     found = []
@@ -75,8 +79,7 @@ def it_classes(root=ROOT):
             text = path.read_text(errors="replace")
             package = re.search(r"^package\s+([\w.]+)\s*;", text, re.MULTILINE)
             if not QUARANTINED_CLASS.search(text):
-                found.append((module, f"{package.group(1)}.{path.stem}" if package else path.stem,
-                              bool(DISABLED_CLASS.search(text))))
+                found.append((module, f"{package.group(1)}.{path.stem}" if package else path.stem))
     return found
 
 
@@ -169,15 +172,18 @@ def verify_reports(report_dir, rows):
     return problems, totals
 
 
-def verify_its(report_dir, rows, root=ROOT):
-    """(problems, executed, disabled, unjudged) for the reactor's *IT classes against the failsafe reports under report_dir (#3517).
+def verify_its(report_dir, rows, root=ROOT, exceptions=SKIPPED_ITS):
+    """(problems, executed, skipped, unjudged) for the reactor's *IT classes against the failsafe reports under report_dir (#3517).
     The reports say what Maven ran, so no pom is read here: an unbound, skipped or excluded class has no testcase, whatever caused
     it. The classes come from the sources of the whole reactor, so one in a module that no group tests is a problem too.
-    `disabled`: every testcase skipped, and the source marks the class so. `unjudged`: the class's group left no plan file
+    `skipped`: every testcase skipped, and `exceptions` says why. `unjudged`: the class's group left no plan file
     (test-group-<group>.txt, in every group's artifact), so the group did not run and its silence says nothing."""
     owners = {module: owner for owner, module in rows if not owner.startswith("job:")}
-    problems, executed, disabled, unjudged = [], [], [], []
-    for module, name, marked in it_classes(root):
+    classes = it_classes(root)
+    problems = [f"{name} is in SKIPPED_ITS and is no *IT class of the reactor: remove its entry"
+                for name in sorted(set(exceptions) - {n for _, n in classes})]
+    executed, skipped, unjudged = [], [], []
+    for module, name in classes:
         if module in owners and not (Path(report_dir) / f"test-group-{owners[module]}.txt").is_file():
             unjudged.append(f"{name} ({owners[module]})")
             continue
@@ -185,15 +191,17 @@ def verify_its(report_dir, rows, root=ROOT):
                  for c in ET.parse(p).getroot().iter("testcase") if c.get("classname", "").split("$")[0] == name]
         if any(c.find("skipped") is None for c in cases):
             executed.append(name)
-        elif cases and marked:
-            disabled.append(name)
+            if name in exceptions:
+                problems.append(f"{module}: {name} is in SKIPPED_ITS and runs: remove its entry")
+        elif cases and name in exceptions:
+            skipped.append(name)
         elif cases:
-            problems.append(f"{module}: {name} skipped every testcase and its source has no class-level @Disabled/@EnabledIf... mark")
+            problems.append(f"{module}: {name} skipped every testcase: make it run, or add it to SKIPPED_ITS with the reason")
         else:
             problems.append(f"{module}: {name} has no testcase in any test group's failsafe reports: it ran nowhere. Give the module a "
                             f"test group, bind maven-failsafe-plugin in it and check its skip, phase, includes and excludes; rename a "
                             f"class that is no test; tag the class when all its tests are quarantined")
-    return problems, executed, disabled, unjudged
+    return problems, executed, skipped, unjudged
 
 
 def module_seconds(report_dir):
@@ -266,10 +274,10 @@ def main(argv=None):
         for group, (modules, cases) in sorted(totals.items()):
             print(f"{group}: {modules} module(s), {cases} testcase(s)", file=sys.stderr)
         print(f"total: {sum(c for _, c in totals.values())} testcase(s)", file=sys.stderr)
-        it_problems, executed, disabled, unjudged = verify_its(args.dir, rows)
+        it_problems, executed, skipped, unjudged = verify_its(args.dir, rows)
         problems += it_problems
-        print(f"*IT classes: {len(executed)} executed, {len(disabled)} disabled by their source ({', '.join(disabled) or 'none'}), "
-              f"{len(it_problems)} problem(s)\n"
+        print(f"*IT classes: {len(executed)} executed, {len(skipped)} skipped as listed, {len(it_problems)} problem(s)\n"
+              + "".join(f"  skipped: {name}: {SKIPPED_ITS[name]}\n" for name in skipped) +
               f"*IT classes not judged, their group did not run: {', '.join(unjudged) or 'none'}\n"
               f"not seen here: modules outside the default reactor (profiles), classes tagged quarantine, single skipped tests",
               file=sys.stderr)
