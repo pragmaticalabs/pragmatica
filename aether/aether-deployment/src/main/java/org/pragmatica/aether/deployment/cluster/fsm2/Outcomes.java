@@ -356,10 +356,12 @@ public sealed interface Outcomes {
                                                         attempt);
         var outcomeKey = new DeploymentOutcomeKey(id);
         var previous = apply.flatMap(DeploymentApplyValue::previous);
+        var newer = previous.flatMap(restored -> newerPublish(m, id, restored));
+        var putBack = previous.filter(_ -> newer.isEmpty());
         var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>();
         // The targets go first: the notifications follow the order of the mutations, and the removal of the rolled-back version reads the owner a
         // target names.
-        mutations.addAll(restoredTargets(m, ctx, blueprint, previous));
+        mutations.addAll(restoredTargets(m, ctx, blueprint, putBack));
         mutations.addAll(restoration(m, id, blueprint, previous, attempt));
         mutations.add(new KVCommand.Mutation<>(outcomeKey,
                                                committed.map(v -> (AetherValue) v),
@@ -367,12 +369,36 @@ public sealed interface Outcomes {
         apply.onPresent(value -> mutations.add(new KVCommand.Mutation<>(new DeploymentApplyKey(id),
                                                                         Option.some((AetherValue) value),
                                                                         Option.none())));
+        var witnesses = newer.map(value -> List.of(Blueprints.ownerWitness(m,
+                                                                           value.blueprint().id())))
+                             .or(() -> overtakerWitnesses(m, blueprint, putBack));
+
         Outbox.direct(m,
-                      TxDraft.draft(SubmitKind.ROLLBACK, new AppBlueprintKey(id), mutations).withGuards(overtakerWitnesses(m,
-                                                                                                                           blueprint,
-                                                                                                                           previous)));
+                      TxDraft.draft(SubmitKind.ROLLBACK, new AppBlueprintKey(id), mutations).withGuards(witnesses));
 
         return m;
+    }
+
+    /// #4395: the committed row of the version the rollback of `id` restores, if that version was published again after `restored` was recorded.
+    /// The rollback leaves that publish its row and its targets, and witnesses the row, so a publish deleted meanwhile refuses the rollback.
+    /// The row a rolled-back publish left is `restored` under the attempt of that publish: it is no newer publish.
+    private static Option<AppBlueprintValue> newerPublish(ClusterModel m, BlueprintId id, AppBlueprintValue restored) {
+        var restoredId = restored.blueprint().id();
+
+        return m.blueprints.get(restoredId)
+                           .filter(_ -> !restoredId.equals(id))
+                           .filter(committed -> !committed.attemptId()
+                                                          .equals(restored.attemptId()))
+                           .filter(committed -> !committed.equals(underAttempt(restored,
+                                                                               committed.attemptId())));
+    }
+
+    private static AppBlueprintValue underAttempt(AppBlueprintValue value, String attempt) {
+        return AppBlueprintValue.appBlueprintValue(value.blueprint(),
+                                                   value.registerOnly(),
+                                                   attempt,
+                                                   value.declaredRoutes(),
+                                                   value.publishedAt());
     }
 
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> restoredTargets(ClusterModel m,
@@ -403,7 +429,8 @@ public sealed interface Outcomes {
     /// R-4.1.2: `previous` is the same-id value the attempt overwrote, or the blueprint of the prior committed version
     /// (a different id), or none, which means delete. A same-id restore carries the rolled-back attempt's id so the
     /// ROLLED_BACK terminal attributes to the committed blueprint and closes it (#972); a different-id restore keeps its own
-    /// committed attempt id and the rolled-back blueprint is removed. Targets of slices the attempt added go with it.
+    /// committed attempt id and the rolled-back blueprint is removed, unless a newer publish of that id stands ([#newerPublish]). Targets of
+    /// slices the attempt added go with it.
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> restoration(ClusterModel m,
                                                                                 BlueprintId id,
                                                                                 Option<AppBlueprintValue> rolledBack,
@@ -427,27 +454,25 @@ public sealed interface Outcomes {
                                    String attempt,
                                    List<KVCommand.Mutation<AetherKey, AetherValue>> mutations) {
         var restoredId = restored.blueprint().id();
+        var newer = newerPublish(m, id, restored);
 
         if (restoredId.equals(id)) {
-            var value = AppBlueprintValue.appBlueprintValue(restored.blueprint(),
-                                                            restored.registerOnly(),
-                                                            attempt,
-                                                            restored.declaredRoutes(),
-                                                            restored.publishedAt());
-
             mutations.add(new KVCommand.Mutation<>(new AppBlueprintKey(id),
                                                    rolledBack.map(v -> (AetherValue) v),
-                                                   Option.some((AetherValue) value)));
+                                                   Option.some((AetherValue) underAttempt(restored, attempt))));
         } else {
-            mutations.add(new KVCommand.Mutation<>(new AppBlueprintKey(restoredId),
-                                                   m.blueprints.get(restoredId).map(v -> (AetherValue) v),
-                                                   Option.some((AetherValue) restored)));
+            if (newer.isEmpty()) {
+                mutations.add(new KVCommand.Mutation<>(new AppBlueprintKey(restoredId),
+                                                       m.blueprints.get(restoredId).map(v -> (AetherValue) v),
+                                                       Option.some((AetherValue) restored)));
+            }
+
             mutations.add(new KVCommand.Mutation<>(new AppBlueprintKey(id),
                                                    rolledBack.map(v -> (AetherValue) v),
                                                    Option.none()));
         }
 
-        rolledBack.onPresent(rolled -> mutations.addAll(removedTargets(m, rolled, restored)));
+        rolledBack.onPresent(rolled -> mutations.addAll(removedTargets(m, rolled, newer.or(restored))));
 
         return true;
     }
