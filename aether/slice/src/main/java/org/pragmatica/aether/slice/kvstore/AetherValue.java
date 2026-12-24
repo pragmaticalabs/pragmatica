@@ -27,6 +27,7 @@ import org.pragmatica.aether.slice.SliceLoadingFailure;
 import org.pragmatica.aether.slice.SliceLoadingFailure.Unrecognised;
 import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.StreamConfig;
+import org.pragmatica.aether.slice.StreamConfigChange;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
@@ -1439,6 +1440,8 @@ public sealed interface AetherValue {
         }
     }
 
+    /// The stages of a canary are two lists of equal length, one entry per stage: the share of traffic on the new version in percent, and
+    /// the observation time in minutes. Both are empty for the other strategies.
     record DeploymentValue(String deploymentId,
                            String blueprintId,
                            String oldVersion,
@@ -1446,13 +1449,38 @@ public sealed interface AetherValue {
                            String strategy,
                            String state,
                            String routing,
-                           String strategyConfig,
+                           List<Integer> canaryStagePercents,
+                           List<Integer> canaryStageMinutes,
                            String thresholds,
                            String cleanupPolicy,
                            String artifacts,
                            int newInstances,
                            long createdAt,
                            long updatedAt) implements AetherValue {
+        public DeploymentValue {
+            canaryStagePercents = List.copyOf(canaryStagePercents);
+            canaryStageMinutes = List.copyOf(canaryStageMinutes);
+        }
+
+        /// The same record in another state. Every other field keeps its stored value, readable or not.
+        public DeploymentValue withState(String newState, long newUpdatedAt) {
+            return new DeploymentValue(deploymentId,
+                                       blueprintId,
+                                       oldVersion,
+                                       newVersion,
+                                       strategy,
+                                       newState,
+                                       routing,
+                                       canaryStagePercents,
+                                       canaryStageMinutes,
+                                       thresholds,
+                                       cleanupPolicy,
+                                       artifacts,
+                                       newInstances,
+                                       createdAt,
+                                       newUpdatedAt);
+        }
+
         public static DeploymentValue deploymentValue(String deploymentId,
                                                       String blueprintId,
                                                       String oldVersion,
@@ -1460,7 +1488,8 @@ public sealed interface AetherValue {
                                                       String strategy,
                                                       String state,
                                                       String routing,
-                                                      String strategyConfig,
+                                                      List<Integer> canaryStagePercents,
+                                                      List<Integer> canaryStageMinutes,
                                                       String thresholds,
                                                       String cleanupPolicy,
                                                       String artifacts,
@@ -1474,7 +1503,8 @@ public sealed interface AetherValue {
                                        strategy,
                                        state,
                                        routing,
-                                       strategyConfig,
+                                       canaryStagePercents,
+                                       canaryStageMinutes,
                                        thresholds,
                                        cleanupPolicy,
                                        artifacts,
@@ -3551,24 +3581,63 @@ public sealed interface AetherValue {
         }
 
         public boolean isInGracePeriod() {
-            return isRevoked()
-                   && revokedAt > 0
-                   && System.currentTimeMillis() < revokedAt + gracePeriodMs;
+            return isRevoked() && isValidForAuth();
         }
 
+        /// Valid before the end computed from this record; neither [#withRevoked] nor [#withExpired] moves that end
+        /// later.
         public boolean isValidForAuth() {
-            return isActive() || isInGracePeriod();
+            return System.currentTimeMillis() < validUntil();
         }
 
+        /// The key stays valid for `gracePeriod` milliseconds from now, never past its expiry or the end of an earlier
+        /// revocation. A repeated revocation keeps the first `revokedAt`.
         public ApiKeyValue withRevoked(long gracePeriod) {
+            var now = System.currentTimeMillis();
+            var firstRevokedAt = isRevoked() && revokedAt > 0
+                                 ? revokedAt
+                                 : now;
+
             return new ApiKeyValue(keyId,
                                    keyHash,
                                    createdAt,
                                    expiresAt,
                                    REVOKED,
-                                   System.currentTimeMillis(),
-                                   gracePeriod,
+                                   firstRevokedAt,
+                                   graceFrom(firstRevokedAt, now, gracePeriod),
                                    authorizationRole);
+        }
+
+        /// A requested grace past the range of `long` is cut to the largest end a record can hold.
+        private long graceFrom(long firstRevokedAt, long now, long requested) {
+            var end = Math.min(validUntil(), endOfGrace(now, Math.min(requested, Long.MAX_VALUE - now)));
+
+            return now < end
+                   ? Math.max(0L, end - firstRevokedAt)
+                   : 0L;
+        }
+
+        /// The first moment the key is no longer valid; not positive when it is not valid at any time.
+        private long validUntil() {
+            return switch (status) {
+                case ACTIVE -> expiry();
+                case REVOKED -> Math.min(expiry(), endOfGrace(revokedAt, gracePeriodMs));
+                case null, default -> 0L;
+            };
+        }
+
+        private long expiry() {
+            return expiresAt > 0
+                   ? expiresAt
+                   : Long.MAX_VALUE;
+        }
+
+        /// No grace means no validity, whatever the clock of the reading node says. A sum past the range of `long` is
+        /// negative, so such a record is not valid at any time.
+        private static long endOfGrace(long from, long grace) {
+            return from <= 0 || grace <= 0
+                   ? 0L
+                   : from + grace;
         }
 
         public ApiKeyValue withExpired() {
@@ -3681,7 +3750,11 @@ public sealed interface AetherValue {
     /// #1278: fenced on the stream's incarnation ([IncarnationFenced]), so while a life of the name is committed no
     /// other life can commit over it — concurrent first creates resolve first-wins, and a recreate commits only after
     /// the removal of the old life has applied.
-    record StreamConfigValue(StreamConfig config, long createdAt) implements AetherValue, IncarnationFenced, AssignmentTokenBearing {
+    ///
+    /// #3564: also [TransitionFenced], for the writes the life fence admits (the same life, or a committed incarnation of 0): a
+    /// config that changes a setting fixed for the life of a stream ([StreamConfigChange#refusedChange]) is refused, whoever
+    /// writes it. So a node that holds the stream and a node that first sees it from the committed value enforce the same ones.
+    record StreamConfigValue(StreamConfig config, long createdAt) implements AetherValue, IncarnationFenced, TransitionFenced, AssignmentTokenBearing {
         @Override
         public long fenceIncarnation() {
             return config.incarnation();
@@ -3691,6 +3764,28 @@ public sealed interface AetherValue {
         @Override
         public Object guardToken() {
             return config.incarnation();
+        }
+
+        /// A first write is always admitted. A committed value of another type cannot sit under the key; it is read as no value.
+        @Override
+        public boolean admitsFrom(Option<Object> committed) {
+            return committed.filter(StreamConfigValue.class::isInstance)
+                            .map(StreamConfigValue.class::cast)
+                            .flatMap(stored -> StreamConfigChange.refusedChange(stored.config(),
+                                                                                config))
+                            .isEmpty();
+        }
+
+        /// A stream may be destroyed in any state.
+        @Override
+        public boolean admitsRemoval() {
+            return true;
+        }
+
+        /// Every config is a legal first write, so a restore needs no exception.
+        @Override
+        public Option<Cause> restoreRefusal() {
+            return Option.none();
         }
 
         public static StreamConfigValue streamConfigValue(StreamConfig config) {
@@ -5443,6 +5538,50 @@ public sealed interface AetherValue {
         }
     }
 
+    /// #2981: whether a remote backup is configured for the cluster, as the leader committed it.
+    @Codec
+    enum BackupRemoteState {
+        NO_REMOTE,
+        REMOTE,
+        /// Wire sentinel required of every `@Codec` enum; not a state the leader records.
+        UNKNOWN
+    }
+
+    /// The committed fact "a remote backup is configured", under [AetherKey.BackupRemoteKey] (#2981). [LeaderAuthorized]: every write is a
+    /// `LeaderTransaction` mutation. [TransitionFenced]: once REMOTE is committed, NO_REMOTE is refused and so is the removal of the key.
+    /// A leader whose own configuration has no remote therefore cannot turn it off.
+    record BackupRemoteValue(BackupRemoteState state) implements AetherValue, LeaderAuthorized, TransitionFenced {
+        private static final Cause UNKNOWN_STATE = Causes.cause("The state of the remote backup setting is unknown");
+
+        public static BackupRemoteValue backupRemoteValue(BackupRemoteState state) {
+            return new BackupRemoteValue(state);
+        }
+
+        /// NO_REMOTE follows only itself or an absent key: over any other committed value, an undecodable state included, it could hide a remote.
+        @Override
+        public boolean admitsFrom(Option<Object> committed) {
+            return switch (state) {
+                case REMOTE -> true;
+                case NO_REMOTE -> committed.map(this::equals).or(true);
+                case UNKNOWN -> false;
+            };
+        }
+
+        /// Never: a removal followed by a first write of NO_REMOTE would be the refused step in two.
+        @Override
+        public boolean admitsRemoval() {
+            return false;
+        }
+
+        /// Only the codec sentinel is no legal state.
+        @Override
+        public Option<Cause> restoreRefusal() {
+            return state == BackupRemoteState.UNKNOWN
+                   ? Option.some(UNKNOWN_STATE)
+                   : Option.none();
+        }
+    }
+
     /// Where an admitted process stands (O3-1, q4 7.1): the identity facet of [NodeLifecycleValue]. `TERMINATED` is final (I-J8).
     @Codec
     enum IdentityState {
@@ -5898,6 +6037,30 @@ public sealed interface AetherValue {
             @Override
             public boolean admitsRemoval() {
                 return true;
+            }
+        }
+
+        /// How far the committed metadata of one partition has landed in the remote backup (#2981, `LandingMarkKey`): the term of the incarnation
+        /// whose backup carried it and the [PartitionMetaValue#revision] that backup held. [LeaderAuthorized]: only a leader transaction writes it.
+        /// [ScopedMonotonic] in the order `(term, revision)`: a mark of an older term, or of the same term at a lower revision, is refused; a newer
+        /// term may carry a lower revision.
+        ///
+        /// A removal followed by a first write cannot lower it either: the mark is removed only when the metadata of its partition is gone or goes in
+        /// the same transaction (`PresenceGuarded` on `LandingMarkKey`). No production code removes a partition's metadata. A removal of it must
+        /// remove this value in the same transaction, or a mark stays behind for a partition that is gone.
+        record LandingMarkValue(long term, long revision) implements AetherValue, LeaderAuthorized, ScopedMonotonic<Long> {
+            public static LandingMarkValue landingMarkValue(long term, long revision) {
+                return new LandingMarkValue(term, revision);
+            }
+
+            @Override
+            public Long scope() {
+                return term;
+            }
+
+            @Override
+            public long watermark() {
+                return revision;
             }
         }
 
