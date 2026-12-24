@@ -143,6 +143,22 @@ class ManagementForwardedSecurityContextTest {
         }
     }
 
+    /// The server's departure path drops what was kept for the departed node: its next refused forward, well inside the
+    /// same minute, is logged again instead of being counted against the line written before it left.
+    @Test
+    void onMemberDeparted_forgetsTheRefusalLimitOfTheDepartedSender() {
+        var owner = refusingServer(SecurityError.INVALID_API_KEY);
+
+        try (var capture = LogCapture.capture(KEY_REFUSALS_LOGGER, Level.WARN, false)) {
+            owner.onHttpForwardRequest(forwardRequest(SENDER, "req-before"));
+            owner.onMemberDeparted(SENDER);
+            owner.onHttpForwardRequest(forwardRequest(SENDER, "req-after"));
+
+            assertThat(capture.messages()).hasSize(2);
+            assertThat(capture.messages().getLast()).contains("req-after");
+        }
+    }
+
     /// Control: a refusal that has nothing to do with a missing key entry says nothing about the configuration file.
     @Test
     void forwardedRequest_refusedForAnotherReason_doesNotPointToTheConfigurationFile() {
