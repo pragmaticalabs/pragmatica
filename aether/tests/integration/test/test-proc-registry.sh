@@ -147,7 +147,7 @@ n_sdv=$(grep -v '^[[:space:]]*#' "${INTEG_DIR}/test/test-scale-down-victims.sh" 
 n_poll_len=$(body_of "${INTEG_DIR}/lib/common.sh" poll_until | wc -l | tr -d ' ')
 # Every raw signalling kill in lib/ lives in the reaper (four lines) or is the generation.sh self-abort; kill -0 is a probe, and
 # remote_exec / docker strings run on another host.
-n_lib=$(/usr/bin/grep -nE '(^|[^[:alnum:]_.-])kill( |$)' "${INTEG_DIR}"/lib/*.sh | /usr/bin/grep -vE 'kill -0|^[^:]*:[0-9]+:[[:space:]]*#|remote_exec|docker kill|kill_node|kill not observed|refusing to kill|kill_out|kill_rc' | /usr/bin/grep -vcE 'lib/common.sh:(370|409|410|419):|lib/generation.sh:')
+n_lib=$(/usr/bin/grep -nE '(^|[^[:alnum:]_.-])kill( |$)' "${INTEG_DIR}"/lib/*.sh | /usr/bin/grep -vE 'kill -0|^[^:]*:[0-9]+:[[:space:]]*#|remote_exec|docker kill|kill_node|kill not observed|refusing to kill|kill_out|kill_rc' | /usr/bin/grep -vcE 'lib/common.sh:(385|424|425|434):|lib/generation.sh:')
 [ "$n_lib" = 0 ] && ok "P8b raw signalling kill outside the reaper and the generation.sh self-abort: 0" || fail "P8b $n_lib raw kill line(s) in lib/ outside the reaper"
 if [ "$n_load" = 0 ] && [ "$n_poll" = 0 ] && [ "$n_bg" = 0 ] && [ "$n_sdv" = 0 ] && [ "$n_poll_len" -gt 10 ]; then ok "P8 raw kill/pkill outside the reaper: load.sh $n_load, poll_until $n_poll (body of $n_poll_len lines), reap_bg_job $n_bg, test-scale-down-victims.sh $n_sdv"
 else fail "P8 load.sh=$n_load poll_until=$n_poll (body $n_poll_len lines) reap_bg_job=$n_bg scale-down-victims=$n_sdv"; fi
