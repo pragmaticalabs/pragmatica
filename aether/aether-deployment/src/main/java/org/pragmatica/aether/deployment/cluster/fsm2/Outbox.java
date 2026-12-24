@@ -900,7 +900,8 @@ public sealed interface Outbox {
             // #2834: the next flush drafts the difference between the family sets and the mirror the refusal corrected.
             case WARNINGS -> Warnings.unlanded(m, draft);
             case DIRECTIVE -> rederiveAssignment(m, ctx, draft);
-            // #4049: nothing else decides a rollback again before the apply deadline, because the failure's judgment has settled.
+            // #4049: decided again here, for the same failure. `Outcomes.rollbackMarked` does it only while the failure's mark stands, and a late put
+            // of the failed version's blueprint drops the mark in the batch that moves the target.
             case ROLLBACK -> moved(m, draft)
                              ? Outcomes.rollbackAgain(m, ctx, draft)
                              : rederiveByPair(m, ctx, draft);

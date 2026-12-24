@@ -1524,6 +1524,24 @@ class RebuildEquivalenceTest {
         assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
     }
 
+    /// The other blueprint is deleted while the rollback that left it the slice is in flight: that rollback is refused, and the next one puts the
+    /// target.
+    @Test
+    void rollback_theOtherBlueprintIsDeletedMeanwhile_createsTheTarget() {
+        var h = refusedAfterTheFreeSliceWasTaken(true);
+        var rollback = heldRollback(h);
+
+        h.holdKinds = Set.of(SubmitKind.TARGETS);
+        h.seedRemove(new AppBlueprintKey(OTHER));
+        h.seedRemove(new DeploymentOutcomeKey(OTHER));
+        h.drain();
+        assertThat(versionOf(h, BILLING)).as("control: BILLING is free again").isEqualTo(Option.none());
+        settleRefused(h, refusedHeld(h, rollback));
+        changeLeader(h, Order.SORTED);
+        assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+        assertTarget(h, BILLING, 1, Option.some(app("0.9.0")));
+    }
+
     /// 1.0.0 is published again while the rollback of its failed attempt is in flight: the refused rollback does not turn on the new attempt.
     @Test
     void rollback_publishedAgainMeanwhile_leavesTheNewAttempt() {
@@ -1542,18 +1560,18 @@ class RebuildEquivalenceTest {
         assertTarget(h, ORDERS_V3, 1, Option.some(app("1.0.0")));
     }
 
-    /// The leader is lost after its rollback was refused and before it decides again. The failure's judgment has settled, so the new leader rolls
-    /// back at the apply deadline, not before.
+    /// The leader is lost after its rollback was refused and before it decides again: the new leader rolls back for the mark of the failure, long
+    /// before the apply deadline.
     @Test
-    void rollback_leaderLostAfterTheRefusal_rollsBackAtTheDeadline() {
+    void rollback_leaderLostAfterTheRefusal_theNextOneRollsBack() {
         var h = failedWithItsRollbackHeld();
 
         scaleWhileHeld(h, 2);
         h.holdKinds = Set.of();
         changeLeader(h, Order.SORTED);
-        passDeadline(h, othersThanOrdersV1());
+        play(h, 2, othersThanOrdersV1());
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
-        assertThat(outcomeOf(h, "1.0.0").cause()).startsWith("apply-deadline-exceeded");
+        assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo(Outcomes.MARKED_CAUSE);
         assertTarget(h, ORDERS_OLD, 2, Option.some(app("0.9.0")));
     }
 
@@ -1612,6 +1630,19 @@ class RebuildEquivalenceTest {
     }
 
     private static FsmHarness rolledBackAfterTheFreeSliceWasTaken(boolean slowClock) {
+        var h = refusedAfterTheFreeSliceWasTaken(slowClock);
+        var next = heldRollback(h);
+
+        h.holdKinds = Set.of();
+        assertThat(h.applyHeld(next.correlationId())).as("control: the next rollback commits")
+                  .isInstanceOf(Settlement.Accepted.class);
+        h.settleHeld(next, new Settlement.Accepted());
+
+        return h;
+    }
+
+    /// The first rollback is refused, the next one is in flight.
+    private static FsmHarness refusedAfterTheFreeSliceWasTaken(boolean slowClock) {
         var h = world();
         var old = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD, BILLING);
 
@@ -1626,7 +1657,6 @@ class RebuildEquivalenceTest {
         var rollback = heldRollback(h);
         var other = blueprint(OTHER.asString(), false, "o1", slice(BILLING, 1, 1, Set.of()));
 
-        h.holdKinds = Set.of();
         publish(h, slowClock
                    ? AppBlueprintValue.appBlueprintValue(other.blueprint(), false, other.attemptId(), other.declaredRoutes(), 1L)
                    : publishedNow(h, other));
@@ -1651,6 +1681,13 @@ class RebuildEquivalenceTest {
         h.seed(new SliceTargetKey(ORDERS.base()), targetOf(h, ORDERS).withInstances(instances));
         h.drain();
         assertThat(h.applyHeld(rollback.correlationId())).as("control: the target moved")
+                  .isInstanceOf(Settlement.Refused.class);
+
+        return rollback;
+    }
+
+    private static ClusterEffect.Submit refusedHeld(FsmHarness h, ClusterEffect.Submit rollback) {
+        assertThat(h.applyHeld(rollback.correlationId())).as("control: the rollback is refused")
                   .isInstanceOf(Settlement.Refused.class);
 
         return rollback;

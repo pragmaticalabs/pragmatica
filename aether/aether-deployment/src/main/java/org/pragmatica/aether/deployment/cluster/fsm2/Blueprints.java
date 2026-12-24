@@ -47,6 +47,7 @@ public sealed interface Blueprints {
     String PLACEMENT_DEFAULT = "CORE_ONLY";
     String AWAITING_TARGET = "slice-start-awaiting-target";
     String OWNERLESS_ROLLBACK = "rollback-ownerless-target";
+    String TAKEN_ROLLBACK = "rollback-slice-taken";
     String DEFERRAL_ENDED = "slice-start-deferral-ended";
 
     /// The order of two publishes: by time, equal times by id.
@@ -87,13 +88,13 @@ public sealed interface Blueprints {
     // -- C2, C3, C4: AppBlueprintPut -------------------------------------------------------------------------------
     static ClusterModel onBlueprintPut(ClusterModel m, Ctx ctx, BlueprintId id, AppBlueprintValue value) {
         var expanded = value.blueprint();
-
-        if (conflictingOwner(m, id, expanded).isPresent()) {
+        var put = Routes.classify(m, id, value);
+        var restored = restored(m, id, value, put);
+        // A restored version lost no more than the slices another blueprint took meanwhile: `restoredSlices` leaves those out.
+        if (!restored && conflictingOwner(m, id, expanded).isPresent()) {
             return rejected(m, ctx, id, expanded);
         }
 
-        var put = Routes.classify(m, id, value);
-        var restored = restored(m, id, value, put);
         var slices = restored
                      ? restoredSlices(m, value)
                      : declared(expanded);
@@ -147,6 +148,9 @@ public sealed interface Blueprints {
     /// The draft is still in flight: the store completes an apply after it delivered the notifications of its batch.
     private static List<ResolvedSlice> restoredSlices(ClusterModel m, AppBlueprintValue value) {
         return declared(value.blueprint()).stream()
+                       .filter(slice -> conflictingOwner(m,
+                                                         value.blueprint().id(),
+                                                         slice.artifact().base()).isEmpty())
                        .filter(slice -> overtaker(m,
                                                   value,
                                                   slice.artifact().base(),
@@ -163,8 +167,8 @@ public sealed interface Blueprints {
     }
 
     /// #4049: the targets a rollback puts back in its own transaction, so a leader lost right after the commit leaves every restored slice its
-    /// target. A slice a later publish overtook keeps the target of that publish. Every put expects the committed value, so a target that
-    /// moved refuses the rollback, and it is decided anew.
+    /// target. A slice a later publish overtook keeps the target of that publish, and one another blueprint took keeps its owner. Every put
+    /// expects the committed value, an absent target included, so a target that moved refuses the rollback, and it is decided anew.
     static List<KVCommand.Mutation<AetherKey, AetherValue>> rollbackTargets(ClusterModel m,
                                                                             Ctx ctx,
                                                                             AppBlueprintValue rolledBack,
@@ -172,20 +176,46 @@ public sealed interface Blueprints {
         return restored.registerOnly()
                ? List.of()
                : declared(restored.blueprint()).stream()
+                         .filter(slice -> !reportedTaken(m, ctx, restored, slice))
                          .filter(slice -> rollbackOvertaker(m, rolledBack, restored, slice).isEmpty())
                          .flatMap(slice -> rollbackTarget(m, ctx, rolledBack, restored, slice).stream())
                          .toList();
     }
 
-    /// The overtakers `rollbackTargets` left a slice to, at the values it saw: one deleted before the rollback commits refuses the rollback.
+    /// The blueprints `rollbackTargets` left a slice to, at the values it saw: one deleted before the rollback commits refuses the rollback.
     static List<KVCommand.ReadWitness<AetherKey>> rollbackWitnesses(ClusterModel m,
                                                                     AppBlueprintValue rolledBack,
                                                                     AppBlueprintValue restored) {
         return declared(restored.blueprint()).stream()
-                       .flatMap(slice -> rollbackOvertaker(m, rolledBack, restored, slice).stream())
+                       .flatMap(slice -> keeper(m, rolledBack, restored, slice).stream())
                        .distinct()
                        .map(overtaker -> ownerWitness(m, overtaker))
                        .toList();
+    }
+
+    /// Another blueprint took a slice the restored version declares: the operator is told, and the target stays as it is.
+    private static boolean reportedTaken(ClusterModel m, Ctx ctx, AppBlueprintValue restored, ResolvedSlice slice) {
+        var base = slice.artifact().base();
+        var id = restored.blueprint().id();
+        var owner = conflictingOwner(m, id, base);
+
+        owner.onPresent(taker -> ctx.warn(TAKEN_ROLLBACK,
+                                          base.asString(),
+                                          "The rollback to " + id.asString()
+                                         + " leaves " + base.asString()
+                                         + " as it is: blueprint " + taker.asString()
+                                         + " owns it now"));
+
+        return owner.isPresent();
+    }
+
+    private static Option<BlueprintId> keeper(ClusterModel m,
+                                              AppBlueprintValue rolledBack,
+                                              AppBlueprintValue restored,
+                                              ResolvedSlice slice) {
+        return conflictingOwner(m,
+                                restored.blueprint().id(),
+                                slice.artifact().base()).orElse(() -> rollbackOvertaker(m, rolledBack, restored, slice));
     }
 
     private static Option<BlueprintId> rollbackOvertaker(ClusterModel m,
@@ -266,13 +296,16 @@ public sealed interface Blueprints {
                        .stream()
                        .map(slice -> slice.artifact()
                                           .base())
-                       .flatMap(base -> claimant(m, base).orElse(() -> successor(m, base))
-                                                .stream())
-                       .filter(owner -> !owner.base()
-                                              .equals(id.base()))
+                       .flatMap(base -> conflictingOwner(m, id, base).stream())
                        .findFirst()
                        .map(Option::some)
                        .orElse(Option.none());
+    }
+
+    private static Option<BlueprintId> conflictingOwner(ClusterModel m, BlueprintId id, ArtifactBase base) {
+        return claimant(m, base).orElse(() -> successor(m, base))
+                       .filter(owner -> !owner.base()
+                                              .equals(id.base()));
     }
 
     private static ClusterModel rejected(ClusterModel m, Ctx ctx, BlueprintId id, ExpandedBlueprint expanded) {
