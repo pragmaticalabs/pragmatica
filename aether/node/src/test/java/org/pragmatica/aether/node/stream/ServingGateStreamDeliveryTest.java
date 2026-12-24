@@ -64,6 +64,7 @@ import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.VoterConfiguration;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.Option;
@@ -110,6 +111,7 @@ class ServingGateStreamDeliveryTest {
     private static final NodeId PEER_A = NodeId.nodeId("node-2").unwrap();
     private static final NodeId PEER_B = NodeId.nodeId("node-3").unwrap();
     private static final Set<NodeId> VOTERS = Set.of(SELF, PEER_A, PEER_B);
+    private static final Option<VoterConfiguration> ROSTER = Option.some(VoterConfiguration.voterConfiguration(1, List.copyOf(VOTERS)).unwrap());
     private static final QuorumTimeout TIMEOUT = QuorumTimeout.quorumTimeout(3).unwrap();
     private static final String TOPIC_ADDRESS = "org.example:gated-order-events:1.0.0";
     private static final String TOPIC_STREAM = "topic:" + TOPIC_ADDRESS;
@@ -149,7 +151,7 @@ class ServingGateStreamDeliveryTest {
                                                             Runnable::run);
         monitor.onDelivered(majority(1));
         gate = ServingGate.servingGate(SELF);
-        gate.bind(monitor, Option::none, OperatorWarningSink.logOnly());
+        gate.bind(monitor, () -> ROSTER, OperatorWarningSink.logOnly());
     }
 
     @AfterEach

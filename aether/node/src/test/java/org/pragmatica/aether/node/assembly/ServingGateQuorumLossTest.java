@@ -92,6 +92,7 @@ class ServingGateQuorumLossTest {
     private static final NodeId PEER_B = new NodeId("node-3");
     private static final NodeId REMOTE = new NodeId("caller");
     private static final Set<NodeId> VOTERS = Set.of(SELF, PEER_A, PEER_B);
+    private static final Option<VoterConfiguration> WITHOUT_SELF = roster(PEER_A, PEER_B, REMOTE);
     private static final QuorumTimeout TIMEOUT = QuorumTimeout.quorumTimeout(3).unwrap();
     private static final Artifact ARTIFACT = Artifact.artifact("org.example:gated:1.0.0").unwrap();
     private static final MethodName METHOD = MethodName.methodName("handle").unwrap();
@@ -267,7 +268,7 @@ class ServingGateQuorumLossTest {
         monitor.onDelivered(majority(1));
         var fixture = Fixture.bound(monitor);
 
-        fixture.installedVoters = VoterConfiguration.voterConfiguration(7, List.of(PEER_A, PEER_B, REMOTE)).option();
+        fixture.installedVoters = WITHOUT_SELF;
         assertThat(fixture.installedVoters.isPresent()).isTrue();
         var before = Instant.now();
 
@@ -289,6 +290,140 @@ class ServingGateQuorumLossTest {
         fixture.close();
     }
 
+    /// The removal reached the engine's roster before the record: the read answers ACTIVE and majority heartbeats arrive, but the
+    /// node is no voter. Its closed gate stays closed, and opens once an installed roster names the node again.
+    @Test
+    void closedGate_ofACoreOutOfTheInstalledRoster_staysClosed_andOpensOnceItVotesAgain() {
+        var fixture = Fixture.armed();
+
+        fixture.installedVoters = WITHOUT_SELF;
+        fixture.tick(TIMEOUT.ticks());
+        healedFor(fixture, 2, TIMEOUT.ticks() * 2);
+
+        assertThat(fixture.gate.open()).as("a closed gate does not reopen unless the node is a voter then").isFalse();
+        assertThat(fixture.executeLocally()).isEqualTo(InvocationAdmission.Error.QUORUM_UNAVAILABLE.result());
+        assertThat(fixture.executions.get()).as("no slice execution ran out of the voters").isZero();
+        fixture.installedVoters = roster(SELF, PEER_A, PEER_B);
+        fixture.tick(1);
+
+        assertThat(fixture.gate.open()).as("a voter again").isTrue();
+        assertThat(fixture.executeLocally()).isEqualTo(Result.success("ran"));
+        fixture.close();
+    }
+
+    /// Without an installed roster the node is not known to vote, so a closed gate stays closed.
+    @Test
+    void closedGate_withoutAnInstalledRoster_staysClosed() {
+        var fixture = Fixture.armed();
+
+        fixture.installedVoters = Option.none();
+        fixture.tick(TIMEOUT.ticks());
+        healedFor(fixture, 2, 2);
+
+        assertThat(fixture.gate.open()).isFalse();
+        fixture.close();
+    }
+
+    /// Leaving the roster does not close an open gate: a leaver that never lost the majority serves until its record departs.
+    @Test
+    void openGate_ofACoreThatLeavesTheRoster_keepsServing() {
+        var fixture = Fixture.armed();
+
+        fixture.installedVoters = WITHOUT_SELF;
+        healedFor(fixture, 2, TIMEOUT.ticks() * 2);
+
+        assertThat(fixture.gate.open()).isTrue();
+        assertThat(fixture.executeLocally()).isEqualTo(Result.success("ran"));
+        assertThat(fixture.warnings).isEmpty();
+        fixture.close();
+    }
+
+    /// The named limit: the removal applies after the gate reopened, so the node serves until its DEPARTED record applies.
+    @Test
+    void removalAppliedAfterTheReopening_servesUntilTheDepartedRecordApplies() {
+        var side = NodeSideHolder.nodeSideHolder(activeSide());
+        var fixture = reopenedThenRemoved(side);
+
+        assertThat(fixture.gate.open()).as("the removal alone does not close the gate").isTrue();
+        side.onRecord(Effect.RecordUpdate.recordUpdate(SELF, record(NodePhase.DEPARTED, 3)));
+
+        assertThat(fixture.gate.open()).isFalse();
+        healedFor(fixture, 4, 2);
+        assertThat(fixture.gate.open()).isFalse();
+        fixture.close();
+    }
+
+    /// The other end of the same limit: the node serves until it loses the heartbeats, and then does not reopen.
+    @Test
+    void removalAppliedAfterTheReopening_servesUntilTheHeartbeatsAreLost_andDoesNotReopen() {
+        var fixture = reopenedThenRemoved(NodeSideHolder.nodeSideHolder(activeSide()));
+
+        assertThat(fixture.gate.open()).as("the removal alone does not close the gate").isTrue();
+        fixture.tick(TIMEOUT.ticks());
+        assertThat(fixture.gate.open()).isFalse();
+        healedFor(fixture, 4, 2);
+
+        assertThat(fixture.gate.open()).isFalse();
+        fixture.close();
+    }
+
+    /// A joiner that has no roster yet: its gate is open before and after its first majority heartbeat, which needs no roster.
+    @Test
+    void joinerBeforeItsFirstRoster_serves() {
+        assertServesWithoutVoting(Option.none());
+    }
+
+    /// An FSM2 core that observes and never votes: its gate never closed, so nothing asks whether it is a voter.
+    @Test
+    void observerThatNeverVoted_serves() {
+        assertServesWithoutVoting(WITHOUT_SELF);
+    }
+
+    private static void assertServesWithoutVoting(Option<VoterConfiguration> roster) {
+        var fixture = Fixture.bound(monitorOver(activeSide()));
+
+        fixture.installedVoters = roster;
+        fixture.tick(TIMEOUT.ticks() + 1);
+        assertThat(fixture.gate.armed()).isFalse();
+        assertThat(fixture.gate.open()).as("not armed").isTrue();
+        healedFor(fixture, 1, TIMEOUT.ticks() * 2);
+
+        assertThat(fixture.gate.armed()).isTrue();
+        assertThat(fixture.gate.open()).isTrue();
+        assertThat(fixture.executeLocally()).isEqualTo(Result.success("ran"));
+        fixture.close();
+    }
+
+    /// Closed, reopened as a voter on the heartbeat of slot 2, and then dropped from the roster while heartbeats go on.
+    private static Fixture reopenedThenRemoved(NodeSideHolder side) {
+        var monitor = QuorumServingMonitor.quorumServingMonitor(side,
+                                                                () -> Promise.success(Option.some(NodePhase.ACTIVE)),
+                                                                Runnable::run);
+
+        monitor.onDelivered(majority(1));
+        var fixture = Fixture.bound(monitor);
+
+        fixture.tick(TIMEOUT.ticks());
+        assertThat(fixture.gate.open()).as("precondition: the gate closed").isFalse();
+        fixture.heartbeat(2);
+        assertThat(fixture.gate.open()).as("precondition: a voter reopens").isTrue();
+        fixture.installedVoters = WITHOUT_SELF;
+        healedFor(fixture, 3, 1);
+        return fixture;
+    }
+
+    /// `rounds` majority heartbeats from `slot` on, each followed by one tick.
+    private static void healedFor(Fixture fixture, int slot, int rounds) {
+        for (var next = slot; next < slot + rounds; next++) {
+            fixture.heartbeat(next);
+            fixture.tick(1);
+        }
+    }
+
+    private static Option<VoterConfiguration> roster(NodeId... members) {
+        return Option.some(VoterConfiguration.voterConfiguration(7, List.of(members)).unwrap());
+    }
+
     private static Instant refusingSince(String message) {
         var matcher = Pattern.compile("since (\\S+Z)").matcher(message);
 
@@ -297,9 +432,12 @@ class ServingGateQuorumLossTest {
     }
 
     static NodeSide activeSide() {
-        var record = NodeRecord.nodeRecord(NodePhase.ACTIVE, 2, 1, 0xB1L, RingId.ringId(0), 0, DrainOutcome.NONE, Option.none(), Set.of());
+        return NodeRecordApplier.applyRecord(NodeSide.nodeSide(SELF, RingId.ringId(0)),
+                                             Effect.RecordUpdate.recordUpdate(SELF, record(NodePhase.ACTIVE, 2)));
+    }
 
-        return NodeRecordApplier.applyRecord(NodeSide.nodeSide(SELF, RingId.ringId(0)), Effect.RecordUpdate.recordUpdate(SELF, record));
+    private static NodeRecord record(NodePhase phase, long epoch) {
+        return NodeRecord.nodeRecord(phase, epoch, 1, 0xB1L, RingId.ringId(0), 0, DrainOutcome.NONE, Option.none(), Set.of());
     }
 
     /// The monitor of a core whose own-record read answers ACTIVE at once, on the stepping thread.
@@ -328,7 +466,7 @@ class ServingGateQuorumLossTest {
         final DrainAssembly.QuorumLossDrain drain;
         final InvocationAdmission httpAdmission;
         int requests;
-        volatile Option<VoterConfiguration> installedVoters = Option.none();
+        volatile Option<VoterConfiguration> installedVoters = roster(SELF, PEER_A, PEER_B);
 
         private Fixture(Option<QuorumServingMonitor> monitor) {
             this.monitor = monitor;
