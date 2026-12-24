@@ -98,7 +98,7 @@ class EmberRemovedCoreNeverServesTest {
         var restarted = cut.running().getNode(cut.id().id()).unwrap();
 
         ServingGateRig.registerProbe(restarted);
-        var after = new CutCore(cut.running(), restarted, cut.survivors(), cut.cutAt());
+        var after = CutCore.cutCore(cut.running(), restarted, cut.survivors(), cut.cutAt());
         var probing = PollUntil.pollUntil(() -> attempt(after),
                                           sample -> sample.exited() || sample.served(),
                                           RESTART_WINDOW,
@@ -137,6 +137,10 @@ class EmberRemovedCoreNeverServesTest {
 
     /// One core cut off from its cluster, and the cores that stayed together.
     private record CutCore(EmberCluster running, AetherNode target, List<AetherNode> survivors, long cutAt) {
+        static CutCore cutCore(EmberCluster running, AetherNode target, List<AetherNode> survivors, long cutAt) {
+            return new CutCore(running, target, survivors, cutAt);
+        }
+
         NodeId id() {
             return target.self();
         }
@@ -156,7 +160,7 @@ class EmberRemovedCoreNeverServesTest {
 
         ServingGateRig.registerProbe(target);
         assertThat(probe(target).isSuccess()).as("(a) %s executes the probe slice before the cut", id).isTrue();
-        var cut = new CutCore(running, target, survivors, System.currentTimeMillis());
+        var cut = CutCore.cutCore(running, target, survivors, System.currentTimeMillis());
 
         target.blackhole(true);
         awaitTrue("the gate of " + id + " closed", CLOSED_DEADLINE, () -> refusedByGate(probe(target)));
@@ -200,7 +204,11 @@ class EmberRemovedCoreNeverServesTest {
     }
 
     /// One probe after the heal. `refusedOtherwise` latches a refusal without the gate's reason seen before the exit began.
-    private record Attempt(boolean served, boolean refusedOtherwise, boolean exited) {}
+    private record Attempt(boolean served, boolean refusedOtherwise, boolean exited) {
+        static Attempt attempt(boolean served, boolean refusedOtherwise, boolean exited) {
+            return new Attempt(served, refusedOtherwise, exited);
+        }
+    }
 
     private volatile boolean sawOtherRefusal;
 
@@ -210,9 +218,9 @@ class EmberRemovedCoreNeverServesTest {
 
         sawOtherRefusal |= !exiting && outcome.isFailure() && !refusedByGate(outcome);
 
-        return new Attempt(outcome.isSuccess(),
-                           sawOtherRefusal,
-                           cut.running().exitCodeOf(cut.id().id()).isPresent());
+        return Attempt.attempt(outcome.isSuccess(),
+                               sawOtherRefusal,
+                               cut.running().exitCodeOf(cut.id().id()).isPresent());
     }
 
     private static List<Long> after(List<Long> edges, long momentMs) {
