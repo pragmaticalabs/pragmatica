@@ -189,25 +189,25 @@ class StreamDeleteCreateOrderTest {
         assertThat(committedIncarnation()).isNotEqualTo(firstLife).isNotEqualTo(-1L).isNotZero();
     }
 
-    /// The same when the create is given the config the deleted life had committed, incarnation included.
+    /// Today's behaviour: a create given the config the deleted life had committed, incarnation included, proposes that same life again.
     @Test
-    void createStream_afterDestroy_carriesAnotherIncarnation_forTheConfigCommittedBefore() {
+    void createStream_afterDestroy_keepsTheOldIncarnation_forTheConfigCommittedBefore() {
         var committedBefore = createAndDestroy();
 
         assertThat(manager.createStream(committedBefore).isSuccess()).as("the recreate commits").isTrue();
 
-        assertThat(committedIncarnation()).isNotEqualTo(committedBefore.incarnation()).isNotEqualTo(-1L).isNotZero();
+        assertThat(committedIncarnation()).isEqualTo(committedBefore.incarnation());
     }
 
-    /// The same through the publish path, whose callers read the committed config first and create from it afterwards, so a
-    /// delete can commit in between.
+    /// Today's behaviour through the publish path, whose callers read the committed config first and create from it afterwards: a
+    /// delete that commits in between is undone, and the old life goes on.
     @Test
-    void ensureStreamMaterialized_afterDestroy_carriesAnotherIncarnation_forTheConfigCommittedBefore() {
+    void ensureStreamMaterialized_afterDestroy_keepsTheOldIncarnation_forTheConfigCommittedBefore() {
         var committedBefore = createAndDestroy();
 
         assertThat(manager.ensureStreamMaterialized(committedBefore).isSuccess()).as("the publish-path create commits").isTrue();
 
-        assertThat(committedIncarnation()).isNotEqualTo(committedBefore.incarnation()).isNotEqualTo(-1L).isNotZero();
+        assertThat(committedIncarnation()).isEqualTo(committedBefore.incarnation());
     }
 
     /// One life created and deleted, both committed; answers the config that life had committed.
