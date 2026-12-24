@@ -17,16 +17,16 @@ Slice loading is triggered by KV-Store events and involves:
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                           TRIGGER: KV-Store Event                            │
 │                                                                              │
-│  ClusterDeploymentManager writes: slices/{nodeId}/{artifact} = LOAD         │
+│  ClusterFsm writes: slice-desired/{nodeId}/{artifact} = goal LOADED         │
 └─────────────────────────────────────────────────────────────────────────────┘
                                       │
                                       ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Step 1: NodeDeploymentManager.onSliceNodePut()                              │
+│  Step 1: NodeFsm handles DesiredPut                                          │
 │  ─────────────────────────────────────────────────────────────────────────  │
 │  • Filters: only handles keys for THIS node                                 │
-│  • Records deployment state                                                  │
-│  • Triggers: processStateTransition(LOAD)                                   │
+│  • Writes slice-observed/{nodeId}/{artifact} = LOADING                       │
+│  • Runs the LOAD step                                                       │
 └─────────────────────────────────────────────────────────────────────────────┘
                                       │
                                       ▼
@@ -133,8 +133,8 @@ Slice loading is triggered by KV-Store events and involves:
 │  Step 12: Store Entry and Update State                                      │
 │  ─────────────────────────────────────────────────────────────────────────  │
 │  • SliceStore: entries.put(artifact, LoadedSliceEntry)                      │
-│  • NodeDeploymentManager: transitionTo(LOADED)                              │
-│  • Write to KV: slices/{nodeId}/{artifact} = LOADED                         │
+│  • NodeFsm: LOAD step settled                                               │
+│  • Write to KV: slice-observed/{nodeId}/{artifact} = LOADED                 │
 └─────────────────────────────────────────────────────────────────────────────┘
                                       │
                                       ▼
@@ -380,7 +380,7 @@ public interface OrderService extends Slice {
 
 | Component | File | Responsibility |
 |-----------|------|----------------|
-| `NodeDeploymentManager` | `node/.../NodeDeploymentManager.java` | KV-Store event handling, state transitions |
+| `NodeFsm` | `aether-deployment/.../deployment/node/machine/NodeFsm.java` | Deployment state machine, state transitions |
 | `SliceStore` | `slice/.../SliceStore.java` | Slice lifecycle management |
 | `DependencyResolver` | `slice/.../DependencyResolver.java` | Orchestrates dependency resolution |
 | `SliceManifest` | `slice/.../SliceManifest.java` | Reads JAR manifest |

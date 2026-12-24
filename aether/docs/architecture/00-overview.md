@@ -22,7 +22,7 @@ graph TB
 
     subgraph Cluster["Aether Cluster"]
         subgraph N1["Node 1 (Leader)"]
-            CDM1["ClusterDeploymentManager ✦"]
+            CDM1["ClusterFsm ✦"]
             MAG1["MetricsAggregator ✦"]
             CL1["ControlLoop ✦"]
             Common1["SliceStore, EndpointRegistry,<br/>KVStore, DHTNode, SliceInvoker"]
@@ -71,7 +71,7 @@ Every node runs the same components. Leader-only components activate when a node
 | Category | Components | Leader-only |
 |----------|-----------|-------------|
 | **State** | KVStore (Rabia), LeaderManager, KVNotificationRouter | - |
-| **Deployment** | NodeDeploymentManager, RollingUpdateManager, RollbackManager | ClusterDeploymentManager |
+| **Deployment** | NodeFsm, RollingUpdateManager, RollbackManager | ClusterFsm |
 | **Invocation** | SliceInvoker, InvocationHandler, ObservabilityStrategyCell | - |
 | **HTTP** | AppHttpServer, HttpRouteRegistry, ManagementServer | - |
 | **Slices** | SliceStore, SliceRegistry, per-slice ClassLoaders | - |
