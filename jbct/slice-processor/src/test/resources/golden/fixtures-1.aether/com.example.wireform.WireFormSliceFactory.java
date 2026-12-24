@@ -183,6 +183,17 @@ public final class WireFormSliceFactory {
                             SliceCodec.expectTag(buf, SliceCodec.TAG_STRING, "com.example.wireform.Email.value");
                             var value = SliceCodec.readString(buf);
                             return new com.example.wireform.Email(value);
+                        }),
+                    new SliceCodec.TypeCodec<com.example.wireform.Circle>(com.example.wireform.Circle.class,
+                        SliceCodec.deterministicTag("com.example.wireform.Circle"),
+                        (codec, buf, val) -> {
+                            buf.writeByte(SliceCodec.TAG_INT);
+                            buf.writeInt(val.r());
+                        },
+                        (codec, buf) -> {
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_INT, "com.example.wireform.Circle.r");
+                            var r = buf.readInt();
+                            return new com.example.wireform.Circle(r);
                         })
                 ));
             }

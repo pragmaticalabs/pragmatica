@@ -163,6 +163,7 @@ SHAPE org.pragmatica.aether.artifact.GroupId (id:java.lang.String)
 SHAPE org.pragmatica.aether.artifact.Version (major:int,minor:int,patch:int,qualifier:java.lang.String)
 SHAPE org.pragmatica.aether.deployment.membership.committed.DrainCommandMessage (sender:org.pragmatica.consensus.NodeId,to:org.pragmatica.consensus.NodeId,boot:long,ep:long,drainSeq:long,ringEp:long)
 SHAPE org.pragmatica.aether.deployment.membership.committed.NodeReadyMessage (sender:org.pragmatica.consensus.NodeId,boot:long,ep:long)
+SHAPE org.pragmatica.aether.deployment.membership.committed.SuspicionReportMessage (sender:org.pragmatica.consensus.NodeId,seq:long,suspected:java.util.Set<org.pragmatica.consensus.NodeId>)
 SHAPE org.pragmatica.aether.http.forward.HttpForwardMessage$HttpForwardNotApplied (sender:org.pragmatica.consensus.NodeId,correlationId:java.lang.String,requestId:java.lang.String,reason:org.pragmatica.aether.http.forward.HttpForwardMessage$NotAppliedReason,pipeline:org.pragmatica.aether.http.forward.HttpForwardMessage$Pipeline)
 SHAPE org.pragmatica.aether.http.forward.HttpForwardMessage$HttpForwardRequest (sender:org.pragmatica.consensus.NodeId,correlationId:java.lang.String,requestId:java.lang.String,requestData:byte[],pipeline:org.pragmatica.aether.http.forward.HttpForwardMessage$Pipeline,remainingMillis:long)
 SHAPE org.pragmatica.aether.http.forward.HttpForwardMessage$HttpForwardResponse (sender:org.pragmatica.consensus.NodeId,correlationId:java.lang.String,requestId:java.lang.String,success:boolean,payload:byte[],pipeline:org.pragmatica.aether.http.forward.HttpForwardMessage$Pipeline)
@@ -709,6 +710,7 @@ TAG  org.pragmatica.aether.artifact.GroupId 195
 TAG  org.pragmatica.aether.artifact.Version 196
 TAG  org.pragmatica.aether.deployment.membership.committed.DrainCommandMessage 3150
 TAG  org.pragmatica.aether.deployment.membership.committed.NodeReadyMessage 3152
+TAG  org.pragmatica.aether.deployment.membership.committed.SuspicionReportMessage 3153
 TAG  org.pragmatica.aether.http.forward.HttpForwardMessage$HttpForwardNotApplied 521
 TAG  org.pragmatica.aether.http.forward.HttpForwardMessage$HttpForwardRequest 512
 TAG  org.pragmatica.aether.http.forward.HttpForwardMessage$HttpForwardResponse 513
