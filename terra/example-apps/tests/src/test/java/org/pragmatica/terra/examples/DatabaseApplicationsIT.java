@@ -226,8 +226,9 @@ class DatabaseApplicationsIT {
             assertThat(orders.productsWithTag("terra").await(timeSpan(10).seconds()).unwrap()).hasSize(1);
             assertThat(orders.snapshotCount().await(timeSpan(10).seconds()).unwrap()).isZero();
             assertThat(orders.customerOrders("pending").await(timeSpan(10).seconds()).unwrap()).isEmpty();
-            assertThat(orders.revenue(true).await(timeSpan(10).seconds()).<String>fold(cause -> cause.message(), _ -> "unexpected success"))
-                .contains("total_revenue");
+            // Customers without orders report zero revenue: the query coalesces its NULL aggregates (#2889).
+            assertThat(orders.revenue(true).await(timeSpan(10).seconds()).unwrap()).hasSize(3)
+                .allMatch(row -> row.orderCount() == 0 && row.totalRevenue().signum() == 0);
             execute("INSERT INTO orders(customer_id,total) SELECT id,12.50 FROM customers");
             assertThat(orders.revenue(true).await(timeSpan(10).seconds()).unwrap()).hasSize(3);
             assertThat(orders.customerOrders("pending").await(timeSpan(10).seconds()).unwrap()).hasSize(3);
@@ -246,11 +247,10 @@ class DatabaseApplicationsIT {
             + "'\n[database.pool_config]\nio_threads=2\n");
     }
 
-    /// The decline is PaymentService's own `PaymentError.Declined`, which PlaceOrder propagates unchanged. The unchanged
-    /// PlaceOrder routes (the same generated `PlaceOrderRoutes` Aether runs) map only `OrderError` types, so a foreign
-    /// cause takes the mapper's `default`: 500. Its `HTTP_402 = ["*PaymentFailed*"]` names no type and never applies.
+    /// PlaceOrder re-expresses the payment slice's decline as its own `OrderError.PaymentDeclined`, which `routes.toml`
+    /// maps to 402 (#2267).
     private void assertDeclinedAndCompensated(HttpResponse<String> response) throws Exception {
-        assertThat(response.statusCode()).as(response.body()).isEqualTo(500);
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(402);
         assertThat(response.body()).contains("Payment declined");
         assertThat(query("SELECT stock FROM products WHERE product_id='LAPTOP-PRO'")).isEqualTo(50);
         assertThat(query("SELECT COUNT(*) FROM transactions")).isZero();
