@@ -949,6 +949,12 @@ public final class MembershipFsm {
                                                          .or(false);
     }
 
+    /// Whether a dispatch for the node has not finished running its staged hooks: its state may already show an edge that the listeners
+    /// have not been told of.
+    public boolean dispatchInFlight(NodeId id) {
+        return activeDispatches.containsKey(id);
+    }
+
     /// Whether no DEAD edge can come for the node (#3858 round 2): it is not tracked, and no dispatch for it is in flight. A scope
     /// change retires a tracking under that tracking's own guard before it removes it, so a dispatch that did not start by then never
     /// will; absence from the roster read first, then a zero count, is therefore proof, and it is the only proof a transport handshake

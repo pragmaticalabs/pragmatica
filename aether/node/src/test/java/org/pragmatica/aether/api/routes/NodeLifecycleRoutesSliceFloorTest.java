@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
+import org.pragmatica.aether.deployment.membership.fsm.MembershipTransitionRecord;
 import org.pragmatica.aether.deployment.membership.view.MembershipView;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
 import org.pragmatica.aether.metrics.NodeReportedState;
@@ -22,6 +23,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.http.HttpError;
 import org.pragmatica.http.HttpStatus;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
@@ -34,6 +36,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -61,6 +66,7 @@ import org.pragmatica.lang.type.TypeToken;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.testing.Pause;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
@@ -86,6 +92,9 @@ class NodeLifecycleRoutesSliceFloorTest {
     private final Set<NodeId> reportedDraining = new LinkedHashSet<>();
     private final Set<NodeId> reportedSettled = new LinkedHashSet<>();
     private final List<String> routedEvents = new CopyOnWriteArrayList<>();
+    private final List<String> reads = new CopyOnWriteArrayList<>();
+    private final AtomicLong term = new AtomicLong(1);
+    private final AtomicBoolean leading = new AtomicBoolean(true);
 
     private KVStore<AetherKey, AetherValue> kvStore;
     private MembershipFsm fsm;
@@ -142,6 +151,34 @@ class NodeLifecycleRoutesSliceFloorTest {
 
     private NodeLifecycleRoutes routesOver(NodeLifecycleRoutes.DrainPort port) {
         return NodeLifecycleRoutes.withDrainPort(this::nodeProxy, port, floor());
+    }
+
+    /// Routes of a leader that remembers no refusal and has this cluster event log behind it (#2015).
+    private NodeLifecycleRoutes routesWithLog(Fn1<Promise<Boolean>, String> openInLog) {
+        var history = NodeLifecycleRoutes.RefusalHistory.refusalHistory(term::get, leading::get, openInLog);
+        var port = RouteJudgingPort.over(() -> installedVoters,
+                                         () -> fsm,
+                                         kvStore,
+                                         () -> Set.copyOf(pendingDrains),
+                                         pendingDrains::add);
+
+        return NodeLifecycleRoutes.withDrainPort(this::nodeProxy, port, floor(history));
+    }
+
+    private NodeLifecycleRoutes.SliceFloor floor(NodeLifecycleRoutes.RefusalHistory history) {
+        return NodeLifecycleRoutes.SliceFloor.sliceFloor(SliceOwnershipQuery.minAvailableDrainViolations(kvStore, SliceRowSource.legacy()),
+                                                         OperatorWarningSink.handingOffTo(warnings::add),
+                                                         history);
+    }
+
+    private Fn1<Promise<Boolean>, String> answering(Promise<Boolean> answer) {
+        return target -> recordRead(target, answer);
+    }
+
+    private Promise<Boolean> recordRead(String target, Promise<Boolean> answer) {
+        reads.add(target);
+
+        return answer;
     }
 
     private NodeLifecycleRoutes.SliceFloor floor() {
@@ -447,6 +484,195 @@ class NodeLifecycleRoutesSliceFloorTest {
                                     .containsExactly(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED,
                                                      OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED,
                                                      OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED);
+    }
+
+    /// #2015: the refusal was raised by an earlier leader and is still open in the event log. The new one, which remembers nothing,
+    /// raises no second refusal, raises the recovery on the admission, and asks the log once.
+    @Test
+    void newLeader_refusalOpenInTheLog_raisesNoSecondRefusal_andOneRecovery() {
+        var routes = routesWithLog(answering(Promise.success(true)));
+        host(slice("a", 3, 2), node(1), node(2), node(3));
+        pendingDrains.add(node(1));
+        breach(routes.drainNodeForTest(node(2).id()).await());
+        breach(routes.drainNodeForTest(node(2).id()).await());
+        pendingDrains.remove(node(1));
+
+        assertThat(routes.drainNodeForTest(node(2).id()).await().isSuccess()).isTrue();
+
+        assertThat(settledWarnings()).extracting(OperatorWarning::code)
+                                     .containsExactly(OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED);
+        assertThat(reads).containsExactly(node(2).id());
+    }
+
+    /// The admission alone reads the log too: the new leader may never see a refused request for the target.
+    @Test
+    void newLeader_refusalOpenInTheLog_admissionWithNoRefusalHereRaisesTheRecovery() {
+        var routes = routesWithLog(answering(Promise.success(true)));
+        host(slice("a", 3, 2), node(1), node(2), node(3));
+
+        assertThat(routes.drainNodeForTest(node(2).id()).await().isSuccess()).isTrue();
+
+        assertThat(awaitWarnings(1)).extracting(OperatorWarning::code)
+                                    .containsExactly(OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED);
+    }
+
+    @Test
+    void unreadableLog_drainIsAdmitted_andNoRecoveryIsRaised() {
+        var routes = routesWithLog(answering(Causes.cause("event log unreadable").promise()));
+        host(slice("a", 3, 2), node(1), node(2), node(3));
+
+        assertThat(routes.drainNodeForTest(node(2).id()).await().isSuccess()).isTrue();
+
+        assertThat(settledWarnings()).isEmpty();
+        assertThat(reads).containsExactly(node(2).id());
+    }
+
+    @Test
+    void logThatDoesNotAnswer_drainIsAdmittedWithoutWaitingForIt() {
+        var routes = routesWithLog(answering(Promise.promise()));
+        host(slice("a", 3, 2), node(1), node(2), node(3));
+
+        var drain = routes.drainNodeForTest(node(2).id()).await(TimeSpan.timeSpan(2).seconds());
+
+        assertThat(drain.isSuccess()).as("the read is bounded at 5s; the drain does not wait for it").isTrue();
+    }
+
+    /// The admission is asked for while the refusal is still reading: it runs after it, on the one read, so the pair stays in order.
+    @Test
+    void admissionWhileTheRefusalIsStillReading_followsIt_onOneRead() {
+        var answer = Promise.<Boolean> promise();
+        var routes = routesWithLog(answering(answer));
+        host(slice("a", 3, 2), node(1), node(2), node(3));
+        pendingDrains.add(node(1));
+        breach(routes.drainNodeForTest(node(2).id()).await());
+        pendingDrains.remove(node(1));
+        assertThat(routes.drainNodeForTest(node(2).id()).await().isSuccess()).isTrue();
+
+        answer.succeed(false);
+
+        assertThat(awaitWarnings(2)).extracting(OperatorWarning::code)
+                                    .containsExactlyInAnyOrder(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED,
+                                                               OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED);
+        assertThat(reads).containsExactly(node(2).id());
+    }
+
+    /// Leadership went to another node and came back: what was learned in the earlier term is read again, because the other leader
+    /// admitted the target meanwhile (the log says so). No second recovery, and the next refusal is a new one.
+    @Test
+    void leadershipReturning_readsAgainWhatWasLearnedInAnEarlierTerm() {
+        var routes = routesWithLog(answering(Promise.success(false)));
+        host(slice("a", 3, 2), node(1), node(2), node(3));
+        pendingDrains.add(node(1));
+        breach(routes.drainNodeForTest(node(2).id()).await());
+        term.set(3);
+        pendingDrains.remove(node(1));
+        assertThat(routes.drainNodeForTest(node(2).id()).await().isSuccess()).isTrue();
+        pendingDrains.clear();
+        pendingDrains.add(node(1));
+        breach(routes.drainNodeForTest(node(2).id()).await());
+
+        assertThat(settledWarnings()).extracting(OperatorWarning::code)
+                                     .containsExactly(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED,
+                                                      OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED);
+    }
+
+    @Test
+    void newLeader_targetWithAnOpenRefusalLeaves_getsItsRecoveryFromTheLog() {
+        var routes = routesWithLog(answering(Promise.success(true)));
+
+        fsm.onSwimDeparted(node(2), 2L);
+        routes.onMemberDeparted(node(2));
+
+        var raised = awaitWarnings(1);
+
+        assertThat(raised).extracting(OperatorWarning::code)
+                          .containsExactly(OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED);
+        assertThat(raised.getFirst().message()).contains("left the membership");
+    }
+
+    /// Every node sees the departure edge; a former leader that still remembers its refusal reports nothing.
+    @Test
+    void departureSeenByANodeThatIsNotTheLeader_raisesNothing() {
+        var routes = routesWithLog(answering(Promise.success(false)));
+        host(slice("a", 3, 2), node(1), node(2), node(3));
+        pendingDrains.add(node(1));
+        breach(routes.drainNodeForTest(node(2).id()).await());
+        leading.set(false);
+
+        fsm.onSwimDeparted(node(2), 2L);
+        routes.onMemberDeparted(node(2));
+
+        assertThat(settledWarnings()).extracting(OperatorWarning::code)
+                                     .containsExactly(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED);
+    }
+
+    /// A departed target whose refusal is closed is forgotten: a drain in a later term reads the log for its own target only.
+    @Test
+    void departedTargetWithAClosedRefusal_isForgotten_soALaterTermDoesNotReadItAgain() {
+        var routes = routesWithLog(answering(Promise.success(false)));
+        host(slice("a", 3, 2), node(1), node(2), node(3));
+        depart(routes, node(4));
+        assertThat(reads).as("control: the departure reads the log once").containsExactly(node(4).id());
+        reads.clear();
+        term.set(3);
+
+        assertThat(routes.drainNodeForTest(node(2).id()).await().isSuccess()).isTrue();
+        settledWarnings();
+
+        assertThat(reads).containsExactly(node(2).id());
+    }
+
+    /// While the log is unreadable a departed target stays unknown, so its entry is kept: the next drain asks again, raises the recovery
+    /// the log then shows as owed, and forgets the target.
+    @Test
+    void departedTargetWithAnUnreadableLog_isKept_untilALaterDrainClosesIt() {
+        var answer = new AtomicReference<Promise<Boolean>>(Causes.cause("event log unreadable").promise());
+        var routes = routesWithLog(target -> recordRead(target, answer.get()));
+        host(slice("a", 3, 2), node(1), node(2), node(3));
+        depart(routes, node(4));
+        assertThat(warnings).as("control: nothing is raised for an unknown target").isEmpty();
+        reads.clear();
+        answer.set(Promise.success(true));
+
+        assertThat(routes.drainNodeForTest(node(2).id()).await().isSuccess()).isTrue();
+
+        assertThat(settledWarnings()).filteredOn(warning -> warning.subject().equals(node(4).id()))
+                                     .extracting(OperatorWarning::code)
+                                     .containsExactly(OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED);
+        assertThat(reads).containsExactlyInAnyOrder(node(4).id(), node(2).id());
+        reads.clear();
+        term.set(3);
+
+        routes.shutdownNodeForTest(node(3).id()).await();
+        settledWarnings();
+
+        assertThat(reads).as("closed, so forgotten").doesNotContain(node(4).id());
+    }
+
+    /// A transition of an earlier term that settles late removes only its own entry: the one a later term left is still being read, and
+    /// the next transition follows it on that one read.
+    @Test
+    void departedTargetWithANewerEntry_keepsIt_whenTheOlderOneSettles() {
+        var earlier = Promise.<Boolean> promise();
+        var later = Promise.<Boolean> promise();
+        var routes = routesWithLog(target -> recordRead(target, term.get() == 1 ? earlier : later));
+        depart(routes, node(4));
+        term.set(3);
+        depart(routes, node(4));
+        assertThat(reads).as("control: one read per term").hasSize(2);
+
+        earlier.succeed(false);
+        settledWarnings();
+        depart(routes, node(4));
+
+        assertThat(reads).as("the third departure follows the entry of its term").hasSize(2);
+        later.succeed(false);
+    }
+
+    private void depart(NodeLifecycleRoutes routes, NodeId node) {
+        fsm.onSwimDeparted(node, 2L);
+        routes.onMemberDeparted(node);
+        settledWarnings();
     }
 
     /// A refused target that leaves the membership is never admitted, so its recovery fires when the next admission
@@ -789,6 +1015,93 @@ class NodeLifecycleRoutesSliceFloorTest {
 
         assertThat(routes().drainNodeForTest(node(1).id(), true).await().isSuccess()).isTrue();
         assertThat(settledWarnings()).isEmpty();
+    }
+
+    /// One episode, one recovery, in each order of a drain request and the departure of the refused target. The log here shows the
+    /// refusal once it was raised and never the recovery, so a second look at it raises a second recovery.
+    @Test
+    void drainBeforeTheQueuedDepartureTask_raisesOneRecovery_andForgetsTheTarget() {
+        var logged = new AtomicReference<>(Promise.success(false));
+        var routes = routesWithLog(showingNodeTwo(logged));
+        refuseNodeTwo(routes, logged);
+
+        synchronized (routes) {
+            fsm.onSwimDeparted(node(2), 2L);
+            routes.onMemberDeparted(node(2));
+            assertThat(routes.drainNodeForTest(node(4).id()).await().isSuccess()).isTrue();
+            assertThat(settledWarnings()).as("control: the drain closed it, the task has not run").hasSize(2);
+        }
+
+        assertOneEpisodeAndForgotten(routes);
+    }
+
+    /// The FSM shows `Dead` before it tells the routes: a drain that lands in between closes the refusal, and must leave the entry for the
+    /// departure task still to come.
+    @Test
+    void drainBetweenTheDeadStateAndItsNotice_raisesOneRecovery_andForgetsTheTarget() {
+        var logged = new AtomicReference<>(Promise.success(false));
+        var routes = routesWithLog(showingNodeTwo(logged));
+        refuseNodeTwo(routes, logged);
+        fsm.onTransition(record -> drainThenNotify(routes, record));
+
+        fsm.onSwimDeparted(node(2), 2L);
+
+        assertOneEpisodeAndForgotten(routes);
+    }
+
+    /// The target's own drain was admitted before it left and commits after the departure task closed and forgot it.
+    @Test
+    void drainCommittedAfterItsTargetsDeparture_raisesNoSecondRecovery() {
+        var requests = new ConcurrentHashMap<NodeId, org.pragmatica.lang.Promise<org.pragmatica.lang.Unit>>();
+        var history = NodeLifecycleRoutes.RefusalHistory.refusalHistory(term::get,
+                                                                       leading::get,
+                                                                       answering(Promise.success(true)));
+        var routes = NodeLifecycleRoutes.withDrainPort(this::nodeProxy, slowPort(requests), floor(history));
+        host(slice("a", 3, 2), node(1), node(2), node(3));
+        var drain = routes.drainNodeForTest(node(2).id());
+        depart(routes, node(2));
+        assertThat(warnings).as("control: the departure closed it from the log").hasSize(1);
+
+        requests.get(node(2)).succeed(Unit.unit());
+
+        assertThat(drain.await().isSuccess()).isTrue();
+        assertThat(settledWarnings()).extracting(OperatorWarning::code)
+                                     .containsExactly(OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED);
+    }
+
+    private Fn1<Promise<Boolean>, String> showingNodeTwo(AtomicReference<Promise<Boolean>> logged) {
+        return target -> recordRead(target, target.equals(node(2).id()) ? logged.get() : Promise.success(false));
+    }
+
+    private void refuseNodeTwo(NodeLifecycleRoutes routes, AtomicReference<Promise<Boolean>> logged) {
+        host(slice("a", 3, 2), node(1), node(2), node(3));
+        pendingDrains.add(node(1));
+        breach(routes.drainNodeForTest(node(2).id()).await());
+        pendingDrains.clear();
+        assertThat(settledWarnings()).as("control: refused").hasSize(1);
+        logged.set(Promise.success(true));
+    }
+
+    /// The production wiring of the notice, with a drain of another node ahead of it.
+    private void drainThenNotify(NodeLifecycleRoutes routes, MembershipTransitionRecord record) {
+        if ("Dead".equals(record.toState())) {
+            assertThat(routes.drainNodeForTest(node(4).id()).await().isSuccess()).isTrue();
+            routes.onMemberDeparted(record.nodeId());
+        }
+    }
+
+    /// Forgotten is seen in a later term: a kept entry would be read from the log again by the next drain request.
+    private void assertOneEpisodeAndForgotten(NodeLifecycleRoutes routes) {
+        assertThat(settledWarnings()).extracting(OperatorWarning::code)
+                                     .containsExactly(OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED,
+                                                      OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED);
+        reads.clear();
+        term.set(3);
+
+        routes.shutdownNodeForTest(node(3).id()).await();
+        settledWarnings();
+
+        assertThat(reads).as("closed, so forgotten").doesNotContain(node(2).id());
     }
 
     /// The sink hands each warning to a virtual thread (it never runs the publisher on the raising thread), so a
