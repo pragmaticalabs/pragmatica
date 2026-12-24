@@ -57,6 +57,7 @@ import org.pragmatica.aether.update.CleanupPolicy;
 import org.pragmatica.aether.update.Deployment;
 import org.pragmatica.aether.update.DeploymentError.BlueprintDeleteUnavailable;
 import org.pragmatica.aether.update.DeploymentError.BlueprintPublishInRollout;
+import org.pragmatica.aether.update.DeploymentError.BlueprintRegistrationInApply;
 import org.pragmatica.aether.update.DeploymentError.SliceOwnershipConflict;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.aether.update.DeploymentState;
@@ -1611,7 +1612,28 @@ class CrossBlueprintDependencyTest {
         assertThat(outcomeOf(SHOP).map(DeploymentOutcomeValue::status)).as("control: the apply is open")
                                                                       .isEqualTo(Option.some(DeploymentOutcomeStatus.IN_PROGRESS));
         assertThat(applyOf(SHOP).isPresent()).as("control: its record").isTrue();
-        assertRefusedAndUnchanged(SHOP, () -> publishArtifact(SHOP, true));
+        var before = recordsOf(SHOP);
+        var openedAt = applyOf(SHOP).map(DeploymentApplyValue::openedAt).unwrap();
+        var published = publishArtifact(SHOP, true);
+
+        assertRefusedAndUnchanged(published, SHOP, before);
+        published.onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(BlueprintRegistrationInApply.class, refusal -> {
+            assertThat(refusal.blueprint()).isEqualTo(blueprintId(SHOP));
+            assertThat(refusal.openedAt()).isEqualTo(openedAt);
+            assertThat(refusal.httpStatus()).isEqualTo(HttpStatus.CONFLICT);
+        }));
+    }
+
+    /// Red when: an open apply also blocks the registration of another version of its blueprint, or that registration touches the apply.
+    @Test
+    void registerOnlyPublish_besideAnOpenApplyOfAnotherVersion_isAccepted() {
+        assertThat(applyOf(SHOP).isPresent()).as("control: the apply is open").isTrue();
+        var before = recordsOf(SHOP);
+
+        publishArtifact(SHOP_V2, true).onFailure(cause -> Assertions.fail(cause.message()));
+
+        assertThat(recordsOf(SHOP)).as("records of the open apply").isEqualTo(before);
+        assertThat(applyOf(SHOP_V2)).isEqualTo(Option.none());
     }
 
     /// The apply opens after the register-only publish read the committed state and before it writes. Red when: both commit.

@@ -38,6 +38,7 @@ import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.BlueprintStreamBindingsKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -63,6 +64,7 @@ import org.pragmatica.aether.deployment.validation.StreamValidationWarning;
 import org.pragmatica.aether.slice.ReplicationContext;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.aether.slice.kvstore.CommittedReads;
+import org.pragmatica.aether.slice.kvstore.OpenApply;
 import org.pragmatica.aether.deployment.validation.StreamValidationFailure;
 import org.pragmatica.aether.deployment.validation.StreamValidationFailures;
 import org.pragmatica.aether.slice.repository.Location;
@@ -89,6 +91,8 @@ import org.pragmatica.lang.utils.Causes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.aether.update.DeploymentError.BlueprintRegistrationInApply.blueprintRegistrationInApply;
+
 
 public interface BlueprintService {
     /// #1336: the answer carries the stream declarations the publish did not bind, by field and rule —
@@ -98,12 +102,9 @@ public interface BlueprintService {
     Promise<PublishedBlueprint> publishFromArtifact(String artifactCoords);
     /// Publish an artifact-based blueprint with explicit register-only semantics.
     /// When `registerOnly == true`, the blueprint definition is stored in KV (so the
-    /// strategy-based deploy can later locate the upgrade target), but the
-    /// `SliceTargetValue` Put that would activate the new version is suppressed by
-    /// `ClusterDeploymentState.handleAppBlueprintChange` when an existing
-    /// `SliceTargetValue` already pins the slice to a different (active) version.
-    /// First-ever publish for a slice still bootstraps the `SliceTargetValue`
-    /// (register-only cannot suppress fresh-slice bootstrap).
+    /// strategy-based deploy can later locate the upgrade target) and nothing is deployed: no apply
+    /// opens. Refused ([org.pragmatica.aether.update.DeploymentError.BlueprintRegistrationInApply], 409)
+    /// while an apply of the same version is open; the record of an ended one is removed.
     /// When `registerOnly == false`, behaves as the default `publishFromArtifact` —
     /// the new version is immediately activated.
     Promise<PublishedBlueprint> publishFromArtifact(String artifactCoords, boolean registerOnly);
@@ -707,22 +708,25 @@ class BlueprintServiceInstance implements BlueprintService {
                                                          boolean registerOnly,
                                                          boolean force) {
         var attemptId = newAttemptId();
-        var record = applyRecord(expanded, attemptId, store::get);
+        var record = applyRecord(expanded, registerOnly, attemptId, store::get);
 
         return BlueprintPublish.publish(cluster,
                                         store,
                                         expanded,
-                                        reads -> ensureMigrationsAllowed(reads,
-                                                                         expanded.id(),
-                                                                         migrations,
-                                                                         force).map(_ -> buildAllCommands(reads,
-                                                                                                          expanded,
-                                                                                                          declaredRoutes,
-                                                                                                          bindings,
-                                                                                                          migrations,
-                                                                                                          artifactCoords,
-                                                                                                          registerOnly,
-                                                                                                          attemptId)))
+                                        reads -> ensureNoOpenApply(reads,
+                                                                   expanded.id(),
+                                                                   registerOnly).flatMap(_ -> ensureMigrationsAllowed(reads,
+                                                                                                                      expanded.id(),
+                                                                                                                      migrations,
+                                                                                                                      force))
+                                                                  .map(_ -> buildAllCommands(reads,
+                                                                                             expanded,
+                                                                                             declaredRoutes,
+                                                                                             bindings,
+                                                                                             migrations,
+                                                                                             artifactCoords,
+                                                                                             registerOnly,
+                                                                                             attemptId)))
                                .flatMap(_ -> confirmOutcomeStart(expanded, attemptId, 0))
                                .flatMap(stored -> confirmApplyRecord(stored, attemptId, record, 0))
                                .map(stored -> PublishedBlueprint.publishedBlueprint(stored,
@@ -744,10 +748,21 @@ class BlueprintServiceInstance implements BlueprintService {
     /// would sit IN_PROGRESS for good. Reported to the publisher instead of confirming a publish that cannot complete.
     private static final Fn1<Cause, String> APPLY_RECORD_NOT_CONFIRMED = Causes.forOneValue("Blueprint %s is published but its apply record did not land; it would never complete");
 
+    /// #4395: a register-only publish deploys nothing, so nothing would ever close an apply it opened, and over an open apply it would take away
+    /// the record that the running deployment succeeds or is rolled back by.
+    private static Result<Unit> ensureNoOpenApply(CommittedReads reads, BlueprintId id, boolean registerOnly) {
+        return OpenApply.openApply(reads, id)
+                        .filter(_ -> registerOnly)
+                        .fold(Result::unitResult,
+                              open -> blueprintRegistrationInApply(id,
+                                                                   open.apply().openedAt()).result());
+    }
+
     private Option<Put<AetherKey, AetherValue>> applyRecord(ExpandedBlueprint expanded,
+                                                            boolean registerOnly,
                                                             String attemptId,
                                                             Fn1<Option<AetherValue>, AetherKey> read) {
-        return recordsApply
+        return recordsApply && !registerOnly
                ? Option.some(applyRecordPut(expanded, attemptId, read))
                : Option.none();
     }
@@ -940,7 +955,7 @@ class BlueprintServiceInstance implements BlueprintService {
         commands.add(new Put<>(outcomeKey,
                                startedOutcome(reads.get(outcomeKey, AetherValue.DeploymentOutcomeValue.class), attemptId)));
         // Q8 (FSM2 only): the open apply, and what a rollback restores, ride the same batch.
-        applyRecord(expanded, attemptId, reads::get).onPresent(commands::add);
+        applyRecord(expanded, registerOnly, attemptId, reads::get).onPresent(commands::add);
         // Slice META-INF/resources.toml is intentionally NOT published to KV — it is local to
         // each node and applied via the per-slice intrinsic config layer at slice load
         // (see SliceStore.loadSlice). The resourcesConfig parameter is kept here because the
@@ -959,11 +974,15 @@ class BlueprintServiceInstance implements BlueprintService {
         if (!migrations.isEmpty()) {
             commands.addAll(buildSchemaMigrationCommands(migrations, artifactCoords, expanded.id()));
         }
+        // #4395: [#ensureNoOpenApply] refused a register-only publish over an open apply, so a record found here is not open.
+        var endedApply = registerOnly
+                         ? reads.remove(DeploymentApplyKey.deploymentApplyKey(expanded.id()))
+                         : Option.<Mutation<AetherKey, AetherValue>> none();
 
-        return commands.stream()
-                       .map(put -> reads.put(put.key(),
-                                             put.value()))
-                       .toList();
+        return Stream.concat(commands.stream().map(put -> reads.put(put.key(),
+                                                                    put.value())),
+                             endedApply.stream())
+                     .toList();
     }
 
     /// #1336 — one derivation's answer: the aliases that bind and the declarations that did not, by

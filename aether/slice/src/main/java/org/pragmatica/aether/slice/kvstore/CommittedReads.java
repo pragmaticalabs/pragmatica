@@ -46,6 +46,11 @@ public record CommittedReads(KVStore<AetherKey, AetherValue> store, Map<AetherKe
         return new Mutation<>(key, get(key), Option.some(value));
     }
 
+    /// The removal of the key, refused at the commit unless it still holds what was read here; none when the key was absent.
+    public Option<Mutation<AetherKey, AetherValue>> remove(AetherKey key) {
+        return get(key).map(value -> new Mutation<>(key, Option.some(value), Option.none()));
+    }
+
     /// A witness for every key read that none of `mutations` writes.
     public List<ReadWitness<AetherKey>> witnessesBeside(List<Mutation<AetherKey, AetherValue>> mutations) {
         var written = mutations.stream().map(Mutation::key).collect(Collectors.toSet());

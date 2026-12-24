@@ -20,6 +20,8 @@ import org.pragmatica.cluster.state.kvstore.KVCommand.ReadWitness;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.lang.Option;
 
+import static org.pragmatica.aether.slice.kvstore.CommittedReads.committedReads;
+
 
 /// #4395: the one rule for "the apply of this blueprint is open", for every reader of the apply record.
 public sealed interface OpenApply {
@@ -45,7 +47,8 @@ public sealed interface OpenApply {
     /// An open apply of any committed version of the blueprint `base`; one of them when several are open.
     static Option<CommittedApply> openApplyOf(KVStore<AetherKey, AetherValue> store, ArtifactBase base) {
         return Option.from(committedVersions(store, base).stream()
-                                            .flatMap(id -> openApply(store, id).stream())
+                                            .flatMap(id -> openApply(committedReads(store),
+                                                                     id).stream())
                                             .findFirst());
     }
 
@@ -77,14 +80,15 @@ public sealed interface OpenApply {
                   .toList();
     }
 
-    private static Option<CommittedApply> openApply(KVStore<AetherKey, AetherValue> store, BlueprintId id) {
-        return store.getTyped(DeploymentApplyKey.deploymentApplyKey(id),
-                              DeploymentApplyValue.class)
-                    .filter(apply -> isOpen(store.getTyped(AppBlueprintKey.appBlueprintKey(id),
-                                                           AppBlueprintValue.class),
+    /// The open apply of exactly the version `id`, as `reads` holds it.
+    static Option<CommittedApply> openApply(CommittedReads reads, BlueprintId id) {
+        return reads.get(DeploymentApplyKey.deploymentApplyKey(id),
+                         DeploymentApplyValue.class)
+                    .filter(apply -> isOpen(reads.get(AppBlueprintKey.appBlueprintKey(id),
+                                                      AppBlueprintValue.class),
                                             apply,
-                                            store.getTyped(DeploymentOutcomeKey.deploymentOutcomeKey(id),
-                                                           DeploymentOutcomeValue.class)))
+                                            reads.get(DeploymentOutcomeKey.deploymentOutcomeKey(id),
+                                                      DeploymentOutcomeValue.class)))
                     .map(apply -> CommittedApply.committedApply(id, apply));
     }
 

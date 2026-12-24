@@ -1440,6 +1440,9 @@ CLI: `aether blueprints publish <group:artifact:version>` appends the
 blueprint, so `activeInstances`/`failedInstances` are typically all-zero until a later
 `POST /api/v1/blueprints/deploy` actually targets this artifact.
 
+It is refused with **409 Conflict**, and stores nothing, while an apply of the same blueprint version is open; the `detail` says
+when the apply opened. Publish again once it has ended.
+
 ### POST /api/v1/blueprints/validate
 
 Validate a blueprint without applying it.

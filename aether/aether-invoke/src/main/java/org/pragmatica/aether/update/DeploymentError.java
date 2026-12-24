@@ -332,6 +332,26 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         }
     }
 
+    /// 409 — a register-only publish over the open apply of the same version, opened at `openedAt`: it would take away the record that the
+    /// running deployment succeeds or is rolled back by. Nothing was stored; the apply ends by itself, and its end lifts the refusal.
+    record BlueprintRegistrationInApply(BlueprintId blueprint, long openedAt) implements DeploymentError {
+        public static BlueprintRegistrationInApply blueprintRegistrationInApply(BlueprintId blueprint, long openedAt) {
+            return new BlueprintRegistrationInApply(blueprint, openedAt);
+        }
+
+        @Override
+        public String message() {
+            return "Blueprint '" + blueprint.asString()
+                 + "' was not registered: its apply is open (opened at " + Instant.ofEpochMilli(openedAt)
+                 + "). Register the blueprint again once this apply has ended.";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
     /// 503 — no core leader is committed (an election is in progress), and only a leader transaction can publish a blueprint. The client did
     /// nothing wrong and nothing was stored: the same request succeeds once a leader is committed.
     record BlueprintPublishUnavailable(BlueprintId blueprint, Cause origin) implements DeploymentError, Cause.Wrapped {
