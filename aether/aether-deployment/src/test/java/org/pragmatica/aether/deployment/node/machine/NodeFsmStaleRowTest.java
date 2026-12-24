@@ -115,22 +115,33 @@ class NodeFsmStaleRowTest {
     }
 
     /// Red when: N0 writes anything for a row of the same process (partition heal), or counts it stale, or the row with an
-    /// unknown token (0) is treated as stale. The applied generation is corroborated.
+    /// unknown token (0) is treated as stale. The applied generation is corroborated. An ACTIVE row that this node does not serve is
+    /// current too: it is reactivated (#4049), never overwritten as stale.
     @Test
     @DisplayName("NT-123 (d) N0: rows of the same process, or written without a token, are current and nothing is written")
     void nt123d_sameProcessRows_areCurrent() {
         for (var token : List.of(SELF_TOKEN, 0L)) {
             var h = new NodeHarness();
 
-            h.seedRow(ARTIFACT, SliceObservedState.ACTIVE, token, STALE_VERSION, G1);
+            h.seedRow(ARTIFACT, SliceObservedState.LOADED, token, STALE_VERSION, G1);
             h.slicesInStore.add(ARTIFACT);
-            h.permit(ARTIFACT).goal(ARTIFACT, SliceGoal.ACTIVE, G1).establish();
+            h.permit(ARTIFACT).goal(ARTIFACT, SliceGoal.LOADED, G1).establish();
 
             assertThat(h.effectsOf(NodeFsmEffect.Submit.class)).as("token " + token).isEmpty();
             assertThat(staleRowMetrics(h)).as("token " + token).isZero();
             assertThat(h.localOps()).as("token " + token).isEmpty();
             assertThat(h.record(ARTIFACT).appliedGeneration().or(G3)).as("token " + token).isEqualTo(G1);
             assertThat(h.record(ARTIFACT).lastVersion()).isEqualTo(STALE_VERSION);
+
+            var notServing = new NodeHarness();
+
+            notServing.seedRow(ARTIFACT, SliceObservedState.ACTIVE, token, STALE_VERSION, G1);
+            notServing.slicesInStore.add(ARTIFACT);
+            notServing.permit(ARTIFACT).goal(ARTIFACT, SliceGoal.ACTIVE, G1).establish();
+
+            assertThat(notServing.writtenStates()).as("token " + token + ": the row stays ACTIVE").containsExactly(SliceObservedState.ACTIVE);
+            assertThat(staleRowMetrics(notServing)).as("token " + token).isZero();
+            assertThat(notServing.record(ARTIFACT).serving()).as("token " + token + ": and is served").isTrue();
 
             var noGoal = new NodeHarness();
 

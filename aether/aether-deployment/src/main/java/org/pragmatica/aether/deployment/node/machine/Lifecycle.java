@@ -90,16 +90,16 @@ sealed interface Lifecycle {
                              .withServing(old.serving() && !isReactivating(old));
     }
 
-    /// A failure whose FAILED row the snapshot does not show, for the goal that still stands: it is written again (#4049), and its
-    /// generation counts as executed, so a repeated goal redrives that row.
+    /// A failure of the goal that still stands, while the snapshot still shows the row ACTIVE: its FAILED row is written again (#4049), and
+    /// its generation counts as executed, so a repeated goal redrives that row. Any other row is driven again from its state (#2220).
     private static Option<FailureNote> owedFailure(InstanceRecord old, RebuildSnapshot snapshot, Artifact artifact) {
         var goal = option(snapshot.desired().get(artifact)).map(SliceDesiredValue::generation);
-        var recorded = option(snapshot.observed().get(artifact)).filter(row -> row.state() == SliceObservedState.FAILED)
-                             .map(SliceObservedValue::forGeneration);
+        var listedActive = option(snapshot.observed().get(artifact)).filter(row -> row.state() == SliceObservedState.ACTIVE)
+                                 .isPresent();
 
         return old.deferredFailure()
                   .orElse(old.unconfirmed().flatMap(Unconfirmed::failure))
-                  .filter(note -> goal.equals(some(note.generation())) && !recorded.equals(goal));
+                  .filter(note -> listedActive && goal.equals(some(note.generation())));
     }
 
     /// The dropped chain had registered only a part, so the instance does not count as serving.
