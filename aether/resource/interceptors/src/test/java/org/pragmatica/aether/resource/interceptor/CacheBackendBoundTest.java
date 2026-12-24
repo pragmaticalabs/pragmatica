@@ -88,6 +88,13 @@ class CacheBackendBoundTest {
             landed = true;
             pendingPut.succeed(Unit.unit());
         }
+
+        /// The write given up on is applied, and then reported failed.
+        void landPendingPutReportedFailed(Object key, Object value) {
+            entries.put(key, value);
+            landed = true;
+            pendingPut.fail(Refused.PUT);
+        }
     }
 
     @Test
@@ -132,6 +139,18 @@ class CacheBackendBoundTest {
         callOnce(backend, CacheStrategy.WRITE_AROUND);
         backend.landPendingPut("k", "result-k");
         assertThat(backend.removedAfterLanding.await(timeSpan(5).seconds()).isSuccess()).as("the late write is removed")
+                  .isTrue();
+        assertThat(backend.entries).doesNotContainKey("k");
+    }
+
+    @Test
+    void givenUpPut_appliedThenReportedFailed_isRemovedAgain() {
+        var backend = new ScriptedBackend();
+
+        backend.silentPut = true;
+        callOnce(backend, CacheStrategy.WRITE_THROUGH);
+        backend.landPendingPutReportedFailed("k", "result-k");
+        assertThat(backend.removedAfterLanding.await(timeSpan(5).seconds()).isSuccess()).as("the late write is removed whatever the backend reports")
                   .isTrue();
         assertThat(backend.entries).doesNotContainKey("k");
     }
