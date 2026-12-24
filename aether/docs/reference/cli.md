@@ -740,7 +740,7 @@ Unified deployment management. Supports immediate, canary, blue-green, and rolli
 aether deploy <group:artifact:version>
 
 # Canary deployment: one stage; no percentage of traffic is split off
-aether deploy <group:artifact:version> --canary [--traffic <percent>]
+aether deploy <group:artifact:version> --canary [--traffic <percent>]   # 1 to 100, default 5
 
 # Blue-green deployment: both versions run; no atomic switch
 aether deploy <group:artifact:version> --blue-green
@@ -755,7 +755,7 @@ aether deploy <group:artifact:version> --rolling
 #   --manual-approval        No effect: every promote is manual
 
 # List active deployments
-aether deploy list
+aether deploy list      # a deployment whose record cannot be read has the state UNREADABLE
 
 # Show deployment status
 aether deploy status <deploymentId>
@@ -792,7 +792,10 @@ aether deploy org.example:my-service:2.0.0 --canary -n 3
 # Check the rollout
 aether deploy status abc123
 
-# Records 100 % new (a CLI canary has one stage)
+# Records the canary stage: 5 % new, or the --traffic value
+aether deploy promote abc123
+
+# Records 100 % new
 aether deploy promote abc123
 
 # Finalize
@@ -2611,15 +2614,13 @@ Apply cluster configuration changes with desired-state reconciliation.
 A change of a source role's runtime profile name is refused (#1543): rolling it meant stopping a node and starting another in its place under the same id, and a node id never returns. Nodes move onto new software by replacement under a fresh id (`aether cluster upgrade --version X.Y.Z --wait`, or `POST /api/v1/nodes/replace/{id}` for one node). There is no supported way today to change a source role's runtime profile on a running cluster.
 
 ```bash
-aether cluster apply <config-file> [--cluster <name>] [--dry-run] [--yes] [--full-check]
+aether cluster apply <config-file> [--cluster <name>] [--dry-run]
 ```
 
 | Option | Description |
 |--------|-------------|
 | `--cluster <name>` | Target the named cluster instead of the active-context one, and rewrite the file's `[cluster].name` to `<name>` before applying — the same rewrite as `aether cluster bootstrap --cluster`, so a cluster bootstrapped under an override accepts its own TOML (`cluster.name` is immutable) |
 | `--dry-run` | Show planned changes without executing |
-| `--yes` | Skip confirmation prompt |
-| `--full-check` | Run full network pre-flight checks |
 
 **`apply` actuates scale changes only.** It diffs the config
 file against what's stored and classifies every change: a role's worker/core count going up or

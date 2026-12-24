@@ -24,6 +24,7 @@ import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import java.util.zip.CRC32;
 
 import org.pragmatica.lang.Cause;
@@ -194,6 +195,8 @@ public final class AppendLog implements AutoCloseable {
     private static final int CRC_HEADER_BYTES = 8 + 8;
     /// File-size watermark past which a `truncate` triggers a compaction rewrite (else O(1) lazy).
     private static final long COMPACTION_THRESHOLD_BYTES = 8L * 1024 * 1024;
+    /// The one instance of the capability this log's own rewrites -- compaction's temp file, the epoch sidecar -- are admitted with.
+    private static final AhseDiskGuard.WriteClass LOG_REWRITE = new AhseDiskGuard.LogRewrite();
     /// The floor of a log opened without one ([#withSealedFloor]): nothing sealed, so only `lastOffset + 1` follows a record.
     private static final LongSupplier NO_SEALED_FLOOR = () -> - 1L;
 
@@ -785,14 +788,29 @@ public final class AppendLog implements AutoCloseable {
     /// Discard all records with `offset <= min(uptoOffset, sealedThrough())`; later records remain
     /// replayable. The seal bound is not the caller's to lift (see the class doc): a `uptoOffset` past
     /// it discards only up to it, and before any seal nothing is discarded. Threshold-lazy: O(1) watermark bump until the file grows past the compaction
-    /// threshold, then a single survivors-rewrite reclaims disk. Refused once fail-stopped:
+    /// threshold -- or, at any size, while the volume is short of space (#4212) -- then a single survivors-rewrite
+    /// reclaims disk. A rewrite the disk guard refuses, or that finds another log
+    /// reclaiming on a volume short of space, is skipped, not failed (#4212):
+    /// the truncate stays the watermark bump and a later one tries again. Refused once fail-stopped:
     /// compaction re-reads the file through a page cache the failed fsync may have desynchronized
     /// from disk, and its `syncedSeq = writtenSeq` publication would un-freeze the fail-stop for an
     /// in-flight append (the silent-hole ack the fail-stop exists to prevent).
     public Result<Unit> truncate(long uptoOffset) {
         return closed
                ? WalError.General.WAL_CLOSED.result()
-               : syncFailure.fold(() -> advanceWatermark(Math.min(uptoOffset, sealedThrough.get())),
+               : syncFailure.fold(() -> advanceWatermark(Math.min(uptoOffset, sealedThrough.get()),
+                                                         this::compactInOwnTurn),
+                                  Cause::result);
+    }
+
+    /// [#truncate(long)] inside `turn`, the volume's reclaim turn its caller already holds ([AhseDiskGuard#inReclaimTurn]): a
+    /// compaction runs in that turn, which stays the caller's to end. A turn of another guard, or one that has ended, is not
+    /// used, and the compaction asks for its own.
+    public Result<Unit> truncate(long uptoOffset, AhseDiskGuard.ReclaimTurn turn) {
+        return closed
+               ? WalError.General.WAL_CLOSED.result()
+               : syncFailure.fold(() -> advanceWatermark(Math.min(uptoOffset, sealedThrough.get()),
+                                                         () -> compactInTurn(turn)),
                                   Cause::result);
     }
 
@@ -838,6 +856,12 @@ public final class AppendLog implements AutoCloseable {
                                                                                                         truncatedUpto)).result();
         }
 
+        return rewriteEpochs(epochsThrough(keepThrough), () -> cutFenced(keepThrough));
+    }
+
+    /// Runs under `writeLock` and `syncLock`, after the disk guard admitted the epoch history's rewrite, the cut's last step: a
+    /// refusal comes before the marker is lowered and before a record is cut (#4212).
+    private Result<Unit> cutFenced(long keepThrough) {
         synchronized (markerLock) {
             return fencingReads(() -> lowerAckedMarker(keepThrough).flatMap(_ -> cutWindowProbe.get())
                                                       .flatMap(_ -> cutRecords(keepThrough)));
@@ -951,7 +975,18 @@ public final class AppendLog implements AutoCloseable {
     /// not follow the last one or a start below the last start, a no-op when it repeats the last entry
     /// exactly.
     public Result<Unit> recordEpochStart(EpochKey key, long startOffset, EpochOrder order) {
-        return unlessClosed(() -> epochs.recordStart(key, startOffset, order));
+        return unlessClosed(() -> rewriteEpochs(epochsAfterStart(key, startOffset),
+                                                () -> epochs.recordStart(key, startOffset, order)));
+    }
+
+    /// Runs under `writeLock`. The history [EpochHistory#recordStart] leaves: unchanged when it repeats the last entry.
+    private List<EpochStart> epochsAfterStart(EpochKey key, long startOffset) {
+        var current = epochs.entries();
+
+        return ! current.isEmpty() && current.getLast()
+                                             .equals(new EpochStart(key, startOffset))
+               ? current
+               : epochsWith(key, startOffset);
     }
 
     /// Runs `operation` under `writeLock` unless the log is closed (#2859): the epoch sidecar is a file of this log, so a
@@ -979,7 +1014,12 @@ public final class AppendLog implements AutoCloseable {
     /// Drop every epoch entry starting above `offset`, durably -- for a log truncated back to `offset`,
     /// where no epoch began past it.
     public Result<Unit> truncateEpochsAbove(long offset) {
-        return unlessClosed(() -> epochs.truncateAbove(offset));
+        return unlessClosed(() -> dropEpochsAbove(offset));
+    }
+
+    /// Runs under `writeLock`.
+    private Result<Unit> dropEpochsAbove(long offset) {
+        return rewriteEpochs(epochsThrough(offset), () -> epochs.truncateAbove(offset));
     }
 
     /// Drop every epoch entry that no written record reaches (#1596): an entry is recorded durably BEFORE the first
@@ -998,7 +1038,7 @@ public final class AppendLog implements AutoCloseable {
 
         return head < 0
                ? Result.unitResult()
-               : epochs.truncateAbove(head);
+               : dropEpochsAbove(head);
     }
 
     /// Drop the given epoch entries that no written record reaches (#1638 F1): each of `entries` whose start lies
@@ -1007,7 +1047,17 @@ public final class AppendLog implements AutoCloseable {
     /// above the head that the caller did not name belongs to someone else. Unlike [#truncateEpochsAboveHead] a head of
     /// `-1` is not "unknown": the caller names entries it recorded itself, over a head it knows.
     public Result<Unit> dropEpochStartsAboveHead(long knownHead, List<EpochStart> entries) {
-        return unlessClosed(() -> epochs.removeAbove(Math.max(knownHead, lastOffset), entries));
+        return unlessClosed(() -> dropNamedEpochsAbove(Math.max(knownHead, lastOffset), entries));
+    }
+
+    /// Runs under `writeLock`.
+    private Result<Unit> dropNamedEpochsAbove(long head, List<EpochStart> named) {
+        var kept = epochs.entries()
+                         .stream()
+                         .filter(entry -> entry.startOffset() <= head || !named.contains(entry))
+                         .toList();
+
+        return rewriteEpochs(kept, () -> epochs.removeAbove(head, named));
     }
 
     /// Delete the log's files -- the log, its epoch history, its acked marker, its tail index, any stale temp and its fail-stop mark -- after
@@ -1265,7 +1315,9 @@ public final class AppendLog implements AutoCloseable {
     /// Installs `guard`, the disk guard of the volume this log is on (#4197, C-STR-Q10): every frame is admitted as an
     /// ordinary write before it is written, and a frame the guard refuses fails with the retryable
     /// [StorageError.StorageFull], unwritten and WITHOUT fail-stopping the log, so the same offset can be written once
-    /// there is room. Without one every write is admitted. Installed once by the opener before the first write; returns
+    /// there is room. A frame that begins an owner epoch is admitted together with the epoch sidecar's rewrite. The log's own
+    /// rewrites -- the compaction's temp file, and the sidecar when no frame goes with it -- are admitted as
+    /// [AhseDiskGuard.LogRewrite] (#4212). Without one every write is admitted. Installed once by the opener before the first write; returns
     /// this log.
     public AppendLog withDiskGuard(AhseDiskGuard guard) {
         diskGuard = guard;
@@ -1416,19 +1468,57 @@ public final class AppendLog implements AutoCloseable {
     }
 
     /// Runs under `writeLock`. Admitted before the epoch entry, so a refused write leaves neither the entry nor the frame.
-    /// The reservation covers the frame; the epoch entry is a small sidecar rewrite left out of it.
+    /// One reservation covers the frame and, when `key` begins an epoch, the sidecar's rewrite (#4212).
     private Result<Long> writeAttributedGuarded(long offset,
                                                 byte[] payload,
                                                 long timestampMillis,
                                                 EpochKey key,
                                                 EpochOrder order) {
         return diskGuard.admit(AhseDiskGuard.NORMAL,
-                               frameLength(payload))
+                               frameLength(payload) + newEpochBytes(key, offset))
                         .flatMap(reservation -> reservation.settle(writeEpochThenFrame(offset,
                                                                                        payload,
                                                                                        timestampMillis,
                                                                                        key,
                                                                                        order)));
+    }
+
+    /// Runs under `writeLock`, which every writer of the history holds. The bytes [EpochHistory#recordIfNew] will write: none
+    /// for the epoch already current.
+    private long newEpochBytes(EpochKey key, long startOffset) {
+        return epochs.lastKey()
+                     .filter(key::equals)
+                     .fold(() -> sidecarBytes(epochsWith(key, startOffset)),
+                           _ -> 0L);
+    }
+
+    private List<EpochStart> epochsWith(EpochKey key, long startOffset) {
+        return Stream.concat(epochs.entries().stream(),
+                             Stream.of(new EpochStart(key, startOffset)))
+                     .toList();
+    }
+
+    private List<EpochStart> epochsThrough(long offset) {
+        return epochs.entries()
+                     .stream()
+                     .filter(entry -> entry.startOffset() <= offset)
+                     .toList();
+    }
+
+    private static long sidecarBytes(List<EpochStart> history) {
+        return EpochHistory.encode(history).length;
+    }
+
+    /// Runs under `writeLock`. A sidecar rewrite no frame goes with, `next` being the history it leaves (#4212): admitted as the
+    /// log's own rewrite before `rewrite` changes anything, and refused with the retryable [StorageError.StorageFull], without
+    /// fail-stopping the log. A history that stays as it is writes nothing and asks for nothing.
+    private Result<Unit> rewriteEpochs(List<EpochStart> next, Supplier<Result<Unit>> rewrite) {
+        return next.size() == epochs.entries()
+                                    .size()
+               ? rewrite.get()
+               : diskGuard.admit(LOG_REWRITE,
+                                 sidecarBytes(next))
+                          .flatMap(reservation -> reservation.settle(rewrite.get()));
     }
 
     /// Runs under `writeLock`.
@@ -1945,16 +2035,32 @@ public final class AppendLog implements AutoCloseable {
     }
 
     // === truncate / compaction path ===
-    private Result<Unit> advanceWatermark(long uptoOffset) {
+    private Result<Unit> advanceWatermark(long uptoOffset, Supplier<Result<Unit>> compaction) {
         truncatedUpto = Math.max(truncatedUpto, uptoOffset);
 
         return shouldCompact()
-               ? compact()
+               ? compaction.get()
                : unitResult();
     }
 
+    /// One log at a time reclaims on a volume short of space (#4212). FER while another holds the turn: this compaction is skipped as a refused
+    /// one is, and a later truncate tries again. The turn is taken and ended outside the log's locks.
+    private Result<Unit> compactInOwnTurn() {
+        return diskGuard.tryReclaimTurn()
+                        .fold(Result::unitResult,
+                              turn -> turn.endWith(compact()));
+    }
+
+    private Result<Unit> compactInTurn(AhseDiskGuard.ReclaimTurn turn) {
+        return turn.isHeldOn(diskGuard)
+               ? compact()
+               : compactInOwnTurn();
+    }
+
+    /// The size threshold saves rewrites, not space, so it is dropped while the volume is short of space (#4212): many logs below it would
+    /// hold what their truncates discarded for good.
     private boolean shouldCompact() {
-        return writePosition >= COMPACTION_THRESHOLD_BYTES && truncatedUpto > lastCompactedUpto;
+        return truncatedUpto > lastCompactedUpto && (writePosition >= COMPACTION_THRESHOLD_BYTES || diskGuard.isShort());
     }
 
     /// The in-lock `syncFailure` check (not just `truncate`'s entry check) is what closes the
@@ -1973,7 +2079,34 @@ public final class AppendLog implements AutoCloseable {
     private Result<Unit> rewriteSurvivors(long uptoOffset) {
         var layout = new ArrayList<TailIndex.Entry>();
 
-        return survivorBytes(uptoOffset, layout).flatMap(survivors -> fencedSwapIn(survivors, layout, uptoOffset));
+        return survivorBytes(uptoOffset, layout).flatMap(survivors -> swapInAdmitted(survivors, layout, uptoOffset));
+    }
+
+    /// The disk guard admits the survivors, the bytes the temp file will hold, before the file exists (#4212); they are given
+    /// back when the swap fails. FER on a refusal: the compaction is skipped and the truncate succeeds as the lazy watermark it is
+    /// below the threshold. Nothing was written, the log stays usable, and `lastCompactedUpto` has not moved, so the next
+    /// truncate tries again.
+    private Result<Unit> swapInAdmitted(byte[] survivors, List<TailIndex.Entry> layout, long uptoOffset) {
+        return diskGuard.admit(LOG_REWRITE, survivors.length)
+                        .fold(this::skipCompaction,
+                              reservation -> reservation.settle(fencedSwapIn(survivors, layout, uptoOffset)));
+    }
+
+    /// A temp file a crash left behind holds room the next attempt needs, so it goes here too.
+    private Result<Unit> skipCompaction(Cause refusal) {
+        log.debug("Compaction of {} skipped, a later truncate retries it: {}", file, refusal.message());
+
+        return success(discardTemp());
+    }
+
+    /// FER: a temp file that cannot be deleted costs its room until the next compaction overwrites it, and is reported.
+    private Unit discardTemp() {
+        return FileOps.deleteIfExists(tempPath())
+                      .onFailure(cause -> log.warn("Compaction temp file {} could not be deleted: {}",
+                                                   tempPath(),
+                                                   cause.message()))
+                      .mapToUnit()
+                      .or(unit());
     }
 
     private Result<byte[]> survivorBytes(long uptoOffset, List<TailIndex.Entry> layout) {
@@ -1986,7 +2119,8 @@ public final class AppendLog implements AutoCloseable {
     private Result<Unit> fencedSwapIn(byte[] survivors, List<TailIndex.Entry> layout, long uptoOffset) {
         bumpCutGeneration();
 
-        return swapIn(survivors, layout, uptoOffset).onResultRun(this::bumpCutGeneration);
+        return swapIn(survivors, layout, uptoOffset).onFailure(_ -> discardTemp())
+                     .onResultRun(this::bumpCutGeneration);
     }
 
     /// C-A2-1 enforcer 3: the sidecar becomes the index of the compacted file once that file is synced and BEFORE the rename makes
