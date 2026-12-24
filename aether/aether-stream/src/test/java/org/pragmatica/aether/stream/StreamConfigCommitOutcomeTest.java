@@ -361,6 +361,10 @@ class StreamConfigCommitOutcomeTest {
         var outcome = StreamCreateOutcome.ensureExists(node, declared);
 
         assertThat(outcome.isSuccess()).as(outcome.toString()).isTrue();
+        // The committed row's notification, as the node's applier delivers it: a raced create has not had it from this
+        // fixture, and its own ring of the declared count gives way to the committed life.
+        node.onStreamConfigPut(putOf(committed()));
+        assertThat(node.enforcedCommittedConfig(STREAM).map(StreamConfig::partitions)).isEqualTo(Option.some(1));
         assertThat(StreamPublisherFactory.routedPartitions(node, declared).unwrap()).isEqualTo(1);
         assertThat(committed().partitions()).isEqualTo(1);
     }
