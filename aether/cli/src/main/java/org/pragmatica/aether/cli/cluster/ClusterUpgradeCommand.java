@@ -30,6 +30,8 @@ import static org.pragmatica.aether.management.route.ManagementRoute.UPGRADE_STA
 @SuppressWarnings({"JBCT-RET-01", "JBCT-PAT-01", "JBCT-SEQ-01"})
 class ClusterUpgradeCommand implements Callable<Integer> {
     private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
+    private static final String ATTACHED = "ATTACHED";
+    private static final String ATTACHED_PAUSED = "ATTACHED_PAUSED";
 
     @Option(names = "--version", required = true, description = "Target version (e.g., 0.26.0)")
     private String targetVersion;
@@ -72,30 +74,27 @@ class ClusterUpgradeCommand implements Callable<Integer> {
         return ClusterHttpClient.fetch(CLUSTER_CONFIG_GET).flatMap(MAPPER::readTree);
     }
 
+    /// A target equal to the stored version does not mean there is nothing to do: a refused start leaves the version stored with no run,
+    /// and a node may have been left behind. Only the server knows what is owed, so the request always goes to it (#3454).
     Result<String> initiateUpgrade(JsonNode config) {
-        var currentVersion = config.path("version").asText("unknown");
+        var posted = ClusterHttpClient.post(CLUSTER_UPGRADE,
+                                            buildUpgradeJson(targetVersion,
+                                                             config.path("configVersion").asLong(0)));
 
-        if (targetVersion.equals(currentVersion) && !runIsOwed()) {
-            return new UpgradeError.AlreadyAtVersion(targetVersion).result();
-        }
-
-        return ClusterHttpClient.post(CLUSTER_UPGRADE,
-                                      buildUpgradeJson(targetVersion,
-                                                       config.path("configVersion").asLong(0)));
+        return targetVersion.equals(config.path("version").asText("unknown"))
+               ? posted.mapError(this::asAlreadyAtVersion)
+               : posted;
     }
 
-    /// The stored version already is the target, but the run towards it may not have finished (it is live, or a node was left behind):
-    /// then the request goes to the server, which attaches to a live run or starts the one that is owed.
-    private boolean runIsOwed() {
-        return ClusterHttpClient.fetch(UPGRADE_STATUS)
-                                .flatMap(UpgradeRunWait.MAPPER::readTree)
-                                .map(status -> status.path("present")
-                                                     .asBoolean(false) && (status.path("state")
-                                                                                 .asText("")
-                                                                                 .equals("RUNNING") || status.path("state")
-                                                                                                             .asText("")
-                                                                                                             .equals("PAUSED")))
-                                .or(false);
+    /// The server's "already at version" refusal is the no-op answer. The CLI cannot depend on `aether/node`, so the wording is spelled
+    /// twice; `ClusterConfigRoutesUpgradeFenceTest` pins the server's.
+    private Cause asAlreadyAtVersion(Cause refusal) {
+        var wording = "already at version " + targetVersion;
+
+        return refusal instanceof ClusterHttpClient.HttpError.ApiError error && error.statusCode() == 409 && error.body()
+                                                                                                                  .contains(wording)
+               ? new UpgradeError.AlreadyAtVersion(targetVersion)
+               : refusal;
     }
 
     /// Field names here MUST match `ManagementApiResponses.UpgradeRequest`; the CLI cannot depend on
@@ -107,11 +106,30 @@ class ClusterUpgradeCommand implements Callable<Integer> {
     }
 
     private int onInitiated(String json) {
-        var printed = OutputFormatter.printAction(json, parent.outputOptions(), "Upgrade initiated.");
+        var status = answeredStatus(json);
+        var printed = OutputFormatter.printAction(json, parent.outputOptions(), actionMessage(status));
+
+        if (!wait && ATTACHED_PAUSED.equals(status)) {
+            System.err.println("The upgrade run is paused and this command did not resume it: see `aether cluster upgrade-status` for the reason, then `aether cluster upgrade-resume` (or `upgrade-abort`).");
+        }
 
         return wait && printed == ExitCode.SUCCESS
                ? awaitRun()
                : printed;
+    }
+
+    /// `ATTACHED` and `ATTACHED_PAUSED` are the server's words for a run that was already live; `ClusterConfigRoutesUpgradeRunTest` pins them.
+    private static String answeredStatus(String json) {
+        return MAPPER.readTree(json)
+                     .map(answer -> answer.path("status")
+                                          .asText(""))
+                     .or("");
+    }
+
+    private String actionMessage(String status) {
+        return ATTACHED.equals(status) || ATTACHED_PAUSED.equals(status)
+               ? "Attached to the upgrade run to " + targetVersion + " that is already live."
+               : "Upgrade initiated.";
     }
 
     private int awaitRun() {
@@ -154,7 +172,12 @@ class ClusterUpgradeCommand implements Callable<Integer> {
     static int exitFor(UpgradeRunWait outcome) {
         return switch (outcome) {
             case UpgradeRunWait.Completed completed -> {
-                System.out.println("Upgrade to " + completed.targetVersion() + " completed: every node reports it.");
+                if (completed.unseen().isEmpty()) {
+                    System.out.println("Upgrade to " + completed.targetVersion() + " completed: every node in the leader's view reports it.");
+                } else {
+                    System.err.println(UpgradeRunWait.unseenWarning(completed));
+                }
+
                 yield ExitCode.SUCCESS;
             }
             case UpgradeRunWait.Aborted aborted -> {

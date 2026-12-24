@@ -98,7 +98,8 @@ public interface UpgradeRunReconciler {
                                                                                                    "",
                                                                                                    UpgradeRunState.PAUSED,
                                                                                                    org.pragmatica.aether.slice.kvstore.AetherValue.UpgradeStop.NONE,
-                                                                                                   "could not start the replacement of " + node.id() + ": " + refused.reason(),
+                                                                                                   UpgradeRunUnseen.reason("could not start the replacement of " + node.id() + ": " + refused.reason(),
+                                                                                                                           run),
                                                                                                    environment.now()));
                                            });
             }
