@@ -1,7 +1,8 @@
-### Security (2026-12-24: the end of an API key is final)
-- **A revoked or expired API key does not become valid again.** Once a key has passed its `expiresAt` or the end of its grace period, no later
-  revocation or expiry of that record makes it valid `[mechanism: every validity check of a stored key compares the clock with one end computed
-  from the record, and a revocation takes the earlier of the current and the requested end]`.
+### Security (2026-12-24: the end of an API key)
+- **The end of an API key is computed from its stored record**, and a revocation takes the earlier of the end in the record it reads and the requested
+  end `[mechanism: every validity check of a stored key compares the clock with one end computed from the record]`. Limit: a revocation decided on a
+  copy that is behind can replace a newer record.
 - A key with an `expiresAt` stops being valid at that moment, whether or not the leader's sweep has marked the record `EXPIRED`, and a grace period
   never reaches past it.
-- Revoking a key a second time can only bring its end closer. The record keeps the first `revokedAt`, and `gracePeriodMs` counts from there.
+- A repeated revocation keeps the first `revokedAt` of the record it reads, and `gracePeriodMs` counts from there.
+- A revoked record whose `revokedAt + gracePeriodMs` is past the range of a 64-bit integer is refused.

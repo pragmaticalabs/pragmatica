@@ -3554,8 +3554,8 @@ public sealed interface AetherValue {
             return isRevoked() && isValidForAuth();
         }
 
-        /// A key that has reached its end does not become valid again: neither [#withRevoked] nor [#withExpired] moves
-        /// the end later.
+        /// Valid before the end computed from this record; neither [#withRevoked] nor [#withExpired] moves that end
+        /// later.
         public boolean isValidForAuth() {
             return System.currentTimeMillis() < validUntil();
         }
@@ -3578,15 +3578,16 @@ public sealed interface AetherValue {
                                    authorizationRole);
         }
 
+        /// A requested grace past the range of `long` is cut to the largest end a record can hold.
         private long graceFrom(long firstRevokedAt, long now, long requested) {
-            var end = Math.min(validUntil(), endOfGrace(now, requested));
+            var end = Math.min(validUntil(), endOfGrace(now, Math.min(requested, Long.MAX_VALUE - now)));
 
             return now < end
                    ? Math.max(0L, end - firstRevokedAt)
                    : 0L;
         }
 
-        /// The first moment the key is no longer valid; 0 when it is not valid at any time.
+        /// The first moment the key is no longer valid; not positive when it is not valid at any time.
         private long validUntil() {
             return switch (status) {
                 case ACTIVE -> expiry();
@@ -3601,15 +3602,11 @@ public sealed interface AetherValue {
                    : Long.MAX_VALUE;
         }
 
-        /// No grace means no validity, whatever the clock of the reading node says; a sum past the range of `long` is
-        /// an unbounded grace.
+        /// No grace means no validity, whatever the clock of the reading node says. A sum past the range of `long` is
+        /// negative, so such a record is not valid at any time.
         private static long endOfGrace(long from, long grace) {
-            if (from <= 0 || grace <= 0) {
-                return 0L;
-            }
-
-            return grace > Long.MAX_VALUE - from
-                   ? Long.MAX_VALUE
+            return from <= 0 || grace <= 0
+                   ? 0L
                    : from + grace;
         }
 
