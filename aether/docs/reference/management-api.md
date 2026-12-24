@@ -4049,6 +4049,22 @@ A `config` record's `keyId` is synthetic (`config:<declared name>`) and never th
 timestamps are `-1` because a file declaration has no creation, expiry or revocation event. It is
 reported `ACTIVE` because the node does accept it.
 
+#### When no stored ADMIN key is valid
+
+The leader creates the bootstrap admin key only when it finds no record of it and no ADMIN key record. A stored
+record is final while the cluster has it: a key that was revoked or has expired stays so, and no new bootstrap admin
+key is created beside it. After a whole-cluster restart that brings no record back, **the same key is created again,
+valid as `ADMIN`**, unless the cluster secret was changed. A restore of a backup taken before the revocation brings
+the key back as valid too. When the stored records include no valid ADMIN key, a node logs one `WARN`, the first time
+it becomes leader after its start, that names the way back: a key with role ADMIN in the configuration file of
+**every node**, brought in by replacing the nodes one at a time (call with a `replacement` id and start each new node
+yourself) or by a whole-cluster restart with a restore. The steps, and what happens while only some nodes have the
+entry, are in
+[backup-recovery.md](../operators/runbooks/backup-recovery.md#when-no-stored-admin-key-is-valid).
+
+`[verified: EmberConfigAdminKeyRecoveryTest, for new nodes that have the entry and for the whole-cluster restart;
+the replacement id call: read from the code]`
+
 **Clients that act on this listing must filter on `source`.** `aether cluster rotate-key` does:
 it considers only `cluster` records, because a `config` record cannot be retired here. A record
 with no `source` field comes from an older node and is treated as `cluster`.
@@ -6759,7 +6775,8 @@ Reuses the same `api-keys` configuration as the management API. Requests must in
 `X-API-Key` header. `security_mode` defaults to `api-key` when omitted (issue #290). If no key is
 provisioned, the first elected leader generates one random ADMIN key on first startup and prints
 it once, prominently, to its log -- capture it, since it is not retrievable afterward except by
-rotating it via `/api/v1/cluster/keys`.
+rotating it via `/api/v1/cluster/keys`. It is not created again while the cluster has an ADMIN key record, see
+[When no stored ADMIN key is valid](#when-no-stored-admin-key-is-valid).
 
 ```toml
 [app-http]
