@@ -277,12 +277,14 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
                : cause;
     }
 
-    /// SQLSTATE class 42 (PostgreSQL 42703, MySQL and SQL Server 42S22, Oracle 42000); SQLite reports no SQLSTATE.
+    /// SQLSTATE class 42 (PostgreSQL 42703, MySQL and SQL Server 42S22, Oracle 42000); SQLite reports no SQLSTATE, and the SQL Server
+    /// driver reports the missing column outside class 42. Other failures must not match: the recovery drops the table.
     private static boolean isMissingColumn(Cause cause) {
         return cause instanceof DatabaseConnectorError error && (error.sqlState()
                                                                       .filter(state -> state.startsWith("42"))
                                                                       .isPresent() || error.message()
-                                                                                           .contains("no such column"));
+                                                                                           .contains("no such column") || error.message()
+                                                                                                                               .contains("Invalid column name 'script_key'"));
     }
 
     private Promise<Integer> readSchemaVersion(SqlConnector connector) {
