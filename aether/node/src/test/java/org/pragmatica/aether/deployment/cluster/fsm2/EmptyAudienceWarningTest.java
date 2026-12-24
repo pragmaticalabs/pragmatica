@@ -10,6 +10,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.CommunityState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 
@@ -492,6 +493,89 @@ class EmptyAudienceWarningTest {
     @Test
     void degradedWriteFailedLate_whileTheActiveWriteIsInFlight_leavesItsWindowOpen() {
         lateSettlementOfTheDegradedWrite_leavesTheActiveWritesWindowOpen(false);
+    }
+
+    /// The late settlement of the older write neither removes nor moves the current window: the ACTIVE write keeps the deadline it opened
+    /// with. Red when: a settlement that does not match the slot removes it, so that the next pass opens a fresh window with a later deadline
+    /// and the stall is not told at the ACTIVE write's own bound.
+    @Test
+    void degradedWriteRefusedLate_theActiveWriteKeepsItsOwnDeadline() {
+        var w = activeWorld();
+        var expiry = w.h.settings.submissionExpiry();
+        var second = 1_000L;
+
+        w.h.deliver(new ClusterInput.Reconcile());
+        w.h.holdKinds = Set.of(ClusterModel.SubmitKind.COMMUNITY);
+        w.announce("east-w-0", W1, W1, W2);
+        w.h.deliver(new ClusterInput.Reconcile());
+        assertThat(w.h.held).as("the DEGRADED write is held").isNotEmpty();
+        var degraded = w.h.held.values().iterator().next();
+
+        w.h.held.clear();
+        w.h.applyTransaction(degraded);
+        w.h.seed(new GovernorAnnouncementKey("east-w-0"), roster(W1, false, W1, W2, W3));
+        w.h.drain();
+        w.h.deliver(new ClusterInput.Reconcile());
+        assertThat(w.h.held).as("the ACTIVE write is held in flight").isNotEmpty();
+        w.h.advance(2 * second);
+        w.h.settleHeld(degraded, w.h.refused(degraded));
+        w.h.advance(2 * second);
+        w.h.deliver(new ClusterInput.Reconcile());
+        assertThat(w.h.warns(OPEN)).as("the ACTIVE write is still inside its bound").isEmpty();
+        w.h.advance(expiry - 3 * second);
+        w.h.deliver(new ClusterInput.Reconcile());
+        assertThat(w.h.warns(OPEN)).as("one second past the ACTIVE write's own bound").hasSize(1);
+    }
+
+    /// A resubmission belongs to the same write as its first attempt. The target arrives with the roster, so that no episode is open before. The DEGRADED write is drafted while the
+    /// community has no roster: only a draft none of whose
+    /// guards read a roster is resubmitted as its next attempt (a roster guard reads as moved, and the next pass drafts it anew). Red when:
+    /// `TxDraft#nextAttempt` changes the write number, so that the late refusal of the second attempt closes the window of the ACTIVE write.
+    @Test
+    void degradedWritesSecondAttemptRefusedLate_leavesTheActiveWritesWindowOpen() {
+        var w = MbWorld.worldWithFloor(3, CORE_1, CORE_2, CORE_3)
+                       .community("east-w-0", 3, CommunityState.ACTIVE)
+                       .seams(seams -> seams.withReady(ALL)
+                                            .withLocalAlive(Option.some(Set.of(W1, W2, W3))));
+        var second = 1_000L;
+
+        w.directive(W1, worker("east-w-0")).directive(W2, worker("east-w-0")).directive(W3, worker("east-w-0"));
+        w.h.holdKinds = Set.of(ClusterModel.SubmitKind.COMMUNITY);
+        w.activate();
+        assertThat(w.h.held).as("the activation pass drafts the DEGRADED write, held").hasSize(1);
+        var firstAttempt = w.h.held.values().iterator().next();
+
+        w.h.held.clear();
+        w.h.settleHeld(firstAttempt, w.h.refused(firstAttempt));
+        w.h.drain();
+        assertThat(w.h.held).as("the refused write is resubmitted and held").hasSize(1);
+        var secondAttempt = w.h.held.values().iterator().next();
+
+        w.h.held.clear();
+        w.h.applyTransaction(secondAttempt);
+        w.h.seed(new GovernorAnnouncementKey("east-w-0"), roster(W1, false, W1, W2, W3));
+        w.h.seed(new SliceTargetKey(ORDERS.base()), workersOnlyTarget());
+        w.h.drain();
+        w.h.deliver(new ClusterInput.Reconcile());
+        assertThat(w.h.held).as("the ACTIVE write is held in flight").isNotEmpty();
+        w.h.advance(2 * second);
+        assertThat(w.h.warns(OPEN)).as("nothing told before the late refusal").isEmpty();
+        w.h.settleHeld(secondAttempt, w.h.refused(secondAttempt));
+        w.h.advance(2 * second);
+        w.h.deliver(new ClusterInput.Reconcile());
+        assertThat(w.h.warns(OPEN)).as("the older write's second attempt settled late").isEmpty();
+    }
+
+    private static SliceTargetValue workersOnlyTarget() {
+        return new SliceTargetValue(ORDERS.version(),
+                                    1,
+                                    1,
+                                    Option.none(),
+                                    "WORKERS_ONLY",
+                                    FsmHarness.START_WALL,
+                                    Option.none(),
+                                    Option.none(),
+                                    Option.none());
     }
 
     private static void lateSettlementOfTheDegradedWrite_leavesTheActiveWritesWindowOpen(boolean refused) {
