@@ -47,9 +47,7 @@ import static org.awaitility.Awaitility.await;
 class ClusterProvisioningDiagnosticsProbeTest {
     private static final Logger log = LoggerFactory.getLogger(ClusterProvisioningDiagnosticsProbeTest.class);
     private static final int CORES = 5;
-    private static final int BASE_PORT = 5690;
-    private static final int BASE_MGMT_PORT = 5790;
-    private static final int BASE_APP_HTTP_PORT = 5890;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(60);
     private static final Duration POLL = Duration.ofMillis(500);
     private static final Pattern LEADER = Pattern.compile("\"leader\"\\s*:\\s*(true|false)");
@@ -64,7 +62,7 @@ class ClusterProvisioningDiagnosticsProbeTest {
     @BeforeAll
     @TerminalOperation
     void setUp() {
-        cluster = emberCluster(CORES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "provisioning");
+        cluster = emberCluster(CORES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "provisioning");
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().alias("cluster leader elected")
              .atMost(FORM_TIMEOUT)

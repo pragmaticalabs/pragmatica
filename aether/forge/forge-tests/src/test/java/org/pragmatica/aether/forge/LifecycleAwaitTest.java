@@ -206,6 +206,6 @@ class LifecycleAwaitTest {
     /// Constructed, never started: [EmberCluster]'s constructor only assigns fields, so this binds no
     /// port and starts no thread.
     private static EmberCluster unstartedCluster() {
-        return emberCluster(3, 29900, 29940, 29980, "la-probe");
+        return emberCluster(3, 0, 0, 0, "la-probe");
     }
 }

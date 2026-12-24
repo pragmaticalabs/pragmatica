@@ -40,7 +40,8 @@ record EquivalenceRound(String scenario,
         }
     }
 
-    /// Runs one arm of `engine`, recording into `recording`; `firstBase` is the first port block it may try.
+    /// Runs one arm of `engine`, recording into `recording`. `firstBase` numbers the arm's slot in the round; no port is
+    /// bound from it: a real arm takes its ports from [ForgePorts].
     interface ArmRun {
         Arm run(DeploymentEngine engine, int firstBase, Recording recording);
     }

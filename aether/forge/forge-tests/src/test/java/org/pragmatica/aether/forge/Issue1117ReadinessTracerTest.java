@@ -111,9 +111,7 @@ import static org.awaitility.Awaitility.await;
 @Execution(ExecutionMode.SAME_THREAD)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Issue1117ReadinessTracerTest {
-    private static final int BASE_PORT = 26000;
-    private static final int BASE_MGMT_PORT = 26100;
-    private static final int BASE_APP_HTTP_PORT = 26200;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private static final int NODES = 5;
     private static final int INSTANCES = 5;
     /// X in the tracer's assertions `[guess: 10 s]`.
@@ -162,7 +160,7 @@ class Issue1117ReadinessTracerTest {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
-        cluster = emberCluster(NODES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "t11", Option.some(configProvider));
+        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "t11", Option.some(configProvider));
         if (FSM2) {
             cluster.withDeploymentEngine(DeploymentEngine.FSM2);
         }

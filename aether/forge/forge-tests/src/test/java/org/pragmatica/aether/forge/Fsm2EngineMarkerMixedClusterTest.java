@@ -81,6 +81,7 @@ class Fsm2EngineMarkerMixedClusterTest {
     private static final Pattern CONFIG_VERSION = Pattern.compile("\"configVersion\"\\s*:\\s*(\\d+)");
 
     private final HttpOperations http = jdkHttpOperations();
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private EmberCluster cluster;
     private Sampler sampler;
     private String stoppedLeader = "";
@@ -103,7 +104,7 @@ class Fsm2EngineMarkerMixedClusterTest {
     void anFsm2ObserverNewcomer_inASliceFreeLegacyCluster_writesNothing_andOnlyItRefuses() {
         var prefix = "w29i";
 
-        startCluster(prefix, DeploymentEngine.LEGACY, 26400);
+        startCluster(prefix, DeploymentEngine.LEGACY);
         sampler = Sampler.start(cluster, newcomerOf(prefix), Fsm2EngineMarkerMixedClusterTest::isFsm2Write);
         takeOver(prefix, DeploymentEngine.FSM2);
         assertArm(prefix, DeploymentEngine.LEGACY);
@@ -116,7 +117,7 @@ class Fsm2EngineMarkerMixedClusterTest {
     void aLegacyObserverNewcomer_inAnFsm2ClusterThatRunsASlice_writesNoGoal_andOnlyItRefuses() {
         var prefix = "w29ii";
 
-        startCluster(prefix, DeploymentEngine.FSM2, 26700);
+        startCluster(prefix, DeploymentEngine.FSM2);
         deployEchoSlice();
         sampler = Sampler.start(cluster, newcomerOf(prefix), key -> key instanceof AetherKey.NodeArtifactKey);
         takeOver(prefix, DeploymentEngine.LEGACY);
@@ -127,7 +128,7 @@ class Fsm2EngineMarkerMixedClusterTest {
     // Red when: a member that is up while both keys are absent is ever in a mismatch state or refuses, or any member exits.
     @Test
     void fsm2Members_upBeforeTheMintCommits_waitAndNeverRefuse() {
-        cluster = emberCluster(3, 27000, 27100, 27200, "w29g");
+        cluster = emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "w29g");
         cluster.withDeploymentEngine(DeploymentEngine.FSM2);
         sampler = Sampler.start(cluster, "", _ -> false);
         LifecycleAwait.settled("cluster start", cluster, cluster.start());
@@ -151,8 +152,8 @@ class Fsm2EngineMarkerMixedClusterTest {
                   .isEmpty();
     }
 
-    private void startCluster(String prefix, DeploymentEngine engine, int basePort) {
-        cluster = emberCluster(MAJORITY, basePort, basePort + 100, basePort + 200, prefix);
+    private void startCluster(String prefix, DeploymentEngine engine) {
+        cluster = emberCluster(MAJORITY, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), prefix);
         cluster.withDeploymentEngine(engine);
         cluster.withComputeProviderDecorator(BlockedProvisioning::new);
         LifecycleAwait.settled("cluster start", cluster, cluster.start());

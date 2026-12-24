@@ -51,9 +51,7 @@ import static org.awaitility.Awaitility.await;
 class TerminatedWorkerGhostTest {
     private static final Logger log = LoggerFactory.getLogger(TerminatedWorkerGhostTest.class);
     private static final int CORES = 3;
-    private static final int BASE_PORT = 24800;
-    private static final int BASE_MGMT_PORT = 24900;
-    private static final int BASE_APP_HTTP_PORT = 25000;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(120);
     private static final Duration JOIN_TIMEOUT = Duration.ofSeconds(60);
     /// SWIM suspicion (10s) + NTT departure (15s), tripled for CI load — the same derivation
@@ -69,7 +67,7 @@ class TerminatedWorkerGhostTest {
 
     @BeforeAll
     void setUp() {
-        cluster = emberCluster(CORES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "twg");
+        cluster = emberCluster(CORES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "twg");
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(FORM_TIMEOUT).pollInterval(POLL).until(() -> cluster.currentLeader()
                                                                            .isPresent());

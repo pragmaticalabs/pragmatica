@@ -40,9 +40,7 @@ import static org.awaitility.Awaitility.await;
 @Execution(ExecutionMode.SAME_THREAD)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ForgeProxyApiKeyForgeTest {
-    private static final int BASE_PORT = 15500;
-    private static final int BASE_MGMT_PORT = 15700;
-    private static final int BASE_APP_HTTP_PORT = 15800;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private static final int NODES = 3;
     private static final String NODE_PREFIX = "fpk";
     private static final String OPERATOR_KEY = "forge-1105-operator-key";
@@ -55,7 +53,7 @@ class ForgeProxyApiKeyForgeTest {
 
     @BeforeAll
     void setUp() {
-        cluster = emberCluster(NODES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, NODE_PREFIX);
+        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), NODE_PREFIX);
         // MUST precede start(): every node reads the security mode and the key map at construction.
         cluster.withAppHttpSecurity(SecurityMode.API_KEY,
                                     Map.of(OPERATOR_KEY,

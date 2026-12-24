@@ -144,21 +144,6 @@ class MultiPartitionStreamHarnessTest {
     private static AbstractMultiPartitionStream harness() {
         return new AbstractMultiPartitionStream() {
             @Override
-            int basePort() {
-                return 0;
-            }
-
-            @Override
-            int baseMgmtPort() {
-                return 0;
-            }
-
-            @Override
-            int baseAppHttpPort() {
-                return 0;
-            }
-
-            @Override
             String nodePrefix() {
                 return "harness";
             }

@@ -74,9 +74,7 @@ import static org.awaitility.Awaitility.await;
 class StreamAckedRecordsOwnerKillTest {
     private static final System.Logger LOG = System.getLogger(StreamAckedRecordsOwnerKillTest.class.getName());
 
-    private static final int BASE_PORT = 4760;
-    private static final int BASE_MGMT_PORT = 4860;
-    private static final int BASE_APP_HTTP_PORT = 4960;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private static final int NODES = 5;
     private static final int INSTANCES = 5;
     private static final int N_EVENTS = 20;
@@ -111,7 +109,7 @@ class StreamAckedRecordsOwnerKillTest {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
-        cluster = emberCluster(NODES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "sako", Option.some(configProvider));
+        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "sako", Option.some(configProvider));
         startAndAwaitReady();
     }
 

@@ -138,25 +138,29 @@ class Fsm2EquivalenceRoundTest {
                                                          report,
                                                          this::log)
                                        .run("tick=%d quiet=%d".formatted(TICK_MS, QUIET_MS),
-                                            (engine, firstBase, recording) -> runArm(scenario,
-                                                                                     engine,
-                                                                                     firstBase,
-                                                                                     recording));
+                                            (engine, _, recording) -> runArm(scenario,
+                                                                             engine,
+                                                                             recording));
 
         assertThat(findings.verdict()).as(String.join("\n", report)).isEqualTo(EquivalenceVerdict.PASS);
     }
 
-    private Arm runArm(Scenario scenario,
-                       DeploymentEngine engine,
-                       int firstBase,
-                       EquivalenceRound.Recording recording) {
-        var basePort = EquivalencePorts.freeBase(firstBase, scenario.nodes);
+    /// One block per arm, taken for the arm and released when it ends.
+    private Arm runArm(Scenario scenario, DeploymentEngine engine, EquivalenceRound.Recording recording) {
+        try (var portBlock = ForgePorts.forgePorts()) {
+            return runArmOn(portBlock, scenario, engine, recording);
+        }
+    }
 
-        log("arm %s ports base=%d".formatted(engine, basePort));
+    private Arm runArmOn(ForgePorts portBlock,
+                         Scenario scenario,
+                         DeploymentEngine engine,
+                         EquivalenceRound.Recording recording) {
+        log("arm %s ports base=%d".formatted(engine, portBlock.cluster()));
         var cluster = emberCluster(scenario.nodes,
-                                   basePort,
-                                   basePort + 100,
-                                   basePort + 200,
+                                   portBlock.cluster(),
+                                   portBlock.mgmt(),
+                                   portBlock.appHttp(),
                                    "f4" + engine.name().toLowerCase().charAt(0));
 
         cluster.withDeploymentEngine(engine);

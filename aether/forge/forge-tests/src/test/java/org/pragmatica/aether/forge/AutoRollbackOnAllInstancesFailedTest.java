@@ -4,16 +4,10 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.forge;
 
-import java.io.IOException;
-import java.net.DatagramSocket;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -28,7 +22,6 @@ import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser;
 import org.pragmatica.aether.config.cluster.RollbackPolicyParser;
 import org.pragmatica.aether.ember.EmberCluster;
 import org.pragmatica.aether.node.AetherNode;
-import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.aether.slice.SliceBridge;
 import org.pragmatica.aether.slice.SliceDefect;
 import org.pragmatica.aether.slice.SliceState;
@@ -75,15 +68,6 @@ import static org.awaitility.Awaitility.await;
 @Tag("Heavy")
 class AutoRollbackOnAllInstancesFailedTest {
     private static final int NODES = 3;
-    private static final int SLOTS = 2 * NODES;
-    private static final int MGMT_OFFSET = 40;
-    private static final int APP_OFFSET = 80;
-    /// Below the Linux ephemeral floor (32768), where a concurrent module's outbound connection cannot take a port
-    /// between the probe and the bind. Step 100. Registered in
-    /// TEST_PORT_ALLOCATION.md ("2000-2800 scan").
-    private static final int FIRST_CANDIDATE_BASE = 2000;
-    private static final int LAST_CANDIDATE_BASE = 2800;
-    private static final int CANDIDATE_STEP = 100;
     private static final int START_ATTEMPTS = 5;
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(180).seconds();
     private static final TimeSpan REQUEST = TimeSpan.timeSpan(10).seconds();
@@ -95,7 +79,7 @@ class AutoRollbackOnAllInstancesFailedTest {
     private static final Version EARLIER = Version.version("0.9.0").unwrap();
 
     private EmberCluster cluster;
-    private int basePort;
+    private ForgePorts portBlock;
 
     @AfterEach
     void tearDown() {
@@ -175,7 +159,7 @@ class AutoRollbackOnAllInstancesFailedTest {
         var deadline = System.currentTimeMillis() + 2 * QUIET_MS;
 
         while (System.currentTimeMillis() < deadline) {
-            IntStream.range(0, NODES).forEach(slot -> countStatus(httpPing(basePort + APP_OFFSET + slot), served, other));
+            IntStream.range(0, NODES).forEach(slot -> countStatus(httpPing(portBlock.appHttp() + slot), served, other));
             probeRounds(1);
             sleep(500);
         }
@@ -250,16 +234,16 @@ class AutoRollbackOnAllInstancesFailedTest {
                                  .allMatch(this::hostsActiveInstance));
     }
 
-    /// The probe (see [#blockIsFree]) releases every port before the cluster binds it, and CI runs a module-parallel
-    /// reactor, so another process can take one in between. A start that fails on a bind collision is stopped and
-    /// retried on a fresh block, a bounded number of times; any other failure is reported at once.
+    /// The claim is released only between attempts and when the test ends, but a process outside the allocator can still
+    /// hold a port of the block. A start that fails on a bind collision is stopped and retried on a fresh block, a bounded
+    /// number of times; any other failure is reported at once.
     private void startOnFreeBlock(String prefix) {
         var attempted = new HashSet<Integer>();
 
         for (int attempt = 1; attempt <= START_ATTEMPTS; attempt++) {
-            basePort = freeBasePort(attempted);
-            attempted.add(basePort);
-            cluster = EmberCluster.emberCluster(NODES, basePort, basePort + MGMT_OFFSET, basePort + APP_OFFSET, prefix);
+            portBlock = ForgePorts.forgePorts(attempted);
+            attempted.add(portBlock.cluster());
+            cluster = EmberCluster.emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), prefix);
             engineOverride().onPresent(cluster::withDeploymentEngine);
             var starting = cluster.start();
             var outcome = starting.await(LifecycleAwait.LIFECYCLE_BOUND).fold(Cause::message, _ -> "started");
@@ -278,6 +262,7 @@ class AutoRollbackOnAllInstancesFailedTest {
                                       cluster,
                                       cluster.stop());
             cluster = null;
+            portBlock.close();
         }
     }
 
@@ -587,51 +572,5 @@ class AutoRollbackOnAllInstancesFailedTest {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-    }
-
-    private static int freeBasePort(Set<Integer> excluded) {
-        for (int base = FIRST_CANDIDATE_BASE; base <= LAST_CANDIDATE_BASE; base += CANDIDATE_STEP) {
-            if (!excluded.contains(base) && blockIsFree(base)) {
-                return base;
-            }
-        }
-
-        throw new AssertionError("no free port block between " + FIRST_CANDIDATE_BASE + " and " + LAST_CANDIDATE_BASE);
-    }
-
-    private static boolean blockIsFree(int base) {
-        for (int slot = 0; slot < SLOTS; slot++) {
-            if (! (udpFree(base + slot) && tcpFree(base + slot) && udpFree(base + slot + CoreSwimHealthDetector.SWIM_PORT_OFFSET) && tcpFree(base + MGMT_OFFSET + slot) && tcpFree(base + APP_OFFSET + slot))) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static boolean tcpFree(int port) {
-        try (var socket = new ServerSocket()) {
-            socket.setReuseAddress(false);
-            socket.bind(loopback(port));
-
-            return true;
-        } catch (IOException e) {
-            return false;
-        }
-    }
-
-    private static boolean udpFree(int port) {
-        try (var socket = new DatagramSocket(null)) {
-            socket.setReuseAddress(false);
-            socket.bind(loopback(port));
-
-            return true;
-        } catch (IOException e) {
-            return false;
-        }
-    }
-
-    private static InetSocketAddress loopback(int port) {
-        return new InetSocketAddress(InetAddress.getLoopbackAddress(), port);
     }
 }

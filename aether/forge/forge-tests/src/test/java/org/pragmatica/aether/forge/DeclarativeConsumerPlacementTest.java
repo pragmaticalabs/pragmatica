@@ -89,9 +89,7 @@ import static org.awaitility.Awaitility.await;
 @Execution(ExecutionMode.SAME_THREAD)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class DeclarativeConsumerPlacementTest {
-    private static final int BASE_PORT = 18500;
-    private static final int BASE_MGMT_PORT = 18600;
-    private static final int BASE_APP_HTTP_PORT = 18700;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private static final int NODES = 7;
     /// Three instances (the #1495 floor) against a FIVE-partition stream on seven nodes: every partition
     /// whose owner is not one of the three hosts must be consumed by reading through its owner.
@@ -153,7 +151,7 @@ class DeclarativeConsumerPlacementTest {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
-        cluster = emberCluster(NODES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "dcp", Option.some(configProvider));
+        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "dcp", Option.some(configProvider));
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(WAIT_TIMEOUT).pollInterval(POLL_INTERVAL).until(() -> cluster.currentLeader()
                                                                                     .isPresent());
@@ -614,7 +612,7 @@ class DeclarativeConsumerPlacementTest {
                           .filter(node -> hosts.contains(node.id()))
                           .collect(Collectors.toMap(EmberCluster.NodeStatus::id,
                                                     node -> firstInt(COUNT_FIELD,
-                                                                     httpPost(BASE_APP_HTTP_PORT + node.mgmtPort() - BASE_MGMT_PORT,
+                                                                     httpPost(portBlock.appHttp() + node.mgmtPort() - portBlock.mgmt(),
                                                                               "/api/stream-consumer/received-spread",
                                                                               "{}"))));
         }
@@ -681,7 +679,7 @@ class DeclarativeConsumerPlacementTest {
                       .nodes()
                       .stream()
                       .filter(node -> hosts.contains(node.id()))
-                      .map(node -> BASE_APP_HTTP_PORT + node.mgmtPort() - BASE_MGMT_PORT)
+                      .map(node -> portBlock.appHttp() + node.mgmtPort() - portBlock.mgmt())
                       .toList();
     }
 

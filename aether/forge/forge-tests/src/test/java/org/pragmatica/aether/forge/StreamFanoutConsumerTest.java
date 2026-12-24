@@ -61,9 +61,7 @@ import static org.awaitility.Awaitility.await;
 @Execution(ExecutionMode.SAME_THREAD)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class StreamFanoutConsumerTest {
-    private static final int BASE_PORT = 13000;
-    private static final int BASE_MGMT_PORT = 13100;
-    private static final int BASE_APP_HTTP_PORT = 13200;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private static final int NODES = 5;
     private static final int INSTANCES = 5;
     private static final int EVENT_COUNT = 50;
@@ -100,7 +98,7 @@ class StreamFanoutConsumerTest {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
-        cluster = emberCluster(NODES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "sf", Option.some(configProvider));
+        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "sf", Option.some(configProvider));
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(WAIT_TIMEOUT).pollInterval(POLL_INTERVAL).until(() -> cluster.currentLeader()
                                                                                     .isPresent());

@@ -72,9 +72,7 @@ import static org.awaitility.Awaitility.await;
 @Execution(ExecutionMode.SAME_THREAD)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Fsm2DeployE01Test {
-    private static final int BASE_PORT = 28000;
-    private static final int BASE_MGMT_PORT = 28100;
-    private static final int BASE_APP_HTTP_PORT = 28200;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private static final int NODES = 3;
     private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(240);
     private static final Duration DEPLOY_TIMEOUT = Duration.ofSeconds(90);
@@ -107,7 +105,7 @@ class Fsm2DeployE01Test {
     @BeforeAll
     void setUp() {
         sensors = Fsm2Sensors.capture();
-        cluster = emberCluster(NODES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "e01");
+        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "e01");
         cluster.withDeploymentEngine(DeploymentEngine.FSM2);
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         ledger = Fsm2TxLedger.start(cluster::allNodes);

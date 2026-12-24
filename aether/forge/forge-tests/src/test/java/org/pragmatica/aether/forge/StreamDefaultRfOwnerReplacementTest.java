@@ -80,9 +80,7 @@ import static org.awaitility.Awaitility.await;
 class StreamDefaultRfOwnerReplacementTest {
     private static final System.Logger LOG = System.getLogger(StreamDefaultRfOwnerReplacementTest.class.getName());
 
-    private static final int BASE_PORT = 4540;
-    private static final int BASE_MGMT_PORT = 4640;
-    private static final int BASE_APP_HTTP_PORT = 4740;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private static final int NODES = 5;
     private static final int INSTANCES = 5;
     private static final int N_EVENTS = 20;
@@ -116,7 +114,7 @@ class StreamDefaultRfOwnerReplacementTest {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
-        cluster = emberCluster(NODES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "sdrf", Option.some(configProvider));
+        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "sdrf", Option.some(configProvider));
         startAndAwaitReady();
     }
 

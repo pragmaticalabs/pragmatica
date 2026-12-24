@@ -50,9 +50,7 @@ import static org.awaitility.Awaitility.await;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class TopicTierMismatchForgeTest {
     private static final int NODES = 3;
-    private static final int BASE_PORT = 19500;
-    private static final int BASE_MGMT_PORT = 19600;
-    private static final int BASE_APP_HTTP_PORT = 19700;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
 
     private static final String PUBLISHER_SLICE = "org.pragmatica.aether.test:test-topic-tier-pub-tier-publisher-slice:1.0.0";
 
@@ -73,7 +71,7 @@ class TopicTierMismatchForgeTest {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
-        cluster = emberCluster(NODES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "tier", Option.some(configProvider));
+        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "tier", Option.some(configProvider));
         cluster.withDataBaseDir(baseDir);
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(WAIT_TIMEOUT).pollInterval(POLL_INTERVAL).until(() -> cluster.currentLeader()

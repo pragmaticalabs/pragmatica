@@ -78,9 +78,7 @@ import static org.awaitility.Awaitility.await;
 @Execution(ExecutionMode.SAME_THREAD)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class DurableProjectionRebuildForgeTest {
-    private static final int BASE_PORT = 31600;
-    private static final int BASE_MGMT_PORT = 31700;
-    private static final int BASE_APP_HTTP_PORT = 31800;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private static final int NODES = 3;
     private static final int INSTANCES = 3;
     private static final String PROJECTION_SLICE = TestArtifacts.DURABLE_PROJECTION_SLICE;
@@ -140,7 +138,7 @@ class DurableProjectionRebuildForgeTest {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
-        cluster = emberCluster(NODES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "dpr", Option.some(configProvider));
+        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "dpr", Option.some(configProvider));
         cluster.withDataBaseDir(baseDir);
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(WAIT_TIMEOUT).pollInterval(POLL_INTERVAL).until(() -> cluster.currentLeader()
@@ -311,7 +309,7 @@ class DurableProjectionRebuildForgeTest {
                                                                                                   GROUPS_PATH)).find())
                                                    .map(node -> new ConsumerNode(node.id(),
                                                                                  node.mgmtPort(),
-                                                                                 BASE_APP_HTTP_PORT + node.mgmtPort() - BASE_MGMT_PORT))
+                                                                                 portBlock.appHttp() + node.mgmtPort() - portBlock.mgmt()))
                                                    .toList();
 
                                 assertThat(found).describedAs("exactly one node holds the group's partition")

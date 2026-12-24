@@ -47,9 +47,7 @@ import static org.awaitility.Awaitility.await;
 @Execution(ExecutionMode.SAME_THREAD)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class EmberInstanceTagRoundTripTest {
-    private static final int BASE_PORT = 22350;
-    private static final int BASE_MGMT_PORT = 22450;
-    private static final int BASE_APP_HTTP_PORT = 22550;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(240);
     private static final Duration POLL_INTERVAL = Duration.ofMillis(500);
     private static final String CLUSTER = "tag-cluster";
@@ -63,7 +61,7 @@ class EmberInstanceTagRoundTripTest {
 
     @BeforeAll
     void setUp() {
-        cluster = emberCluster(3, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "tag");
+        cluster = emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "tag");
         // Identity decorator that leaks the BASE provider reference — the sanctioned seam for
         // reaching the provider the CTM would drive (the #509 probe's recorder pattern, minus the
         // recording).

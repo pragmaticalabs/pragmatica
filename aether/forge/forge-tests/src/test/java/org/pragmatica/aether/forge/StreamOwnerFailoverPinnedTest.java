@@ -38,8 +38,7 @@ import org.junit.jupiter.api.parallel.ExecutionMode;
 /// completion ack from the reverify no-op arm (`PartitionBackfill#reverifyNoOp`). This gate now proves
 /// owner-kill → lossless reads (phases 1–8) AND RF-restoration convergence (phase 9) on every run.
 ///
-/// Distinct base ports vs the default variant so both concrete classes can run in one JVM without TCP
-/// contention; a separate class also guarantees a separate [EmberCluster] (a second kill-test in the
+/// A separate class also guarantees a separate [EmberCluster] (a second kill-test in the
 /// SAME `@TestInstance(PER_CLASS)` class would run on the already-degraded cluster).
 @Tag("Heavy")
 @Execution(ExecutionMode.SAME_THREAD)
@@ -62,21 +61,6 @@ class StreamOwnerFailoverPinnedTest extends AbstractStreamOwnerFailover {
         // The switch is one leader-written, replicated value since #1390; AutoHealPin writes it through the
         // current leader and fails the test unless every node reads it back OFF.
         AutoHealPin.pinOff(cluster, PIN_REASON);
-    }
-
-    @Override
-    int basePort() {
-        return 15000;
-    }
-
-    @Override
-    int baseMgmtPort() {
-        return 15100;
-    }
-
-    @Override
-    int baseAppHttpPort() {
-        return 15200;
     }
 
     @Override

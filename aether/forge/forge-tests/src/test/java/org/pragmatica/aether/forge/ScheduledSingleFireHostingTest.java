@@ -73,9 +73,7 @@ class ScheduledSingleFireHostingTest {
     private static final int CORES = 3;
     private static final int WORKERS = 3;
     private static final int INSTANCES = 3;
-    private static final int BASE_PORT = 25500;
-    private static final int BASE_MGMT_PORT = 25600;
-    private static final int BASE_APP_HTTP_PORT = 25700;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private static final String SCHEDULED_SLICE = "org.pragmatica.aether.test:test-full-full-slice:1.0.0";
     private static final String SCHEDULED_BLUEPRINT = "forge.test:scheduled-single-fire:1.0.0";
     private static final String WORKERS_ONLY = "WORKERS_ONLY";
@@ -104,7 +102,7 @@ class ScheduledSingleFireHostingTest {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
-        cluster = emberCluster(CORES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "sched", some(configProvider));
+        cluster = emberCluster(CORES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "sched", some(configProvider));
         cluster.withDataBaseDir(baseDir);
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(FORM_TIMEOUT).pollInterval(POLL).until(() -> cluster.currentLeader()

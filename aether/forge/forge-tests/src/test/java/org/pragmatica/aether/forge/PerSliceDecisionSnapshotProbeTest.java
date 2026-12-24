@@ -37,9 +37,7 @@ import static org.awaitility.Awaitility.await;
 @Execution(ExecutionMode.SAME_THREAD)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class PerSliceDecisionSnapshotProbeTest {
-    private static final int BASE_PORT = 6600;
-    private static final int BASE_MGMT_PORT = 6700;
-    private static final int BASE_APP_HTTP_PORT = 6800;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(240);
     private static final Duration POLL_INTERVAL = Duration.ofSeconds(1);
     private static final String BLUEPRINT_ID = "forge.test:per-slice-attribution:1.0.0";
@@ -54,7 +52,7 @@ class PerSliceDecisionSnapshotProbeTest {
 
     @BeforeAll
     void setUp() {
-        cluster = emberCluster(3, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "psa");
+        cluster = emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "psa");
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(WAIT_TIMEOUT).pollInterval(POLL_INTERVAL).until(() -> cluster.currentLeader()
                                                                                     .isPresent());

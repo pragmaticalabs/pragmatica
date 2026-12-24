@@ -37,7 +37,8 @@ import static org.awaitility.Awaitility.await;
 class HierarchicalCoreResizeTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(180).seconds();
 
-    private final EmberCluster cluster = EmberCluster.emberCluster(3, 31400, 31500, 31600, "resize");
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+    private final EmberCluster cluster = EmberCluster.emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "resize");
 
     @AfterEach
     void stop() {

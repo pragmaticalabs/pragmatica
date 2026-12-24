@@ -41,7 +41,8 @@ class HierarchicalRecoveryEnvelopeTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(180).seconds();
     private static final TimeSpan WARMUP = TimeSpan.timeSpan(3).seconds();
 
-    private final EmberCluster cluster = EmberCluster.emberCluster(3, 31400, 31500, 31600, "envelope");
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+    private final EmberCluster cluster = EmberCluster.emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "envelope");
     private final List<NodeId> workers = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final AtomicBoolean metadataBlackout = new AtomicBoolean();
     private final AtomicBoolean regionBlackout = new AtomicBoolean();

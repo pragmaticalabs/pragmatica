@@ -107,9 +107,7 @@ import static org.awaitility.Awaitility.await;
 class StreamOwnershipDriverFenceTest {
     private static final Logger log = LoggerFactory.getLogger(StreamOwnershipDriverFenceTest.class);
     private static final int SIZE = 5;
-    private static final int BASE_PORT = 5960;
-    private static final int BASE_MGMT_PORT = 6060;
-    private static final int BASE_APP_HTTP_PORT = 6160;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private static final String PREFIX = "sodf";
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(180);
     private static final Duration OBSERVE_TIMEOUT = Duration.ofSeconds(150);
@@ -127,7 +125,7 @@ class StreamOwnershipDriverFenceTest {
     @BeforeAll
     @TerminalOperation
     void setUp() {
-        cluster = emberCluster(SIZE, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, PREFIX);
+        cluster = emberCluster(SIZE, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), PREFIX);
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(FORM_TIMEOUT).pollInterval(POLL).until(() -> cluster.currentLeader()
                                                                            .isPresent());

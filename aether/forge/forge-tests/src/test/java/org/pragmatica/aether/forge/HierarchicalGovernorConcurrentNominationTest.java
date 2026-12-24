@@ -52,7 +52,8 @@ class HierarchicalGovernorConcurrentNominationTest {
     private static final String NODE_PREFIX = "governor-nomination";
     private static final long REQUEST_BASE = 9_000_000;
 
-    private final EmberCluster cluster = EmberCluster.emberCluster(3, 3880, 3980, 4080, NODE_PREFIX);
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+    private final EmberCluster cluster = EmberCluster.emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), NODE_PREFIX);
 
     @AfterEach
     void stop() {

@@ -46,8 +46,6 @@ import static org.awaitility.Awaitility.await;
 @Execution(ExecutionMode.SAME_THREAD)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class SchemaMigrateGuardFsm2Test {
-    /// Where the probe for a free block starts (EquivalencePorts bind-checks every port the cluster will take).
-    private static final int FIRST_BLOCK = 33000;
     private static final int NODES = 3;
     private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(240);
     private static final Duration DEPLOY_TIMEOUT = Duration.ofSeconds(90);
@@ -56,17 +54,16 @@ class SchemaMigrateGuardFsm2Test {
     private static final String DATASOURCE = "guardds";
     private static final String REFUSAL = "is already COMPLETED and serving";
 
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private final HttpOperations http = jdkHttpOperations();
     private EmberCluster cluster;
 
     @BeforeAll
     void setUp() {
-        var base = EquivalencePorts.freeBase(FIRST_BLOCK, NODES);
-
         cluster = emberCluster(NODES,
-                               base,
-                               base + EquivalencePorts.OFFSETS[1],
-                               base + EquivalencePorts.OFFSETS[2],
+                               portBlock.cluster(),
+                               portBlock.mgmt(),
+                               portBlock.appHttp(),
                                "sg3411");
         cluster.withDeploymentEngine(DeploymentEngine.FSM2);
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());

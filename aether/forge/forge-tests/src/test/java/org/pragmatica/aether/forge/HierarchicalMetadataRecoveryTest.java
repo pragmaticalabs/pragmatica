@@ -39,11 +39,12 @@ import static org.awaitility.Awaitility.await;
 class HierarchicalMetadataRecoveryTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(180).seconds();
 
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private EmberCluster cluster;
 
     @BeforeAll
     void start() {
-        cluster = EmberCluster.emberCluster(5, 31400, 31500, 31600, "metadata-recovery");
+        cluster = EmberCluster.emberCluster(5, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "metadata-recovery");
         LifecycleAwait.settled("start metadata recovery cluster", cluster, cluster.start());
         await().atMost(BUDGET.millis(), TimeUnit.MILLISECONDS).until(() -> cluster.currentLeader()
                                                                                   .isPresent());

@@ -63,21 +63,6 @@ class StreamPublishReshuffleTest extends AbstractMultiPartitionStream {
     private static final Duration POST_KILL_TIMEOUT = Duration.ofSeconds(180);
 
     @Override
-    int basePort() {
-        return 17000;
-    }
-
-    @Override
-    int baseMgmtPort() {
-        return 17100;
-    }
-
-    @Override
-    int baseAppHttpPort() {
-        return 17200;
-    }
-
-    @Override
     String nodePrefix() {
         return "mpr";
     }

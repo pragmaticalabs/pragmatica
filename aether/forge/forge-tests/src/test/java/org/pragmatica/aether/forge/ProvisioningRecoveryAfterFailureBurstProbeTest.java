@@ -101,9 +101,7 @@ class ProvisioningRecoveryAfterFailureBurstProbeTest {
     // SECOND backoff) delegates to the real provider and SUCCEEDS. This exercises the full
     // trip → backoff → re-probe → recover loop rather than just a single trip.
     private static final int INJECTED_FAILURES = 4;
-    private static final int BASE_PORT = 5960;
-    private static final int BASE_MGMT_PORT = 6060;
-    private static final int BASE_APP_HTTP_PORT = 6160;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
 
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(60);
 
@@ -120,7 +118,7 @@ class ProvisioningRecoveryAfterFailureBurstProbeTest {
     @BeforeAll
     @TerminalOperation
     void setUp() {
-        cluster = emberCluster(INITIAL_CORES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "recover");
+        cluster = emberCluster(INITIAL_CORES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "recover");
         cluster.withComputeProviderDecorator(faultFactory::wrap);
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(FORM_TIMEOUT).pollInterval(POLL).until(() -> cluster.currentLeader()

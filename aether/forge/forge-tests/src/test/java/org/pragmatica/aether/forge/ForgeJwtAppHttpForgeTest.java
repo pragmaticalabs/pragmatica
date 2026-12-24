@@ -53,9 +53,7 @@ import static org.awaitility.Awaitility.await;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ForgeJwtAppHttpForgeTest {
     private static final int NODES = 3;
-    private static final int BASE_PORT = 29500;
-    private static final int BASE_MGMT_PORT = 29600;
-    private static final int BASE_APP_HTTP_PORT = 29700;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private static final String SECRET = "a-test-only-shared-secret-of-32-bytes!";
     private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(240);
     private static final Duration POLL_INTERVAL = Duration.ofMillis(500);
@@ -100,14 +98,14 @@ class ForgeJwtAppHttpForgeTest {
     @BeforeAll
     void setUp() throws Exception {
         dir = Files.createTempDirectory("fjwt-sibling");
-        cluster = emberCluster(NODES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "fjwt");
+        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "fjwt");
         Files.writeString(dir.resolve("aether.toml"), SIBLING);
         var base = EmberConfig.DEFAULT;
         var startup = new StartupConfig(Option.some(dir.resolve("forge.toml")),
                                         Option.none(),
                                         Option.none(),
                                         false,
-                                        8888,
+                                        0,
                                         base.nodes(),
                                         1000);
         var exits = new ArrayList<Integer>();
@@ -187,7 +185,7 @@ class ForgeJwtAppHttpForgeTest {
         return cluster.status()
                       .nodes()
                       .stream()
-                      .map(node -> BASE_APP_HTTP_PORT + (node.port() - BASE_PORT))
+                      .map(node -> portBlock.appHttp() + (node.port() - portBlock.cluster()))
                       .toList();
     }
 

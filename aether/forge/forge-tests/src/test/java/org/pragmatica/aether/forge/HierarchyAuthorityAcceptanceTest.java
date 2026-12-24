@@ -53,7 +53,8 @@ class HierarchyAuthorityAcceptanceTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(120).seconds();
     private static final TimeSpan REQUEST = TimeSpan.timeSpan(10).seconds();
 
-    private final EmberCluster cluster = EmberCluster.emberCluster(3, 3000, 3100, 3200, "authority");
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+    private final EmberCluster cluster = EmberCluster.emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "authority");
 
     @AfterEach
     void stop() {
