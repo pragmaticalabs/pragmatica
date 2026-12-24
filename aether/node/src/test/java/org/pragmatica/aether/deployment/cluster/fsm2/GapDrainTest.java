@@ -474,7 +474,7 @@ class GapDrainTest {
         leaves(h, CORE_1, 11L);
         assertThat(h.model().drainLoops.contains(CORE_1)).as("the first drain ended").isFalse();
         h.seams = h.seams.withDraining(Set.of(CORE_1, CORE_2));
-        h.activate();
+        h.deliver(new ClusterInput.SeamsRefreshed(h.seams));
         steps(h);
         assertThat(hosts(h, ORDERS)).as("one replacement, the original waits for it")
                   .containsExactly(CORE_2, CORE_3, CORE_4, CORE_5);
