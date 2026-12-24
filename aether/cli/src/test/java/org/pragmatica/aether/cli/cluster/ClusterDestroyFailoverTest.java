@@ -402,8 +402,10 @@ class ClusterDestroyFailoverTest {
     /// ledger. The address answers as another cluster and lists its own nodes; none of them reaches a call of any kind.
     @Test
     void destroy_forcedAfterAnotherClusterAnswered_handsTheProviderOnlyThisClustersLedgerAndName() {
-        var ledger = BootstrapState.initialState(CLUSTER, "h", "now")
-                                   .withResource(ProvisionedVm.provisionedVm("hetzner", "vm-mine", "core-source", "core"));
+        var ledger = BootstrapState.initialState(CLUSTER, "h", "now").withResource(ProvisionedVm.provisionedVm("hetzner",
+                                                                                                               "vm-mine",
+                                                                                                               "core-source",
+                                                                                                               "core"));
         var handed = new ArrayList<BootstrapState>();
         var named = new ArrayList<ClusterName>();
 
@@ -415,8 +417,7 @@ class ClusterDestroyFailoverTest {
 
         assertThat(performForcedDestroy(http)).isEqualTo(ExitCode.SUCCESS);
         assertThat(http.requestUris()).noneMatch(line -> line.startsWith("POST ") || line.contains("foreign-"));
-        assertThat(handed).isNotEmpty()
-                  .containsOnly(ledger);
+        assertThat(handed).isNotEmpty().containsOnly(ledger);
         assertThat(named).containsOnly(CLUSTER);
     }
 
@@ -425,8 +426,7 @@ class ClusterDestroyFailoverTest {
         var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("other", A, B);
 
         assertThat(performForcedDestroy(http)).isEqualTo(ExitCode.SUCCESS);
-        assertThat(stdout()).contains("The cluster did not confirm its name 'failover'")
-                  .contains("NOTHING was drained");
+        assertThat(stdout()).contains("The cluster did not confirm its name 'failover'").contains("NOTHING was drained");
     }
 
     /// With no address left that serves this cluster, the request object goes back to the one it had proved, so no
@@ -448,6 +448,7 @@ class ClusterDestroyFailoverTest {
     @Test
     void destroy_forcedWithNoLedgerUnderThisName_saysNothingWasDeletedAndKeepsTheEntry() {
         var removed = new ArrayList<ClusterName>();
+
         ClusterDestroyCommand.stateLoader = name -> success(none());
         ClusterDestroyCommand.registryRemover = (registry, name) -> {
             removed.add(name);
@@ -459,8 +460,7 @@ class ClusterDestroyFailoverTest {
         assertThat(performForcedDestroy(http)).isEqualTo(ExitCode.ERROR);
         assertThat(providerCalls).hasValue(0);
         assertThat(removed).isEmpty();
-        assertThat(stderr()).contains("NOTHING was deleted")
-                  .contains("restore the old name");
+        assertThat(stderr()).contains("NOTHING was deleted").contains("restore the old name");
         assertThat(stdout()).doesNotContain("destroyed successfully");
     }
 
@@ -469,6 +469,7 @@ class ClusterDestroyFailoverTest {
     @Test
     void destroy_rerunAfterAFailedRegistrySave_isRefusedUntilKeepResourcesRemovesTheEntry() {
         var removed = new ArrayList<ClusterName>();
+
         ClusterDestroyCommand.stateLoader = name -> success(none());
         ClusterDestroyCommand.registryRemover = (registry, name) -> {
             removed.add(name);
@@ -480,11 +481,9 @@ class ClusterDestroyFailoverTest {
 
         keepResources.setForceUndrained(true);
         keepResources.setKeepResources(true);
-
         assertThat(performForcedDestroy(gone)).isEqualTo(ExitCode.ERROR);
         assertThat(removed).isEmpty();
-        assertThat(stderr()).contains("already gone")
-                  .contains("--keep-resources");
+        assertThat(stderr()).contains("already gone").contains("--keep-resources");
         assertThat(perform(keepResources, gone)).isEqualTo(ExitCode.SUCCESS);
         assertThat(removed).containsExactly(CLUSTER);
         assertThat(providerCalls).hasValue(0);

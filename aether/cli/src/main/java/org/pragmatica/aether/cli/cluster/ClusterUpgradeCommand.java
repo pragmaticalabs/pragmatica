@@ -154,10 +154,8 @@ class ClusterUpgradeCommand implements Callable<Integer> {
     private static Supplier<Result<String>> statusPoll() {
         var override = ClusterHttpClient.ENDPOINT_OVERRIDE.get();
         var fromContext = ClusterHttpClient.ENDPOINT_FROM_CONTEXT.get() || override == null || override.isBlank();
-
         // The cluster this run belongs to, as the endpoint in force names it; unnamed or unanswered, no member is followed.
-        var cluster = DestroyRequests.servedName()
-                                     .flatMap(ClusterName::clusterName);
+        var cluster = DestroyRequests.servedName().flatMap(ClusterName::clusterName);
 
         return ClusterHttpClient.resolveEndpoint().<Supplier<Result<String>>> fold(_ -> () -> ClusterHttpClient.fetch(UPGRADE_STATUS),
                                                                                    primary -> UpgradeStatusPoll.upgradeStatusPoll(primary,

@@ -92,8 +92,7 @@ final class UpgradeStatusPoll implements Supplier<Result<String>> {
             }
 
             switchTo.accept(candidate);
-            var answered = sameCluster.get()
-                                      .flatMap(_ -> status.get());
+            var answered = sameCluster.get().flatMap(_ -> status.get());
 
             if (answered.isSuccess()) {
                 note.accept("  The endpoint " + current

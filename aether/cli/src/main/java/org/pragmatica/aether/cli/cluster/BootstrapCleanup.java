@@ -592,7 +592,9 @@ sealed interface BootstrapCleanup {
                               server.name(),
                               server.id(),
                               addressOf(server),
-                              recordedVmIds.contains(String.valueOf(server.id())) ? "" : " NOT in the cleanup ledger");
+                              recordedVmIds.contains(String.valueOf(server.id()))
+                              ? ""
+                              : " NOT in the cleanup ledger");
         }
     }
 
@@ -607,8 +609,7 @@ sealed interface BootstrapCleanup {
 
     private static Option<String> privateAddressOf(Server server) {
         return Option.option(server.privateNet())
-                     .flatMap(nets -> Option.from(nets.stream()
-                                                      .findFirst()))
+                     .flatMap(nets -> Option.from(nets.stream().findFirst()))
                      .map(Server.PrivateNet::ip);
     }
 
