@@ -1719,6 +1719,16 @@ Get transport-layer metrics. **Scope: node-local** — a flat map of **node-leve
 failures, backpressure and write-failure indicators, stream-zombie heal counters. All counters are
 monotonic; consumers difference them over their own window.
 
+**Also on Prometheus, without `_total`.** Every `quic_*` counter of this endpoint and `boot_token_refusals_total` is also in
+the scrape of `GET /api/v1/metrics/prometheus`, as a gauge without the `_total` suffix: `quic_offline_expired`,
+`quic_backpressure_queued`, `quic_backpressure_retries`, `quic_backpressure_queue_depth`, `quic_stream_zombie_lazy_opens`,
+`quic_stream_zombie_evictions`, `quic_stream_zombie_lazy_open_coalesced`, `quic_stream_zombie_lazy_open_drops`,
+`quic_drop_to_unknown_peer`, `quic_unknown_type_tag_drops`, `quic_boot_token_drops`, `quic_inbound_unbound_drops`,
+`quic_inbound_policy_drops`, `quic_inbound_fault_filter_drops`, `quic_superseded_closes`,
+`quic_superseded_lane_streams_at_risk`, `quic_loser_drains_flushed`, `quic_loser_drains_bound_hit`, `boot_token_refusals`,
+and the message, byte, handshake, dial, write-failure and backpressure-drop counters named here.
+`membership_process_evidence_refusals_total` is on this endpoint only.
+
 **`quic_handshake_failures_total` / `quic_dial_failures_total` (#1489).** `quic_handshake_failures_total`
 counts only outbound QUIC connects that failed in their TLS handshake. `quic_dial_failures_total` counts
 every failed outbound dial, whatever the stage: unreachable, refused, timed out, identity or boot-token
@@ -1745,11 +1755,14 @@ that belongs to a different (dead or retired) process:
 - `quic_inbound_unbound_drops_total`, `quic_inbound_policy_drops_total` and `quic_inbound_fault_filter_drops_total` —
   inbound messages refused after they were counted in `quic_messages_received_total`: the claimed origin is not
   the authenticated peer, the installed inbound message policy refused it, or the fault filter dropped it. The
-  first two also log a WARN on the first and every power-of-two occurrence. These three are on this endpoint only, not on the Prometheus transport surface;
+  first two also log a WARN on the first and every power-of-two occurrence;
 - `quic_superseded_closes_total` and `quic_superseded_lane_streams_at_risk_total` — connections closed at once
   because a fresh handshake superseded them, and the lane streams (writes not yet accepted by quiche, or
   written within the last 2 s) that close put at risk of discarding writes; unacked writes themselves are not
   observable. An INFO line names the peer and the shape (same-direction re-dial or dual-dial loser);
+- `quic_loser_drains_flushed_total` and `quic_loser_drains_bound_hit_total` (#2030) — how the drain of a dual-dial
+  loser ended: every lane stream closed within the 2 s bound, or the bound passed with lanes still open. "Flushed" is
+  not a delivery guarantee: it does not show that the peer received every frame;
 - `membership_process_evidence_refusals_total` — governor/worker-admission evidence the membership
   FSM refused (different token, or a DEAD/DEPARTING identity).
 

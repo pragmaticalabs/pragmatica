@@ -152,9 +152,84 @@ public interface ObservabilityRegistry {
             registerTransportGauge("identity_ledger_durable",
                                    "#2429: 1 when this core's identity ledger (its record of retired NodeIds) was written successfully, 0 when it is lost, unwritable or absent",
                                    metricsSupplier);
+            registerSendPathGauges(metricsSupplier);
+            registerInboundRefusalGauges(metricsSupplier);
+            registerConnectionReplacementGauges(metricsSupplier);
             Stream.of(StreamType.values()).forEach(lane -> registerLaneLossGauges(lane, metricsSupplier));
 
             return unitResult();
+        }
+
+        /// Frames held, retried or given up on the way out, and the healing of a missing lane stream.
+        @Contract
+        private void registerSendPathGauges(Supplier<Map<String, Number>> metricsSupplier) {
+            registerTransportGauge("quic_offline_expired_total",
+                                   "#1996: request frames dropped at the offline-buffer flush because their caller had already given up",
+                                   metricsSupplier);
+            registerTransportGauge("quic_backpressure_queued_total",
+                                   "Frames put into a peer's offline buffer",
+                                   metricsSupplier);
+            registerTransportGauge("quic_backpressure_retries_total",
+                                   "Sends that hit the write high-watermark and entered the async retry path, counted once per send",
+                                   metricsSupplier);
+            registerTransportGauge("quic_backpressure_queue_depth",
+                                   "Frames held in the peers' offline buffers right now",
+                                   metricsSupplier);
+            registerTransportGauge("quic_stream_zombie_lazy_opens_total",
+                                   "Lane opens started by a write that found a connected peer without that lane",
+                                   metricsSupplier);
+            registerTransportGauge("quic_stream_zombie_evictions_total",
+                                   "Connections evicted because a write found no usable lane stream and opening one could not heal it",
+                                   metricsSupplier);
+            registerTransportGauge("quic_stream_zombie_lazy_open_coalesced_total",
+                                   "#718: writes that joined a lane open already in flight",
+                                   metricsSupplier);
+            registerTransportGauge("quic_stream_zombie_lazy_open_drops_total",
+                                   "#718: messages dropped because the queue of a lane being opened was full",
+                                   metricsSupplier);
+            registerTransportGauge("quic_drop_to_unknown_peer_total",
+                                   "#487: sends dropped because the peer is dead or was never connected",
+                                   metricsSupplier);
+        }
+
+        /// Inbound messages and processes this node refused, one counter per reason.
+        @Contract
+        private void registerInboundRefusalGauges(Supplier<Map<String, Number>> metricsSupplier) {
+            registerTransportGauge("quic_unknown_type_tag_drops_total",
+                                   "#964: inbound messages dropped because this node has no codec for their type tag (a peer runs another version)",
+                                   metricsSupplier);
+            registerTransportGauge("quic_boot_token_drops_total",
+                                   "Inbound messages dropped because their connection peer or sender is a retired NodeId",
+                                   metricsSupplier);
+            registerTransportGauge("quic_inbound_unbound_drops_total",
+                                   "#1535: inbound messages refused because the claimed origin is not the authenticated peer",
+                                   metricsSupplier);
+            registerTransportGauge("quic_inbound_policy_drops_total",
+                                   "#1535: inbound messages refused by the installed inbound message policy",
+                                   metricsSupplier);
+            registerTransportGauge("quic_inbound_fault_filter_drops_total",
+                                   "#1535: inbound messages dropped by the test-only fault filter",
+                                   metricsSupplier);
+            registerTransportGauge("boot_token_refusals_total",
+                                   "#1528: admissions refused because the NodeId belongs to a different process",
+                                   metricsSupplier);
+        }
+
+        /// Connections replaced by another one to the same peer, and how the replaced one ended.
+        @Contract
+        private void registerConnectionReplacementGauges(Supplier<Map<String, Number>> metricsSupplier) {
+            registerTransportGauge("quic_superseded_closes_total",
+                                   "#1727: connections closed at once because a fresh handshake superseded them",
+                                   metricsSupplier);
+            registerTransportGauge("quic_superseded_lane_streams_at_risk_total",
+                                   "#1727: lane streams with unflushed or recent writes on connections closed at once",
+                                   metricsSupplier);
+            registerTransportGauge("quic_loser_drains_flushed_total",
+                                   "#2030: dual-dial losers whose lanes all closed within the drain bound (not proof of delivery)",
+                                   metricsSupplier);
+            registerTransportGauge("quic_loser_drains_bound_hit_total",
+                                   "#2030: dual-dial losers closed by the drain bound with lanes still open",
+                                   metricsSupplier);
         }
 
         /// #3154: refusals per lane and post-`Sent` drops per lane and site. The lane set and the site set are enums, so every
