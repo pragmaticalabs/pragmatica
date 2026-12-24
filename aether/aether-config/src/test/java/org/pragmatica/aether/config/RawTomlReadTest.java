@@ -5,12 +5,8 @@ package org.pragmatica.aether.config;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
-import java.nio.file.attribute.BasicFileAttributes;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -20,6 +16,8 @@ import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+
+import org.pragmatica.testlogging.SourceWalk;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -245,39 +243,22 @@ class RawTomlReadTest {
         }
     }
 
-    /// Every `.java` file under a `src/main/java` of the checkout; build output and dot-directories are skipped.
+    /// Every `.java` file under a `src/main/java` of the checkout. Build output and dot-directories are not sources.
     private static List<Path> mainSources(Path root) {
-        var sources = new ArrayList<Path>();
-        var visitor = new SimpleFileVisitor<Path>() {
-            @Override
-            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) {
-                var name = dir.equals(root)
-                           ? ""
-                           : dir.getFileName().toString();
-
-                return name.equals("target") || name.startsWith(".")
-                       ? FileVisitResult.SKIP_SUBTREE
-                       : FileVisitResult.CONTINUE;
-            }
-
-            @Override
-            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
-                var path = file.toString().replace('\\', '/');
-
-                if (path.contains(SOURCE_ROOT) && path.endsWith(".java")) {
-                    sources.add(file);
-                }
-
-                return FileVisitResult.CONTINUE;
-            }
-        };
-
         try {
-            Files.walkFileTree(root, visitor);
+            return SourceWalk.files(root)
+                             .stream()
+                             .filter(file -> isMainSource(root.relativize(file).toString().replace('\\', '/')))
+                             .toList();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
 
-        return sources;
+    private static boolean isMainSource(String path) {
+        return ! path.startsWith(".")
+               && !path.contains("/.")
+               && path.contains(SOURCE_ROOT)
+               && path.endsWith(".java");
     }
 }
