@@ -142,6 +142,7 @@ public sealed interface Blueprints {
                                        .filter(other -> declares(m,
                                                                  other.blueprint().id(),
                                                                  base))
+                                       .filter(other -> !heldAgainst(m, other, base))
                                        .filter(other -> standing.test(other.blueprint().id()))
                                        .max(PUBLISH_ORDER)).map(other -> other.blueprint()
                                                                               .id());
@@ -337,6 +338,34 @@ public sealed interface Blueprints {
                         .filter(owner -> !owner.base()
                                                .equals(id.base()))
                         .map(owner -> SliceHeld.sliceHeld(base, owner));
+    }
+
+    /// #4049: C2 refused `value`. No record says so, and a new leader indexes a refused blueprint like any other, so C2 is judged again from the
+    /// committed state. A blueprint is refused whole.
+    private static boolean refused(ClusterModel m, AppBlueprintValue value) {
+        return declared(value.blueprint()).stream()
+                       .anyMatch(slice -> heldAgainst(m,
+                                                      value,
+                                                      slice.artifact().base()));
+    }
+
+    /// Another application holds `base`: the committed target names it or, without a target, it published first and is still deploying the slice.
+    static boolean heldAgainst(ClusterModel m, AppBlueprintValue value, ArtifactBase base) {
+        var application = value.blueprint().id().base();
+
+        return m.targets.get(base)
+                        .flatMap(SliceTargetValue::owningBlueprint)
+                        .map(owner -> !owner.base()
+                                            .equals(application))
+                        .or(() -> m.applies.keys()
+                                           .stream()
+                                           .filter(id -> !id.base()
+                                                            .equals(application))
+                                           .filter(id -> declares(m, id, base) && hasOpenApply(m, id))
+                                           .flatMap(id -> m.blueprints.get(id)
+                                                                      .stream())
+                                           .filter(other -> !other.registerOnly() && PUBLISH_ORDER.compare(other, value) < 0)
+                                           .anyMatch(other -> !refused(m, other)));
     }
 
     private static ClusterModel rejected(ClusterModel m, Ctx ctx, BlueprintId id, ExpandedBlueprint expanded) {
@@ -911,7 +940,7 @@ public sealed interface Blueprints {
         if (!throttled) {
             m.blueprints.get(id)
                         .filter(value -> !value.registerOnly())
-                        .filter(value -> hasUncommittedTarget(m, value))
+                        .filter(value -> hasUncommittedTarget(m, value) && !refused(m, value))
                         .onPresent(value -> redeclare(m, ctx, id, value));
         }
 

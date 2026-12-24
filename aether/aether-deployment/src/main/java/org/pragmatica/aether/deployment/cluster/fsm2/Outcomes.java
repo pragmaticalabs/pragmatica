@@ -453,7 +453,7 @@ public sealed interface Outcomes {
     }
 
     /// The slices the rolled-back attempt added (their base is not declared by the restored blueprint): their targets go, except where a later
-    /// publish overtook the base (#4049).
+    /// publish overtook the base or another application holds it (#4049).
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> removedTargets(ClusterModel m,
                                                                                    AppBlueprintValue rolledBack,
                                                                                    AppBlueprintValue restored) {
@@ -466,6 +466,7 @@ public sealed interface Outcomes {
                          .map(slice -> slice.artifact()
                                             .base())
                          .filter(base -> !kept.contains(base) && Blueprints.overtaker(m, rolledBack, base).isEmpty())
+                         .filter(base -> !Blueprints.heldAgainst(m, rolledBack, base))
                          .distinct()
                          .flatMap(base -> m.targets.get(base)
                                                    .stream()
