@@ -90,11 +90,14 @@ sealed interface NodeSideFixture {
                                      && QuorumServingRule.isMajority(quorum.observedBallots(), quorum.observedVoters());
     }
 
-    /// The monitor over `side` whose own-record read answers ACTIVE at once, on the stepping thread: a live core's reopening.
+    /// The monitor of a voter over `side` whose own-record read answers ACTIVE at once, on the stepping thread: a live core's reopening.
     static QuorumServingMonitor monitorOver(NodeSide side) {
-        return QuorumServingMonitor.quorumServingMonitor(NodeSideHolder.nodeSideHolder(side),
-                                                         () -> Promise.success(Option.some(NodePhase.ACTIVE)),
-                                                         Runnable::run);
+        var monitor = QuorumServingMonitor.quorumServingMonitor(NodeSideHolder.nodeSideHolder(side),
+                                                                () -> Promise.success(Option.some(NodePhase.ACTIVE)),
+                                                                Runnable::run);
+
+        monitor.votesWhen(() -> true);
+        return monitor;
     }
 
     record unused() implements NodeSideFixture {}

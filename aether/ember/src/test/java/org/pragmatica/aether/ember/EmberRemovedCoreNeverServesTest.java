@@ -34,7 +34,7 @@ import static org.pragmatica.lang.Option.some;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
-/// #4271: a core that lost the majority does not serve after its link heals until it is a consensus voter again.
+/// #4271: a closed gate does not reopen unless the core is a voter then. The link of each cut-off core heals after its gate closed.
 ///
 /// The majority takes a cut-off core out of the voters before that core's gate closes (about 14 s after the cut), and commits its DEPARTED
 /// node record later (about 23 s). The first test heals in between: the core hears the majority again, is no voter, and nothing told it

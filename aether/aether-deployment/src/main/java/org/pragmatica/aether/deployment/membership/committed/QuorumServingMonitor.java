@@ -7,6 +7,7 @@ package org.pragmatica.aether.deployment.membership.committed;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
@@ -32,10 +33,13 @@ import org.pragmatica.lang.utils.Causes;
 ///   quorum-loss drain instead. The latch mirrors `QuorumLossDetector`'s arm-after-first-quorum.
 /// - **Gate open** ([#gateOpen]) is `not armed OR (serves(ORDINARY) AND not reopening)`, read live from the held side.
 /// - **Reopening** starts when the rule stops serving, and ends only on an ordered read of this node's own record
-///   ([OwnRecordRead]) submitted after that closing, answered ACTIVE or DRAINING while the rule serves again. A majority
-///   heartbeat alone does not reopen the gate: a node that catches up can apply an old one before the record that removed it.
-///   What the read does not cover: a node whose rule never stopped serving reads nothing, so a node removed while its gate is
-///   open serves until it applies its record.
+///   ([OwnRecordRead]) submitted after that closing, answered ACTIVE or DRAINING while the rule serves again, and only if this
+///   node is a voter of its installed roster at that answer ([#votesWhen]): a closed gate does not reopen unless it is a voter
+///   then. A majority heartbeat alone does not reopen the gate: a node that catches up can apply an old one before the record
+///   that removed it. The record alone does not either: a removal leaves the roster before the record departs.
+///   Not covered: leaving the roster does not close an open gate. A node that never lost the majority, or whose removal
+///   applies after it reopened, serves until its DEPARTED record applies or its heartbeats stop for the quorum timeout; its
+///   slices may run elsewhere meanwhile.
 /// - **One read per closing** is in flight. The heartbeat that makes the rule serve again starts it; a read that did not open
 ///   the gate is repeated by a later tick while the rule serves. Each closing has its own generation, and the answer to a read
 ///   of an older generation is dropped.
@@ -57,6 +61,8 @@ import org.pragmatica.lang.utils.Causes;
 /// (OneNodeSidePerNode): the record apply that reaches the same holder is seen by the next heartbeat and tick, so a
 /// node whose record turns DEPARTED stops serving.
 public final class QuorumServingMonitor {
+    private static final Cause NOT_A_VOTER = Causes.cause("this node is not in the voter roster its consensus engine has installed");
+
     private static final Cause NO_RECORD = Causes.cause("no record of this node is committed, although this node applied one");
 
     /// Where the read of the current closing stands: to be started by the next step, unanswered, or answered without opening the
@@ -72,6 +78,8 @@ public final class QuorumServingMonitor {
     private final Executor submitter;
     private final List<Consumer<Boolean>> gateEdgeListeners = new CopyOnWriteArrayList<>();
     private final List<Consumer<Option<Cause>>> reopenBlockedListeners = new CopyOnWriteArrayList<>();
+    /// Whether this node is a voter now; until [#votesWhen] binds the check, nothing says that it is.
+    private volatile BooleanSupplier installedVoter = () -> false;
     /// Written under this monitor's lock, read by any thread.
     private volatile boolean armed;
     /// Whether the gate waits for an ordered read; written under this monitor's lock, read by any thread.
@@ -84,7 +92,7 @@ public final class QuorumServingMonitor {
     /// Counts the closings.
     private long generation;
     private ReadState readState = ReadState.DUE;
-    /// Why the last answered read did not say whether this node may serve; none after an answer that did.
+    /// Why the last answered read did not let the gate reopen; none after a reopening or an answer that says this node departed.
     private Option<Cause> refusal = Option.none();
     /// Serving ticks since the first refusal.
     private int refusedTicks;
@@ -156,8 +164,16 @@ public final class QuorumServingMonitor {
         return Unit.unit();
     }
 
+    /// `check` tells whether this node is in the voter roster its consensus engine has installed; no installed roster means no. It
+    /// is asked at each answer that would reopen the gate, under this monitor's lock, so it must not block.
+    public Unit votesWhen(BooleanSupplier check) {
+        installedVoter = check;
+
+        return Unit.unit();
+    }
+
     /// `listener` receives `some(reason)` once when the gate stays closed although majority heartbeats arrive, because the read of
-    /// this node's own record gives no answer that lets it reopen, and `none()` once when that ends: the gate opened, or the
+    /// this node's own record gives no answer that lets it reopen or this node is not a voter, and `none()` once when that ends: the gate opened, or the
     /// record says this node departed. It runs under this monitor's lock, so it must not block.
     public Unit onReopenBlocked(Consumer<Option<Cause>> listener) {
         reopenBlockedListeners.add(listener);
@@ -276,8 +292,13 @@ public final class QuorumServingMonitor {
                : refused(Causes.cause("the committed record of this node is " + phase + ", which does not serve"));
     }
 
-    /// The one place that ends `reopening`.
+    /// The one place that ends `reopening`: a closed gate does not reopen unless this node is a voter then. A refusal is asked
+    /// again by a later tick's read.
     private Unit reopen() {
+        if (!installedVoter.getAsBoolean()) {
+            return refused(NOT_A_VOTER);
+        }
+
         reopening = false;
         clearRefusal();
 

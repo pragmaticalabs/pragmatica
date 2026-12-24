@@ -110,13 +110,14 @@ class DeploymentWiringQuorumMonitorTest {
     }
 
     /// #4271, through the production factory: the healed core's gate waits for one consensus read of its own record, answered here
-    /// by the committed store, and then opens.
+    /// by the committed store, and then opens because the core still votes.
     @Test
     void fsm2Core_healedAndStillInTheRecords_reopensOnTheReadOfItsOwnRecord() {
         try (var harness = Fsm2Harness.production(DeploymentEngine.FSM2)) {
             var reads = recordingOwnReads(harness, harness.cluster.script);
             var monitor = closedGate(harness);
 
+            monitor.votesWhen(() -> true);
             assertThat(reads).as("nothing is read before the first closing ends").isEmpty();
             plant(harness, QuorumHeartbeatKey.INSTANCE, majorityHeartbeat(2L));
 

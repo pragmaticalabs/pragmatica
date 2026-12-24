@@ -31,9 +31,10 @@ import org.slf4j.LoggerFactory;
 
 
 /// The node's reversible serving gate (#4271): an armed FSM2 core whose committed quorum heartbeat stops arriving refuses new
-/// slice execution and stream delivery, and serves again after the next majority heartbeat, once a consensus read shows its own record is
-/// not departed. Losing the quorum neither drains nor exits it. A core that is out of the voters after the heal stays closed and
-/// raises a warning; nothing brings it back or stops it (known gap, #4502).
+/// slice execution and stream delivery, and serves again after the next majority heartbeat, once a consensus read shows its own record
+/// ACTIVE or DRAINING while the node is a voter. Losing the quorum neither drains nor exits it. A closed gate does not reopen
+/// unless the node is a voter then: a core that is out of the voters after the heal stays closed and raises a warning until it is
+/// voted in again, which nothing ensures, and nothing stops it (known gap, #4502).
 ///
 /// Refused: slice execution, through the node's one shared admission ([#admission], used by both `InvocationAdmission.gated`
 /// sites), and stream delivery ([#fence]: no consumer attaches or reads while the gate is closed).
@@ -68,17 +69,24 @@ public final class ServingGate {
 
     /// Binds the FSM2 core's quorum monitor, and the sink that carries the gate's warning and its resolved pair. Every closing
     /// edge of the armed gate raises one warning and runs the [#onClosing] actions; every reopening edge raises the resolved event
-    /// and runs the [#onReopening] actions. A reopening blocked by the read of the node's own record raises its own warning pair, which
-    /// names the node's place in `installedVoters`, the voter roster its consensus engine has installed.
+    /// and runs the [#onReopening] actions. `installedVoters` is the voter roster the node's consensus engine has installed: the
+    /// gate reopens only while it contains the node. A blocked reopening raises its own warning pair, which names the node's place in it.
     public Unit bind(QuorumServingMonitor quorumMonitor,
                      Supplier<Option<VoterConfiguration>> installedVoters,
                      OperatorWarningSink sink) {
         warnings = sink;
         voterRoster = installedVoters;
+        quorumMonitor.votesWhen(this::votes);
         monitor.set(Option.some(quorumMonitor));
         quorumMonitor.onReopenBlocked(this::onReopenBlocked);
 
         return quorumMonitor.onGateEdge(this::onEdge);
+    }
+
+    private boolean votes() {
+        return voterRoster.get()
+                          .map(roster -> roster.contains(self))
+                          .or(false);
     }
 
     /// Whether the gate admits new work now: unbound, not armed, or serving ordinary requests.
@@ -155,7 +163,7 @@ public final class ServingGate {
                                warnings,
                                OperatorWarningCode.QUORUM_SERVING_GATE_CLOSED,
                                self.id(),
-                               "Node {} saw no majority quorum heartbeat within the quorum timeout and refuses slice execution and stream delivery. It resumes after the next majority heartbeat, once a consensus read of its own record shows it was not removed. A core that is no longer a voter stays closed and raises quorum-serving-gate-reopen-blocked",
+                               "Node {} saw no majority quorum heartbeat within the quorum timeout and refuses slice execution and stream delivery. It resumes after the next majority heartbeat, once a consensus read of its own record answers ACTIVE or DRAINING while it is a voter. A core that is no longer a voter stays closed and raises quorum-serving-gate-reopen-blocked",
                                self.id());
 
         return runAll(closingActions, "serving-gate-closed-");
@@ -166,7 +174,7 @@ public final class ServingGate {
                                warnings,
                                OperatorWarningCode.QUORUM_SERVING_GATE_REOPENED,
                                self.id(),
-                               "Node {} received a majority quorum heartbeat and executes slices and delivers streams again",
+                               "Node {} received a majority quorum heartbeat, read its own record as ACTIVE or DRAINING and is a voter: it executes slices and delivers streams again",
                                self.id());
 
         return runAll(reopeningActions, "serving-gate-reopened-");
@@ -181,7 +189,7 @@ public final class ServingGate {
                                       warnings,
                                       OperatorWarningCode.QUORUM_SERVING_GATE_REOPEN_BLOCKED,
                                       self.id(),
-                                      "Node {} receives majority quorum heartbeats but has refused slice execution and stream delivery since {}: the consensus read of its own record that must precede reopening gives no usable answer ({}). The node is {}; its applied record is {}. The read is repeated on every quorum tick. If the node stays out of the voters, stop it and start a replacement under a fresh NodeId: a restart under this NodeId is refused with exit code 78",
+                                      "Node {} receives majority quorum heartbeats but has refused slice execution and stream delivery since {}: before it reopens, a consensus read of its own record must answer ACTIVE or DRAINING while the node is a voter ({}). The node is {}; its applied record is {}. The read is repeated on every quorum tick. If the node stays out of the voters, stop it and start a replacement under a fresh NodeId: a restart under this NodeId is refused with exit code 78",
                                       self.id(),
                                       closedSince.map(Instant::toString).or("an unknown time"),
                                       reason.message(),
@@ -217,7 +225,7 @@ public final class ServingGate {
                                       warnings,
                                       OperatorWarningCode.QUORUM_SERVING_GATE_REOPEN_UNBLOCKED,
                                       self.id(),
-                                      "Node {} is no longer blocked from reopening its serving gate: the read of its own record was answered, or its record says it left the cluster",
+                                      "Node {} is no longer blocked from reopening its serving gate: the gate reopened, or its record says it left the cluster",
                                       self.id());
     }
 

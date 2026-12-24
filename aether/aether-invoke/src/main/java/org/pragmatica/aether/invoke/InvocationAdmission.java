@@ -20,8 +20,8 @@ public interface InvocationAdmission {
     enum Error implements Cause {
         DRAINING("Node is draining and cannot accept new execution"),
         /// The node's serving gate is closed: it has seen no majority quorum heartbeat within the quorum timeout. Reversible:
-        /// the next majority heartbeat reopens it.
-        QUORUM_UNAVAILABLE("Node has no current quorum and refuses new execution until the next majority heartbeat");
+        /// after the next majority heartbeat, a consensus read of the node's own record reopens it while the node is a voter.
+        QUORUM_UNAVAILABLE("Node has no current quorum and refuses new execution until it hears a majority again, has read its own record and is a voter");
         private final String message;
         Error(String message) {
             this.message = message;

@@ -21,8 +21,8 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 
 
-/// A core's read of the phase of its own committed node record, ordered by consensus (#4271). The serving gate reopens only on
-/// its answer: a heartbeat committed before the node's removal can reach the node before the removal does, and only an ordered
+/// A core's read of the phase of its own committed node record, ordered by consensus (#4271). A closed serving gate reopens
+/// only on its answer, and only while the node is a voter: a heartbeat committed before the node's removal can reach the node before the removal does, and only an ordered
 /// read tells the two apart.
 ///
 /// Outcomes:
