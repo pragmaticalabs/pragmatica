@@ -429,6 +429,41 @@ class ClusterDestroyFailoverTest {
                   .contains("NOTHING was drained");
     }
 
+    /// With no address left that serves this cluster, the request object goes back to the one it had proved, so no
+    /// command reaches the last address it asked.
+    @Test
+    void destroy_everySiblingForeignMidDestroy_noCommandReachesThem() {
+        var http = new ScriptedDrainHttp(otherConflict(A), notFound(A)).withCluster("failover", A, B)
+                                                                       .withHostCluster("10.0.0.2", "other", A, B)
+                                                                       .withHostCluster("10.0.0.3", "other", A, B)
+                                                                       .withHostDyingAfter("POST /api/v1/nodes/drain/" + A);
+
+        assertThat(destroy(http, A, B)).isEqualTo(ExitCode.ERROR);
+        assertThat(http.requestUris()).noneMatch(line -> line.startsWith("POST http://10.0.0.2:8080/"));
+        assertThat(http.requestUris()).noneMatch(line -> line.startsWith("POST http://10.0.0.3:8080/"));
+    }
+
+    /// A registry entry renamed by hand has no ledger under its new name, so a forced destroy knows of no machine.
+    /// It must not call that a destroyed cluster, and the entry has to survive for the old name to be restored.
+    @Test
+    void destroy_forcedWithNoLedgerUnderThisName_saysNothingWasDeletedAndKeepsTheEntry() {
+        var removed = new ArrayList<ClusterName>();
+        ClusterDestroyCommand.stateLoader = name -> success(none());
+        ClusterDestroyCommand.registryRemover = (registry, name) -> {
+            removed.add(name);
+
+            return success(registry);
+        };
+        var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("oldname", A);
+
+        assertThat(performForcedDestroy(http)).isEqualTo(ExitCode.ERROR);
+        assertThat(providerCalls).hasValue(0);
+        assertThat(removed).isEmpty();
+        assertThat(stderr()).contains("NOTHING was deleted")
+                  .contains("restore the old name");
+        assertThat(stdout()).doesNotContain("destroyed successfully");
+    }
+
     private static Result<Unit> handed(List<BootstrapState> handed, BootstrapState state) {
         handed.add(state);
 
