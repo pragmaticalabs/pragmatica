@@ -8,17 +8,18 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.pragmatica.aether.cli.ExitCode;
+import org.pragmatica.portbind.HeldPort;
+
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.pragmatica.aether.cli.ExitCode;
-import org.pragmatica.portbind.HeldPort;
 
 import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #1543 F2: the REAL `--wait` wiring (endpoint in force -> status and topology fetches -> failover) against a management server whose
 /// two names stand for two nodes: `127.0.0.1` is the node the CLI was pointed at and which is replaced after the first answer,
@@ -63,12 +64,16 @@ class ClusterUpgradeWaitFailoverTest {
     private void clusterStatus(HttpExchange exchange) throws java.io.IOException {
         var host = exchange.getRequestHeaders().getFirst("Host");
 
-        reply(exchange, "{\"clusterName\":\"" + (host.startsWith("localhost") ? otherHostCluster : "mine") + "\"}");
+        reply(exchange,
+              "{\"clusterName\":\"" + (host.startsWith("localhost")
+                                       ? otherHostCluster
+                                       : "mine") + "\"}");
     }
 
     private void topology(HttpExchange exchange) throws java.io.IOException {
-        reply(exchange, "{\"nodeDetails\":[{\"nodeId\":\"a\",\"health\":\"CONNECTED\",\"address\":\"127.0.0.1:6000\"},"
-                        + "{\"nodeId\":\"b\",\"health\":\"CONNECTED\",\"address\":\"localhost:6000\"}]}");
+        reply(exchange,
+              "{\"nodeDetails\":[{\"nodeId\":\"a\",\"health\":\"CONNECTED\",\"address\":\"127.0.0.1:6000\"},"
+             + "{\"nodeId\":\"b\",\"health\":\"CONNECTED\",\"address\":\"localhost:6000\"}]}");
     }
 
     private static void reply(HttpExchange exchange, String body) throws java.io.IOException {
@@ -84,7 +89,8 @@ class ClusterUpgradeWaitFailoverTest {
     void wait_whenTheEndpointNodeIsReplacedMidRun_exitsZeroOnceTheRunCompletes() {
         var exit = new ClusterUpgradeCommand().awaitRun(60_000L);
 
-        assertThat(firstNodeAnswers.get()).as("CONTROL: the endpoint node answered once and was then gone").isGreaterThanOrEqualTo(2);
+        assertThat(firstNodeAnswers.get()).as("CONTROL: the endpoint node answered once and was then gone")
+                  .isGreaterThanOrEqualTo(2);
         assertThat(exit).isZero();
     }
 
@@ -92,10 +98,10 @@ class ClusterUpgradeWaitFailoverTest {
     @Test
     void wait_whenTheListedMemberNowServesAnotherCluster_doesNotReportItsRunAsThisOne() {
         otherHostCluster = "other";
-
         var exit = new ClusterUpgradeCommand().awaitRun(12_000L);
 
-        assertThat(firstNodeAnswers.get()).as("CONTROL: the endpoint node answered once and was then gone").isGreaterThanOrEqualTo(2);
+        assertThat(firstNodeAnswers.get()).as("CONTROL: the endpoint node answered once and was then gone")
+                  .isGreaterThanOrEqualTo(2);
         assertThat(exit).isEqualTo(ExitCode.TIMEOUT);
     }
 }

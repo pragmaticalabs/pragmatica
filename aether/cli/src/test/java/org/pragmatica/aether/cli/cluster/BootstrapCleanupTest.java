@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
-
 package org.pragmatica.aether.cli.cluster;
 
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Nested;
-import org.junit.jupiter.api.Test;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.cli.cluster.BootstrapState.PhaseStatus;
 import org.pragmatica.aether.cli.cluster.CreatedResource.ProvisionedVm;
@@ -37,14 +41,10 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
-import java.io.ByteArrayOutputStream;
-import java.io.PrintStream;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.EnumMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.aether.environment.ClusterName.clusterName;
 import static org.pragmatica.aether.environment.FirewallName.firewallName;
@@ -54,16 +54,19 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
-class BootstrapCleanupTest {
 
+class BootstrapCleanupTest {
     private static final ClusterName CLUSTER_NAME = clusterName("test-cleanup-cluster").unwrap();
 
     private static BootstrapState stateWithVm(String provider, String vmId) {
         var phases = new EnumMap<BootstrapPhase, PhaseStatus>(BootstrapPhase.class);
+
         for (var phase : BootstrapPhase.values()) {
             phases.put(phase, PhaseStatus.COMPLETED);
         }
-        var resources = List.<CreatedResource>of(new ProvisionedVm(provider, vmId, "core-source", "core"));
+
+        var resources = List.<CreatedResource> of(new ProvisionedVm(provider, vmId, "core-source", "core"));
+
         return BootstrapState.bootstrapState(CLUSTER_NAME,
                                              "hash-1",
                                              "2026-05-01T00:00:00Z",
@@ -74,7 +77,7 @@ class BootstrapCleanupTest {
     }
 
     private static Fn1<Result<ComputeProvider>, String> recordingResolver(List<String> resolverCalls,
-                                                                           List<String> terminateCalls) {
+                                                                          List<String> terminateCalls) {
         return providerName -> recordResolverCall(providerName, resolverCalls, terminateCalls);
     }
 
@@ -82,6 +85,7 @@ class BootstrapCleanupTest {
                                                               List<String> resolverCalls,
                                                               List<String> terminateCalls) {
         resolverCalls.add(providerName);
+
         return Result.success(recordingCompute(terminateCalls));
     }
 
@@ -91,6 +95,7 @@ class BootstrapCleanupTest {
 
     private static Result<ComputeProvider> recordFailingCall(String providerName, List<String> resolverCalls) {
         resolverCalls.add(providerName);
+
         return new TestCause("no factory for '" + providerName + "'").result();
     }
 
@@ -99,30 +104,25 @@ class BootstrapCleanupTest {
         var resolverCalls = new ArrayList<String>();
         var terminateCalls = new ArrayList<String>();
         var resolver = recordingResolver(resolverCalls, terminateCalls);
-
         var state = stateWithVm("hetzner", "vm-1");
-
         var result = BootstrapCleanup.cleanup(state, resolver);
 
         assertTrue(result.isSuccess(), "cleanup should succeed for hetzner provider lookup");
-        assertEquals(List.of("hetzner"), resolverCalls,
+        assertEquals(List.of("hetzner"),
+                     resolverCalls,
                      "resolver must be called with VM.provider() = 'hetzner', not the source type 'cloud'");
-        assertEquals(List.of("vm-1"), terminateCalls,
-                     "compute provider must terminate the VM by its resource id");
+        assertEquals(List.of("vm-1"), terminateCalls, "compute provider must terminate the VM by its resource id");
     }
 
     @Test
     void cleanup_passesProviderName_toResolverEvenWhenLookupFails() {
         var resolverCalls = new ArrayList<String>();
         var resolver = failingResolver(resolverCalls);
-
         var state = stateWithVm("hetzner", "vm-99");
-
         var result = BootstrapCleanup.cleanup(state, resolver);
 
         assertTrue(result.isFailure(), "cleanup should fail when provider lookup fails");
-        assertEquals(List.of("hetzner"), resolverCalls,
-                     "resolver must receive the VM provider name even on failure");
+        assertEquals(List.of("hetzner"), resolverCalls, "resolver must receive the VM provider name even on failure");
     }
 
     @Test
@@ -130,14 +130,11 @@ class BootstrapCleanupTest {
         var resolverCalls = new ArrayList<String>();
         var terminateCalls = new ArrayList<String>();
         var resolver = recordingResolver(resolverCalls, terminateCalls);
-
         var state = stateWithVm("aws", "i-abc123");
-
         var result = BootstrapCleanup.cleanup(state, resolver);
 
         assertTrue(result.isSuccess());
-        assertEquals(List.of("aws"), resolverCalls,
-                     "AWS provider name must round-trip through the cleanup resolver");
+        assertEquals(List.of("aws"), resolverCalls, "AWS provider name must round-trip through the cleanup resolver");
         assertEquals(List.of("i-abc123"), terminateCalls);
     }
 
@@ -147,59 +144,63 @@ class BootstrapCleanupTest {
     @Test
     void cleanup_treatsAlreadyGoneVm_asDestroyed() {
         var state = stateWithVm("hetzner", "vm-already-gone");
+        var result = BootstrapCleanup.cleanup(state, _ -> Result.success(new VanishedComputeProvider()));
 
-        var result = BootstrapCleanup.cleanup(state,
-                                              _ -> Result.success(new VanishedComputeProvider()));
-
-        assertTrue(result.isSuccess(),
-                   () -> "a VM that is already gone is the outcome destroy wanted: " + result);
+        assertTrue(result.isSuccess(), () -> "a VM that is already gone is the outcome destroy wanted: " + result);
     }
 
     @Test
     void cleanup_stillFails_whenTerminateFailsForAnyOtherReason() {
         var state = stateWithVm("hetzner", "vm-stuck");
-
-        var result = BootstrapCleanup.cleanup(state,
-                                              _ -> Result.success(new FailingComputeProvider()));
+        var result = BootstrapCleanup.cleanup(state, _ -> Result.success(new FailingComputeProvider()));
 
         assertFalse(result.isSuccess(), "a real termination failure must still surface");
     }
 
     /// Terminate always reports the instance as absent.
     record VanishedComputeProvider() implements ComputeProvider {
-        @Override public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
+        @Override
+        public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
             return new TestCause("unused").promise();
         }
 
-        @Override public Promise<Unit> terminate(InstanceId instanceId) {
-            return org.pragmatica.aether.environment.EnvironmentError.InstanceNotFound
-                    .instanceNotFound(instanceId).unwrap().promise();
+        @Override
+        public Promise<Unit> terminate(InstanceId instanceId) {
+            return org.pragmatica.aether.environment.EnvironmentError.InstanceNotFound.instanceNotFound(instanceId)
+                                                                                      .unwrap()
+                                                                                      .promise();
         }
 
-        @Override public Promise<List<InstanceInfo>> listInstances() {
+        @Override
+        public Promise<List<InstanceInfo>> listInstances() {
             return Promise.success(List.of());
         }
 
-        @Override public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
+        @Override
+        public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
             return new TestCause("unused").promise();
         }
     }
 
     /// Terminate fails for a reason that is NOT "already gone".
     record FailingComputeProvider() implements ComputeProvider {
-        @Override public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
+        @Override
+        public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
             return new TestCause("unused").promise();
         }
 
-        @Override public Promise<Unit> terminate(InstanceId instanceId) {
+        @Override
+        public Promise<Unit> terminate(InstanceId instanceId) {
             return new TestCause("rate limited").promise();
         }
 
-        @Override public Promise<List<InstanceInfo>> listInstances() {
+        @Override
+        public Promise<List<InstanceInfo>> listInstances() {
             return Promise.success(List.of());
         }
 
-        @Override public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
+        @Override
+        public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
             return new TestCause("unused").promise();
         }
     }
@@ -213,20 +214,25 @@ class BootstrapCleanupTest {
      * stubs cannot be expressed as lambdas (multi-method interface).
      */
     record RecordingComputeProvider(List<String> terminateCalls) implements ComputeProvider {
-        @Override public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
+        @Override
+        public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
             return new TestCause("provision not used").promise();
         }
 
-        @Override public Promise<Unit> terminate(InstanceId instanceId) {
+        @Override
+        public Promise<Unit> terminate(InstanceId instanceId) {
             terminateCalls.add(instanceId.value());
+
             return Promise.success(Unit.unit());
         }
 
-        @Override public Promise<List<InstanceInfo>> listInstances() {
+        @Override
+        public Promise<List<InstanceInfo>> listInstances() {
             return Promise.success(List.of());
         }
 
-        @Override public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
+        @Override
+        public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
             return new TestCause("instanceStatus not used").promise();
         }
     }
@@ -246,9 +252,9 @@ class BootstrapCleanupTest {
             this.failuresBeforeSuccess = failuresBeforeSuccess;
         }
 
-        @Override public Promise<Unit> disposeIngress(FirewallId ingressId) {
+        @Override
+        public Promise<Unit> disposeIngress(FirewallId ingressId) {
             disposed.add(ingressId.value());
-
             if (failuresBeforeSuccess > 0) {
                 failuresBeforeSuccess--;
 
@@ -258,19 +264,23 @@ class BootstrapCleanupTest {
             return Promise.success(Unit.unit());
         }
 
-        @Override public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
+        @Override
+        public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
             return new TestCause("provision not used").promise();
         }
 
-        @Override public Promise<Unit> terminate(InstanceId instanceId) {
+        @Override
+        public Promise<Unit> terminate(InstanceId instanceId) {
             return Promise.success(Unit.unit());
         }
 
-        @Override public Promise<List<InstanceInfo>> listInstances() {
+        @Override
+        public Promise<List<InstanceInfo>> listInstances() {
             return Promise.success(List.of());
         }
 
-        @Override public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
+        @Override
+        public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
             return new TestCause("instanceStatus not used").promise();
         }
     }
@@ -279,8 +289,15 @@ class BootstrapCleanupTest {
 
     private static BootstrapState stateWithSshKey(long sshKeyId) {
         var phases = new EnumMap<BootstrapPhase, PhaseStatus>(BootstrapPhase.class);
-        for (var phase : BootstrapPhase.values()) {phases.put(phase, PhaseStatus.COMPLETED);}
-        var resources = List.<CreatedResource>of(SshKeyResource.sshKeyResource("hetzner", sshKeyId, "aether-bootstrap-abc12345"));
+
+        for (var phase : BootstrapPhase.values()) {
+            phases.put(phase, PhaseStatus.COMPLETED);
+        }
+
+        var resources = List.<CreatedResource> of(SshKeyResource.sshKeyResource("hetzner",
+                                                                                sshKeyId,
+                                                                                "aether-bootstrap-abc12345"));
+
         return BootstrapState.bootstrapState(CLUSTER_NAME,
                                              "hash-1",
                                              "2026-05-01T00:00:00Z",
@@ -304,11 +321,16 @@ class BootstrapCleanupTest {
 
     private static BootstrapState stateWithFirewall(String firewallId) {
         var phases = new EnumMap<BootstrapPhase, PhaseStatus>(BootstrapPhase.class);
-        for (var phase : BootstrapPhase.values()) {phases.put(phase, PhaseStatus.COMPLETED);}
-        var resources = List.<CreatedResource>of(CreatedResource.CloudFirewall.cloudFirewall("hetzner",
-                                                                                             FirewallId.firewallId(firewallId).unwrap(),
-                                                                                             sourceNameOrDefault("hetzner-eu"),
-                                                                                             firewallName("aether-test-hetzner-eu").unwrap()));
+
+        for (var phase : BootstrapPhase.values()) {
+            phases.put(phase, PhaseStatus.COMPLETED);
+        }
+
+        var resources = List.<CreatedResource> of(CreatedResource.CloudFirewall.cloudFirewall("hetzner",
+                                                                                              FirewallId.firewallId(firewallId).unwrap(),
+                                                                                              sourceNameOrDefault("hetzner-eu"),
+                                                                                              firewallName("aether-test-hetzner-eu").unwrap()));
+
         return BootstrapState.bootstrapState(CLUSTER_NAME,
                                              "hash-1",
                                              "2026-05-01T00:00:00Z",
@@ -325,13 +347,12 @@ class BootstrapCleanupTest {
     void cleanup_deletesFirewall_whenCloudFirewallResourcePresent() {
         var disposed = new ArrayList<String>();
         var state = stateWithFirewall(77L);
-
         var result = BootstrapCleanup.cleanup(state,
-                                              providerName -> Result.success(new IngressRecordingComputeProvider(disposed, 0)));
+                                              providerName -> Result.success(new IngressRecordingComputeProvider(disposed,
+                                                                                                                 0)));
 
         assertTrue(result.isSuccess(), () -> "cleanup must succeed: " + result);
-        assertEquals(List.of("77"), disposed,
-                     "disposeIngress must be called with the recorded firewall id");
+        assertEquals(List.of("77"), disposed, "disposeIngress must be called with the recorded firewall id");
     }
 
     /// The live 2026-08-05 run failed here: `deleteServer` returns before Hetzner finishes detaching
@@ -343,17 +364,14 @@ class BootstrapCleanupTest {
         var disposed = new ArrayList<String>();
         var state = stateWithFirewall(77L);
         var compute = new IngressRecordingComputeProvider(disposed, 2);
-
         var result = BootstrapCleanup.cleanupWith(state,
                                                   BootstrapCleanup.CleanupResolvers.cleanupResolvers()
-                                                          .withCloudComputeFallback(_ -> Result.success(compute))
-                                                          .withSleeper(_ -> {}));
+                                                                                   .withCloudComputeFallback(_ -> Result.success(compute))
+                                                                                   .withSleeper(_ -> {}));
 
         assertTrue(result.isSuccess(), () -> "delete must succeed once the servers finish detaching: " + result);
-        assertEquals(List.of("77", "77", "77"), disposed,
-                     "two in-use refusals then success = three attempts");
+        assertEquals(List.of("77", "77", "77"), disposed, "two in-use refusals then success = three attempts");
     }
-
 
     /// T3 — Hetzner cleanup must REFUSE a non-numeric recorded id rather than guess one. A recorded
     /// `hetzner` firewall id is expected to be Hetzner's own numeric id; a non-numeric value here means
@@ -366,7 +384,6 @@ class BootstrapCleanupTest {
         // HetznerComputeProviderTest). What cleanup owes is to SURFACE that refusal instead of reporting
         // a successful teardown over a firewall that is still live and still billing.
         var state = stateWithFirewall("sg-0abc123def");
-
         var result = BootstrapCleanup.cleanup(state,
                                               providerName -> Result.success(new RefusingIngressComputeProvider()));
 
@@ -377,23 +394,28 @@ class BootstrapCleanupTest {
 
     /// Stands in for `HetznerComputeProvider.disposeIngress` meeting a non-numeric id.
     record RefusingIngressComputeProvider() implements ComputeProvider {
-        @Override public Promise<Unit> disposeIngress(FirewallId ingressId) {
+        @Override
+        public Promise<Unit> disposeIngress(FirewallId ingressId) {
             return new FirewallId.NotNumeric(ingressId.value()).promise();
         }
 
-        @Override public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
+        @Override
+        public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
             return new TestCause("provision not used").promise();
         }
 
-        @Override public Promise<Unit> terminate(InstanceId instanceId) {
+        @Override
+        public Promise<Unit> terminate(InstanceId instanceId) {
             return Promise.success(Unit.unit());
         }
 
-        @Override public Promise<List<InstanceInfo>> listInstances() {
+        @Override
+        public Promise<List<InstanceInfo>> listInstances() {
             return Promise.success(List.of());
         }
 
-        @Override public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
+        @Override
+        public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
             return new TestCause("instanceStatus not used").promise();
         }
     }
@@ -401,7 +423,6 @@ class BootstrapCleanupTest {
     @Test
     void cleanup_surfacesFailure_whenFirewallDeleteFails() {
         var state = stateWithFirewall(77L);
-
         var result = BootstrapCleanup.cleanup(state,
                                               providerName -> new TestCause("unused").result(),
                                               failingHetznerResolver());
@@ -427,46 +448,164 @@ class BootstrapCleanupTest {
             this.remainingRefusals = refusals;
         }
 
-        @Override public Promise<Unit> deleteFirewall(long firewallId) {
+        @Override
+        public Promise<Unit> deleteFirewall(long firewallId) {
             deleteCalls.add(firewallId);
             if (remainingRefusals > 0) {
                 remainingRefusals--;
-                return new HetznerError.ApiError(422, "resource_in_use",
+
+                return new HetznerError.ApiError(422,
+                                                 "resource_in_use",
                                                  "firewall with ID " + firewallId + " is still in use").promise();
             }
 
             return Promise.success(Unit.unit());
         }
 
-        @Override public Promise<Unit> deleteSshKey(long sshKeyId) {throw fail("deleteSshKey");}
-        @Override public Promise<SshKey> createSshKey(SshKey.CreateSshKeyRequest request) {throw fail("createSshKey");}
-        @Override public Promise<List<SshKey>> listSshKeys() {throw fail("listSshKeys");}
-        @Override public Promise<Server> createServer(CreateServerRequest request) {throw fail("createServer");}
-        @Override public Promise<Unit> deleteServer(long serverId) {throw fail("deleteServer");}
-        @Override public Promise<Server> getServer(long serverId) {throw fail("getServer");}
-        @Override public Promise<List<Server>> listServers() {throw fail("listServers");}
-        @Override public Promise<List<Server>> listServers(String labelSelector) {throw fail("listServers(label)");}
-        @Override public Promise<Unit> updateServerLabels(long serverId, Map<String, String> labels) {throw fail("updateServerLabels");}
-        @Override public Promise<Unit> rebootServer(long serverId) {throw fail("rebootServer");}
-        @Override public Promise<List<Network>> listNetworks() {throw fail("listNetworks");}
-        @Override public Promise<Network> getNetwork(long networkId) {throw fail("getNetwork");}
-        @Override public Promise<List<Firewall>> listFirewalls() {throw fail("listFirewalls");}
-        @Override public Promise<List<Firewall>> listFirewalls(String labelSelector) {throw fail("listFirewalls(selector)");}
-        @Override public Promise<Firewall> createFirewall(Firewall.CreateFirewallRequest request) {throw fail("createFirewall");}
-        @Override public Promise<Unit> setFirewallRules(long firewallId, List<Firewall.Rule> rules) {throw fail("setFirewallRules");}
-        @Override public Promise<Unit> removeFirewallFromResources(long firewallId, long serverId) {throw fail("removeFirewallFromResources");}
-        @Override public Promise<Unit> applyFirewall(long firewallId, long serverId) {throw fail("applyFirewall");}
-        @Override public Promise<LoadBalancer> createLoadBalancer(LoadBalancer.CreateLoadBalancerRequest request) {throw fail("createLoadBalancer");}
-        @Override public Promise<Unit> deleteLoadBalancer(long loadBalancerId) {throw fail("deleteLoadBalancer");}
-        @Override public Promise<List<LoadBalancer>> listLoadBalancers() {throw fail("listLoadBalancers");}
-        @Override public Promise<Unit> addTarget(long loadBalancerId, long serverId) {throw fail("addTarget");}
-        @Override public Promise<Unit> removeTarget(long loadBalancerId, long serverId) {throw fail("removeTarget");}
-        @Override public Promise<Unit> addIpTarget(long loadBalancerId, String ip) {throw fail("addIpTarget");}
-        @Override public Promise<Unit> removeIpTarget(long loadBalancerId, String ip) {throw fail("removeIpTarget");}
-        @Override public Promise<LoadBalancer> getLoadBalancer(long loadBalancerId) {throw fail("getLoadBalancer");}
-        @Override public Promise<List<FloatingIp>> listFloatingIps() {throw fail("listFloatingIps");}
-        @Override public Promise<FloatingIp> getFloatingIp(long floatingIpId) {throw fail("getFloatingIp");}
-        @Override public Promise<Unit> assignFloatingIp(long floatingIpId, long serverId) {throw fail("assignFloatingIp");}
+        @Override
+        public Promise<Unit> deleteSshKey(long sshKeyId) {
+            throw fail("deleteSshKey");
+        }
+
+        @Override
+        public Promise<SshKey> createSshKey(SshKey.CreateSshKeyRequest request) {
+            throw fail("createSshKey");
+        }
+
+        @Override
+        public Promise<List<SshKey>> listSshKeys() {
+            throw fail("listSshKeys");
+        }
+
+        @Override
+        public Promise<Server> createServer(CreateServerRequest request) {
+            throw fail("createServer");
+        }
+
+        @Override
+        public Promise<Unit> deleteServer(long serverId) {
+            throw fail("deleteServer");
+        }
+
+        @Override
+        public Promise<Server> getServer(long serverId) {
+            throw fail("getServer");
+        }
+
+        @Override
+        public Promise<List<Server>> listServers() {
+            throw fail("listServers");
+        }
+
+        @Override
+        public Promise<List<Server>> listServers(String labelSelector) {
+            throw fail("listServers(label)");
+        }
+
+        @Override
+        public Promise<Unit> updateServerLabels(long serverId, Map<String, String> labels) {
+            throw fail("updateServerLabels");
+        }
+
+        @Override
+        public Promise<Unit> rebootServer(long serverId) {
+            throw fail("rebootServer");
+        }
+
+        @Override
+        public Promise<List<Network>> listNetworks() {
+            throw fail("listNetworks");
+        }
+
+        @Override
+        public Promise<Network> getNetwork(long networkId) {
+            throw fail("getNetwork");
+        }
+
+        @Override
+        public Promise<List<Firewall>> listFirewalls() {
+            throw fail("listFirewalls");
+        }
+
+        @Override
+        public Promise<List<Firewall>> listFirewalls(String labelSelector) {
+            throw fail("listFirewalls(selector)");
+        }
+
+        @Override
+        public Promise<Firewall> createFirewall(Firewall.CreateFirewallRequest request) {
+            throw fail("createFirewall");
+        }
+
+        @Override
+        public Promise<Unit> setFirewallRules(long firewallId, List<Firewall.Rule> rules) {
+            throw fail("setFirewallRules");
+        }
+
+        @Override
+        public Promise<Unit> removeFirewallFromResources(long firewallId, long serverId) {
+            throw fail("removeFirewallFromResources");
+        }
+
+        @Override
+        public Promise<Unit> applyFirewall(long firewallId, long serverId) {
+            throw fail("applyFirewall");
+        }
+
+        @Override
+        public Promise<LoadBalancer> createLoadBalancer(LoadBalancer.CreateLoadBalancerRequest request) {
+            throw fail("createLoadBalancer");
+        }
+
+        @Override
+        public Promise<Unit> deleteLoadBalancer(long loadBalancerId) {
+            throw fail("deleteLoadBalancer");
+        }
+
+        @Override
+        public Promise<List<LoadBalancer>> listLoadBalancers() {
+            throw fail("listLoadBalancers");
+        }
+
+        @Override
+        public Promise<Unit> addTarget(long loadBalancerId, long serverId) {
+            throw fail("addTarget");
+        }
+
+        @Override
+        public Promise<Unit> removeTarget(long loadBalancerId, long serverId) {
+            throw fail("removeTarget");
+        }
+
+        @Override
+        public Promise<Unit> addIpTarget(long loadBalancerId, String ip) {
+            throw fail("addIpTarget");
+        }
+
+        @Override
+        public Promise<Unit> removeIpTarget(long loadBalancerId, String ip) {
+            throw fail("removeIpTarget");
+        }
+
+        @Override
+        public Promise<LoadBalancer> getLoadBalancer(long loadBalancerId) {
+            throw fail("getLoadBalancer");
+        }
+
+        @Override
+        public Promise<List<FloatingIp>> listFloatingIps() {
+            throw fail("listFloatingIps");
+        }
+
+        @Override
+        public Promise<FloatingIp> getFloatingIp(long floatingIpId) {
+            throw fail("getFloatingIp");
+        }
+
+        @Override
+        public Promise<Unit> assignFloatingIp(long floatingIpId, long serverId) {
+            throw fail("assignFloatingIp");
+        }
 
         private static AssertionError fail(String name) {
             return new AssertionError("Test stub: firewall cleanup must not call '" + name + "'");
@@ -477,20 +616,17 @@ class BootstrapCleanupTest {
     void cleanup_deletesSshKey_whenSshKeyResourcePresent() {
         var deleteCalls = new ArrayList<Long>();
         var state = stateWithSshKey(42L);
-
         var result = BootstrapCleanup.cleanup(state,
                                               providerName -> new TestCause("unused").result(),
                                               recordingHetznerResolver(deleteCalls));
 
         assertTrue(result.isSuccess(), () -> "cleanup must succeed: " + result);
-        assertEquals(List.of(42L), deleteCalls,
-                     "Hetzner deleteSshKey must be called with the recorded ssh key id");
+        assertEquals(List.of(42L), deleteCalls, "Hetzner deleteSshKey must be called with the recorded ssh key id");
     }
 
     @Test
     void cleanup_failsCleanly_whenHetznerClientUnavailable() {
         var state = stateWithSshKey(42L);
-
         var result = BootstrapCleanup.cleanup(state,
                                               providerName -> new TestCause("unused").result(),
                                               failingHetznerResolver());
@@ -504,7 +640,6 @@ class BootstrapCleanupTest {
         // doesn't call deleteSshKey when no SshKeyResource is in state.
         var deleteCalls = new ArrayList<Long>();
         var state = stateWithVm("hetzner", "vm-1");
-
         var resolverCalls = new ArrayList<String>();
         var terminateCalls = new ArrayList<String>();
         var result = BootstrapCleanup.cleanup(state,
@@ -521,9 +656,16 @@ class BootstrapCleanupTest {
 
     private static BootstrapState stateWithVmSshKeyAndHandle(String sourceName, SourceCleanupHandle handle) {
         var phases = new EnumMap<BootstrapPhase, PhaseStatus>(BootstrapPhase.class);
-        for (var phase : BootstrapPhase.values()) {phases.put(phase, PhaseStatus.COMPLETED);}
-        var resources = List.<CreatedResource>of(new ProvisionedVm("hetzner", "vm-1", sourceName, "core"),
-                                                 SshKeyResource.sshKeyResource("hetzner", 42L, "aether-bootstrap-abc12345"));
+
+        for (var phase : BootstrapPhase.values()) {
+            phases.put(phase, PhaseStatus.COMPLETED);
+        }
+
+        var resources = List.<CreatedResource> of(new ProvisionedVm("hetzner", "vm-1", sourceName, "core"),
+                                                  SshKeyResource.sshKeyResource("hetzner",
+                                                                                42L,
+                                                                                "aether-bootstrap-abc12345"));
+
         return BootstrapState.bootstrapState(CLUSTER_NAME,
                                              "hash-1",
                                              "2026-05-01T00:00:00Z",
@@ -544,6 +686,7 @@ class BootstrapCleanupTest {
                                                                List<SourceCleanupHandle> handleCalls,
                                                                List<String> terminateCalls) {
         handleCalls.add(handle);
+
         return Result.success(recordingCompute(terminateCalls));
     }
 
@@ -553,6 +696,7 @@ class BootstrapCleanupTest {
 
     private static String readEnv(String name, Map<String, String> env, List<String> reads) {
         reads.add(name);
+
         return env.get(name);
     }
 
@@ -562,6 +706,7 @@ class BootstrapCleanupTest {
 
     private static HetznerClient recordClientFactory(String token, List<String> tokens, List<Long> deleteCalls) {
         tokens.add(token);
+
         return new RecordingHetznerClient(deleteCalls);
     }
 
@@ -576,26 +721,24 @@ class BootstrapCleanupTest {
         var deleteCalls = new ArrayList<Long>();
         var factoryTokens = new ArrayList<String>();
         var envReads = new ArrayList<String>();
-
         var handle = SourceCleanupHandle.sourceCleanupHandle("hetzner",
                                                              Option.some("eu-central"),
                                                              Map.of("api_token", NON_DEFAULT_TOKEN_ENV));
         var state = stateWithVmSshKeyAndHandle("core-source", handle);
         var env = Map.of(NON_DEFAULT_TOKEN_ENV, PROD_TOKEN_VALUE);
-
         var result = BootstrapCleanup.cleanup(state,
                                               recordingHandleComputeResolver(handleCalls, terminateCalls),
                                               recordingGetenv(env, envReads),
                                               recordingClientFactory(factoryTokens, deleteCalls));
 
         assertTrue(result.isSuccess(), () -> "cleanup must succeed via the persisted-handle credential: " + result);
-        assertEquals(List.of("vm-1"), terminateCalls,
-                     "VM must be reaped through the handle-derived compute provider");
-        assertEquals(List.of(handle), handleCalls,
+        assertEquals(List.of("vm-1"), terminateCalls, "VM must be reaped through the handle-derived compute provider");
+        assertEquals(List.of(handle),
+                     handleCalls,
                      "VM reap must resolve compute from the persisted handle (which names HCLOUD_TOKEN_PROD)");
-        assertEquals(List.of(42L), deleteCalls,
-                     "SSH key must be reaped");
-        assertEquals(List.of(PROD_TOKEN_VALUE), factoryTokens,
+        assertEquals(List.of(42L), deleteCalls, "SSH key must be reaped");
+        assertEquals(List.of(PROD_TOKEN_VALUE),
+                     factoryTokens,
                      "SSH-key HetznerClient must be built from the HCLOUD_TOKEN_PROD-derived token, not raw HCLOUD_TOKEN");
         assertTrue(envReads.contains(NON_DEFAULT_TOKEN_ENV),
                    "SSH-key cleanup must read the handle's env-var NAME (HCLOUD_TOKEN_PROD)");
@@ -609,24 +752,28 @@ class BootstrapCleanupTest {
     void cleanup_deletesSshKey_viaLoudFallback_whenNoHandlePresent() {
         var deleteCalls = new ArrayList<Long>();
         var state = stateWithSshKey(7L);
-
         var result = BootstrapCleanup.cleanup(state,
                                               providerName -> new TestCause("unused").result(),
                                               recordingHetznerResolver(deleteCalls));
 
         assertTrue(result.isSuccess(), () -> "no-handle fallback must still reap the ssh key: " + result);
-        assertEquals(List.of(7L), deleteCalls,
+        assertEquals(List.of(7L),
+                     deleteCalls,
                      "no-handle fallback must reap the ssh key via the injected default resolver");
     }
 
     // --- #481: cluster-scoped ssh-key sweep ---
-
     private static BootstrapState stateWithHetznerHandle() {
         var phases = new EnumMap<BootstrapPhase, PhaseStatus>(BootstrapPhase.class);
-        for (var phase : BootstrapPhase.values()) {phases.put(phase, PhaseStatus.COMPLETED);}
+
+        for (var phase : BootstrapPhase.values()) {
+            phases.put(phase, PhaseStatus.COMPLETED);
+        }
+
         var handle = SourceCleanupHandle.sourceCleanupHandle("hetzner",
                                                              Option.some("eu-central"),
                                                              Map.of("api_token", NON_DEFAULT_TOKEN_ENV));
+
         return BootstrapState.bootstrapState(CLUSTER_NAME,
                                              "hash-1",
                                              "2026-05-01T00:00:00Z",
@@ -642,8 +789,7 @@ class BootstrapCleanupTest {
     /// `prod`; the production recorder writes the real `~/.aether/clusters/prod/bootstrap-state.json`,
     /// so a no-op here is what keeps a green test from appending to an operator's genuine ledger.
     /// Tests that assert WHAT is recorded use a capturing recorder instead.
-    private static final Fn2<Result<Unit>, ClusterName, CreatedResource> NOOP_LEDGER_RECORDER =
-        (_, _) -> Result.unitResult();
+    private static final Fn2<Result<Unit>, ClusterName, CreatedResource> NOOP_LEDGER_RECORDER = (_, _) -> Result.unitResult();
 
     private static Fn1<HetznerClient, String> sweepingClientFactory(HetznerClient client, List<String> tokens) {
         return token -> recordSweepFactory(token, client, tokens);
@@ -651,6 +797,7 @@ class BootstrapCleanupTest {
 
     private static HetznerClient recordSweepFactory(String token, HetznerClient client, List<String> tokens) {
         tokens.add(token);
+
         return client;
     }
 
@@ -671,16 +818,17 @@ class BootstrapCleanupTest {
         var client = new SweepingHetznerClient(keys, deleteCalls, Set.of(), Set.of());
         var state = stateWithHetznerHandle();
         var env = Map.of(NON_DEFAULT_TOKEN_ENV, PROD_TOKEN_VALUE);
-
         var result = BootstrapCleanup.sweepClusterSshKeys(state,
                                                           clusterName("prod").unwrap(),
                                                           recordingGetenv(env, envReads),
                                                           sweepingClientFactory(client, factoryTokens));
 
         assertTrue(result.isSuccess(), () -> "sweep must succeed: " + result);
-        assertEquals(List.of(42L), deleteCalls,
+        assertEquals(List.of(42L),
+                     deleteCalls,
                      "only the cluster-scoped key (aether-bootstrap-prod-op) may be deleted; 'production' must survive the delimiter boundary");
-        assertEquals(List.of(PROD_TOKEN_VALUE), factoryTokens,
+        assertEquals(List.of(PROD_TOKEN_VALUE),
+                     factoryTokens,
                      "sweep HetznerClient must be built from the HCLOUD_TOKEN_PROD-derived token, not raw HCLOUD_TOKEN");
         assertFalse(envReads.contains("HCLOUD_TOKEN"),
                     "sweep must resolve the client handle-first and never read raw HCLOUD_TOKEN");
@@ -695,7 +843,6 @@ class BootstrapCleanupTest {
         var client = new SweepingHetznerClient(keys, deleteCalls, Set.of(42L), Set.of());
         var state = stateWithHetznerHandle();
         var env = Map.of(NON_DEFAULT_TOKEN_ENV, PROD_TOKEN_VALUE);
-
         var result = BootstrapCleanup.sweepClusterSshKeys(state,
                                                           clusterName("prod").unwrap(),
                                                           recordingGetenv(env, new ArrayList<>()),
@@ -706,7 +853,6 @@ class BootstrapCleanupTest {
     }
 
     // --- RFC-0017 stage 6 / C3: cluster-scoped VM sweep ---
-
     private static Server vmServer(long id, String name) {
         return new Server(id, name, "running", null, null, null, null, Map.of("aether-cluster", "prod"), null);
     }
@@ -725,7 +871,6 @@ class BootstrapCleanupTest {
         var client = new VmSweepingHetznerClient(servers, deleteCalls, Set.of(), selectors, Set.of());
         var state = stateWithHetznerHandle();
         var env = Map.of(NON_DEFAULT_TOKEN_ENV, PROD_TOKEN_VALUE);
-
         var result = BootstrapCleanup.sweepClusterVms(state,
                                                       clusterName("prod").unwrap(),
                                                       recordingGetenv(env, envReads),
@@ -733,13 +878,14 @@ class BootstrapCleanupTest {
                                                       NOOP_LEDGER_RECORDER);
 
         assertTrue(result.isSuccess(), () -> "VM sweep must succeed: " + result);
-        assertEquals(List.of("aether-cluster=prod"), selectors,
+        assertEquals(List.of("aether-cluster=prod"),
+                     selectors,
                      "the sweep must list by the cluster-scoped label selector, never a bare listing");
         assertEquals(List.of(101L, 102L), deleteCalls, "every cluster-labelled VM must be swept");
-        assertEquals(List.of(PROD_TOKEN_VALUE), factoryTokens,
+        assertEquals(List.of(PROD_TOKEN_VALUE),
+                     factoryTokens,
                      "sweep HetznerClient must be built handle-first, not from raw HCLOUD_TOKEN");
-        assertFalse(envReads.contains("HCLOUD_TOKEN"),
-                    "sweep must never read raw HCLOUD_TOKEN");
+        assertFalse(envReads.contains("HCLOUD_TOKEN"), "sweep must never read raw HCLOUD_TOKEN");
     }
 
     /// Protection lives in the TOOL, not the call site (#572: a bare reap deleted the standing
@@ -751,7 +897,6 @@ class BootstrapCleanupTest {
         var client = new VmSweepingHetznerClient(List.of(), new ArrayList<>(), Set.of(), new ArrayList<>(), Set.of());
         var state = stateWithHetznerHandle();
         var env = Map.of(NON_DEFAULT_TOKEN_ENV, PROD_TOKEN_VALUE);
-
         var result = BootstrapCleanup.sweepClusterVms(state,
                                                       clusterName("test-pg").unwrap(),
                                                       recordingGetenv(env, new ArrayList<>()),
@@ -759,8 +904,9 @@ class BootstrapCleanupTest {
                                                       NOOP_LEDGER_RECORDER);
 
         assertTrue(result.isFailure(), "sweeping a protected cluster must fail, not skip silently");
-        result.onFailure(cause -> assertTrue(cause.message().contains("protected")
-                                             && cause.message().contains("test-pg"),
+        result.onFailure(cause -> assertTrue(cause.message()
+                                                  .contains("protected") && cause.message()
+                                                                                 .contains("test-pg"),
                                              () -> "refusal must name the protection: " + cause.message()));
         assertTrue(factoryTokens.isEmpty(), "no client may even be constructed for a protected cluster");
     }
@@ -774,7 +920,6 @@ class BootstrapCleanupTest {
         var client = new VmSweepingHetznerClient(servers, deleteCalls, Set.of(101L), new ArrayList<>(), Set.of());
         var state = stateWithHetznerHandle();
         var env = Map.of(NON_DEFAULT_TOKEN_ENV, PROD_TOKEN_VALUE);
-
         var result = BootstrapCleanup.sweepClusterVms(state,
                                                       clusterName("prod").unwrap(),
                                                       recordingGetenv(env, new ArrayList<>()),
@@ -786,7 +931,6 @@ class BootstrapCleanupTest {
     }
 
     // --- #1022: the label sweep records what the ledger never held ---
-
     /// A ledger state carrying an already-recorded `ProvisionedVm` for `recordedId`, so a test can tell
     /// a bootstrap-minted VM (recorded at creation by `BootstrapPhaseProvision.recordProvisionedVm`)
     /// from a CTM auto-heal replacement, which no operator-side code ever saw created.
@@ -812,7 +956,11 @@ class BootstrapCleanupTest {
     }
 
     private static VmSweepingHetznerClient recordingDeleteClient(List<Server> servers, List<String> events) {
-        return new VmSweepingHetznerClient(servers, new EventRecordingList(events), Set.of(), new ArrayList<>(), Set.of());
+        return new VmSweepingHetznerClient(servers,
+                                           new EventRecordingList(events),
+                                           Set.of(),
+                                           new ArrayList<>(),
+                                           Set.of());
     }
 
     /// The `deleteCalls` sink the sweep already writes to, teed into the shared ordering list. Extending
@@ -840,7 +988,6 @@ class BootstrapCleanupTest {
     void vmSweep_recordsUnrecordedVmsInTheLedger_beforeDeletingThem() {
         var events = new ArrayList<String>();
         var servers = List.of(vmServer(101L, "prod-core-r9-0"), vmServer(102L, "prod-core-r9-1"));
-
         var result = BootstrapCleanup.sweepClusterVms(stateWithHetznerHandle(),
                                                       clusterName("prod").unwrap(),
                                                       recordingGetenv(Map.of(NON_DEFAULT_TOKEN_ENV, PROD_TOKEN_VALUE),
@@ -853,7 +1000,7 @@ class BootstrapCleanupTest {
         assertEquals(List.of("record:prod:101", "record:prod:102", "delete:101", "delete:102"),
                      events,
                      "every unrecorded VM must be written to the ledger BEFORE any of them is deleted — a"
-                     + " record made after the delete cannot help a teardown that fails part-way");
+                    + " record made after the delete cannot help a teardown that fails part-way");
     }
 
     /// The ledger must not grow a SECOND entry for a VM it already names. The sweep selector matches
@@ -864,7 +1011,6 @@ class BootstrapCleanupTest {
     void vmSweep_skipsVmsTheLedgerAlreadyNames_recordingOnlyTheRest() {
         var events = new ArrayList<String>();
         var servers = List.of(vmServer(101L, "prod-core-0"), vmServer(102L, "prod-core-autoheal-1"));
-
         var result = BootstrapCleanup.sweepClusterVms(stateWithRecordedVm("101"),
                                                       clusterName("prod").unwrap(),
                                                       recordingGetenv(Map.of(NON_DEFAULT_TOKEN_ENV, PROD_TOKEN_VALUE),
@@ -891,15 +1037,12 @@ class BootstrapCleanupTest {
         var client = new VmSweepingHetznerClient(servers, deleteCalls, Set.of(), new ArrayList<>(), Set.of());
 
         System.setErr(new PrintStream(err, true, StandardCharsets.UTF_8));
-
         var result = sweepWithFailingRecorder(client);
 
         System.setErr(originalErr);
-
         assertTrue(result.isSuccess(),
                    () -> "a ledger write failure must never fail the sweep — the VM is billing either way: " + result);
         assertEquals(List.of(101L), deleteCalls, "the delete must still be attempted");
-
         var captured = err.toString(StandardCharsets.UTF_8);
 
         assertTrue(captured.contains("101") && captured.contains("NOT recorded"),
@@ -928,7 +1071,6 @@ class BootstrapCleanupTest {
         var client = new VmSweepingHetznerClient(servers, printed, Set.of(), new ArrayList<>(), Set.of());
 
         System.setOut(new PrintStream(out, true, StandardCharsets.UTF_8));
-
         var result = BootstrapCleanup.sweepClusterVms(stateWithRecordedVm("101"),
                                                       clusterName("prod").unwrap(),
                                                       recordingGetenv(Map.of(NON_DEFAULT_TOKEN_ENV, PROD_TOKEN_VALUE),
@@ -937,15 +1079,12 @@ class BootstrapCleanupTest {
                                                       capturingRecorder(new ArrayList<>()));
 
         System.setOut(originalOut);
-
         assertTrue(result.isSuccess(), () -> "VM sweep must succeed: " + result);
-
         var beforeFirstDelete = printed.snapshots.getFirst();
 
         assertTrue(beforeFirstDelete.contains("prod-worker-0 (id=102, address 203.0.113.2) NOT in the cleanup ledger"),
                    beforeFirstDelete);
-        assertTrue(beforeFirstDelete.contains(
-                       "prod-core-autoheal-1 (id=103, address 10.0.0.3) NOT in the cleanup ledger"),
+        assertTrue(beforeFirstDelete.contains("prod-core-autoheal-1 (id=103, address 10.0.0.3) NOT in the cleanup ledger"),
                    beforeFirstDelete);
         assertTrue(beforeFirstDelete.contains("prod-core-0 (id=101, address 203.0.113.1)" + System.lineSeparator()),
                    beforeFirstDelete);
@@ -996,34 +1135,35 @@ class BootstrapCleanupTest {
     }
 
     // --- #521: a persisted handle that names NO credential env var ---
-
     private static BootstrapCleanup.CleanupResolvers resolversFor(List<String> fallbackProviders,
-                                                                   List<String> terminateCalls,
-                                                                   List<Long> deleteCalls,
-                                                                   Map<String, String> env,
-                                                                   List<String> envReads) {
+                                                                  List<String> terminateCalls,
+                                                                  List<Long> deleteCalls,
+                                                                  Map<String, String> env,
+                                                                  List<String> envReads) {
         return BootstrapCleanup.CleanupResolvers.cleanupResolvers()
                                                 .withCloudComputeFallback(provider -> recordFallbackCompute(provider,
-                                                                                                             fallbackProviders,
-                                                                                                             terminateCalls))
+                                                                                                            fallbackProviders,
+                                                                                                            terminateCalls))
                                                 .withHetznerClientFallback(provider -> recordFallbackClient(provider,
-                                                                                                             fallbackProviders,
-                                                                                                             deleteCalls))
+                                                                                                            fallbackProviders,
+                                                                                                            deleteCalls))
                                                 .withHandleComputeResolver(_ -> new TestCause("handle resolver must not be used when the handle names no credential").result())
                                                 .withGetenv(recordingGetenv(env, envReads));
     }
 
     private static Result<ComputeProvider> recordFallbackCompute(String providerName,
-                                                                  List<String> fallbackProviders,
-                                                                  List<String> terminateCalls) {
+                                                                 List<String> fallbackProviders,
+                                                                 List<String> terminateCalls) {
         fallbackProviders.add(providerName);
+
         return Result.success(recordingCompute(terminateCalls));
     }
 
     private static Result<HetznerClient> recordFallbackClient(String providerName,
-                                                               List<String> fallbackProviders,
-                                                               List<Long> deleteCalls) {
+                                                              List<String> fallbackProviders,
+                                                              List<Long> deleteCalls) {
         fallbackProviders.add(providerName);
+
         return Result.success(new RecordingHetznerClient(deleteCalls));
     }
 
@@ -1037,10 +1177,8 @@ class BootstrapCleanupTest {
         var fallbackProviders = new ArrayList<String>();
         var terminateCalls = new ArrayList<String>();
         var deleteCalls = new ArrayList<Long>();
-
         var unmappedHandle = SourceCleanupHandle.sourceCleanupHandle("hetzner", Option.some("fsn1"), Map.of());
         var state = stateWithVmSshKeyAndHandle("core-source", unmappedHandle);
-
         var result = BootstrapCleanup.cleanupWith(state,
                                                   resolversFor(fallbackProviders,
                                                                terminateCalls,
@@ -1050,11 +1188,10 @@ class BootstrapCleanupTest {
 
         assertTrue(result.isSuccess(),
                    () -> "an unmapped handle must NOT strand resources — cleanup must fall back and reap: " + result);
-        assertEquals(List.of("vm-1"), terminateCalls,
-                     "the VM must be terminated through the demoted raw-env fallback");
-        assertEquals(List.of(42L), deleteCalls,
-                     "the ssh key must be reaped through the demoted raw-env fallback");
-        assertEquals(List.of("hetzner", "hetzner"), fallbackProviders,
+        assertEquals(List.of("vm-1"), terminateCalls, "the VM must be terminated through the demoted raw-env fallback");
+        assertEquals(List.of(42L), deleteCalls, "the ssh key must be reaped through the demoted raw-env fallback");
+        assertEquals(List.of("hetzner", "hetzner"),
+                     fallbackProviders,
                      "both reaps must route through the raw-env fallback with the provider name");
     }
 
@@ -1068,22 +1205,28 @@ class BootstrapCleanupTest {
                                                              Option.some("fsn1"),
                                                              Map.of("api_token", NON_DEFAULT_TOKEN_ENV));
         var state = stateWithSshKeyAndHandle(handle);
-
         var result = BootstrapCleanup.cleanupWith(state,
                                                   BootstrapCleanup.CleanupResolvers.cleanupResolvers()
                                                                                    .withHetznerClientFallback(_ -> new TestCause("raw-env fallback must NOT be reached when the handle names an env var").result())
-                                                                                   .withGetenv(recordingGetenv(Map.of(), envReads)));
+                                                                                   .withGetenv(recordingGetenv(Map.of(),
+                                                                                                               envReads)));
 
         assertTrue(result.isFailure(),
                    "a handle-named env var that is unset must fail loudly, not silently reap with another token");
-        assertTrue(envReads.contains(NON_DEFAULT_TOKEN_ENV),
-                   "the handle's env-var NAME must still be the one consulted");
+        assertTrue(envReads.contains(NON_DEFAULT_TOKEN_ENV), "the handle's env-var NAME must still be the one consulted");
     }
 
     private static BootstrapState stateWithSshKeyAndHandle(SourceCleanupHandle handle) {
         var phases = new EnumMap<BootstrapPhase, PhaseStatus>(BootstrapPhase.class);
-        for (var phase : BootstrapPhase.values()) {phases.put(phase, PhaseStatus.COMPLETED);}
-        var resources = List.<CreatedResource>of(SshKeyResource.sshKeyResource("hetzner", 42L, "aether-bootstrap-abc12345"));
+
+        for (var phase : BootstrapPhase.values()) {
+            phases.put(phase, PhaseStatus.COMPLETED);
+        }
+
+        var resources = List.<CreatedResource> of(SshKeyResource.sshKeyResource("hetzner",
+                                                                                42L,
+                                                                                "aether-bootstrap-abc12345"));
+
         return BootstrapState.bootstrapState(CLUSTER_NAME,
                                              "hash-1",
                                              "2026-05-01T00:00:00Z",
@@ -1105,17 +1248,16 @@ class BootstrapCleanupTest {
         var unmappedHandle = SourceCleanupHandle.sourceCleanupHandle("hetzner", Option.some("fsn1"), Map.of());
         var state = stateWithSshKeyAndHandle(unmappedHandle);
         var sweepingClient = new SweepingHetznerClient(keys, deleteCalls, Set.of(), Set.of());
-
         var result = BootstrapCleanup.sweepClusterSshKeys(state,
                                                           clusterName("prod").unwrap(),
-                                                          BootstrapCleanup.CleanupResolvers.cleanupResolvers()
-                                                                                           .withHetznerClientFallback(provider -> recordSweepFallback(provider,
-                                                                                                                                                       fallbackProviders,
-                                                                                                                                                       sweepingClient)));
+                                                          BootstrapCleanup.CleanupResolvers.cleanupResolvers().withHetznerClientFallback(provider -> recordSweepFallback(provider,
+                                                                                                                                                                         fallbackProviders,
+                                                                                                                                                                         sweepingClient)));
 
         assertTrue(result.isSuccess(), () -> "the sweep must fall back rather than abort: " + result);
         assertEquals(List.of(42L), deleteCalls, "the cluster-scoped key must still be swept");
-        assertEquals(List.of("hetzner"), fallbackProviders,
+        assertEquals(List.of("hetzner"),
+                     fallbackProviders,
                      "the sweep client must come from the demoted raw-env fallback");
     }
 
@@ -1123,6 +1265,7 @@ class BootstrapCleanupTest {
                                                              List<String> fallbackProviders,
                                                              HetznerClient client) {
         fallbackProviders.add(providerName);
+
         return Result.success(client);
     }
 
@@ -1138,50 +1281,166 @@ class BootstrapCleanupTest {
                                    Set<Long> goneIds,
                                    List<String> selectors,
                                    Set<Long> failIds) implements HetznerClient {
-        @Override public Promise<List<Server>> listServers(String labelSelector) {
+        @Override
+        public Promise<List<Server>> listServers(String labelSelector) {
             selectors.add(labelSelector);
+
             return Promise.success(servers);
         }
 
-        @Override public Promise<Unit> deleteServer(long serverId) {
+        @Override
+        public Promise<Unit> deleteServer(long serverId) {
             deleteCalls.add(serverId);
             if (goneIds.contains(serverId)) {
                 return new HetznerError.ApiError(404, "not_found", "server not found").promise();
             }
+
             if (failIds.contains(serverId)) {
                 return new HetznerError.ApiError(422, "resource_in_use", "server is still in use").promise();
             }
+
             return Promise.success(Unit.unit());
         }
 
-        @Override public Promise<List<SshKey>> listSshKeys() {throw failVm("listSshKeys");}
-        @Override public Promise<Unit> deleteSshKey(long sshKeyId) {throw failVm("deleteSshKey");}
-        @Override public Promise<SshKey> createSshKey(SshKey.CreateSshKeyRequest request) {throw failVm("createSshKey");}
-        @Override public Promise<Server> createServer(CreateServerRequest request) {throw failVm("createServer");}
-        @Override public Promise<Server> getServer(long serverId) {throw failVm("getServer");}
-        @Override public Promise<List<Server>> listServers() {throw failVm("listServers (bare — the sweep must always scope)");}
-        @Override public Promise<Unit> updateServerLabels(long serverId, Map<String, String> labels) {throw failVm("updateServerLabels");}
-        @Override public Promise<Unit> rebootServer(long serverId) {throw failVm("rebootServer");}
-        @Override public Promise<List<Network>> listNetworks() {throw failVm("listNetworks");}
-        @Override public Promise<Network> getNetwork(long networkId) {throw failVm("getNetwork");}
-        @Override public Promise<List<Firewall>> listFirewalls() {throw failVm("listFirewalls");}
-        @Override public Promise<Unit> applyFirewall(long firewallId, long serverId) {throw failVm("applyFirewall");}
-        @Override public Promise<List<Firewall>> listFirewalls(String labelSelector) {throw failVm("listFirewalls(selector)");}
-        @Override public Promise<Firewall> createFirewall(Firewall.CreateFirewallRequest request) {throw failVm("createFirewall");}
-        @Override public Promise<Unit> setFirewallRules(long firewallId, List<Firewall.Rule> rules) {throw failVm("setFirewallRules");}
-        @Override public Promise<Unit> deleteFirewall(long firewallId) {throw failVm("deleteFirewall");}
-        @Override public Promise<Unit> removeFirewallFromResources(long firewallId, long serverId) {throw failVm("removeFirewallFromResources");}
-        @Override public Promise<LoadBalancer> createLoadBalancer(LoadBalancer.CreateLoadBalancerRequest request) {throw failVm("createLoadBalancer");}
-        @Override public Promise<Unit> deleteLoadBalancer(long loadBalancerId) {throw failVm("deleteLoadBalancer");}
-        @Override public Promise<List<LoadBalancer>> listLoadBalancers() {throw failVm("listLoadBalancers");}
-        @Override public Promise<Unit> addTarget(long loadBalancerId, long serverId) {throw failVm("addTarget");}
-        @Override public Promise<Unit> removeTarget(long loadBalancerId, long serverId) {throw failVm("removeTarget");}
-        @Override public Promise<Unit> addIpTarget(long loadBalancerId, String ip) {throw failVm("addIpTarget");}
-        @Override public Promise<Unit> removeIpTarget(long loadBalancerId, String ip) {throw failVm("removeIpTarget");}
-        @Override public Promise<LoadBalancer> getLoadBalancer(long loadBalancerId) {throw failVm("getLoadBalancer");}
-        @Override public Promise<List<FloatingIp>> listFloatingIps() {throw failVm("listFloatingIps");}
-        @Override public Promise<FloatingIp> getFloatingIp(long floatingIpId) {throw failVm("getFloatingIp");}
-        @Override public Promise<Unit> assignFloatingIp(long floatingIpId, long serverId) {throw failVm("assignFloatingIp");}
+        @Override
+        public Promise<List<SshKey>> listSshKeys() {
+            throw failVm("listSshKeys");
+        }
+
+        @Override
+        public Promise<Unit> deleteSshKey(long sshKeyId) {
+            throw failVm("deleteSshKey");
+        }
+
+        @Override
+        public Promise<SshKey> createSshKey(SshKey.CreateSshKeyRequest request) {
+            throw failVm("createSshKey");
+        }
+
+        @Override
+        public Promise<Server> createServer(CreateServerRequest request) {
+            throw failVm("createServer");
+        }
+
+        @Override
+        public Promise<Server> getServer(long serverId) {
+            throw failVm("getServer");
+        }
+
+        @Override
+        public Promise<List<Server>> listServers() {
+            throw failVm("listServers (bare — the sweep must always scope)");
+        }
+
+        @Override
+        public Promise<Unit> updateServerLabels(long serverId, Map<String, String> labels) {
+            throw failVm("updateServerLabels");
+        }
+
+        @Override
+        public Promise<Unit> rebootServer(long serverId) {
+            throw failVm("rebootServer");
+        }
+
+        @Override
+        public Promise<List<Network>> listNetworks() {
+            throw failVm("listNetworks");
+        }
+
+        @Override
+        public Promise<Network> getNetwork(long networkId) {
+            throw failVm("getNetwork");
+        }
+
+        @Override
+        public Promise<List<Firewall>> listFirewalls() {
+            throw failVm("listFirewalls");
+        }
+
+        @Override
+        public Promise<Unit> applyFirewall(long firewallId, long serverId) {
+            throw failVm("applyFirewall");
+        }
+
+        @Override
+        public Promise<List<Firewall>> listFirewalls(String labelSelector) {
+            throw failVm("listFirewalls(selector)");
+        }
+
+        @Override
+        public Promise<Firewall> createFirewall(Firewall.CreateFirewallRequest request) {
+            throw failVm("createFirewall");
+        }
+
+        @Override
+        public Promise<Unit> setFirewallRules(long firewallId, List<Firewall.Rule> rules) {
+            throw failVm("setFirewallRules");
+        }
+
+        @Override
+        public Promise<Unit> deleteFirewall(long firewallId) {
+            throw failVm("deleteFirewall");
+        }
+
+        @Override
+        public Promise<Unit> removeFirewallFromResources(long firewallId, long serverId) {
+            throw failVm("removeFirewallFromResources");
+        }
+
+        @Override
+        public Promise<LoadBalancer> createLoadBalancer(LoadBalancer.CreateLoadBalancerRequest request) {
+            throw failVm("createLoadBalancer");
+        }
+
+        @Override
+        public Promise<Unit> deleteLoadBalancer(long loadBalancerId) {
+            throw failVm("deleteLoadBalancer");
+        }
+
+        @Override
+        public Promise<List<LoadBalancer>> listLoadBalancers() {
+            throw failVm("listLoadBalancers");
+        }
+
+        @Override
+        public Promise<Unit> addTarget(long loadBalancerId, long serverId) {
+            throw failVm("addTarget");
+        }
+
+        @Override
+        public Promise<Unit> removeTarget(long loadBalancerId, long serverId) {
+            throw failVm("removeTarget");
+        }
+
+        @Override
+        public Promise<Unit> addIpTarget(long loadBalancerId, String ip) {
+            throw failVm("addIpTarget");
+        }
+
+        @Override
+        public Promise<Unit> removeIpTarget(long loadBalancerId, String ip) {
+            throw failVm("removeIpTarget");
+        }
+
+        @Override
+        public Promise<LoadBalancer> getLoadBalancer(long loadBalancerId) {
+            throw failVm("getLoadBalancer");
+        }
+
+        @Override
+        public Promise<List<FloatingIp>> listFloatingIps() {
+            throw failVm("listFloatingIps");
+        }
+
+        @Override
+        public Promise<FloatingIp> getFloatingIp(long floatingIpId) {
+            throw failVm("getFloatingIp");
+        }
+
+        @Override
+        public Promise<Unit> assignFloatingIp(long floatingIpId, long serverId) {
+            throw failVm("assignFloatingIp");
+        }
 
         private static AssertionError failVm(String name) {
             return new AssertionError("Test stub: '" + name + "' must not be called by VM sweep");
@@ -1190,53 +1449,165 @@ class BootstrapCleanupTest {
 
     /// `failIds` surface as a Hetzner 403 — not a 404 — so `tolerateAlreadyGone` does not absorb it and the
     /// key sweep genuinely fails (#994 verification finding SF-4: an orphaned credential left on the account).
-    record SweepingHetznerClient(List<SshKey> keys,
-                                 List<Long> deleteCalls,
-                                 Set<Long> goneIds,
-                                 Set<Long> failIds) implements HetznerClient {
-        @Override public Promise<List<SshKey>> listSshKeys() {
+    record SweepingHetznerClient(List<SshKey> keys, List<Long> deleteCalls, Set<Long> goneIds, Set<Long> failIds) implements HetznerClient {
+        @Override
+        public Promise<List<SshKey>> listSshKeys() {
             return Promise.success(keys);
         }
 
-        @Override public Promise<Unit> deleteSshKey(long sshKeyId) {
+        @Override
+        public Promise<Unit> deleteSshKey(long sshKeyId) {
             deleteCalls.add(sshKeyId);
             if (goneIds.contains(sshKeyId)) {
                 return new HetznerError.ApiError(404, "not_found", "ssh key not found").promise();
             }
+
             if (failIds.contains(sshKeyId)) {
                 return new HetznerError.ApiError(403, "forbidden", "ssh key is protected").promise();
             }
+
             return Promise.success(Unit.unit());
         }
 
-        @Override public Promise<SshKey> createSshKey(SshKey.CreateSshKeyRequest request) {throw fail("createSshKey");}
-        @Override public Promise<Server> createServer(CreateServerRequest request) {throw fail("createServer");}
-        @Override public Promise<Unit> deleteServer(long serverId) {throw fail("deleteServer");}
-        @Override public Promise<Server> getServer(long serverId) {throw fail("getServer");}
-        @Override public Promise<List<Server>> listServers() {throw fail("listServers");}
-        @Override public Promise<List<Server>> listServers(String labelSelector) {throw fail("listServers(label)");}
-        @Override public Promise<Unit> updateServerLabels(long serverId, Map<String, String> labels) {throw fail("updateServerLabels");}
-        @Override public Promise<Unit> rebootServer(long serverId) {throw fail("rebootServer");}
-        @Override public Promise<List<Network>> listNetworks() {throw fail("listNetworks");}
-        @Override public Promise<Network> getNetwork(long networkId) {throw fail("getNetwork");}
-        @Override public Promise<List<Firewall>> listFirewalls() {throw fail("listFirewalls");}
-        @Override public Promise<Unit> applyFirewall(long firewallId, long serverId) {throw fail("applyFirewall");}
-        @Override public Promise<List<Firewall>> listFirewalls(String labelSelector) {throw fail("listFirewalls(selector)");}
-        @Override public Promise<Firewall> createFirewall(Firewall.CreateFirewallRequest request) {throw fail("createFirewall");}
-        @Override public Promise<Unit> setFirewallRules(long firewallId, List<Firewall.Rule> rules) {throw fail("setFirewallRules");}
-        @Override public Promise<Unit> deleteFirewall(long firewallId) {throw fail("deleteFirewall");}
-        @Override public Promise<Unit> removeFirewallFromResources(long firewallId, long serverId) {throw fail("removeFirewallFromResources");}
-        @Override public Promise<LoadBalancer> createLoadBalancer(LoadBalancer.CreateLoadBalancerRequest request) {throw fail("createLoadBalancer");}
-        @Override public Promise<Unit> deleteLoadBalancer(long loadBalancerId) {throw fail("deleteLoadBalancer");}
-        @Override public Promise<List<LoadBalancer>> listLoadBalancers() {throw fail("listLoadBalancers");}
-        @Override public Promise<Unit> addTarget(long loadBalancerId, long serverId) {throw fail("addTarget");}
-        @Override public Promise<Unit> removeTarget(long loadBalancerId, long serverId) {throw fail("removeTarget");}
-        @Override public Promise<Unit> addIpTarget(long loadBalancerId, String ip) {throw fail("addIpTarget");}
-        @Override public Promise<Unit> removeIpTarget(long loadBalancerId, String ip) {throw fail("removeIpTarget");}
-        @Override public Promise<LoadBalancer> getLoadBalancer(long loadBalancerId) {throw fail("getLoadBalancer");}
-        @Override public Promise<List<FloatingIp>> listFloatingIps() {throw fail("listFloatingIps");}
-        @Override public Promise<FloatingIp> getFloatingIp(long floatingIpId) {throw fail("getFloatingIp");}
-        @Override public Promise<Unit> assignFloatingIp(long floatingIpId, long serverId) {throw fail("assignFloatingIp");}
+        @Override
+        public Promise<SshKey> createSshKey(SshKey.CreateSshKeyRequest request) {
+            throw fail("createSshKey");
+        }
+
+        @Override
+        public Promise<Server> createServer(CreateServerRequest request) {
+            throw fail("createServer");
+        }
+
+        @Override
+        public Promise<Unit> deleteServer(long serverId) {
+            throw fail("deleteServer");
+        }
+
+        @Override
+        public Promise<Server> getServer(long serverId) {
+            throw fail("getServer");
+        }
+
+        @Override
+        public Promise<List<Server>> listServers() {
+            throw fail("listServers");
+        }
+
+        @Override
+        public Promise<List<Server>> listServers(String labelSelector) {
+            throw fail("listServers(label)");
+        }
+
+        @Override
+        public Promise<Unit> updateServerLabels(long serverId, Map<String, String> labels) {
+            throw fail("updateServerLabels");
+        }
+
+        @Override
+        public Promise<Unit> rebootServer(long serverId) {
+            throw fail("rebootServer");
+        }
+
+        @Override
+        public Promise<List<Network>> listNetworks() {
+            throw fail("listNetworks");
+        }
+
+        @Override
+        public Promise<Network> getNetwork(long networkId) {
+            throw fail("getNetwork");
+        }
+
+        @Override
+        public Promise<List<Firewall>> listFirewalls() {
+            throw fail("listFirewalls");
+        }
+
+        @Override
+        public Promise<Unit> applyFirewall(long firewallId, long serverId) {
+            throw fail("applyFirewall");
+        }
+
+        @Override
+        public Promise<List<Firewall>> listFirewalls(String labelSelector) {
+            throw fail("listFirewalls(selector)");
+        }
+
+        @Override
+        public Promise<Firewall> createFirewall(Firewall.CreateFirewallRequest request) {
+            throw fail("createFirewall");
+        }
+
+        @Override
+        public Promise<Unit> setFirewallRules(long firewallId, List<Firewall.Rule> rules) {
+            throw fail("setFirewallRules");
+        }
+
+        @Override
+        public Promise<Unit> deleteFirewall(long firewallId) {
+            throw fail("deleteFirewall");
+        }
+
+        @Override
+        public Promise<Unit> removeFirewallFromResources(long firewallId, long serverId) {
+            throw fail("removeFirewallFromResources");
+        }
+
+        @Override
+        public Promise<LoadBalancer> createLoadBalancer(LoadBalancer.CreateLoadBalancerRequest request) {
+            throw fail("createLoadBalancer");
+        }
+
+        @Override
+        public Promise<Unit> deleteLoadBalancer(long loadBalancerId) {
+            throw fail("deleteLoadBalancer");
+        }
+
+        @Override
+        public Promise<List<LoadBalancer>> listLoadBalancers() {
+            throw fail("listLoadBalancers");
+        }
+
+        @Override
+        public Promise<Unit> addTarget(long loadBalancerId, long serverId) {
+            throw fail("addTarget");
+        }
+
+        @Override
+        public Promise<Unit> removeTarget(long loadBalancerId, long serverId) {
+            throw fail("removeTarget");
+        }
+
+        @Override
+        public Promise<Unit> addIpTarget(long loadBalancerId, String ip) {
+            throw fail("addIpTarget");
+        }
+
+        @Override
+        public Promise<Unit> removeIpTarget(long loadBalancerId, String ip) {
+            throw fail("removeIpTarget");
+        }
+
+        @Override
+        public Promise<LoadBalancer> getLoadBalancer(long loadBalancerId) {
+            throw fail("getLoadBalancer");
+        }
+
+        @Override
+        public Promise<List<FloatingIp>> listFloatingIps() {
+            throw fail("listFloatingIps");
+        }
+
+        @Override
+        public Promise<FloatingIp> getFloatingIp(long floatingIpId) {
+            throw fail("getFloatingIp");
+        }
+
+        @Override
+        public Promise<Unit> assignFloatingIp(long floatingIpId, long serverId) {
+            throw fail("assignFloatingIp");
+        }
 
         private static AssertionError fail(String name) {
             return new AssertionError("Test stub: '" + name + "' must not be called by SSH-key sweep");
@@ -1246,40 +1617,157 @@ class BootstrapCleanupTest {
     /// Stub used to assert that the only Hetzner call made by SSH-key cleanup
     /// is `deleteSshKey`. All other operations throw to surface scope creep.
     record RecordingHetznerClient(List<Long> deleteCalls) implements HetznerClient {
-        @Override public Promise<Unit> deleteSshKey(long sshKeyId) {
+        @Override
+        public Promise<Unit> deleteSshKey(long sshKeyId) {
             deleteCalls.add(sshKeyId);
+
             return Promise.success(Unit.unit());
         }
 
-        @Override public Promise<SshKey> createSshKey(SshKey.CreateSshKeyRequest request) {throw fail("createSshKey");}
-        @Override public Promise<List<SshKey>> listSshKeys() {throw fail("listSshKeys");}
-        @Override public Promise<Server> createServer(CreateServerRequest request) {throw fail("createServer");}
-        @Override public Promise<Unit> deleteServer(long serverId) {throw fail("deleteServer");}
-        @Override public Promise<Server> getServer(long serverId) {throw fail("getServer");}
-        @Override public Promise<List<Server>> listServers() {throw fail("listServers");}
-        @Override public Promise<List<Server>> listServers(String labelSelector) {throw fail("listServers(label)");}
-        @Override public Promise<Unit> updateServerLabels(long serverId, Map<String, String> labels) {throw fail("updateServerLabels");}
-        @Override public Promise<Unit> rebootServer(long serverId) {throw fail("rebootServer");}
-        @Override public Promise<List<Network>> listNetworks() {throw fail("listNetworks");}
-        @Override public Promise<Network> getNetwork(long networkId) {throw fail("getNetwork");}
-        @Override public Promise<List<Firewall>> listFirewalls() {throw fail("listFirewalls");}
-        @Override public Promise<Unit> applyFirewall(long firewallId, long serverId) {throw fail("applyFirewall");}
-        @Override public Promise<List<Firewall>> listFirewalls(String labelSelector) {throw fail("listFirewalls(selector)");}
-        @Override public Promise<Firewall> createFirewall(Firewall.CreateFirewallRequest request) {throw fail("createFirewall");}
-        @Override public Promise<Unit> setFirewallRules(long firewallId, List<Firewall.Rule> rules) {throw fail("setFirewallRules");}
-        @Override public Promise<Unit> deleteFirewall(long firewallId) {throw fail("deleteFirewall");}
-        @Override public Promise<Unit> removeFirewallFromResources(long firewallId, long serverId) {throw fail("removeFirewallFromResources");}
-        @Override public Promise<LoadBalancer> createLoadBalancer(LoadBalancer.CreateLoadBalancerRequest request) {throw fail("createLoadBalancer");}
-        @Override public Promise<Unit> deleteLoadBalancer(long loadBalancerId) {throw fail("deleteLoadBalancer");}
-        @Override public Promise<List<LoadBalancer>> listLoadBalancers() {throw fail("listLoadBalancers");}
-        @Override public Promise<Unit> addTarget(long loadBalancerId, long serverId) {throw fail("addTarget");}
-        @Override public Promise<Unit> removeTarget(long loadBalancerId, long serverId) {throw fail("removeTarget");}
-        @Override public Promise<Unit> addIpTarget(long loadBalancerId, String ip) {throw fail("addIpTarget");}
-        @Override public Promise<Unit> removeIpTarget(long loadBalancerId, String ip) {throw fail("removeIpTarget");}
-        @Override public Promise<LoadBalancer> getLoadBalancer(long loadBalancerId) {throw fail("getLoadBalancer");}
-        @Override public Promise<List<FloatingIp>> listFloatingIps() {throw fail("listFloatingIps");}
-        @Override public Promise<FloatingIp> getFloatingIp(long floatingIpId) {throw fail("getFloatingIp");}
-        @Override public Promise<Unit> assignFloatingIp(long floatingIpId, long serverId) {throw fail("assignFloatingIp");}
+        @Override
+        public Promise<SshKey> createSshKey(SshKey.CreateSshKeyRequest request) {
+            throw fail("createSshKey");
+        }
+
+        @Override
+        public Promise<List<SshKey>> listSshKeys() {
+            throw fail("listSshKeys");
+        }
+
+        @Override
+        public Promise<Server> createServer(CreateServerRequest request) {
+            throw fail("createServer");
+        }
+
+        @Override
+        public Promise<Unit> deleteServer(long serverId) {
+            throw fail("deleteServer");
+        }
+
+        @Override
+        public Promise<Server> getServer(long serverId) {
+            throw fail("getServer");
+        }
+
+        @Override
+        public Promise<List<Server>> listServers() {
+            throw fail("listServers");
+        }
+
+        @Override
+        public Promise<List<Server>> listServers(String labelSelector) {
+            throw fail("listServers(label)");
+        }
+
+        @Override
+        public Promise<Unit> updateServerLabels(long serverId, Map<String, String> labels) {
+            throw fail("updateServerLabels");
+        }
+
+        @Override
+        public Promise<Unit> rebootServer(long serverId) {
+            throw fail("rebootServer");
+        }
+
+        @Override
+        public Promise<List<Network>> listNetworks() {
+            throw fail("listNetworks");
+        }
+
+        @Override
+        public Promise<Network> getNetwork(long networkId) {
+            throw fail("getNetwork");
+        }
+
+        @Override
+        public Promise<List<Firewall>> listFirewalls() {
+            throw fail("listFirewalls");
+        }
+
+        @Override
+        public Promise<Unit> applyFirewall(long firewallId, long serverId) {
+            throw fail("applyFirewall");
+        }
+
+        @Override
+        public Promise<List<Firewall>> listFirewalls(String labelSelector) {
+            throw fail("listFirewalls(selector)");
+        }
+
+        @Override
+        public Promise<Firewall> createFirewall(Firewall.CreateFirewallRequest request) {
+            throw fail("createFirewall");
+        }
+
+        @Override
+        public Promise<Unit> setFirewallRules(long firewallId, List<Firewall.Rule> rules) {
+            throw fail("setFirewallRules");
+        }
+
+        @Override
+        public Promise<Unit> deleteFirewall(long firewallId) {
+            throw fail("deleteFirewall");
+        }
+
+        @Override
+        public Promise<Unit> removeFirewallFromResources(long firewallId, long serverId) {
+            throw fail("removeFirewallFromResources");
+        }
+
+        @Override
+        public Promise<LoadBalancer> createLoadBalancer(LoadBalancer.CreateLoadBalancerRequest request) {
+            throw fail("createLoadBalancer");
+        }
+
+        @Override
+        public Promise<Unit> deleteLoadBalancer(long loadBalancerId) {
+            throw fail("deleteLoadBalancer");
+        }
+
+        @Override
+        public Promise<List<LoadBalancer>> listLoadBalancers() {
+            throw fail("listLoadBalancers");
+        }
+
+        @Override
+        public Promise<Unit> addTarget(long loadBalancerId, long serverId) {
+            throw fail("addTarget");
+        }
+
+        @Override
+        public Promise<Unit> removeTarget(long loadBalancerId, long serverId) {
+            throw fail("removeTarget");
+        }
+
+        @Override
+        public Promise<Unit> addIpTarget(long loadBalancerId, String ip) {
+            throw fail("addIpTarget");
+        }
+
+        @Override
+        public Promise<Unit> removeIpTarget(long loadBalancerId, String ip) {
+            throw fail("removeIpTarget");
+        }
+
+        @Override
+        public Promise<LoadBalancer> getLoadBalancer(long loadBalancerId) {
+            throw fail("getLoadBalancer");
+        }
+
+        @Override
+        public Promise<List<FloatingIp>> listFloatingIps() {
+            throw fail("listFloatingIps");
+        }
+
+        @Override
+        public Promise<FloatingIp> getFloatingIp(long floatingIpId) {
+            throw fail("getFloatingIp");
+        }
+
+        @Override
+        public Promise<Unit> assignFloatingIp(long floatingIpId, long serverId) {
+            throw fail("assignFloatingIp");
+        }
 
         private static AssertionError fail(String name) {
             return new AssertionError("Test stub: '" + name + "' must not be called by SSH-key cleanup");
@@ -1289,7 +1777,6 @@ class BootstrapCleanupTest {
     // ---------------------------------------------------------------------------------------------
     // #994 — delete ORDER, the honest refusal diagnostic, and the enumeration of what was left behind.
     // ---------------------------------------------------------------------------------------------
-
     /// Records VM terminations and firewall disposals into ONE ordered list, so a test can assert the
     /// ORDER of provider calls rather than merely that both happened. `firewallRefusals` scripts a firewall
     /// the provider will not release, which is the only way to reach the retry diagnostic and the
@@ -1319,11 +1806,13 @@ class BootstrapCleanupTest {
             this.alreadyGoneInstances = alreadyGoneInstances;
         }
 
-        @Override public Promise<Unit> terminate(InstanceId instanceId) {
+        @Override
+        public Promise<Unit> terminate(InstanceId instanceId) {
             calls.add("terminate:" + instanceId.value());
-
             if (alreadyGoneInstances.contains(instanceId.value())) {
-                return EnvironmentError.InstanceNotFound.instanceNotFound(instanceId).unwrap().promise();
+                return EnvironmentError.InstanceNotFound.instanceNotFound(instanceId)
+                                                        .unwrap()
+                                                        .promise();
             }
 
             if (refusedTerminations.contains(instanceId.value())) {
@@ -1333,9 +1822,9 @@ class BootstrapCleanupTest {
             return Promise.success(Unit.unit());
         }
 
-        @Override public Promise<Unit> disposeIngress(FirewallId ingressId) {
+        @Override
+        public Promise<Unit> disposeIngress(FirewallId ingressId) {
             calls.add("disposeIngress:" + ingressId.value());
-
             if (firewallRefusals > 0) {
                 firewallRefusals--;
 
@@ -1347,15 +1836,18 @@ class BootstrapCleanupTest {
             return Promise.success(Unit.unit());
         }
 
-        @Override public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
+        @Override
+        public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
             return new TestCause("provision not used").promise();
         }
 
-        @Override public Promise<List<InstanceInfo>> listInstances() {
+        @Override
+        public Promise<List<InstanceInfo>> listInstances() {
             return Promise.success(List.of());
         }
 
-        @Override public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
+        @Override
+        public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
             return new TestCause("instanceStatus not used").promise();
         }
     }
@@ -1366,12 +1858,17 @@ class BootstrapCleanupTest {
     /// VM back in front, so removing or inverting that sort reddens the test below.
     private static BootstrapState stateWithVmThenFirewall() {
         var phases = new EnumMap<BootstrapPhase, PhaseStatus>(BootstrapPhase.class);
-        for (var phase : BootstrapPhase.values()) {phases.put(phase, PhaseStatus.COMPLETED);}
-        var resources = List.<CreatedResource>of(new ProvisionedVm("hetzner", "vm-1", "hetzner-eu", "core"),
-                                                 CreatedResource.CloudFirewall.cloudFirewall("hetzner",
-                                                                                             FirewallId.firewallId("77").unwrap(),
-                                                                                             sourceNameOrDefault("hetzner-eu"),
-                                                                                             firewallName("aether-test-hetzner-eu").unwrap()));
+
+        for (var phase : BootstrapPhase.values()) {
+            phases.put(phase, PhaseStatus.COMPLETED);
+        }
+
+        var resources = List.<CreatedResource> of(new ProvisionedVm("hetzner", "vm-1", "hetzner-eu", "core"),
+                                                  CreatedResource.CloudFirewall.cloudFirewall("hetzner",
+                                                                                              FirewallId.firewallId("77").unwrap(),
+                                                                                              sourceNameOrDefault("hetzner-eu"),
+                                                                                              firewallName("aether-test-hetzner-eu").unwrap()));
+
         return BootstrapState.bootstrapState(CLUSTER_NAME,
                                              "hash-1",
                                              "2026-05-01T00:00:00Z",
@@ -1386,13 +1883,18 @@ class BootstrapCleanupTest {
     /// 0/0 and 1/1.
     private static BootstrapState stateWithTwoVmsThenFirewall() {
         var phases = new EnumMap<BootstrapPhase, PhaseStatus>(BootstrapPhase.class);
-        for (var phase : BootstrapPhase.values()) {phases.put(phase, PhaseStatus.COMPLETED);}
-        var resources = List.<CreatedResource>of(new ProvisionedVm("hetzner", "vm-1", "hetzner-eu", "core"),
-                                                 new ProvisionedVm("hetzner", "vm-2", "hetzner-eu", "core"),
-                                                 CreatedResource.CloudFirewall.cloudFirewall("hetzner",
-                                                                                             FirewallId.firewallId("77").unwrap(),
-                                                                                             sourceNameOrDefault("hetzner-eu"),
-                                                                                             firewallName("aether-test-hetzner-eu").unwrap()));
+
+        for (var phase : BootstrapPhase.values()) {
+            phases.put(phase, PhaseStatus.COMPLETED);
+        }
+
+        var resources = List.<CreatedResource> of(new ProvisionedVm("hetzner", "vm-1", "hetzner-eu", "core"),
+                                                  new ProvisionedVm("hetzner", "vm-2", "hetzner-eu", "core"),
+                                                  CreatedResource.CloudFirewall.cloudFirewall("hetzner",
+                                                                                              FirewallId.firewallId("77").unwrap(),
+                                                                                              sourceNameOrDefault("hetzner-eu"),
+                                                                                              firewallName("aether-test-hetzner-eu").unwrap()));
+
         return BootstrapState.bootstrapState(CLUSTER_NAME,
                                              "hash-1",
                                              "2026-05-01T00:00:00Z",
@@ -1405,19 +1907,19 @@ class BootstrapCleanupTest {
     private static Result<Unit> cleanupWithProvider(BootstrapState state, ComputeProvider compute) {
         return BootstrapCleanup.cleanupWith(state,
                                             BootstrapCleanup.CleanupResolvers.cleanupResolvers()
-                                                    .withCloudComputeFallback(_ -> Result.success(compute))
-                                                    .withSleeper(_ -> {}));
+                                                                             .withCloudComputeFallback(_ -> Result.success(compute))
+                                                                             .withSleeper(_ -> {}));
     }
 
     /// #997 — the same entry with the pre-firewall VM sweep wired in, which is what `cluster destroy` uses.
     /// The two-argument form above is the BOOTSTRAP path and deliberately sweeps nothing.
     private static Result<Unit> cleanupWithProviderAndSweep(BootstrapState state,
-                                                           ComputeProvider compute,
-                                                           Fn0<Result<Unit>> sweep) {
+                                                            ComputeProvider compute,
+                                                            Fn0<Result<Unit>> sweep) {
         return BootstrapCleanup.cleanupWith(state,
                                             BootstrapCleanup.CleanupResolvers.cleanupResolvers()
-                                                    .withCloudComputeFallback(_ -> Result.success(compute))
-                                                    .withSleeper(_ -> {}),
+                                                                             .withCloudComputeFallback(_ -> Result.success(compute))
+                                                                             .withSleeper(_ -> {}),
                                             Option.some(sweep));
     }
 
@@ -1454,7 +1956,10 @@ class BootstrapCleanupTest {
 
     private static BootstrapState stateWith(List<CreatedResource> resources) {
         var phases = new EnumMap<BootstrapPhase, PhaseStatus>(BootstrapPhase.class);
-        for (var phase : BootstrapPhase.values()) {phases.put(phase, PhaseStatus.COMPLETED);}
+
+        for (var phase : BootstrapPhase.values()) {
+            phases.put(phase, PhaseStatus.COMPLETED);
+        }
 
         return BootstrapState.bootstrapState(CLUSTER_NAME,
                                              "hash-1",
@@ -1474,7 +1979,6 @@ class BootstrapCleanupTest {
     /// the ordering existed to protect.
     @Nested
     class PreFirewallVmSweep {
-
         /// #997 expectation 1, asserted on ONE interleaved call sequence. Both constraints hold at once:
         /// the recorded VM (a core) dies first, so the leader's worker reconciler cannot re-provision what
         /// the sweep reaps (RFC-0017 stage 6 / C3), and the sweep completes before the firewall delete is
@@ -1482,7 +1986,6 @@ class BootstrapCleanupTest {
         @Test
         void cleanup_sweepsLabelledVms_afterTheRecordedVms_andBeforeTheFirewall() {
             var calls = new ArrayList<String>();
-
             var result = cleanupWithProviderAndSweep(stateWithVmThenFirewall(),
                                                      new OrderRecordingComputeProvider(calls, 0),
                                                      () -> recordSweep(calls));
@@ -1491,8 +1994,8 @@ class BootstrapCleanupTest {
             assertEquals(List.of("terminate:vm-1", "sweep", "disposeIngress:77"),
                          calls,
                          "cores -> label-swept VMs -> firewall. Move the sweep after the firewall and the "
-                         + "firewall delete 422s against a VM the ledger never recorded, then the sweep "
-                         + "deletes that VM and the firewall is stranded (#997).");
+                        + "firewall delete 422s against a VM the ledger never recorded, then the sweep "
+                        + "deletes that VM and the firewall is stranded (#997).");
         }
 
         /// The insertion point is derived from the firewall's OWN rank, not restated as a literal. Pinned as
@@ -1505,11 +2008,11 @@ class BootstrapCleanupTest {
 
             assertTrue(vmRank < BootstrapCleanup.SWEEP_BEFORE_RANK,
                        () -> "the sweep must run after every VM-rank delete; vm=" + vmRank
-                             + " sweepBefore=" + BootstrapCleanup.SWEEP_BEFORE_RANK);
+                            + " sweepBefore=" + BootstrapCleanup.SWEEP_BEFORE_RANK);
             assertEquals(firewallRank,
                          BootstrapCleanup.SWEEP_BEFORE_RANK,
                          "and immediately before the firewall's own rank, read from destructionRank rather "
-                         + "than restated");
+                        + "than restated");
         }
 
         /// A ledger with VMs and no firewall never reaches `SWEEP_BEFORE_RANK` in the walk, so only the
@@ -1518,7 +2021,6 @@ class BootstrapCleanupTest {
         @Test
         void cleanup_runsTheSweepExactlyOnce_whenTheLedgerHasNoFirewall() {
             var calls = new ArrayList<String>();
-
             var result = cleanupWithProviderAndSweep(stateWithVmOnly(),
                                                      new OrderRecordingComputeProvider(calls, 0),
                                                      () -> recordSweep(calls));
@@ -1527,7 +2029,7 @@ class BootstrapCleanupTest {
             assertEquals(List.of("terminate:vm-1", "sweep"),
                          calls,
                          "exactly one sweep, after the VMs — not zero (walk never reaches the rank) and not "
-                         + "two (both the in-walk and the post-loop call firing)");
+                        + "two (both the in-walk and the post-loop call firing)");
         }
 
         /// And with nothing in the ledger at all, which is precisely #994's observed state: every VM that
@@ -1535,7 +2037,6 @@ class BootstrapCleanupTest {
         @Test
         void cleanup_runsTheSweepExactlyOnce_whenTheLedgerIsEmpty() {
             var calls = new ArrayList<String>();
-
             var result = cleanupWithProviderAndSweep(stateWithNoResources(),
                                                      new OrderRecordingComputeProvider(calls, 0),
                                                      () -> recordSweep(calls));
@@ -1551,7 +2052,6 @@ class BootstrapCleanupTest {
         @Test
         void cleanup_fails_whenTheVmSweepFails() {
             var calls = new ArrayList<String>();
-
             var result = cleanupWithProviderAndSweep(stateWithVmThenFirewall(),
                                                      new OrderRecordingComputeProvider(calls, 0),
                                                      () -> failingSweep(calls));
@@ -1561,13 +2061,12 @@ class BootstrapCleanupTest {
             assertEquals(List.of("terminate:vm-1", "sweep", "disposeIngress:77"),
                          calls,
                          "the walk still completes — the firewall delete is attempted and reports the "
-                         + "provider's own verdict rather than being skipped on a guess");
+                        + "provider's own verdict rather than being skipped on a guess");
         }
     }
 
     @Nested
     class DestructionOrder {
-
         /// #994 expectation 1. Hetzner refuses to delete a firewall still applied to a live server, so every
         /// server must be deleted BEFORE the thing it references. Asserted on the ORDER of provider calls,
         /// against a ledger whose record order is the opposite — so the guarantee comes from the rank sort
@@ -1575,26 +2074,21 @@ class BootstrapCleanupTest {
         @Test
         void cleanup_deletesVmBeforeFirewall_whenLedgerRecordsVmFirst() {
             var calls = new ArrayList<String>();
-
             var result = cleanupWithProvider(stateWithVmThenFirewall(), new OrderRecordingComputeProvider(calls, 0));
 
             assertTrue(result.isSuccess(), () -> "both deletes must succeed: " + result);
             assertEquals(List.of("terminate:vm-1", "disposeIngress:77"),
                          calls,
                          "VMs must be deleted BEFORE the firewall they hold; the reverse order is the 422 "
-                         + "resource_in_use sequence that stranded two paid servers on 2026-09-11");
+                        + "resource_in_use sequence that stranded two paid servers on 2026-09-11");
         }
     }
 
     @Nested
     class FirewallRefusalDiagnostic {
-
         private final ByteArrayOutputStream out = new ByteArrayOutputStream();
-
         private final ByteArrayOutputStream err = new ByteArrayOutputStream();
-
         private PrintStream originalOut;
-
         private PrintStream originalErr;
 
         @BeforeEach
@@ -1631,10 +2125,10 @@ class BootstrapCleanupTest {
             assertTrue(result.isFailure(), "an undeletable firewall must still fail loudly");
             assertFalse(stdout().contains("detaching"),
                         () -> "the diagnostic must not claim servers are detaching when no server delete was "
-                              + "issued; got:\n" + stdout());
+                             + "issued; got:\n" + stdout());
             assertTrue(stdout().contains("the bootstrap ledger records NO VMs for source 'hetzner-eu'"),
                        () -> "it must state the OBSERVED ledger state — zero VM records is the fact that "
-                             + "explains the refusal; got:\n" + stdout());
+                            + "explains the refusal; got:\n" + stdout());
             assertTrue(stdout().contains("resource_in_use"),
                        () -> "the provider's own refusal must be quoted verbatim, not paraphrased; got:\n" + stdout());
         }
@@ -1652,7 +2146,7 @@ class BootstrapCleanupTest {
 
             assertTrue(result.isFailure(), "an undeletable firewall must still fail loudly");
             assertTrue(stdout().contains("the cluster-labelled VM sweep ran before this delete and reported"
-                                         + " success"),
+                                        + " success"),
                        () -> "the sweep is now part of the observed state preceding the refusal; got:\n" + stdout());
             assertFalse(stdout().contains("this cleanup has issued no server delete"),
                         () -> "and the unqualified claim is gone — the sweep DID issue deletes; got:\n" + stdout());
@@ -1669,7 +2163,7 @@ class BootstrapCleanupTest {
             assertTrue(result.isFailure(), "both the sweep and the firewall failed");
             assertTrue(stdout().contains("the cluster-labelled VM sweep ran before this delete and FAILED"),
                        () -> "a failed sweep is the most likely holder of a firewall that will not release; "
-                             + "got:\n" + stdout());
+                            + "got:\n" + stdout());
         }
 
         /// The NOT_RUN control, and the PROTECTED_CLUSTERS guarantee in one: the two-argument `cleanupWith` is
@@ -1687,7 +2181,7 @@ class BootstrapCleanupTest {
             assertTrue(result.isFailure(), "an undeletable firewall must still fail loudly");
             assertTrue(stdout().contains("no cluster-labelled VM sweep ran before this delete"),
                        () -> "the bootstrap path must report the absence, not borrow the destroy path's "
-                             + "wording; got:\n" + stdout());
+                            + "wording; got:\n" + stdout());
             assertFalse(stdout().contains("VM sweep ran before this delete and reported success"),
                         () -> "and must not claim a sweep it never performed; got:\n" + stdout());
         }
@@ -1703,13 +2197,13 @@ class BootstrapCleanupTest {
             assertTrue(result.isFailure(), "an undeletable firewall must still fail loudly");
             assertTrue(stdout().contains("this cleanup accounted for all 1 VM(s)"),
                        () -> "with the ledger's VMs reaped, the observed state is exactly that — and only "
-                             + "then is a provider-side release pending a legitimate reading; got:\n" + stdout());
+                            + "then is a provider-side release pending a legitimate reading; got:\n" + stdout());
             assertFalse(stdout().contains("deleted all 1 VM(s)"),
                         () -> "NOTE-5: 'deleted' overstates it — an already-gone VM also enters the reaped "
-                              + "set, so the honest word is 'accounted for'; got:\n" + stdout());
+                             + "set, so the honest word is 'accounted for'; got:\n" + stdout());
             assertFalse(stdout().contains("records NO VMs"),
                         () -> "the zero-VM wording must not appear when the ledger DID record one — that "
-                              + "would make the message a constant rather than a reading; got:\n" + stdout());
+                             + "would make the message a constant rather than a reading; got:\n" + stdout());
         }
 
         /// #994 expectation 3. "orphan resources may remain" tells an operator that something may be billing
@@ -1747,14 +2241,17 @@ class BootstrapCleanupTest {
         @Test
         void cleanup_firewallRefusal_reportsThePartialCount_whenARecordedVmCouldNotBeDeleted() {
             var result = cleanupWithProvider(stateWithTwoVmsThenFirewall(),
-                                             new OrderRecordingComputeProvider(new ArrayList<>(), 99, Set.of("vm-2"), Set.of()));
+                                             new OrderRecordingComputeProvider(new ArrayList<>(),
+                                                                               99,
+                                                                               Set.of("vm-2"),
+                                                                               Set.of()));
 
             assertTrue(result.isFailure(), "precondition: one VM and the firewall could not be reaped");
             assertTrue(stdout().contains("records 2 VM(s) for source 'hetzner-eu' and this cleanup deleted 1 of them"),
                        () -> "the count must be READ from what cleanup observed, not asserted; got:\n" + stdout());
             assertTrue(stdout().contains("1 recorded VM(s) were NOT deleted"),
                        () -> "and the operator needs the remainder stated, because those are the ones still "
-                             + "billing; got:\n" + stdout());
+                            + "billing; got:\n" + stdout());
             assertFalse(stdout().contains("accounted for all"),
                         () -> "the all-reaped wording must not appear when one VM survived; got:\n" + stdout());
         }
@@ -1765,24 +2262,28 @@ class BootstrapCleanupTest {
         @Test
         void cleanup_firewallRefusal_doesNotClaimToHaveDeleted_aVmThatWasAlreadyGone() {
             var result = cleanupWithProvider(stateWithVmThenFirewall(),
-                                             new OrderRecordingComputeProvider(new ArrayList<>(), 99, Set.of(), Set.of("vm-1")));
+                                             new OrderRecordingComputeProvider(new ArrayList<>(),
+                                                                               99,
+                                                                               Set.of(),
+                                                                               Set.of("vm-1")));
 
             assertTrue(result.isFailure(), "precondition: the firewall could not be reaped");
             assertTrue(stdout().contains("already gone — treating as destroyed"),
                        () -> "precondition: the VM was absent, not deleted by this run; got:\n" + stdout());
             assertTrue(stdout().contains("accounted for all 1 VM(s)"),
                        () -> "it is still accounted for — the ledger's VM is not holding the firewall; "
-                             + "got:\n" + stdout());
+                            + "got:\n" + stdout());
             assertFalse(stdout().contains("cleanup deleted all"),
                         () -> "but this cleanup deleted nothing, and saying otherwise is the same class as "
-                              + "'servers are still detaching'; got:\n" + stdout());
+                             + "'servers are still detaching'; got:\n" + stdout());
         }
 
         /// A fully successful cleanup must print no leftover block at all — otherwise the block becomes noise
         /// an operator learns to skip, which is how #994's honest-but-useless message got ignored.
         @Test
         void cleanup_printsNoLeftBehindBlock_whenEverythingWasReaped() {
-            var result = cleanupWithProvider(stateWithVmThenFirewall(), new OrderRecordingComputeProvider(new ArrayList<>(), 0));
+            var result = cleanupWithProvider(stateWithVmThenFirewall(),
+                                             new OrderRecordingComputeProvider(new ArrayList<>(), 0));
 
             assertTrue(result.isSuccess(), () -> "precondition: everything reaped: " + result);
             assertFalse(stderr().contains("NOT REAPED"),
@@ -1797,13 +2298,9 @@ class BootstrapCleanupTest {
     /// theme actually live. Both now route their failures through `ReapFailure`.
     @Nested
     class SweepEnumeration {
-
         private final ByteArrayOutputStream out = new ByteArrayOutputStream();
-
         private final ByteArrayOutputStream err = new ByteArrayOutputStream();
-
         private PrintStream originalOut;
-
         private PrintStream originalErr;
 
         @BeforeEach
@@ -1860,12 +2357,10 @@ class BootstrapCleanupTest {
             assertTrue(result.isFailure(), "precondition: the 422 refusals are not tolerated");
             assertTrue(stderr().contains("NOT REAPED"),
                        () -> "the sweep must print the leftover block, not just a joined string; got:\n" + stderr());
-            assertTrue(stderr().contains("[ProvisionedVm] id=101"),
-                       () -> "by type and id; got:\n" + stderr());
+            assertTrue(stderr().contains("[ProvisionedVm] id=101"), () -> "by type and id; got:\n" + stderr());
             assertTrue(stderr().contains("[ProvisionedVm] id=102"),
                        () -> "EVERY one of them, not only the first; got:\n" + stderr());
-            assertTrue(stderr().contains("cloud-reaper.sh"),
-                       () -> "and what finishes the job; got:\n" + stderr());
+            assertTrue(stderr().contains("cloud-reaper.sh"), () -> "and what finishes the job; got:\n" + stderr());
         }
 
         /// The enumeration has to survive into the CAUSE as well: `ClusterDestroyCommand.runVmSweep` prints
@@ -1873,8 +2368,8 @@ class BootstrapCleanupTest {
         @Test
         void vmSweep_failureCause_carriesTheEnumeration_notJustTheTranscript() {
             sweepVms(Set.of(101L)).onSuccess(_ -> fail("precondition: the sweep must fail"))
-                                  .onFailure(cause -> assertTrue(cause.message().contains("NOT REAPED: [ProvisionedVm] id=101"),
-                                                                 () -> "the cause must enumerate: " + cause.message()));
+                    .onFailure(cause -> assertTrue(cause.message().contains("NOT REAPED: [ProvisionedVm] id=101"),
+                                                   () -> "the cause must enumerate: " + cause.message()));
         }
 
         /// Positive control for both assertions above. Without it, "stderr contains NOT REAPED" proves only
@@ -1897,8 +2392,7 @@ class BootstrapCleanupTest {
 
             assertTrue(result.isFailure(), "precondition: a 403 is not an already-gone 404");
             assertTrue(stderr().contains("NOT REAPED"), () -> "got:\n" + stderr());
-            assertTrue(stderr().contains("[SshKeyResource] id=42"),
-                       () -> "by type and id; got:\n" + stderr());
+            assertTrue(stderr().contains("[SshKeyResource] id=42"), () -> "by type and id; got:\n" + stderr());
             assertTrue(stderr().contains("aether-bootstrap-prod-op"),
                        () -> "and by the name the operator sees in 'hcloud ssh-key list'; got:\n" + stderr());
         }
@@ -1908,8 +2402,7 @@ class BootstrapCleanupTest {
             var result = sweepKeys(Set.of());
 
             assertTrue(result.isSuccess(), () -> "precondition: the delete succeeds: " + result);
-            assertFalse(stderr().contains("NOT REAPED"),
-                        () -> "positive control for the case above; got:\n" + stderr());
+            assertFalse(stderr().contains("NOT REAPED"), () -> "positive control for the case above; got:\n" + stderr());
         }
     }
 }

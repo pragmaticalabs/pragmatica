@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+
 /// #1543 F2: `cluster upgrade --wait` polls one endpoint, and the run replaces that very node. The poll must carry on through a live
 /// member; before this it failed every poll until the bound and ended `TimedOut` although the run completed.
 class UpgradeStatusPollTest {
@@ -62,9 +63,9 @@ class UpgradeStatusPollTest {
     void poll_polledNodeReplacedMidRun_carriesOnThroughALiveMember() {
         var poll = poll(TOPOLOGY);
 
-        assertThat(poll.get().isSuccess()).as("CONTROL: the first poll is answered by the endpoint it was given").isTrue();
+        assertThat(poll.get().isSuccess()).as("CONTROL: the first poll is answered by the endpoint it was given")
+                  .isTrue();
         alive.remove(A);
-
         var after = poll.get();
 
         assertThat(after.isSuccess()).as("the replaced node's poll must continue elsewhere, got: " + after).isTrue();
@@ -80,7 +81,6 @@ class UpgradeStatusPollTest {
         alive.remove(A);
         poll.get();
         alive.remove(B);
-
         var after = poll.get();
 
         assertThat(after.isSuccess()).isTrue();
@@ -93,9 +93,9 @@ class UpgradeStatusPollTest {
 
         poll.get();
         alive.clear();
-
         assertThat(poll.get().isFailure()).isTrue();
-        assertThat(inForce.get()).as("a failed sweep must not leave the endpoint on the last candidate it tried").isEqualTo(A);
+        assertThat(inForce.get()).as("a failed sweep must not leave the endpoint on the last candidate it tried")
+                  .isEqualTo(A);
     }
 
     @Test
@@ -110,7 +110,7 @@ class UpgradeStatusPollTest {
     @Test
     void liveMemberEndpoints_keepsOnlyLinkedMembers_underTheEndpointsSchemeAndPort() {
         assertThat(UpgradeStatusPoll.liveMemberEndpoints("https://10.0.0.1:5160", TOPOLOGY)).containsExactly("https://10.0.0.2:5160",
-                                                                                                          "https://10.0.0.3:5160");
+                                                                                                             "https://10.0.0.3:5160");
     }
 
     @Test
@@ -127,10 +127,14 @@ class UpgradeStatusPollTest {
                                                        Result::unitResult,
                                                        inForce::set,
                                                        notes::add);
-
         var clock = new java.util.concurrent.atomic.AtomicLong();
         // a clock that advances on every read, so a poll that never completes ends TimedOut instead of looping
-        var outcome = UpgradeRunWait.await(poll, () -> clock.addAndGet(1_000L), _ -> {}, 60_000L, 1L, _ -> {});
+        var outcome = UpgradeRunWait.await(poll,
+                                           () -> clock.addAndGet(1_000L),
+                                           _ -> {},
+                                           60_000L,
+                                           1L,
+                                           _ -> {});
 
         assertThat(outcome).isInstanceOf(UpgradeRunWait.Completed.class);
     }
@@ -153,7 +157,6 @@ class UpgradeStatusPollTest {
         poll.get();
         foreign.add(B);
         alive.remove(A);
-
         assertThat(poll.get().unwrap()).contains(C);
         assertThat(inForce.get()).isEqualTo(C);
     }
