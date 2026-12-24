@@ -15,10 +15,12 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactJudgmentKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.lang.Option;
 
@@ -31,6 +33,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// #4049: a blueprint removal whose write did not commit is kept and sent again by a later reconcile. The replay decides anew, per key:
 /// what a blueprint published meanwhile declares stays, what nothing declares is still removed.
+///
+/// Between that decision and the commit the blueprint can be published again. Each removal, the first and the replayed one, therefore
+/// witnesses the blueprint key as the decision saw it, and the applier refuses the removal if the key moved.
 class BlueprintRemovalReplayTest {
     private static final String APP = "org.example:app:1.0.0";
     private static final String APP_V2 = "org.example:app:2.0.0";
@@ -259,5 +264,107 @@ class BlueprintRemovalReplayTest {
         pastTheRetry(h);
         assertThat(applyAttempt(h, APPLY)).as("a newer publish's apply record stays")
                   .isEqualTo(Option.some(REPUBLISHED));
+    }
+
+    /// A deployment that SUCCEEDED, so its apply record is gone and the removal names the target alone. It was scaled to three: a target
+    /// that is lost and declared again comes back at the declared count of one.
+    private static FsmHarness succeededAtThree() {
+        var h = deployed(1);
+
+        h.seedRemove(APPLY);
+        target(h, ORDERS_TARGET).onPresent(target -> h.seed(ORDERS_TARGET, target.withInstances(3)));
+        h.drain();
+        assertThat(instances(h)).as("control: scaled to three").isEqualTo(Option.some(3));
+
+        return h;
+    }
+
+    private static Option<Integer> instances(FsmHarness h) {
+        return target(h, ORDERS_TARGET).map(SliceTargetValue::targetInstances);
+    }
+
+    /// The operator's delete; the first removal is sent and has not committed yet.
+    private static ClusterEffect.Submit deleteWithTheRemovalHeld(FsmHarness h) {
+        h.clearLog();
+        h.holdKinds = Set.of(SubmitKind.BLUEPRINT_REMOVAL);
+        h.seedRemove(new AppBlueprintKey(blueprintId(APP)));
+        h.drain();
+        h.holdKinds = Set.of();
+        assertThat(removals(h)).as("control: the removal was sent once").hasSize(1);
+        assertThat(removedKeys(removals(h).getFirst())).as("control: the removal names the target alone")
+                  .containsExactly(ORDERS_TARGET);
+
+        return removals(h).getFirst();
+    }
+
+    /// The batch `BlueprintService` commits for a publish. It is in the store; the leader has not seen it. Returns the notifications to come.
+    private static ClusterInput[] republishUnseen(FsmHarness h) {
+        var id = blueprintId(APP);
+        var batch = List.of(new ClusterInput.KvPut(new DeploymentOutcomeKey(id),
+                                                   DeploymentOutcomeValue.inProgress(h.wallMs, 2L, REPUBLISHED)),
+                            new ClusterInput.KvPut(APPLY, new DeploymentApplyValue(REPUBLISHED, Option.none(), h.wallMs)),
+                            new ClusterInput.KvPut(new AppBlueprintKey(id), app(APP, REPUBLISHED, ORDERS)));
+
+        batch.forEach(put -> h.seedQuietly(put.key(), put.value()));
+
+        return batch.toArray(ClusterInput[]::new);
+    }
+
+    /// The held removal reaches the applier after the republish; the leader learns the verdict first, the republish second.
+    private static void commitAfterTheRepublish(FsmHarness h, ClusterEffect.Submit removal) {
+        var notifications = republishUnseen(h);
+        var verdict = h.applyHeld(removal.correlationId());
+
+        assertThat(instances(h)).as("the removal does not delete the target of the republished blueprint")
+                  .isEqualTo(Option.some(3));
+        h.settleHeld(removal, verdict);
+        h.deliverTogether(notifications);
+        h.drain();
+        h.advance(h.settings.timing().tick() * 6);
+    }
+
+    // Red when: the first removal does not witness the blueprint absent.
+    @Test
+    void firstRemoval_republishCommittedBeforeIt_keepsTheTarget() {
+        var h = succeededAtThree();
+        var removal = deleteWithTheRemovalHeld(h);
+
+        commitAfterTheRepublish(h, removal);
+        assertThat(instances(h)).as("the target keeps its scale").isEqualTo(Option.some(3));
+        assertThat(removals(h)).as("the refused removal is dropped, not sent again").hasSize(1);
+        assertThat(h.model().parked).as("and not kept").isEmpty();
+    }
+
+    // Red when: the replayed removal does not witness the blueprint, although the first one does.
+    @Test
+    void replayedRemoval_republishCommittedBeforeIt_keepsTheTarget() {
+        var h = succeededAtThree();
+        var first = deleteWithTheRemovalHeld(h);
+
+        h.settleHeld(first, new Settlement.Failed("injected"));
+        h.holdKinds = Set.of(SubmitKind.BLUEPRINT_REMOVAL);
+        pastTheRetry(h);
+        h.holdKinds = Set.of();
+        assertThat(removals(h)).as("control: sent again once").hasSize(2);
+        commitAfterTheRepublish(h, removals(h).getLast());
+        assertThat(instances(h)).as("the target keeps its scale").isEqualTo(Option.some(3));
+        assertThat(removals(h)).as("the refused replay is dropped, not sent again").hasSize(2);
+        assertThat(h.model().parked).as("and not kept").isEmpty();
+    }
+
+    // Red when: the replay witnesses the blueprint absent whatever the mirror holds: a registration, which deploys nothing, would have
+    // every replay refused, without end.
+    @Test
+    void firstRemoval_registrationCommittedBeforeIt_isRefusedOnceThenRemovesTheTarget() {
+        var h = succeededAtThree();
+        var removal = deleteWithTheRemovalHeld(h);
+
+        h.seedQuietly(new AppBlueprintKey(blueprintId(APP)),
+                      blueprint(APP, true, REPUBLISHED, slice(ORDERS, 1, 1, Set.of())));
+        h.settleHeld(removal, h.applyHeld(removal.correlationId()));
+        h.advance(h.settings.timing().tick() * 6);
+        assertThat(removals(h)).as("refused once, then sent again once").hasSize(2);
+        assertThat(h.store.get(ORDERS_TARGET)).as("a registration keeps no target").isEqualTo(Option.none());
+        assertThat(h.model().parked).isEmpty();
     }
 }
