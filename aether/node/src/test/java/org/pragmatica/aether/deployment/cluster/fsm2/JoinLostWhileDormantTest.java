@@ -10,6 +10,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.consensus.NodeId;
@@ -44,22 +45,29 @@ class JoinLostWhileDormantTest {
          .activate()
          .refreshSeams(s -> s.withCoreView(Option.some(Set.of(CORE_1, CORE_3))));
         w.h.deliver(new ClusterInput.NodeRemoved(CORE_2));
-        assertThat(w.recordOf(CORE_2).map(record -> record.state())).isEqualTo(Option.some(DepartureState.DEPARTED));
+        assertThat(w.recordOf(CORE_2).map(NodeDepartureValue::state)).isEqualTo(Option.some(DepartureState.DEPARTED));
         w.h.deliver(new ClusterInput.Deactivate());
         w.h.deliver(new ClusterInput.NodeJoined(CORE_2, w.admissionOf(CORE_2)));
-        w.h.seedQuietly(new SliceObservedKey(CORE_2, ORDERS), row(SliceObservedState.ACTIVE, 2L, gen(1), process(TOKEN_2)));
-
+        w.h.seedQuietly(new SliceObservedKey(CORE_2, ORDERS),
+                        row(SliceObservedState.ACTIVE, 2L, gen(1), process(TOKEN_2)));
         w.seams(s -> s.withCoreView(Option.some(ALL_CORES))).activate();
         assertThat(w.h.isActive()).isTrue();
-        assertThat(w.present(LOST_GOAL)).as("the departure removed core-2's goal, and the rebuild does not restore it").isFalse();
+        assertThat(w.present(LOST_GOAL)).as("the departure removed core-2's goal, and the rebuild does not restore it")
+                  .isFalse();
 
         return w;
     }
 
     private static void admitWithInstance(MbWorld w, NodeId node, long token) {
         w.admit(node, token);
-        w.directive(node, ActivationDirectiveValue.core())
-         .instance(node, ORDERS, SliceGoal.ACTIVE, SliceObservedState.ACTIVE, gen(1), token);
+        w.directive(node,
+                    ActivationDirectiveValue.core())
+         .instance(node,
+                   ORDERS,
+                   SliceGoal.ACTIVE,
+                   SliceObservedState.ACTIVE,
+                   gen(1),
+                   token);
     }
 
     // Red when: a core whose join was dropped while the FSM was Dormant is never placed on again, or is placed on before it was listed for
@@ -71,10 +79,8 @@ class JoinLostWhileDormantTest {
 
         w.h.advance(FLAP_TEST_BOUND_MS);
         assertThat(w.present(LOST_GOAL)).as("no goal 60 s after the rebuild").isFalse();
-
         w.h.advance(suspicionMs - FLAP_TEST_BOUND_MS - 1L);
         assertThat(w.present(LOST_GOAL)).as("no goal just before coreSuspicion (%s ms)", suspicionMs).isFalse();
-
         w.h.advance(TICK_MS + 1L);
         assertThat(w.present(LOST_GOAL)).as("a goal within one tick after coreSuspicion (%s ms)", suspicionMs).isTrue();
     }
@@ -85,7 +91,6 @@ class JoinLostWhileDormantTest {
         var w = returnedWhileDormant();
 
         w.h.deliver(new ClusterInput.NodeJoined(CORE_2, w.admissionOf(CORE_2)));
-
         assertThat(w.present(LOST_GOAL)).as("a goal with no time elapsed").isTrue();
     }
 }
