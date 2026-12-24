@@ -59,6 +59,7 @@ import io.netty.resolver.DefaultNameResolver;
 import io.netty.resolver.NameResolver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.event.Level;
 
 import static org.pragmatica.consensus.net.quic.QuicPeerConnection.quicPeerConnection;
 import static org.pragmatica.consensus.net.quic.QuicTransportError.General.HELLO_TIMEOUT;
@@ -923,21 +924,22 @@ final class QuicClusterClientInstance implements QuicClusterClient {
         private void completePeerConnection(ChannelHandlerContext ctx, NetworkMessage.Hello hello) {
             // Wave-1 §6.1 dialer expected-vs-actual diagnostic: record the dialed identity vs the
             // Hello sender's claimed identity vs the address the dial actually resolved to, on
-            // EVERY completed outbound handshake.
-            log.info("QUIC dialer Hello identity: dialed={} helloSender={} resolvedAddress={}",
-                     peerId,
-                     hello.sender(),
-                     quicChannel.remoteSocketAddress());
+            // EVERY completed outbound handshake. A mismatch is repeated on every re-dial of a dead id, so it is DEBUG
+            // here: the dial's failure is reported by `QuicClusterNetwork.onConnectFailed`, once per id and address
+            // (#1749).
+            log.atLevel(hello.sender().equals(peerId)
+                        ? Level.INFO
+                        : Level.DEBUG)
+               .log("QUIC dialer Hello identity: dialed={} helloSender={} resolvedAddress={}",
+                    peerId,
+                    hello.sender(),
+                    quicChannel.remoteSocketAddress());
             // Wave-3 dialer-side identity verification: a misdirected dial (e.g. a DNS
             // re-resolution landing on whatever answers) must NOT attach under the wrong identity
             // or supersede a healthy incumbent via adopt-newer. On mismatch: close the connection,
             // do NOT attach, and fail the dial down the normal connect-failure path so the
             // caller's backoff/eviction machinery engages exactly as for any failed dial.
             if (!hello.sender().equals(peerId)) {
-                log.warn("QUIC dialer Hello identity mismatch — rejecting connection: dialed={} helloSender={} resolvedAddress={}",
-                         peerId,
-                         hello.sender(),
-                         quicChannel.remoteSocketAddress());
                 promise.fail(QuicTransportError.IdentityMismatch.identityMismatch(peerId,
                                                                                   hello.sender(),
                                                                                   String.valueOf(quicChannel.remoteSocketAddress())));

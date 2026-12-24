@@ -2,7 +2,6 @@
 # Regenerate with: mvn jbct:generate-blueprint
 
 id = "org.example:orders-app:1.0.0"
-version = "1.0.0"
 
 [deployment]
 schema_required = false

@@ -18,7 +18,7 @@ import static org.pragmatica.lang.Result.success;
 record BlueprintAdditions(String text, int securityOverrides) {
     static final BlueprintAdditions NONE = new BlueprintAdditions("", 0);
     /// The names the plugin writes itself.
-    private static final List<String> GENERATED = List.of("id", "version", "slices");
+    private static final List<String> GENERATED = List.of("id", "slices");
 
     record Refused(List<String> offenders) implements Cause {
         static Refused refused(List<String> offenders) {

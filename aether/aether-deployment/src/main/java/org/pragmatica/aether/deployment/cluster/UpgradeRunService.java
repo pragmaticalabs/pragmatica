@@ -97,6 +97,14 @@ public interface UpgradeRunService {
             }
         }
 
+        /// No membership state on this node yet: the order cannot be computed, which is not the same as having nothing to replace.
+        record MembershipUnknown() implements Refusal {
+            @Override
+            public String message() {
+                return "This leader has no membership state yet, so it cannot tell which nodes to upgrade; retry";
+            }
+        }
+
         record Conflict() implements Refusal {
             @Override
             public String message() {

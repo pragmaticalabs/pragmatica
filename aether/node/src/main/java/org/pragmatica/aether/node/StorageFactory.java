@@ -26,6 +26,7 @@ import org.pragmatica.aether.stream.segment.SegmentProvenance;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
 import org.pragmatica.aether.config.BackupConfig;
+import org.pragmatica.aether.slice.kvstore.StorageId;
 import org.pragmatica.aether.config.SharedTierConfig;
 import org.pragmatica.aether.config.StorageConfig;
 import org.pragmatica.aether.config.StreamingConfig;
@@ -76,12 +77,14 @@ import org.pragmatica.storage.StorageReadinessGate;
 import org.pragmatica.storage.StorageTier;
 import org.pragmatica.storage.TierLevel;
 import org.pragmatica.storage.WritePolicy;
+import org.pragmatica.storage.WriterGate;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.aether.node.storage.ReleaseUnlessTaken.releaseUnlessTaken;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.Unit.unit;
@@ -669,15 +672,19 @@ public final class StorageFactory {
                                                        Option<DHTClient> dhtClient,
                                                        Option<EncryptionKeyring> keyring,
                                                        StorageConfig defaults) {
-        return admit(pendingSetups(configs,
-                                   nodeId,
-                                   dhtClient,
-                                   keyring,
-                                   defaults,
-                                   List.of(),
-                                   0,
-                                   Runtime.getRuntime().maxMemory(),
-                                   true));
+        var results = new ArrayList<Result<PendingSetup>>();
+
+        return releaseUnlessTaken(() -> admit(pendingSetups(results,
+                                                            configs,
+                                                            nodeId,
+                                                            dhtClient,
+                                                            keyring,
+                                                            defaults,
+                                                            List.of(),
+                                                            0,
+                                                            Runtime.getRuntime().maxMemory(),
+                                                            true)),
+                                  () -> releaseBuilt(results));
     }
 
     /// #852 round 2: the boot decision `AetherNode` actually makes -- the config-map instances AND
@@ -757,19 +764,21 @@ public final class StorageFactory {
                                                        StorageConfig defaults,
                                                        LongSupplier maxHeapBytes,
                                                        boolean backupWithRemote) {
-        var results = pendingSetups(withoutStreamsSection(configs),
-                                    nodeId,
-                                    dhtClient,
-                                    keyring,
-                                    defaults,
-                                    StoragePathsOverlap.streamsClaims(streams),
-                                    STREAM_MEMORY_BYTES,
-                                    maxHeapBytes.getAsLong(),
-                                    backupWithRemote);
+        var results = new ArrayList<Result<PendingSetup>>();
 
-        results.add(armStreamStorage(streams, backupWithRemote));
-
-        return admit(results);
+        return releaseUnlessTaken(() -> admit(withStreams(pendingSetups(results,
+                                                                        withoutStreamsSection(configs),
+                                                                        nodeId,
+                                                                        dhtClient,
+                                                                        keyring,
+                                                                        defaults,
+                                                                        StoragePathsOverlap.streamsClaims(streams),
+                                                                        STREAM_MEMORY_BYTES,
+                                                                        maxHeapBytes.getAsLong(),
+                                                                        backupWithRemote),
+                                                          streams,
+                                                          backupWithRemote)),
+                                  () -> releaseBuilt(results));
     }
 
     /// `streams` is built by its own arm from the [StreamSetupRequest]. A `[storage.streams]` section only carries
@@ -783,7 +792,23 @@ public final class StorageFactory {
                       .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
-    private static List<Result<PendingSetup>> pendingSetups(Map<String, StorageConfig> configs,
+    /// The [UnderivedStoragePaths] refusal of [#createAll], over the same sections, for a caller that uses a storage path before
+    /// [#createAll] runs.
+    static Result<Unit> requireDerivedPaths(Map<String, StorageConfig> configs) {
+        return UnderivedStoragePaths.find(withoutStreamsSection(configs)).fold(Result::unitResult, Cause::result);
+    }
+
+    private static List<Result<PendingSetup>> withStreams(List<Result<PendingSetup>> results,
+                                                          StreamSetupRequest streams,
+                                                          boolean backupWithRemote) {
+        results.add(armStreamStorage(streams, backupWithRemote));
+
+        return results;
+    }
+
+    /// Adds every instance to `results` as it is built and returns it: a throw part-way leaves the caller the ones to release.
+    private static List<Result<PendingSetup>> pendingSetups(List<Result<PendingSetup>> results,
+                                                            Map<String, StorageConfig> configs,
                                                             String nodeId,
                                                             Option<DHTClient> dhtClient,
                                                             Option<EncryptionKeyring> keyring,
@@ -792,7 +817,6 @@ public final class StorageFactory {
                                                             long reservedMemoryBytes,
                                                             long heapBytes,
                                                             boolean backupWithRemote) {
-        var results = new ArrayList<Result<PendingSetup>>();
         var underived = UnderivedStoragePaths.find(configs);
         // #249: `configs` is the derived map ([#derivedStorage]); a shared-only instance still in it was never
         // derived, and building it would place it on its blank paths.
@@ -997,16 +1021,20 @@ public final class StorageFactory {
                                      .findFirst());
         }
 
+        /// Streams held in memory only touch no path, so they claim none.
         static List<Claim> streamsClaims(StreamSetupRequest streams) {
+            return switch (streams.disk()) {
+                case StreamDisk.OnDisk disk -> diskClaims(disk);
+                case StreamDisk.MemoryOnly _ -> List.of();
+            };
+        }
+
+        private static List<Claim> diskClaims(StreamDisk.OnDisk disk) {
             var claims = new ArrayList<Claim>();
 
-            claims.add(new Claim(STREAMS_NAME,
-                                 "segments",
-                                 streams.streamDataDir().resolve("segments")));
-            claims.add(new Claim(STREAMS_NAME,
-                                 "snapshots",
-                                 streams.streamDataDir().resolve("snapshots")));
-            streams.logRoot().onPresent(root -> claims.add(new Claim(STREAMS_NAME, "wal", root)));
+            claims.add(new Claim(STREAMS_NAME, "segments", disk.segmentsDir()));
+            claims.add(new Claim(STREAMS_NAME, "snapshots", disk.snapshotsDir()));
+            disk.logRoot().onPresent(root -> claims.add(new Claim(STREAMS_NAME, "wal", root)));
 
             return List.copyOf(claims);
         }
@@ -1085,7 +1113,6 @@ public final class StorageFactory {
     private static Result<Map<String, StorageSetup>> admit(List<Result<PendingSetup>> results) {
         return Result.firstFailureOf(results)
                      .flatMap(StorageFactory::commitMarkers)
-                     .onFailure(_ -> releaseBuilt(results))
                      .map(setups -> setups.stream()
                                           .collect(Collectors.toMap(StorageSetup::name,
                                                                     Function.identity())));
@@ -1097,7 +1124,7 @@ public final class StorageFactory {
         tiers.forEach(StorageTier::release);
     }
 
-    /// A0b: a boot refused for one instance gives back the mount claims the instances built before it already took, so a
+    /// A0b: a boot refused for one instance, or thrown out of, gives back the mount claims the instances built before it already took, so a
     /// refused boot leaves no claim held by a process that is still alive (an in-process restart, a test).
     private static void releaseBuilt(List<Result<PendingSetup>> results) {
         results.forEach(built -> built.onSuccess(pending -> pending.setup()
@@ -1220,31 +1247,25 @@ public final class StorageFactory {
     /// `handleDiskTierUnavailable`), so node boot never fails on an unmountable data dir.
     static Result<StorageSetup> defaultStreamStorage(Option<DHTClient> dhtClient, Path streamDataDir, String nodeId) {
         return plainStreamStorage(dhtClient,
-                                  streamDataDir,
+                                  StreamDisk.OnDisk.onDisk(streamDataDir, Option.none()),
                                   nodeId,
                                   StreamingConfig.DERIVE_SEGMENT_DISK_MAX_BYTES,
-                                  Option.none(),
                                   DegradeReporter.degradeReporter(STREAMS_NAME));
     }
 
     private static Result<StorageSetup> plainStreamStorage(Option<DHTClient> dhtClient,
-                                                           Path streamDataDir,
+                                                           StreamDisk.OnDisk disk,
                                                            String nodeId,
                                                            long diskMaxBytes,
-                                                           Option<Path> logRoot,
                                                            DegradeReporter degrade) {
-        var segmentsDir = streamDataDir.resolve("segments");
+        var segmentsDir = disk.segmentsDir();
         var build = buildStreamTiers(dhtClient,
                                      segmentsDir,
                                      streamDiskMaxBytes(diskMaxBytes, segmentsDir, degrade),
+                                     disk.writerGate(),
                                      degrade);
 
-        return assembleStreamSetup(build.tiers(),
-                                   streamDataDir.resolve("snapshots"),
-                                   nodeId,
-                                   build.dhtMarkerCheck(),
-                                   logRoot,
-                                   degrade);
+        return assembleStreamSetup(build, disk, nodeId, degrade);
     }
 
     /// #253 — encrypted counterpart to the three-arg overload above. Streams has no per-instance
@@ -1293,17 +1314,25 @@ public final class StorageFactory {
             return new EncryptionError.EncryptedDhtRequiresBackup(STREAMS_NAME).result();
         }
 
-        var segmentsDir = request.streamDataDir().resolve("segments");
-        var snapshotDir = request.streamDataDir().resolve("snapshots");
         var degrade = DegradeReporter.degradeReporter(STREAMS_NAME);
+
+        return switch (request.disk()) {
+            case StreamDisk.OnDisk disk -> armStreamsOnDisk(request, disk, degrade);
+            case StreamDisk.MemoryOnly memoryOnly -> armStreamsInMemory(request, memoryOnly, degrade);
+        };
+    }
+
+    private static Result<PendingSetup> armStreamsOnDisk(StreamSetupRequest request,
+                                                         StreamDisk.OnDisk disk,
+                                                         DegradeReporter degrade) {
+        var segmentsDir = disk.segmentsDir();
 
         return request.keyring()
                       .fold(() -> EncryptingStorageTier.refuseIfEncryptedWithoutKeyring(segmentsDir, STREAMS_NAME)
                                                        .flatMap(_ -> plainStreamStorage(request.dhtClient(),
-                                                                                        request.streamDataDir(),
+                                                                                        disk,
                                                                                         request.nodeId(),
                                                                                         request.diskMaxBytes(),
-                                                                                        request.logRoot(),
                                                                                         degrade))
                                                        .map(setup -> new PendingSetup(setup,
                                                                                       Option.none())),
@@ -1313,30 +1342,129 @@ public final class StorageFactory {
                                                             streamDiskMaxBytes(request.diskMaxBytes(),
                                                                                segmentsDir,
                                                                                degrade),
-                                                            degrade).flatMap(build -> assembleStreamSetup(build.tiers(),
-                                                                                                          snapshotDir,
-                                                                                                          request.nodeId(),
-                                                                                                          build.dhtMarkerCheck(),
-                                                                                                          request.logRoot(),
-                                                                                                          degrade).map(setup -> new PendingSetup(setup,
-                                                                                                                                                 build.armedDisk()))));
+                                                            disk.writerGate(),
+                                                            degrade).flatMap(build -> pendingStreamSetup(build,
+                                                                                                         disk,
+                                                                                                         request,
+                                                                                                         degrade)));
+    }
+
+    /// #3923: a node without a storage id. Memory and the shared DHT tier only: no path is read or written, so there is no disk
+    /// cap to derive and no disk marker to check or arm. The DHT tier keeps its encryption and its marker check.
+    private static Result<PendingSetup> armStreamsInMemory(StreamSetupRequest request,
+                                                           StreamDisk.MemoryOnly memoryOnly,
+                                                           DegradeReporter degrade) {
+        var dhtBuild = maybeEncryptDht(STREAMS_NAME,
+                                       request.dhtClient(),
+                                       STREAM_SEGMENTS_DHT_PREFIX,
+                                       request.keyring(),
+                                       degrade);
+
+        return pendingStreamSetup(withSharedTier(dhtBuild,
+                                                 List.of(MemoryTier.memoryTier(STREAM_MEMORY_BYTES))),
+                                  memoryOnly,
+                                  request,
+                                  degrade);
+    }
+
+    private static Result<PendingSetup> pendingStreamSetup(TierBuild build,
+                                                           StreamDisk disk,
+                                                           StreamSetupRequest request,
+                                                           DegradeReporter degrade) {
+        return assembleStreamSetup(build, disk, request.nodeId(), degrade).map(setup -> new PendingSetup(setup,
+                                                                                                         build.armedDisk()));
+    }
+
+    /// Where the `streams` instance keeps its data on this node (#3923). The one place where the disk directory is optional: a WAL
+    /// root exists only together with a stream directory, so a WAL without one cannot be expressed.
+    public sealed interface StreamDisk {
+        /// The stream WAL base directory, none when streams run without a WAL.
+        Option<Path> logRoot();
+        /// The directory of the metadata snapshots, none when nothing is kept on disk.
+        Option<Path> snapshots();
+        /// The id of the volume, stamped into every metadata snapshot.
+        Option<StorageId> storageId();
+        /// The gate every change to the volume takes a permit from; without a disk there is nothing it guards.
+        WriterGate writerGate();
+
+        /// Segments and snapshots under `directory`, and the WAL under `logRoot` when it is present.
+        record OnDisk(Path directory, Option<Path> logRoot, Option<StorageId> storageId, WriterGate writerGate) implements StreamDisk {
+            public static OnDisk onDisk(Path directory,
+                                        Option<Path> logRoot,
+                                        Option<StorageId> storageId,
+                                        WriterGate writerGate) {
+                return new OnDisk(directory, logRoot, storageId, writerGate);
+            }
+
+            /// Without an id, for a storage built outside a node's boot: its snapshots carry no stamp, and nothing closes its gate.
+            static OnDisk onDisk(Path directory, Option<Path> logRoot) {
+                return onDisk(directory, logRoot, Option.none(), WriterGate.writerGate(Unit::unit));
+            }
+
+            Path segmentsDir() {
+                return directory.resolve("segments");
+            }
+
+            Path snapshotsDir() {
+                return directory.resolve("snapshots");
+            }
+
+            @Override
+            public Option<Path> snapshots() {
+                return Option.some(snapshotsDir());
+            }
+        }
+
+        /// Nothing on disk: no segments, no WAL, no snapshots, no marker. `cause` says why, for the operator.
+        record MemoryOnly(Cause cause) implements StreamDisk {
+            public static MemoryOnly memoryOnly(Cause cause) {
+                return new MemoryOnly(cause);
+            }
+
+            @Override
+            public Option<Path> logRoot() {
+                return Option.none();
+            }
+
+            @Override
+            public Option<Path> snapshots() {
+                return Option.none();
+            }
+
+            @Override
+            public Option<StorageId> storageId() {
+                return Option.none();
+            }
+
+            @Override
+            public WriterGate writerGate() {
+                return WriterGate.writerGate(Unit::unit);
+            }
+        }
     }
 
     /// #852: the `streams` parameters `AetherNode` resolves for itself -- `streams_encrypted` has no
     /// per-instance [StorageConfig] to carry it -- gathered so [#createAll] can take them as one
     /// argument. `keyring` is that already-resolved decision, empty when streams is not encrypted.
-    /// `logRoot` is the stream WAL base directory -- the `streams` instance's append-log root (#1567), so its
-    /// partition logs open through [StorageInstance#openLog] under the instance; [Option#none] when streams
-    /// run without a WAL.
+    /// `disk` says where the data lives. Its `logRoot` is the stream WAL base directory -- the `streams` instance's
+    /// append-log root (#1567), so its partition logs open through [StorageInstance#openLog] under the instance.
     ///
     /// `diskMaxBytes` is `[streaming] segment_disk_max_bytes`; [StreamingConfig#DERIVE_SEGMENT_DISK_MAX_BYTES]
     /// derives the cap from the filesystem ([#streamDiskMaxBytes], #1604).
     public record StreamSetupRequest(Option<DHTClient> dhtClient,
-                                     Path streamDataDir,
+                                     StreamDisk disk,
                                      String nodeId,
                                      Option<EncryptionKeyring> keyring,
-                                     long diskMaxBytes,
-                                     Option<Path> logRoot) {
+                                     long diskMaxBytes) {
+        StreamSetupRequest(Option<DHTClient> dhtClient,
+                           Path streamDataDir,
+                           String nodeId,
+                           Option<EncryptionKeyring> keyring,
+                           long diskMaxBytes,
+                           Option<Path> logRoot) {
+            this(dhtClient, StreamDisk.OnDisk.onDisk(streamDataDir, logRoot), nodeId, keyring, diskMaxBytes);
+        }
+
         StreamSetupRequest(Option<DHTClient> dhtClient,
                            Path streamDataDir,
                            String nodeId,
@@ -1462,6 +1590,7 @@ public final class StorageFactory {
                                                              Path segmentsDir,
                                                              EncryptionKeyring keyring,
                                                              long diskMaxBytes,
+                                                             WriterGate writerGate,
                                                              DegradeReporter degrade) {
         var memoryTier = MemoryTier.memoryTier(STREAM_MEMORY_BYTES);
         var dhtBuild = maybeEncryptDht(STREAMS_NAME,
@@ -1470,7 +1599,7 @@ public final class StorageFactory {
                                        Option.some(keyring),
                                        degrade);
 
-        return LocalDiskTier.localDiskTier(segmentsDir, diskMaxBytes)
+        return LocalDiskTier.localDiskTier(segmentsDir, diskMaxBytes, writerGate)
                             .flatMap(LocalDiskTier::open)
                             .fold(cause -> {
                                       warnNoDurableStreamTier(segmentsDir, cause);
@@ -1489,11 +1618,12 @@ public final class StorageFactory {
     private static TierBuild buildStreamTiers(Option<DHTClient> dhtClient,
                                               Path segmentsDir,
                                               long diskMaxBytes,
+                                              WriterGate writerGate,
                                               DegradeReporter degrade) {
         var memoryTier = MemoryTier.memoryTier(STREAM_MEMORY_BYTES);
         var dhtBuild = maybeEncryptDht(STREAMS_NAME, dhtClient, STREAM_SEGMENTS_DHT_PREFIX, Option.empty(), degrade);
 
-        return LocalDiskTier.localDiskTier(segmentsDir, diskMaxBytes)
+        return LocalDiskTier.localDiskTier(segmentsDir, diskMaxBytes, writerGate)
                             .flatMap(LocalDiskTier::open)
                             .fold(cause -> {
                                       warnNoDurableStreamTier(segmentsDir, cause);
@@ -1540,13 +1670,25 @@ public final class StorageFactory {
         }
     }
 
-    private static Result<StorageSetup> assembleStreamSetup(List<StorageTier> tiers,
-                                                            Path snapshotDir,
+    private static Result<StorageSetup> assembleStreamSetup(TierBuild build,
+                                                            StreamDisk disk,
                                                             String nodeId,
-                                                            Option<EncryptionMarkerCheck> dhtMarkerCheck,
-                                                            Option<Path> logRoot,
                                                             DegradeReporter degrade) {
         var metadataStore = MetadataStore.inMemoryMetadataStore(STREAMS_NAME);
+
+        return streamSnapshotManager(disk, build.tiers(), metadataStore, nodeId, degrade).flatMap(snapshotManager -> assembleStreamSetup(build,
+                                                                                                                                         disk,
+                                                                                                                                         metadataStore,
+                                                                                                                                         snapshotManager,
+                                                                                                                                         degrade));
+    }
+
+    private static Result<StorageSetup> assembleStreamSetup(TierBuild build,
+                                                            StreamDisk disk,
+                                                            MetadataStore metadataStore,
+                                                            SnapshotManager snapshotManager,
+                                                            DegradeReporter degrade) {
+        var tiers = build.tiers();
 
         tiers.forEach(tier -> tier.reportTo(degrade));
         // Sealed segments are cut by the stream sealer, not by a configured chunk size, so this instance keeps no
@@ -1555,21 +1697,17 @@ public final class StorageFactory {
                                                        tiers,
                                                        metadataStore,
                                                        WritePolicy.WRITE_THROUGH,
-                                                       logRoot,
+                                                       disk.logRoot(),
                                                        tornTailSinkOf(degrade),
                                                        _ -> {},
-                                                       Integer.MAX_VALUE);
+                                                       Integer.MAX_VALUE,
+                                                       AnchorRetention.DEFAULT,
+                                                       disk.writerGate());
 
         instance.reportTo(degrade);
         // #2258 (spec 3.2 items 5-6): an orphan released without knowing its mark leaves the shared tier only if its block
         // carries the sealed-segment identity header.
         instance.sharedDeleteIdentification(SegmentProvenance::isIdentified);
-        var snapshotConfig = SnapshotConfig.snapshotConfig(snapshotDir,
-                                                           STREAM_SNAPSHOT_MUTATION_THRESHOLD,
-                                                           STREAM_SNAPSHOT_INTERVAL_MILLIS,
-                                                           STREAM_SNAPSHOT_RETENTION_COUNT,
-                                                           nodeId).withVolumeSentinel(volumeSentinel(tiers, snapshotDir));
-        var snapshotManager = SnapshotManager.snapshotManager(metadataStore, snapshotConfig, degrade);
         var readinessGate = StorageReadinessGate.storageReadinessGate();
         var demotionManager = DemotionManager.demotionManager(tiers,
                                                               metadataStore,
@@ -1580,8 +1718,7 @@ public final class StorageFactory {
                                                                                GarbageCollectorConfig.garbageCollectorConfig());
 
         if (!hasLocalDisk(tiers)) {
-            degrade.degraded(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE,
-                             "Disk tier for 'streams' unavailable: memory + shared-tier only, so stream segments cannot be sealed and each partition's WAL keeps every record");
+            warnNoStreamDisk(disk, degrade);
         }
         // #1604: NOT leader-pinned, deliberately -- do not move it back into leader activation. This instance's
         // metadata store and disk tier are node-private, so this node's records are the authority on them, and
@@ -1589,30 +1726,79 @@ public final class StorageFactory {
         // leader, every other node would never reclaim its own disk once retention stopped deleting blocks.
         activateStreamsCollector(garbageCollector, degrade);
 
-        return guardVolume(tiers, snapshotDir, degrade).flatMap(_ -> restoreAndSignalReady(STREAMS_NAME,
-                                                                                           snapshotManager,
-                                                                                           metadataStore,
-                                                                                           readinessGate))
-                          .map(_ -> {
-                                   log.info("Storage 'streams' created: {} tier(s), data dir={}",
-                                            tiers.size(),
-                                            snapshotDir.getParent());
-                                   // No promotion manager (the 8-argument shape carries the inert one): streaming is
-                                   // append-only, its memory tier is a small hot-hop mirror, and TieredStreamReader
-                                   // prefetches its own next segment.
-                                   return new StorageSetup(STREAMS_NAME,
-                                                           instance,
-                                                           snapshotManager,
-                                                           readinessGate,
-                                                           metadataStore,
-                                                           demotionManager,
-                                                           garbageCollector,
-                                                           dhtMarkerCheck,
-                                                           Option.empty(),
-                                                           PromotionManager.NOOP,
-                                                           PrefetchManager.NOOP,
-                                                           degrade);
-                               });
+        return guardStreamVolume(tiers, disk, degrade).flatMap(_ -> restoreAndSignalReady(STREAMS_NAME,
+                                                                                          snapshotManager,
+                                                                                          metadataStore,
+                                                                                          readinessGate))
+                                .map(_ -> {
+                                         log.info("Storage 'streams' created: {} tier(s), {}",
+                                                  tiers.size(),
+                                                  disk);
+                                         // No promotion manager (the 8-argument shape carries the inert one): streaming is
+                                         // append-only, its memory tier is a small hot-hop mirror, and TieredStreamReader
+                                         // prefetches its own next segment.
+                                         return new StorageSetup(STREAMS_NAME,
+                                                                 instance,
+                                                                 snapshotManager,
+                                                                 readinessGate,
+                                                                 metadataStore,
+                                                                 demotionManager,
+                                                                 garbageCollector,
+                                                                 build.dhtMarkerCheck(),
+                                                                 Option.empty(),
+                                                                 PromotionManager.NOOP,
+                                                                 PrefetchManager.NOOP,
+                                                                 degrade);
+                                     });
+    }
+
+    private static Result<SnapshotManager> streamSnapshotManager(StreamDisk disk,
+                                                                 List<StorageTier> tiers,
+                                                                 MetadataStore metadataStore,
+                                                                 String nodeId,
+                                                                 DegradeReporter degrade) {
+        return disk.snapshots()
+                   .fold(() -> Result.success(SnapshotManager.NOOP),
+                         dir -> streamSnapshotConfig(dir,
+                                                     disk.storageId(),
+                                                     tiers,
+                                                     nodeId).map(config -> SnapshotManager.snapshotManager(metadataStore,
+                                                                                                           config,
+                                                                                                           degrade,
+                                                                                                           disk.writerGate())));
+    }
+
+    private static Result<SnapshotConfig> streamSnapshotConfig(Path snapshotDir,
+                                                               Option<StorageId> storageId,
+                                                               List<StorageTier> tiers,
+                                                               String nodeId) {
+        return SnapshotConfig.snapshotConfig(snapshotDir,
+                                             STREAM_SNAPSHOT_MUTATION_THRESHOLD,
+                                             STREAM_SNAPSHOT_INTERVAL_MILLIS,
+                                             STREAM_SNAPSHOT_RETENTION_COUNT,
+                                             nodeId)
+                             .withVolumeSentinel(volumeSentinel(tiers, snapshotDir))
+                             .withStorageId(storageId.map(StorageId::value));
+    }
+
+    /// The two texts differ on purpose: with a stream directory the WAL still keeps every record, without one there is no WAL.
+    @Contract
+    private static void warnNoStreamDisk(StreamDisk disk, DegradeReporter degrade) {
+        switch (disk) {
+            case StreamDisk.OnDisk _ -> degrade.degraded(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE,
+                                                         "Disk tier for 'streams' unavailable: memory + shared-tier only, so stream segments cannot be sealed and each partition's WAL keeps every record");
+            case StreamDisk.MemoryOnly(var cause) -> degrade.degraded(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE,
+                                                                      "streams run in memory only: no WAL, no segments on disk; a restart loses records that no other node holds: {}",
+                                                                      cause.message());
+        }
+    }
+
+    /// Without a stream directory there is no volume to guard: the boot already refused, when it took the storage id, a volume that
+    /// a sentinel says was written before.
+    private static Result<Unit> guardStreamVolume(List<StorageTier> tiers, StreamDisk disk, DegradeReporter degrade) {
+        return disk.snapshots()
+                   .map(dir -> guardVolume(tiers, dir, degrade))
+                   .or(Result.unitResult());
     }
 
     private static Result<PendingSetup> createOne(String name,
@@ -1660,15 +1846,15 @@ public final class StorageFactory {
         return buildTiers(name, config, nodeId, dhtClient, effectiveKeyring, degrade).mapError(cause -> Causes.cause("Failed to create storage '" + name
                                                                                                                     + "': " + cause.message(),
                                                                                                                      Option.some(cause)))
-                         .flatMap(build -> assembleSetup(name,
-                                                         build.tiers(),
-                                                         config,
-                                                         nodeId,
-                                                         build.dhtMarkerCheck(),
-                                                         degrade).onFailure(_ -> releaseTiers(build.tiers()))
-                                                        .map(setup -> new PendingSetup(setup,
-                                                                                       build.armedDisk(),
-                                                                                       build.sharedMarker())));
+                         .flatMap(build -> releaseUnlessTaken(() -> assembleSetup(name,
+                                                                                  build.tiers(),
+                                                                                  config,
+                                                                                  nodeId,
+                                                                                  build.dhtMarkerCheck(),
+                                                                                  degrade),
+                                                              () -> releaseTiers(build.tiers())).map(setup -> new PendingSetup(setup,
+                                                                                                                               build.armedDisk(),
+                                                                                                                               build.sharedMarker())));
     }
 
     /// O-1219-ENC-B.am1/am2: the refusal condition shared by [#createOne] and [#armStreamStorage]. Only an encrypted
@@ -1744,9 +1930,15 @@ public final class StorageFactory {
         // mount for itself (A0b), so a node refused by another node's claim has touched nothing on it.
         return LocalDiskTier.localDiskTier(diskPath,
                                            config.diskMaxBytes())
-                            .flatMap(tier -> tier.openClaiming(nodeId))
+                            .flatMap(tier -> tier.openClaiming(nodeId, AetherNode.STOP_BUDGET))
                             .fold(cause -> handleDiskTierUnavailable(name, config, cause, memoryTier, shared, degrade),
-                                  disk -> buildTierList(name, memoryTier, disk, diskPath, shared, keyring).onFailure(_ -> disk.release()));
+                                  disk -> releaseUnlessTaken(() -> buildTierList(name,
+                                                                                 memoryTier,
+                                                                                 disk,
+                                                                                 diskPath,
+                                                                                 shared,
+                                                                                 keyring),
+                                                             disk::release));
     }
 
     /// Builds the DHT tier (from `dhtClient`/`dhtKeyPrefix`) and wraps it under `keyring` when

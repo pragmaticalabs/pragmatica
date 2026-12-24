@@ -297,6 +297,7 @@ public sealed interface MembershipAssembly {
             // replace the transition journal.
             alertManager.noteMembershipTransition(record.nodeId(), record.cause());
             resolveNodeHealthAlertOnRejoin(alertManager, record);
+            followThresholdSubject(alertManager, record);
             onFsmTransition(transitionJournal, quorumLossDetectorRef, record);
             reconcileReplicaSetOnCountedBoundary(clusterEventsControllerRef, record);
             // #1720: a floor-refused operator drain target that has now reached DEAD closes its refusal on this edge.
@@ -933,6 +934,16 @@ public sealed interface MembershipAssembly {
     static void resolveNodeHealthAlertOnRejoin(AlertManager alertManager, MembershipTransitionRecord record) {
         if ("Member".equals(record.toState())) {
             alertManager.clearNodeHealthAlert(record.nodeId());
+        }
+    }
+
+    /// #4061: a node's threshold alerts end on this FSM's DEAD edge, and it is evaluated again once re-admitted.
+    @Contract
+    static void followThresholdSubject(AlertManager alertManager, MembershipTransitionRecord record) {
+        switch (record.toState()) {
+            case "Dead" -> alertManager.onNodeDeparted(record.nodeId());
+            case "Member" -> alertManager.onNodeReadmitted(record.nodeId());
+            default -> {}
         }
     }
 

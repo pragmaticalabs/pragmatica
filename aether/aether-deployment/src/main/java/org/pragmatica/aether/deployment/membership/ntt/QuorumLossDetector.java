@@ -443,7 +443,8 @@ public final class QuorumLossDetector {
     }
 
     /// Role first (#2936 ruling): a passive-by-role node is never quorum-less, whatever its count or presence says.
-    private QuorumReport currentReport() {
+    /// Read by the node's suspicion reports at every sample; synchronized so it never sees a half-applied window or presence edge.
+    public synchronized QuorumReport currentReport() {
         if (observerRole) {
             return QuorumReport.OBSERVER;
         }

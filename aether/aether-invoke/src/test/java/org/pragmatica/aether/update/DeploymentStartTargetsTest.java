@@ -243,8 +243,12 @@ class DeploymentStartTargetsTest {
     private static void assertOverlappingStartRefused(KVStore<AetherKey, AetherValue> store,
                                                       DeploymentManager manager,
                                                       String blueprintId) {
+        var holder = manager.list().getFirst();
+
         start(manager, blueprintId, BLUE_GREEN).onSuccess(_ -> Assertions.fail("a second rollout over the same slice was started"))
-             .onFailure(cause -> assertThat(cause).isEqualTo(DeploymentError.DeploymentAlreadyExists.deploymentAlreadyExists(BLUEPRINT)));
+             .onFailure(cause -> assertThat(cause).isEqualTo(DeploymentError.DeploymentAlreadyExists.deploymentAlreadyExists(BLUEPRINT,
+                                                                                                                                              holder.deploymentId(),
+                                                                                                                                              holder.state())));
 
         assertThat(committedArtifacts(store, FIRST, SECOND)).containsExactly(FIRST.asString(), SECOND.asString());
         assertRoutingsNameEachSlicesOwnVersions(store);

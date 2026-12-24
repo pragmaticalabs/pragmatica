@@ -67,7 +67,7 @@ class MainFatalEscapeInstallTest {
         assertThat(install).as("run() installs the fatal-escape relay").isGreaterThan(run);
         assertThat(install).as("the install is before run()'s other work").isLessThan(firstOther);
         assertThat(source).as("the node gets the sink the relay got")
-                          .contains("AetherNode.aetherNode(config, dispatcherSink)");
+                          .contains("AetherNode.aetherNode(config, dispatcherSink, StorageIdentityLock.Mode.REQUIRED)");
     }
 
     private static Path repositoryRoot() throws Exception {

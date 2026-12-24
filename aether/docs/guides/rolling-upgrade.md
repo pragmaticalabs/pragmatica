@@ -1,5 +1,9 @@
 # Rolling Cluster Upgrade
 
+> **Before GA, do not use this to move between different builds.** A rolling upgrade keeps old and new nodes in
+> one cluster, and that is not supported before GA. Stop every node, then start every node: see
+> [How to upgrade before GA](../reference/versioning-and-compatibility.md#how-to-upgrade-before-ga).
+
 This guide covers upgrading an Aether cluster to a new version by **rolling replacement**: the
 leader replaces every node that does not yet run the target version, one node at a time, each under
 a **new NodeId**. No node is ever restarted under its own id. A node id never returns: a stopped,
@@ -24,6 +28,8 @@ never replaces two nodes at once, to keep that window to one node at a time.
   (JVM) written without the `{version}` placeholder wins over the version and the upgrade is refused
   with HTTP 409 naming the profile. Write the pin as `image = "registry/aether-node:{version}"` or
   `jar_url = ".../v{version}/aether-node.jar"` in the config the cluster was bootstrapped with
+- No runtime profile of a JVM role that sets `jar_sha256`: the hash names one build, so the upgrade is refused
+  with HTTP 409 even when `jar_url` carries `{version}`
 - For a `docker` source, every role's runtime profile pins an `image` that carries `{version}`
   (`[runtime.app] type = "docker"`, `image = "registry/aether-node:{version}"`, `runtime = "app"` on the role).
   A docker replacement boots that image at the committed version; without it the provider would start the same
@@ -48,9 +54,13 @@ What happens:
    node's seat is swapped to it, a canary confirms it, then the old node drains and retires.
 3. With `--wait` the command blocks until the run ends.
 
-A re-issued `aether cluster upgrade --version <same version>` is idempotent: it starts the run again
-only if a node still does not report the version, and otherwise answers `already at version`. An
-upgrade to a different version while a run is live is refused (HTTP 409).
+A re-issued `aether cluster upgrade --version <same version>` is idempotent. While a run to that version is live
+(`RUNNING` or `PAUSED`) the command attaches to it: it starts nothing, and with `--wait` it follows that run to its end.
+With no live run it starts one if a node still does not report the version, and otherwise answers `already at version`.
+An upgrade to a different version while a run is live is refused (HTTP 409).
+
+Attaching to a `PAUSED` run does not resume it. The command says that the run is paused and exits `0`; with `--wait` it
+prints the pause reason and exits `1`. Fix the cause, then `aether cluster upgrade-resume`.
 
 ### Options
 
@@ -64,7 +74,7 @@ upgrade to a different version while a run is live is refused (HTTP 409).
 
 | Exit code | Meaning |
 |-----------|---------|
-| `0` | The run completed: every node reports the target version |
+| `0` | The run completed. When it names nodes it did not see upgraded, a warning on stderr lists them ([below](#nodes-the-run-did-not-see)); otherwise every node in the leader's view reports the target version |
 | `1` | The run was aborted or paused; the reason is printed |
 | `2` | `--wait` timed out. The run is **not** stopped: it continues on the cluster, and can be followed with `aether cluster upgrade-status` |
 
@@ -86,12 +96,32 @@ Operator events:
 | Event | Meaning |
 |-------|---------|
 | `upgrade-started` | The run began |
-| `upgrade-completed` | Every node reports the target version |
+| `upgrade-completed` | Every node in the leader's view reports the target version, or the event names the nodes the run did not see upgraded |
 | `upgrade-aborted` | The run was ended by an operator |
 | `upgrade-paused` | The run stopped; the reason is in the event and in `upgrade-status` |
 | `upgrade-resumed`, `upgrade-pause-ended` | Recoveries from a pause |
 
 Each node replacement also emits the existing `node-replacement-*` events.
+
+### Nodes the run did not see
+
+A `COMPLETED` run with an empty reason saw every node of its order: each was replaced, or was in the leader's view when the
+run passed it, or left with a committed departure. Otherwise the reason lists, after `not seen upgraded:`, every node that
+
+- was not in the leader's view when the run passed it, or
+- was being replaced, disappeared together with its replacement record, and has no committed departure.
+
+`aether cluster upgrade-status` and `upgrade --wait` print a warning on stderr with that list. Check the version each listed node
+runs if it comes back. The list is stored with the run, so it survives a leader change, a pause and a resume; an aborted
+run carries it too.
+
+The run speaks only for the nodes in the leader's view. A node that was absent from that view when the run started and is
+still absent when it ends was never in the order, so **no message names it**, and the reason can be empty. Compare the member
+list with the nodes you expect ([Verify](#verify)).
+
+A node missing from the leader's view does **not** hold the run: the run passes it and names it. A node that was
+decommissioned on purpose before the run reached it is listed as well. A leader that has no membership state at all does hold
+the run, and refuses to start one.
 
 ## Pause, Resume, Abort
 
@@ -133,7 +163,7 @@ workers therefore takes proportionally longer; size `--wait-timeout-minutes` acc
 
 ## Verify
 
-Every node should report the target version:
+Every node you expect should be listed and report the target version:
 
 ```bash
 curl -s http://<node>:8080/api/v1/nodes/lifecycle | jq '.[] | {nodeId, version}'
@@ -149,16 +179,15 @@ are gone from the membership.
 Before loading a slice, a node checks the slice's envelope format version against the set it supports
 (`SliceManifest.SUPPORTED_ENVELOPE_VERSIONS`). That versions the structure of the generated slice code only. It does
 not make the data two nodes exchange compatible: record types are encoded field by field with no field-level schema
-evolution. Nothing refuses a mixed-version cluster (#666, open), and some changes need every node on the same build.
+evolution. The join check refuses only a new node joining members of a lower
+wire generation, and the generation is held constant until GA, so a mix of release candidates is not detected.
 
 > **Flag day for consumer cursors (#1961, PR-5a).** Crossing this release is a flag day for stream consumer cursors: the
 > advance-only cursor-checkpoint arm lives in the consensus applier, so it holds only when every node runs a build that has
 > it. While any node runs an older build, that node's applier can admit a late lower checkpoint that upgraded nodes refuse,
 > so the cursor can regress (the pre-fix #1961 behaviour) and replicas' KV values for it can differ until the next advancing
-> commit. The consequence is at most redelivery (at-least-once). Nothing refuses a mixed cluster yet: #666 (a version field
-> on `Hello` and a join-time mismatch policy) is open and is the tracker. The procedure available today is the
-> replacement-based rolling upgrade (`aether cluster upgrade --wait`); cursor regression stays possible until every node
-> runs the new build. Pre-GA there are no users to migrate.
+> commit. The consequence is at most redelivery (at-least-once). Do not run mixed builds: stop every node, then start
+> every node. Pre-GA there are no users to migrate.
 
 See [`../reference/versioning-and-compatibility.md`](../reference/versioning-and-compatibility.md)
 for what that does and does not cover.

@@ -69,6 +69,12 @@ public interface RemoteRepository extends Repository {
                                                      Path localRepo,
                                                      Duration httpTimeout,
                                                      Supplier<JdkHttpOperations> httpOpsFactory) {
+        // #1746: coordinates from a remote repository are immutable, so a cached jar is never refreshed. A SNAPSHOT is not,
+        // so it is refused before the cache is read.
+        if (artifact.version().isSnapshot()) {
+            return new RemoteRepositoryError.SnapshotRefused(artifact.asString()).promise();
+        }
+
         var cachedPath = localPath(artifact, localRepo);
         // #1599: a cached jar is loaded only if it still matches its checksum sidecar. One that does not — whether the
         // node's own mark or a Maven checksum — is refused and left untouched, never fetched over (v1617 M1, #1725
@@ -318,6 +324,16 @@ public interface RemoteRepository extends Repository {
             @Override
             public String message() {
                 return "Artifact not found on remote: HTTP 404 from " + url;
+            }
+        }
+
+        /// #1746: a SNAPSHOT changes under one coordinate, and what is fetched from a remote is cached for good. Not
+        /// [Absent]: the remote was never asked.
+        record SnapshotRefused(String artifact) implements RemoteRepositoryError {
+            @Override
+            public String message() {
+                return "SNAPSHOT versions are not resolved from a remote repository: " + artifact
+                     + "; its artifacts are immutable. Use the local repository (\"local\") for SNAPSHOT versions";
             }
         }
 

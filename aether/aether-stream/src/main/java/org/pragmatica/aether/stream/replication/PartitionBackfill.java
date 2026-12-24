@@ -815,8 +815,8 @@ public final class PartitionBackfill {
     /// ended lifetime, which is why the end comes first. A timer body past that read when this runs may still pull once; the run
     /// in flight on the backfill executor is not interrupted (the executor's own shutdown owns it). Idempotent; never waits.
     ///
-    /// The node stop calls this AFTER the partition manager's close and the sealer's bounded flush (#932, `AetherNode`
-    /// :2117-2118, `closeStreamPartitions`): the order is deliberate, so until this runs a hold or watch body can start a pull
+    /// The node stop calls this AFTER the partition manager's close and the sealer's bounded flush (#932,
+    /// `AetherNode.stopStreamStorage`): the order is deliberate, so until this runs a hold or watch body can start a pull
     /// against the closed manager; nothing refuses it, the lifetime is live. What that pull can reach: the manager's close clears
     /// its stream table (`StreamPartitionManager` :7101), so a lookup there answers `StreamNotFound` (:7110) instead of writing
     /// [unverified: the apply path through `AlignedRecovery` was read by name, not run].

@@ -93,6 +93,7 @@ class AetherNodeStreamsRefusalMarkerBootTest {
                                       .resolve(self.id())
                                       .resolve("segments");
 
+        HermeticStorage.identify(artifactsDir.resolveSibling("stream-segments"));
         seedRawPlaintextBlock(segmentsDir);
 
         AetherNode.aetherNode(minimalConfig(self, artifactsDir), () -> {})
