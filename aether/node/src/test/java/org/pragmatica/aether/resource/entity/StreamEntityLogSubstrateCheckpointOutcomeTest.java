@@ -119,7 +119,7 @@ class StreamEntityLogSubstrateCheckpointOutcomeTest {
         var substrate = substrate(storage);
         var snapshot = EntityFoldSnapshot.encode(Map.of("k", "v".getBytes(StandardCharsets.UTF_8)), Map.of());
 
-        assertThat(substrate.saveCheckpoint(KEYSPACE, 0, 7L, snapshot, Option.none()).await().isSuccess()).as("control: the save resolves").isTrue();
+        assertThat(substrate.saveCheckpoint(KEYSPACE, 0, 7L, snapshot).await().isSuccess()).as("control: the save resolves").isTrue();
         var outcome = substrate.loadCheckpointOutcome(KEYSPACE, 0).await().unwrap();
 
         assertThat(outcome).isInstanceOfSatisfying(CheckpointLoad.Loaded.class,

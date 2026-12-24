@@ -57,11 +57,6 @@ class ManagementRoutePermissionsTest {
         }
 
         @Test
-        void clusterConfigApply_isOperator() {
-            assertThat(ManagementRoutePermissions.permissionFor(ManagementRoute.CLUSTER_CONFIG_APPLY)).isEqualTo(OPERATOR_AND_ABOVE);
-        }
-
-        @Test
         void configSetAndDelete_areOperator() {
             assertThat(ManagementRoutePermissions.permissionFor(ManagementRoute.CONFIG_SET)).isEqualTo(OPERATOR_AND_ABOVE);
             assertThat(ManagementRoutePermissions.permissionFor(ManagementRoute.CONFIG_DELETE)).isEqualTo(OPERATOR_AND_ABOVE);
@@ -94,6 +89,11 @@ class ManagementRoutePermissionsTest {
         void clusterKeyCreateAndRevoke_areAdmin() {
             assertThat(ManagementRoutePermissions.permissionFor(ManagementRoute.CLUSTER_KEYS_CREATE)).isEqualTo(ADMIN_ONLY);
             assertThat(ManagementRoutePermissions.permissionFor(ManagementRoute.CLUSTER_KEYS_REVOKE)).isEqualTo(ADMIN_ONLY);
+        }
+
+        @Test
+        void clusterConfigApply_isAdmin() {
+            assertThat(ManagementRoutePermissions.permissionFor(ManagementRoute.CLUSTER_CONFIG_APPLY)).isEqualTo(ADMIN_ONLY);
         }
 
         @Test
