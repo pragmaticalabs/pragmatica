@@ -38,6 +38,10 @@
             <artifactId>aether-stream</artifactId>
         </dependency>
         <dependency>
+            <groupId>org.pragmatica-lite.aether</groupId>
+            <artifactId>aether-metrics</artifactId>
+        </dependency>
+        <dependency>
             <groupId>org.pragmatica-lite</groupId>
             <artifactId>storage</artifactId>
         </dependency>
@@ -150,6 +154,30 @@
                     <plugin>
                         <groupId>org.codehaus.mojo</groupId>
                         <artifactId>exec-maven-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>run-jmh</id>
+                                <phase>package</phase>
+                                <goals>
+                                    <goal>exec</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <!-- The offered-load counters of a slice call (#2730): nanoseconds per call at 1 and 8 threads, with and without them. -->
+        <profile>
+            <id>bench-arrivals</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>exec-maven-plugin</artifactId>
+                        <configuration>
+                            <commandlineArgs>-cp ${project.build.directory}/benchmarks.jar org.openjdk.jmh.Main ArrivalCounterBenchmark</commandlineArgs>
+                        </configuration>
                         <executions>
                             <execution>
                                 <id>run-jmh</id>
