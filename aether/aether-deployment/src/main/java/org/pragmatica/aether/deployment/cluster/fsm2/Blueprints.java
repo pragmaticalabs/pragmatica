@@ -104,8 +104,10 @@ public sealed interface Blueprints {
     static Option<BlueprintId> conflictingOwner(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
         return expanded.loadOrder()
                        .stream()
-                       .flatMap(slice -> m.ownerByBase.get(slice.artifact().base())
-                                                      .stream())
+                       .map(slice -> slice.artifact()
+                                          .base())
+                       .flatMap(base -> claimant(m, base).orElse(() -> successor(m, base))
+                                                .stream())
                        .filter(owner -> !owner.base()
                                               .equals(id.base()))
                        .findFirst()
@@ -278,9 +280,10 @@ public sealed interface Blueprints {
     }
 
     private static ClusterModel removeKnown(ClusterModel m, Ctx ctx, BlueprintId id, ExpandedBlueprint expanded) {
-        var owned = ownedSlices(m, id, expanded);
-
-        if (owned.stream().anyMatch(slice -> m.routings.containsKey(slice.artifact().base()))) {
+        if (declared(expanded).stream()
+                    .anyMatch(slice -> routingNames(m,
+                                                    slice.artifact().base(),
+                                                    slice.artifact().version()))) {
             ctx.warn("blueprint-delete-refused",
                      id.asString(),
                      "Cannot delete blueprint '" + id.asString() + "': a rolling update is active");
@@ -288,15 +291,74 @@ public sealed interface Blueprints {
             return m;
         }
 
-        return removeOwned(m, ctx, id, owned);
+        return removeOwned(m, ctx, id, ownedSlices(m, id, expanded));
     }
 
     private static List<ResolvedSlice> ownedSlices(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
         return declared(expanded).stream()
-                       .filter(slice -> m.ownerByBase.get(slice.artifact().base())
-                                                     .map(id::equals)
-                                                     .or(false))
+                       .filter(slice -> owns(m,
+                                             id,
+                                             slice.artifact().base()))
                        .toList();
+    }
+
+    /// #4049: the committed target names its owner; the index, whose order differs after a leader change, answers only for a base with no
+    /// target. A put in flight of another published version takes the slice over, so its target stays.
+    private static boolean owns(ClusterModel m, BlueprintId id, ArtifactBase base) {
+        return recordedOwner(m, base).orElse(() -> m.ownerByBase.get(base))
+                            .filter(id::equals)
+                            .isPresent()
+               && m.targets.get(base)
+                           .map(target -> target.owningBlueprint()
+                                                .equals(Option.some(id)))
+                           .or(true)
+               && successor(m, base).isEmpty();
+    }
+
+    /// The owner the put in flight records, if that blueprint is still published, else the owner the committed target records.
+    private static Option<BlueprintId> recordedOwner(ClusterModel m, ArtifactBase base) {
+        return m.pendingTargetPuts.get(base)
+                                  .filter(pending -> ownerPublished(m, pending))
+                                  .orElse(() -> m.targets.get(base))
+                                  .flatMap(SliceTargetValue::owningBlueprint);
+    }
+
+    /// The published blueprint that holds the base: the recorded owner while it still declares the slice, or the one whose open apply is
+    /// about to put its target.
+    static Option<BlueprintId> claimant(ClusterModel m, ArtifactBase base) {
+        return recordedOwner(m, base).filter(owner -> declares(m, owner, base))
+                            .orElse(() -> m.ownerByBase.get(base)
+                                                       .filter(id -> hasOpenApply(m, id)));
+    }
+
+    private static boolean declares(ClusterModel m, BlueprintId id, ArtifactBase base) {
+        return m.blueprints.get(id)
+                           .filter(value -> value.blueprint()
+                                                 .loadOrder()
+                                                 .stream()
+                                                 .anyMatch(slice -> slice.artifact()
+                                                                         .base()
+                                                                         .equals(base)))
+                           .isPresent();
+    }
+
+    /// A completed rollout moves the target's version and leaves the replaced blueprint recorded as its owner: the slice belongs to the
+    /// other version of that blueprint which declares what runs now, while the recorded owner does not.
+    static Option<BlueprintId> successor(ClusterModel m, ArtifactBase base) {
+        return m.targets.get(base)
+                        .flatMap(target -> target.owningBlueprint()
+                                                 .flatMap(owner -> successor(m,
+                                                                             base.withVersion(target.currentVersion()),
+                                                                             owner)));
+    }
+
+    private static Option<BlueprintId> successor(ClusterModel m, Artifact running, BlueprintId owner) {
+        var declaring = Idx.members(m.blueprintsByArtifact, running);
+
+        return declaring.contains(owner)
+               ? Option.none()
+               : Option.from(declaring.toList().stream().filter(id -> id.base()
+                                                                        .equals(owner.base())).findFirst());
     }
 
     private static ClusterModel removeOwned(ClusterModel m, Ctx ctx, BlueprintId id, List<ResolvedSlice> owned) {
@@ -624,19 +686,19 @@ public sealed interface Blueprints {
             m.pendingTargetPuts.get(key.artifactBase())
                                .filter(pending -> mutation.replacement()
                                                           .equals(Option.some((AetherValue) pending)))
-                               .filter(_ -> reDriven(m,
-                                                     key.artifactBase()))
+                               .filter(pending -> reDriven(m, pending))
                                .onPresent(_ -> m.pendingTargetPuts = m.pendingTargetPuts.remove(key.artifactBase()));
         }
 
         return m;
     }
 
-    /// The blueprint that owns the base has an open apply, so the intake re-drive (R-4.1.4) re-sends the batch once the put is released.
-    private static boolean reDriven(ClusterModel m, ArtifactBase base) {
-        return m.ownerByBase.get(base)
-                            .filter(id -> hasOpenApply(m, id))
-                            .isPresent();
+    /// The blueprint that declared the put has an open apply, so the intake re-drive (R-4.1.4) re-sends the batch once the put is released.
+    private static boolean reDriven(ClusterModel m, SliceTargetValue pending) {
+        return pending.owningBlueprint()
+                      .filter(m.blueprints::containsKey)
+                      .filter(id -> hasOpenApply(m, id))
+                      .isPresent();
     }
 
     private static boolean hasOpenApply(ClusterModel m, BlueprintId id) {

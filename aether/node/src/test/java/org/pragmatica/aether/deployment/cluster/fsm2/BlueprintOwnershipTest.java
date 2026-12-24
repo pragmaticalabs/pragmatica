@@ -214,6 +214,18 @@ class BlueprintOwnershipTest {
         assertOwner(h, V1);
     }
 
+    // Red when: the recorded owner keeps a slice it no longer declares from the blueprint that declares it now.
+    @Test
+    void aSliceItsOwnerDropped_canBeDeployedByAnotherBlueprint() {
+        var h = running();
+
+        deploy(h, V1, "attempt-2", BILLING);
+        assertOwner(h, V1);
+        deploy(h, FOREIGN, "attempt-9", ORDERS);
+        assertThat(h.warns("blueprint-rejected")).isEmpty();
+        assertOwner(h, FOREIGN);
+    }
+
     // Red when: the release of a failed put asks the blueprint indexed last, not the one the put names, for an open apply.
     @Test
     void failedPut_besideAnotherVersionIndexedLater_isReleasedForItsOwnersApply() {
