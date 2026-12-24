@@ -206,8 +206,9 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         }
     }
 
-    /// 409 — the slice runs, but its committed target names no owning blueprint, so nothing shows that the blueprint may change it.
-    /// Publishing the blueprint that declares the slice writes the owner.
+    /// 409 — the committed target of the slice names no owning blueprint, so nothing shows that the blueprint may change it. Answered by the
+    /// publish, before anything is stored, and by the start of a rollout. No operation gives such a target an owner: only a recreated cluster
+    /// is free of it.
     record SliceOwnerUnknown(BlueprintId rejected, ArtifactBase slice) implements DeploymentError {
         public static SliceOwnerUnknown sliceOwnerUnknown(BlueprintId rejected, ArtifactBase slice) {
             return new SliceOwnerUnknown(rejected, slice);
@@ -217,7 +218,7 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         public String message() {
             return "Blueprint '" + rejected.asString()
                  + "' rejected: the target of slice " + slice.asString()
-                 + " names no owning blueprint. Publish the blueprint that runs the slice again to record it as the owner.";
+                 + " names no owning blueprint, so no blueprint may change it. The only way out is to recreate the cluster.";
         }
 
         @Override
