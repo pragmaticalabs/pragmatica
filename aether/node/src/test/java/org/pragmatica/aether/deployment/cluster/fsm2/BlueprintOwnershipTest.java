@@ -84,13 +84,20 @@ class BlueprintOwnershipTest {
                                 .isPresent();
     }
 
+    /// The node follows both goals of a deployment, LOADED and then ACTIVE, so the apply of `id` ends.
+    private static void runs(FsmHarness h, String id, Artifact artifact) {
+        node(h, CORE_1, 11).follows(artifact);
+        h.drain();
+        node(h, CORE_1, 11).follows(artifact);
+        h.drain();
+        assertThat(applyIsOpen(h, id)).as("control: the apply of %s has ended", id).isFalse();
+    }
+
     /// 1.0.0 is deployed and its apply has ended.
     private static FsmHarness running() {
         var h = deployed(1);
 
-        node(h, CORE_1, 11).follows(ORDERS);
-        h.drain();
-        assertThat(applyIsOpen(h, V1)).as("control: the apply of 1.0.0 has ended").isFalse();
+        runs(h, V1, ORDERS);
 
         return h;
     }
@@ -182,9 +189,9 @@ class BlueprintOwnershipTest {
         var h = active();
 
         deploy(h, V2, "attempt-1", ORDERS_V2);
+        runs(h, V2, ORDERS_V2);
         deploy(h, V1, "attempt-2", ORDERS);
-        node(h, CORE_1, 11).follows(ORDERS);
-        h.drain();
+        runs(h, V1, ORDERS);
         changeLeader(h);
         h.policy = FsmHarness.SettlePolicy.FAIL_AND_HOLD;
         delete(h, V1);
@@ -194,14 +201,30 @@ class BlueprintOwnershipTest {
         assertThat(target(h)).isEqualTo(Option.none());
     }
 
+    // Red when: the target of a deleted version is left as it was beside a version that is still deploying: that one takes the slice over.
+    @Test
+    void failedRemoval_besideAVersionStillDeploying_leavesTheSliceToThatVersion() {
+        var h = active();
+
+        deploy(h, V2, "attempt-1", ORDERS_V2);
+        deploy(h, V1, "attempt-2", ORDERS);
+        runs(h, V1, ORDERS);
+        assertThat(applyIsOpen(h, V2)).as("control: the apply of 2.0.0 is open").isTrue();
+        h.policy = FsmHarness.SettlePolicy.FAIL_AND_HOLD;
+        delete(h, V1);
+        h.policy = FsmHarness.SettlePolicy.APPLY;
+        h.advance(h.settings.timing().awaitedTarget() + h.settings.timing().tick() * 2);
+        assertOwner(h, V2);
+        assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS_V2.version()));
+    }
+
     // Red when: a replaced version that is still published keeps the target of a deleted one from being an orphan.
     @Test
     void removalLostWithTheTerm_besideAReplacedVersion_isMadeUpByTheNewLeader() {
         var h = running();
 
         deploy(h, V2, "attempt-2", ORDERS_V2);
-        node(h, CORE_1, 11).follows(ORDERS_V2);
-        h.drain();
+        runs(h, V2, ORDERS_V2);
         h.policy = FsmHarness.SettlePolicy.LOSE;
         delete(h, V2);
         h.policy = FsmHarness.SettlePolicy.APPLY;
