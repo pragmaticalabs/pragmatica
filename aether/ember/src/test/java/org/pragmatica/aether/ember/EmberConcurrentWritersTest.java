@@ -60,7 +60,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// the first other node that writes a contended key loses its outgoing links at that moment: for [#STALL_MS] its consensus messages are held,
 /// then delivered in order. The remaining nodes are a quorum and decide their writes of the key, with higher stamps, before they see its write.
 /// Both tests read the decision order from the committed ledgers of the engines and fail without one late write, that is one an older
-/// submission had decided after a newer one wrote the same value under the same key: such a run proves nothing. The refusals are only logged,
+/// submission had decided after a newer one wrote the same marker or stream: such a run proves nothing. The refusals are only logged,
 /// because the store admits a late write that changes nothing, so the fixed cluster may refuse none.
 @PortBudget
 class EmberConcurrentWritersTest {
@@ -116,7 +116,7 @@ class EmberConcurrentWritersTest {
     /// One batch in the decision order of one replica.
     private record Decided(long position, Object batchId) {}
 
-    /// One entry a batch wrote after a batch with a higher stamp had written the same entry.
+    /// One key a batch wrote after a batch with a higher stamp had written it ([#contested]).
     private record LateWrite(Object batchId, Object key) {}
 
     @Test
@@ -443,22 +443,29 @@ class EmberConcurrentWritersTest {
 
     /// A batch id is a fixed prefix and then the stamp in fixed width, so their order as text is the order of the stamps.
     private Set<LateWrite> lateWrites(AetherNode node) {
-        var newest = new HashMap<Map.Entry<?, ?>, String>();
+        var newest = new HashMap<Object, String>();
         var late = new HashSet<LateWrite>();
 
         for (var decided : decisionOrder(node)) {
             var stamp = decided.batchId().toString();
 
             for (var write : contendedWrites.getOrDefault(decided.batchId(), List.of())) {
-                if (stamp.compareTo(newest.getOrDefault(write, "")) < 0) {
+                if (stamp.compareTo(newest.getOrDefault(contested(write), "")) < 0) {
                     late.add(new LateWrite(decided.batchId(), write.getKey()));
                 } else {
-                    newest.put(write, stamp);
+                    newest.put(contested(write), stamp);
                 }
             }
         }
 
         return late;
+    }
+
+    /// What two writes must share to contend: a marker its value too, a stream only its key, because the entry holds the time its creator read.
+    private static Object contested(Map.Entry<?, ?> write) {
+        return write.getKey() instanceof StreamConfigKey stream
+               ? stream
+               : write;
     }
 
     private static List<Decided> decisionOrder(AetherNode node) {
