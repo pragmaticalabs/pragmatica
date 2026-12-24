@@ -41,8 +41,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// exit carries the gate's own reason, and the gate's edges are read from its log: none reopens it after the cut. The exit can come
 /// before the first probe that follows the heal; then the edges carry the claim.
 ///
-/// The removal is read as the DEPARTED node record or the departure row, whichever a survivor committed, so the precondition also holds
-/// on a build that writes no node record for an unplanned departure.
+/// The leader's departure row commits first (about 6 s after the cut), then the gate closes (about 14 s), then the DEPARTED node record
+/// commits (about 23 s). The heal waits for the record, because a core whose link heals before it has not been removed yet. The wait is not
+/// asserted: on a build that writes no record for an unplanned departure the heal still comes, and the probe shows whether the core serves.
 @PortBudget
 class EmberRemovedCoreNeverServesTest {
     private static final int MAJORITY = ServingGateRig.CORES / 2 + 1;
@@ -53,6 +54,8 @@ class EmberRemovedCoreNeverServesTest {
     private static final Duration REMOVED_DEADLINE = Duration.ofSeconds(150);
     /// The gate closes one quorum timeout (15 s) after the last applied heartbeat, which can be later than the removal.
     private static final Duration CLOSED_DEADLINE = Duration.ofSeconds(60);
+    /// The record needs `Dead` at a majority plus the eviction backstop (15 s) and the suspicion hold.
+    private static final Duration RECORD_DEADLINE = Duration.ofSeconds(60);
     private static final Duration EXIT_DEADLINE = Duration.ofSeconds(120);
 
     private final GateLog gateLog = new GateLog();
@@ -85,6 +88,12 @@ class EmberRemovedCoreNeverServesTest {
                                  .count() >= MAJORITY);
         report("removal committed", id, cutAt, survivors);
         awaitTrue("the gate of " + id + " closed", CLOSED_DEADLINE, () -> refusedByGate(probe(target)));
+        PollUntil.pollUntil(() -> survivors.stream()
+                                           .filter(node -> holdsDepartedRecord(node, id))
+                                           .count() >= MAJORITY,
+                            met -> met,
+                            RECORD_DEADLINE,
+                            ServingGateRig.POLL_INTERVAL);
         assertThat(refusedByGate(probe(target))).as("precondition: the gate of %s is closed", id).isTrue();
         assertThat(gateLog.closedAt(id)).as("precondition: the closing edge of %s was recorded", id).isNotEmpty();
         assertThat(running.getNode(id.id()).isPresent()).as("precondition: %s is alive", id).isTrue();
@@ -164,9 +173,17 @@ class EmberRemovedCoreNeverServesTest {
     }
 
     private static boolean holdsRemoved(AetherNode holder, NodeId subject) {
+        return holdsDepartedRecord(holder, subject) || holdsDepartedRow(holder, subject);
+    }
+
+    private static boolean holdsDepartedRecord(AetherNode holder, NodeId subject) {
         return option(records(holder).get(subject)).filter(held -> held.phase() == NodePhase.DEPARTED)
-                     .isPresent() || option(holder.kvStore().snapshot().get(NodeDepartureKey.nodeDepartureKey(subject))).filter(EmberRemovedCoreNeverServesTest::isDeparted)
-                                           .isPresent();
+                     .isPresent();
+    }
+
+    private static boolean holdsDepartedRow(AetherNode holder, NodeId subject) {
+        return option(holder.kvStore().snapshot().get(NodeDepartureKey.nodeDepartureKey(subject))).filter(EmberRemovedCoreNeverServesTest::isDeparted)
+                     .isPresent();
     }
 
     private static boolean isDeparted(Object row) {
