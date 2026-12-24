@@ -42,11 +42,13 @@ import static org.pragmatica.aether.ember.StreamTripwireSupport.sleepQuietly;
 ///
 /// Three nodes, the cluster-default stream (RF 3, CF 2, committed ISR of all three). The inbound fault filter of one replica
 /// drops exactly one `ReplicateEvents` (the next one), after which nothing more is published.
-/// - Arm 1 (control): the owner holds the new offset N, the replica N-1, so the drop landed and nothing repairs instantly.
+/// - Arm 1 (control): the owner holds the new offset N and the replica held N-1 when the chunk was dropped, read inside the
+///   drop hook, so the drop landed. How long the replica stays behind is not asserted: the repair runs on a clock the test does
+///   not control, and a repair that comes at once is correct behaviour.
 /// - Arm 2: the replica's head reaches N by itself, within `2 x bound + 10 s` (bound = `backfillSourceWaitBound`).
-/// - Arm 3: with the committed ISR the publish needs the dropped replica's ack, so it is still pending while the replica lags,
-///   and the owner's visible head reaches N after the repair (the completion ack). The publish outcome itself (5 s ack timer
-///   against the repair) is reported, not asserted.
+/// - Arm 3: with the committed ISR the publish needs the dropped replica's ack, so a publish that succeeds finds N on the
+///   replica (its head is read by a dependent action of the publish), and the owner's visible head reaches N after the repair
+///   (the completion ack). Whether the publish succeeds or fails (5 s ack timer against the repair) is reported, not asserted.
 /// - Arm 4 (separate test, ordered last because it kills the owner): the owner dies inside the window, and the drop is armed on
 ///   the survivor the failover will elect, so the new owner is always the node that missed N (#2682). T1: with no publish and
 ///   no owner read after the kill, both survivors reach N (the new owner's promotion gate starts eagerly on the committed record
@@ -84,6 +86,7 @@ class EmberLostTailChunkRepairTest {
 
     private final AtomicReference<String> dropOn = new AtomicReference<>("");
     private final AtomicLong droppedAtMs = new AtomicLong(0L);
+    private final AtomicLong headAtDrop = new AtomicLong(-1L);
 
     private EmberCluster cluster;
     private Throwable bootFailure;
@@ -133,7 +136,9 @@ class EmberLostTailChunkRepairTest {
 
         awaitUntil(() -> droppedAtMs.get() > 0L, DROP_LANDED_BUDGET_MS, "arm 4: the tail chunk was dropped on the lagging replica");
         awaitUntil(() -> ringHead(ahead) == tail, CONTROL_BUDGET_MS, "arm 4 control: the other survivor holds the tail");
-        assertThat(ringHead(lagging)).as("arm 4 control: the lagging survivor misses the tail").isEqualTo(tail - 1);
+        assertThat(headAtDrop.get()).as("arm 4 control: the lagging survivor misses the tail when the chunk is dropped").isEqualTo(tail - 1);
+        // reported, not asserted: the interval repair may already have closed the window
+        System.out.printf("LOSTTAIL arm4 headBeforeKill=%d tail=%d%n", ringHead(lagging), tail);
         assertThat(cluster.killNode(owner.self().id(), false).await(STOP_BOUND).isSuccess()).as("owner killed inside the window").isTrue();
         publish.await(PUBLISH_BOUND);
         awaitUntil(() -> survivors.stream().anyMatch(node -> node.self().id().equals(committedOwnerId())),
@@ -232,24 +237,24 @@ class EmberLostTailChunkRepairTest {
         armDrop(replica);
 
         var publish = publishAsync(owner, "drop-" + round);
+        var replicaHeadAtAck = publish.map(_ -> ringHead(replica));
 
         awaitUntil(() -> droppedAtMs.get() > 0L, DROP_LANDED_BUDGET_MS, "round " + round + ": the tail chunk was dropped");
-        // arm 1: the drop landed, the owner holds the tail, the replica does not, and nothing repaired it at once
-        sleepQuietly(500L);
+        // arm 1: the drop landed, the owner holds the tail and the replica did not hold it when the chunk was dropped
         assertThat(ringHead(owner)).as("arm 1: owner holds the tail (round %d)", round).isEqualTo(tail);
-        assertThat(ringHead(replica)).as("arm 1: replica misses the tail (round %d)", round).isEqualTo(tail - 1);
-        var earlyOutcome = publish.isResolved() ? publish.await(PUBLISH_BOUND).fold(Cause::message, id -> "published " + id) : "pending";
-
-        assertThat(earlyOutcome).as("arm 3: the committed ISR needs the dropped replica's ack, so the publish is still pending (round %d)", round).isEqualTo("pending");
+        assertThat(headAtDrop.get()).as("arm 1: replica misses the tail (round %d)", round).isEqualTo(tail - 1);
 
         // arm 2: the replica repairs itself
         awaitUntil(() -> ringHead(replica) == tail, REPAIR_BUDGET_MS, "arm 2 round " + round + ": the replica's head reaches the lost tail by itself");
 
         var repaired = System.currentTimeMillis() - droppedAtMs.get();
 
-        // arm 3: the owner sees the tail once the repair's completion ack arrives. The publish outcome is a race between the 5 s ack
-        // timer and the repair (a timeout failure, or a late success), so it is reported, not asserted.
+        // arm 3: the publish outcome is a race between the 5 s ack timer and the repair (a timeout failure, or a late success), so it
+        // is reported, not asserted. A success is accepted only if the repair came first; a failed publish has no head to check.
         var outcome = publish.await(PUBLISH_BOUND);
+
+        assertThat(replicaHeadAtAck.await(PUBLISH_BOUND).or(tail)).as("arm 3: the committed ISR needs the dropped replica's ack, so the publish succeeds only once the replica holds the tail (round %d)", round)
+                                                                  .isEqualTo(tail);
 
         awaitUntil(() -> visibleHead(owner) >= tail, REPAIR_BUDGET_MS, "arm 3 round " + round + ": the owner's visible head reaches the tail after the repair");
         System.out.printf("LOSTTAIL drop round %d: repairMs=%d publishOutcome=%s%n", round, repaired, outcome.fold(Cause::message, _ -> "ok"));
@@ -278,13 +283,16 @@ class EmberLostTailChunkRepairTest {
 
     private void armDrop(AetherNode replica) {
         droppedAtMs.set(0L);
+        headAtDrop.set(-1L);
         dropOn.set(replica.self().id());
     }
 
     /// Drops exactly one `ReplicateEvents` of the stream on the armed node: the claim on `dropOn` is a compare-and-set, so a
-    /// second chunk in flight passes.
-    private boolean admitted(String nodeId, Object message) {
-        if (message instanceof ReplicationMessage.ReplicateEvents replicate && ENGINE_KEY.equals(replicate.streamName()) && dropOn.compareAndSet(nodeId, "")) {
+    /// second chunk in flight passes. The node's head is read here, before the chunk could have been applied, and published
+    /// before `droppedAtMs`, which the tests wait on.
+    private boolean admitted(AetherNode node, Object message) {
+        if (message instanceof ReplicationMessage.ReplicateEvents replicate && ENGINE_KEY.equals(replicate.streamName()) && dropOn.compareAndSet(node.self().id(), "")) {
+            headAtDrop.set(ringHead(node));
             droppedAtMs.set(System.currentTimeMillis());
 
             return false;
@@ -336,7 +344,7 @@ class EmberLostTailChunkRepairTest {
         var record = StreamTripwireSupport.awaitFullIsr(cluster, ENGINE_KEY, ISR_BUDGET_MS);
 
         warmUp(cluster.getNode(record.owner().id()).unwrap());
-        cluster.allNodes().forEach(node -> node.setInboundFaultFilter((_, message) -> admitted(node.self().id(), message)));
+        cluster.allNodes().forEach(node -> node.setInboundFaultFilter((_, message) -> admitted(node, message)));
     }
 
     /// A tail past offset 0, so the lost chunk is a tail and not a lost first event (a different path).
