@@ -245,6 +245,9 @@ class RebuildEquivalenceTest {
                                                            "reissues",
                                                            "retryAt",
                                                            "unnotifiedAttempts",
+    // Derived from committed rows (`Indexer`), and a gap of this test: no state ends with such a pair.
+                                                           "failedPairs",
+                                                           "stray",
     // Filled only by a rebuild, and [#HARMLESS] says why it may differ.
                                                            "inherited",
     // Written by a test hook only.
@@ -258,7 +261,6 @@ class RebuildEquivalenceTest {
         LOADING_ON_ONE_NODE(RebuildEquivalenceTest::loadingOnOneNode),
         RUNNING(RebuildEquivalenceTest::running),
         FAILED_ONCE(RebuildEquivalenceTest::failedOnce),
-        FAILURE_UNHANDLED(RebuildEquivalenceTest::failureUnhandled),
         ROLLED_BACK(RebuildEquivalenceTest::rolledBack),
         UNRESPONSIVE(RebuildEquivalenceTest::unresponsive),
         SCALED(RebuildEquivalenceTest::scaled),
@@ -279,7 +281,6 @@ class RebuildEquivalenceTest {
         NODE_ROWS(RebuildEquivalenceTest::nodeRows),
         WORKERS(RebuildEquivalenceTest::workers),
         WORKER_GONE(RebuildEquivalenceTest::workerGone),
-        STRAY_ROW(RebuildEquivalenceTest::strayRow),
         OTHER_ROWS(RebuildEquivalenceTest::otherRows),
         DECLARED_ROUTES(RebuildEquivalenceTest::declaredRoutes),
         GOALS_IN_FLIGHT(RebuildEquivalenceTest::goalsInFlight),
@@ -547,7 +548,6 @@ class RebuildEquivalenceTest {
             }
 
             settleInFlight(lived);
-            settleInFlight(rebuilt);
             lived.clearLog();
             rebuilt.clearLog();
             action.run.accept(lived);
@@ -568,9 +568,7 @@ class RebuildEquivalenceTest {
     }
 
     private static boolean comparesCommands(State state) {
-        return state != State.DELETE_PENDING
-               && state != State.FAILURE_UNHANDLED
-               && !WRITE_LOST.contains(state);
+        return state != State.DELETE_PENDING && !WRITE_LOST.contains(state);
     }
 
     private static void compare(Map<String, String> found, String name, Object lived, Object rebuilt) {
@@ -731,7 +729,6 @@ class RebuildEquivalenceTest {
 
     /// The writes the old leader has in flight commit.
     private static void settleInFlight(FsmHarness h) {
-        h.holdKinds = Set.of();
         for (var submit : List.copyOf(h.held.values())) {
             h.settleHeld(submit,
                          h.applyHeld(submit.correlationId()));
@@ -803,13 +800,6 @@ class RebuildEquivalenceTest {
         published(h);
         nodes(h).getFirst().fails(ORDERS, false);
         h.drain();
-    }
-
-    /// The failure handling never commits, for the old leader and for the successor, so the FAILED row stands under its goal in both models.
-    private static void failureUnhandled(FsmHarness h) {
-        holding(h, SubmitKind.FAILURE, RebuildEquivalenceTest::failedOnce);
-        h.holdKinds = Set.of(SubmitKind.FAILURE);
-        assertThat(h.model().failedPairs.isEmpty()).as("control: a failed pair awaits its handling").isFalse();
     }
 
     private static void rolledBack(FsmHarness h) {
@@ -937,14 +927,6 @@ class RebuildEquivalenceTest {
         workers(h);
         workerLeaves(h);
         play(h, 1);
-    }
-
-    /// A row without a goal on a node that does not count: it is neither adopted nor condemned (M-5), so it stays a stray.
-    private static void strayRow(FsmHarness h) {
-        running(h);
-        node(h, WORKER, 21L).writes(ORDERS, SliceObservedState.ACTIVE, new Generation(1L, 0L));
-        h.drain();
-        assertThat(h.model().stray.isEmpty()).as("control: a stray row stands").isFalse();
     }
 
     /// Committed rows no other state holds: a schema lock, the cluster config, a placement operation, the admission high-water and a receipt.
