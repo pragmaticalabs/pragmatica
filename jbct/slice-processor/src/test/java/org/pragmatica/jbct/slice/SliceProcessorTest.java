@@ -1384,9 +1384,10 @@ class SliceProcessorTest {
                                                "java.util.UUID",
                                                "Holder.items.price");
 
-        assertThat(compilation.warnings()).filteredOn(warning -> warning.getMessage(null)
-                                                                        .contains("java.util.UUID"))
-                  .hasSize(1);
+        assertThat(compilation.warnings()
+                              .stream()
+                              .filter(warning -> warning.getMessage(null).contains("java.util.UUID"))
+                              .count()).isEqualTo(1L);
         assertThat(factorySource(compilation)).doesNotContain("UUID.class");
     }
 
@@ -1396,10 +1397,14 @@ class SliceProcessorTest {
                                              + "    record Holder(Node<String> node) {}");
 
         assertCompilation(compilation).hadErrorContaining("the type expands without end");
-        assertThat(compilation.errors()).filteredOn(error -> error.getMessage(null)
-                                                                  .contains("expands without end"))
-                  .singleElement()
-                  .satisfies(error -> assertThat(error.getMessage(null).split(" -> ")).hasSizeLessThanOrEqualTo(5));
+        var refusals = compilation.errors()
+                                  .stream()
+                                  .map(error -> error.getMessage(null))
+                                  .filter(message -> message.contains("expands without end"))
+                                  .toList();
+
+        assertThat(refusals).hasSize(1);
+        assertThat(refusals.getFirst().split(" -> ").length).isAtMost(5);
     }
 
     @Test
