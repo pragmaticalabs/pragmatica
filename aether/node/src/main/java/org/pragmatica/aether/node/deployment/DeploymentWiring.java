@@ -197,8 +197,8 @@ public final class DeploymentWiring {
     static final long QUORUM_TICK_MS = Timing.DEFAULT.heartbeatInterval();
     /// Design-out: the literal is positive, the factory's only refusal.
     static final QuorumTimeout QUORUM_TIMEOUT = QuorumTimeout.quorumTimeout(15).unwrap();
-    /// How long a closed gate waits for one read of the node's own record before a later tick reads again. Marked guess: five ticks, a
-    /// third of [#QUORUM_TIMEOUT]; a commit takes milliseconds, so only a read that will not be answered reaches it.
+    /// How long a closed gate waits for one read of the node's own record before a later tick reads again. Five ticks is a chosen value,
+    /// not derived from another timeout; a commit takes milliseconds, so only a read that will not be answered reaches it.
     static final TimeSpan OWN_RECORD_READ_TIMEOUT = TimeSpan.timeSpan(5 * QUORUM_TICK_MS).millis();
 
     private static ScheduledFuture<?> quorumTicking(QuorumServingMonitor monitor) {
