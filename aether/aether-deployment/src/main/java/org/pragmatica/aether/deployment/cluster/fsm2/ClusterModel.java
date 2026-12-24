@@ -134,6 +134,9 @@ public final class ClusterModel {
     PMap<SlicePair, Long> retryAt = PMap.empty(scans);
     PMap<Artifact, Integer> imbalancedTicks = PMap.empty(scans);
     PSet<NodeId> drainLoops = PSet.empty(scans);
+    /// The replacement a drain placed for an original on a draining node (key: the original); an entry goes with the loop of its node. Leader
+    /// memory: a new leader does not know the replacements placed before it (`Drains.heldOld`).
+    PMap<SlicePair, SlicePair> drainReplacements = PMap.empty(scans);
     // -- membership-side state (CI-4..CI-9, CI-15) -----------------------------------------------------------------
     PMap<NodeId, ActivationDirectiveValue> directives = PMap.empty(scans);
     PMap<SlicePair, NodeRoutesValue> routes = PMap.empty(scans);
@@ -322,6 +325,7 @@ public final class ClusterModel {
         c.retryAt = retryAt.rebound(meter);
         c.imbalancedTicks = imbalancedTicks.rebound(meter);
         c.drainLoops = drainLoops.rebound(meter);
+        c.drainReplacements = drainReplacements.rebound(meter);
         c.directives = directives.rebound(meter);
         c.routes = routes.rebound(meter);
         c.routesByNode = routesByNode.rebound(meter);

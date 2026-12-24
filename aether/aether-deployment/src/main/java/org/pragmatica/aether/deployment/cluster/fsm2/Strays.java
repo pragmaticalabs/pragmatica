@@ -16,7 +16,8 @@ import org.pragmatica.lang.Option;
 /// Stray rows (spec R-3.3.11, step 2b): a current, non-UNLOADED observed row with no desired key, on a counting node.
 ///
 /// A stray is **adopted** when the node is not departed, departing or unresponsive for the artifact, the version is
-/// permitted, `placed(a)` is below the desired count and the observed state is live: the goal written is the row's own
+/// permitted, `placed(a)` is below the desired count (not asked of the old version of a rollout while its routing names it: the count is
+/// the new version's, `Drains.routedOld`, #4049) and the observed state is live: the goal written is the row's own
 /// (ACTIVE for ACTIVATING or ACTIVE, else LOADED) **at the row's own generation**, so the adoption settles the pair and
 /// nothing is re-issued (NT-120). Otherwise it is **condemned**: goal UNLOADED at a fresh generation, with
 /// `stray-instance`. Both are guarded on the observed value.
@@ -63,7 +64,7 @@ public sealed interface Strays {
 
         return ! Rows.isUnresponsive(m, pair.node(), artifact)
                && Blueprints.permits(m, artifact)
-               && Rows.placed(m, artifact) < desiredCount(m, pair)
+               && (Drains.routedOld(m, artifact) || Rows.placed(m, artifact) < desiredCount(m, pair))
                && Rows.isLive(row.state());
     }
 
