@@ -29,21 +29,21 @@ import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaMigrationLockValue;
-import org.pragmatica.aether.slice.kvstore.RouteState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.FsmWarningValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DirectiveReceiptValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRouteValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.CommunityPlacementOperationValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.PlacementOperationPhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionEpochValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaMigrationLockKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.FsmWarningKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DirectiveReceiptKey;
-import org.pragmatica.aether.slice.kvstore.AetherKey.DeclaredRouteKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AdmissionEpochKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.CommunityKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.CommunityPlacementOperationKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodePlacementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRoutesKey;
@@ -111,7 +111,23 @@ class RebuildEquivalenceTest {
     private static final int SETTLED = 12;
     private static final int LONG_ENOUGH = 40;
 
+    /// A whole config: the parser refuses the text without a cluster section and the source the placement names, and a refused text reads as
+    /// no policy.
     private static final String COMMUNITY_TOML = """
+        config_version = "1.0.0"
+        [cluster]
+        name = "test"
+        version = "1.0.0"
+        [source.fixture-cores]
+        type = "forge"
+        [source.fixture-cores.core]
+        count = 3
+        [source.source-1]
+        type = "forge"
+        [source.source-1.worker]
+        count = 0
+        [community_policy]
+        max_size = 7
         [community.%s]
         target_size = 1
         [community.%s.placement.l0]
@@ -217,6 +233,7 @@ class RebuildEquivalenceTest {
         WORKERS(RebuildEquivalenceTest::workers),
         WORKER_GONE(RebuildEquivalenceTest::workerGone),
         OTHER_ROWS(RebuildEquivalenceTest::otherRows),
+        DECLARED_ROUTES(RebuildEquivalenceTest::declaredRoutes),
         GOALS_IN_FLIGHT(RebuildEquivalenceTest::goalsInFlight),
         TARGETS_IN_FLIGHT(RebuildEquivalenceTest::targetsInFlight),
         NEWER_LAST_IN_FLIGHT(RebuildEquivalenceTest::newerLastInFlight),
@@ -863,7 +880,7 @@ class RebuildEquivalenceTest {
         play(h, 1);
     }
 
-    /// Committed rows no other state holds: a schema lock, the cluster config, the admission high-water, a receipt and a declared route.
+    /// Committed rows no other state holds: a schema lock, the cluster config, a placement operation, the admission high-water and a receipt.
     private static void otherRows(FsmHarness h) {
         running(h);
         h.seed(new SchemaMigrationLockKey("ds"),
@@ -872,9 +889,38 @@ class RebuildEquivalenceTest {
                new ClusterConfigValue(Option.some(COMMUNITY_TOML), "test", "1.0.0", List.of(), 3, 3, "forge", 1L, 0L));
         h.seed(AdmissionEpochKey.INSTANCE, new AdmissionEpochValue(7L));
         h.seed(new DirectiveReceiptKey(CORE_1), new DirectiveReceiptValue(ActivationDirectiveValue.CORE));
-        h.seed(new DeclaredRouteKey(ORDERS, "GET", "/orders"),
-               new DeclaredRouteValue(app("1.0.0").asString(), "attempt-1.0.0", RouteState.Published.published()));
+        h.seed(new CommunityPlacementOperationKey(MbWorld.C), placementOperation(h));
         h.drain();
+    }
+
+    private static CommunityPlacementOperationValue placementOperation(FsmHarness h) {
+        return new CommunityPlacementOperationValue("op-1",
+                                                    MbWorld.C,
+                                                    WORKER,
+                                                    "source-1",
+                                                    Option.none(),
+                                                    "binding-1",
+                                                    Option.none(),
+                                                    "",
+                                                    PlacementOperationPhase.AWAITING_READY,
+                                                    new LeaderValue(CORE_1, 1L),
+                                                    h.wallMs,
+                                                    h.wallMs,
+                                                    "");
+    }
+
+    /// The blueprint declares the routes, so their rows stand: the sweep retires a row whose owner does not declare it.
+    private static void declaredRoutes(FsmHarness h) {
+        var plain = blueprintOf("1.0.0", false, ORDERS);
+
+        publish(h,
+                AppBlueprintValue.appBlueprintValue(plain.blueprint(),
+                                                    false,
+                                                    plain.attemptId(),
+                                                    Map.of(ORDERS, List.of(RouteFixtures.LIST, RouteFixtures.GET_ONE))));
+        play(h, SETTLED);
+        RouteFixtures.publishRoutes(h, hostOfOrders(h));
+        play(h, 1);
     }
 
     private static void goalsInFlight(FsmHarness h) {
