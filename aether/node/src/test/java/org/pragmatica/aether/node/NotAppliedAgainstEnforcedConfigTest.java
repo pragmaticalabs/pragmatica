@@ -11,12 +11,21 @@ import org.pragmatica.aether.api.OperationalEvent;
 import org.pragmatica.aether.slice.ReplicationFactors;
 import org.pragmatica.aether.slice.RetentionPolicy;
 import org.pragmatica.aether.slice.StreamConfig;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.StreamConfigValue;
+import org.pragmatica.aether.stream.EvictionListener;
 import org.pragmatica.aether.stream.StreamPartitionManager;
+import org.pragmatica.aether.stream.replication.ReplicationManager;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.Test;
 
@@ -29,7 +38,7 @@ class NotAppliedAgainstEnforcedConfigTest {
     private final List<OperationalEvent> events = new ArrayList<>();
     private final StreamIsrAnnouncer announcer = StreamIsrAnnouncer.streamIsrAnnouncer(manager::confirmationFactorFor,
                                                                                       manager::confirmationFactorAfter,
-                                                                                      manager::enforcedConfig,
+                                                                                      manager::enforcedCommittedConfig,
                                                                                       (_, _) -> Option.none(),
                                                                                       events::add);
     private Option<StreamConfigValue> committed = Option.none();
@@ -57,13 +66,19 @@ class NotAppliedAgainstEnforcedConfigTest {
 
         events.clear();
         commit(config(4, 5, 1, 1L));
-        assertThat(notApplied()).as("not adopted: an RF raise with a CF lowering is weaker durability").hasSize(1);
+        assertThat(notApplied()).as("not adopted: an RF raise with a CF lowering").hasSize(1);
         assertThat(manager.confirmationFactorFor("orders")).as("still enforced").isEqualTo(3);
 
         events.clear();
         commit(config(4, 5, 3, 1L));
-        assertThat(notApplied()).as("adopted: RF raise at unchanged CF").isEmpty();
-        assertThat(manager.confirmationFactorFor("orders")).as("adopted").isEqualTo(3);
+        assertThat(notApplied()).as("not adopted: an RF raise at unchanged CF").singleElement()
+                                .satisfies(e -> assertThat(e.reason()).startsWith("replication factors of an existing stream cannot change"));
+        assertThat(manager.enforcedConfig("orders").map(StreamConfig::replicationFactor)).as("still enforced").isEqualTo(Option.some(3));
+
+        events.clear();
+        commit(retaining(config(4, 3, 3, 1L), 2000));
+        assertThat(notApplied()).as("adopted: another retention at the same factors").isEmpty();
+        assertThat(manager.enforcedConfig("orders").map(config -> config.retention().maxCount())).as("adopted").isEqualTo(Option.some(2000L));
 
         events.clear();
         commit(config(4, 3, 1, 9L));
@@ -94,6 +109,42 @@ class NotAppliedAgainstEnforcedConfigTest {
         assertThat(notApplied()).hasSize(2);
     }
 
+    /// #3564: this node's proposal never committed, and the retry of it commits other factors. The node takes them, so nothing
+    /// was refused. Mutant: compare with what is enforced whether committed or not.
+    @Test
+    void firstCommittedFactorsOverAnUncommittedProposal_areTaken_andAnnounceNothing() {
+        for (var factors : List.of(new ReplicationFactors(3, 1), new ReplicationFactors(5, 4))) {
+            var proposing = StreamPartitionManager.streamPartitionManager(Long.MAX_VALUE,
+                                                                          EvictionListener.NOOP,
+                                                                          ReplicationManager.NONE,
+                                                                          new UnreachableCluster());
+            var announced = new ArrayList<OperationalEvent>();
+            var proposingAnnouncer = StreamIsrAnnouncer.streamIsrAnnouncer(proposing::confirmationFactorFor,
+                                                                          proposing::confirmationFactorAfter,
+                                                                          proposing::enforcedCommittedConfig,
+                                                                          (_, _) -> Option.none(),
+                                                                          announced::add);
+
+            assertThat(proposing.createStream(config(4, 3, 3, 0L)).isFailure()).as("premise: the proposal did not commit").isTrue();
+            var retried = proposing.enforcedConfig("orders").unwrap().withReplication(factors);
+            var put = new ValuePut<>(new KVCommand.Put<>(StreamConfigKey.streamConfigKey("orders"), StreamConfigValue.streamConfigValue(retried, 1L)),
+                                     Option.<StreamConfigValue>none());
+
+            proposingAnnouncer.onConfigPut(put);
+            proposing.onStreamConfigPut(put);
+
+            assertThat(proposing.enforcedConfig("orders")).as("taken").isEqualTo(Option.some(retried));
+            assertThat(announced).as("nothing was refused").isEmpty();
+            proposing.close();
+        }
+    }
+
+    private static StreamConfig retaining(StreamConfig base, long maxCount) {
+        return StreamConfig.streamConfig("orders", base.partitions(), RetentionPolicy.retentionPolicy(maxCount, 1024 * 1024, 600_000), "earliest")
+                           .withReplication(base.replication())
+                           .withIncarnation(base.incarnation());
+    }
+
     private List<OperationalEvent.StreamConfigChangeNotApplied> notApplied() {
         return events.stream()
                      .filter(OperationalEvent.StreamConfigChangeNotApplied.class::isInstance)
@@ -122,5 +173,33 @@ class NotAppliedAgainstEnforcedConfigTest {
         return StreamConfig.streamConfig("orders", partitions, RetentionPolicy.retentionPolicy(1000, 1024 * 1024, 600_000), "earliest")
                            .withReplication(new ReplicationFactors(rf, cf))
                            .withIncarnation(incarnation);
+    }
+
+    /// Every submission fails, so a create stays this node's proposal.
+    private static final class UnreachableCluster implements ClusterNode<KVCommand<AetherKey>> {
+        @Override
+        public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands) {
+            return Causes.cause("no quorum").promise();
+        }
+
+        @Override
+        public NodeId self() {
+            return NodeId.nodeId("node-alone").unwrap();
+        }
+
+        @Override
+        public TopologyManager topologyManager() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Promise<Unit> start() {
+            return Promise.unitPromise();
+        }
+
+        @Override
+        public Promise<Unit> stop() {
+            return Promise.unitPromise();
+        }
     }
 }

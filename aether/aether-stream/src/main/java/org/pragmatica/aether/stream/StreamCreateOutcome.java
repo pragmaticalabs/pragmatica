@@ -35,13 +35,15 @@ public sealed interface StreamCreateOutcome {
     /// What a slice-facing factory does to make `config`'s stream exist (#1338). A `system:` stream is provisioned by
     /// the runtime alone, so a slice that binds one (a blueprint `External` system source) never creates it and
     /// never has its own declaration compared with the committed one: it must already exist, else provisioning
-    /// fails with [StreamError.StreamNotFound]. Every other stream is created as declared.
+    /// fails with [StreamError.StreamNotFound]. Every other stream is created as declared, except that another partition
+    /// count than the committed one is not refused: the binding routes by the committed count
+    /// ([StreamPartitionManager#createBoundStream]).
     static Result<Unit> ensureExists(StreamPartitionManager manager, StreamConfig config) {
         return StreamEngineKey.isSystemStream(config.name())
                ? manager.streamInfo(config.name())
                         .<Result<Unit>> map(_ -> unitResult())
                         .or(() -> new StreamError.StreamNotFound(config.name()).result())
-               : tolerateAlreadyExists(manager.createDeclaredStream(config));
+               : tolerateAlreadyExists(manager.createBoundStream(config));
     }
 
     private static Result<Unit> recoverAlreadyExists(Cause cause) {

@@ -92,8 +92,8 @@ class AhseCoversEveryStreamKeyTest {
                                                                        Map.entry("EntitySeedOfferKey", 42),
                                                                        Map.entry("EntityArcWaiverKey", 43));
 
-    /// This census pins the old stream-storage design §5 map; the ground-up redesign §3.2 (md5 9f264c70) supersedes it for the seven keys of
-    /// `AetherKey.Streams` (Wave 1 lane K), so exactly those seven classes are exempt (a stray eighth record there is still caught). They are exempt BY CLASS, not by name: the legacy
+    /// This census pins the old stream-storage design §5 map; the ground-up redesign §3.2 (md5 9f264c70) supersedes it for the keys of
+    /// `AetherKey.Streams` (Wave 1 lane K, and the landing mark of #2981), so exactly those eight classes are exempt (a stray ninth record there is still caught). They are exempt BY CLASS, not by name: the legacy
     /// `ConsumerGroupKey` and `EntityCheckpointKey` share their simple names and stay covered by [#KEY_ROWS]. The redesign's keys are the ground-up
     /// layout, not rows of the §5 map, and have their own census (`StreamKeysCarryStreamUidTest`).
     ///
@@ -101,6 +101,7 @@ class AhseCoversEveryStreamKeyTest {
     private static final Set<Class<?>> STREAMS_REDESIGN_KEYS = Set.of(AetherKey.Streams.StreamNameIndexKey.class,
                                                                        AetherKey.Streams.StreamDefKey.class,
                                                                        AetherKey.Streams.PartitionMetaKey.class,
+                                                                       AetherKey.Streams.LandingMarkKey.class,
                                                                        AetherKey.Streams.CursorKey.class,
                                                                        AetherKey.Streams.ConsumerGroupKey.class,
                                                                        AetherKey.Streams.EntityCheckpointKey.class,

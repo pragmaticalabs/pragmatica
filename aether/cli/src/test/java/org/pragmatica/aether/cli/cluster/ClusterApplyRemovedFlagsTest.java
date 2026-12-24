@@ -40,4 +40,21 @@ class ClusterApplyRemovedFlagsTest {
         assertThat(outcome.exitCode()).isEqualTo(CommandLine.ExitCode.USAGE);
         assertThat(outcome.stderr()).contains("Unknown option: '--rollback'");
     }
+
+    /// #4355: both flags were accepted and never read.
+    @Test
+    void yes_isAnUnknownOption() {
+        var outcome = apply("--yes");
+
+        assertThat(outcome.exitCode()).isEqualTo(CommandLine.ExitCode.USAGE);
+        assertThat(outcome.stderr()).contains("Unknown option: '--yes'");
+    }
+
+    @Test
+    void fullCheck_isAnUnknownOption() {
+        var outcome = apply("--full-check");
+
+        assertThat(outcome.exitCode()).isEqualTo(CommandLine.ExitCode.USAGE);
+        assertThat(outcome.stderr()).contains("Unknown option: '--full-check'");
+    }
 }

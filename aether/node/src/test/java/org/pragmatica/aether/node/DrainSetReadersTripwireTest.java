@@ -66,10 +66,11 @@ class DrainSetReadersTripwireTest {
     /// per-recipient view filter (CSX 7 became 8). #3413 P11a B3: the drain port's pending read left this set, it reads the committed
     /// ledger's open entries (`DrainLedgerWriter#queuedTargets`) and no longer the registry; with the observer tick gone (P10b), `DrainAssembly`
     /// names `drainTargets` no longer (2 became 0). `DeparturePushRun.drainTargets` is a
-    /// different, private method of the DHT that shares the name; it is counted here so the pin names it.
+    /// different, private method of the DHT that shares the name; it is counted here so the pin names it. Since #3256 the deadline close
+    /// picks the holders to probe from the acked holders outside the leaving set and no longer calls it (DeparturePushRun 6 became 5).
     @Test
     void drainTargets_isReadByTheSinkOnly() {
-        assertThat(occurrences("drainTargets")).containsOnly(Map.entry("DeparturePushRun.java", 6),
+        assertThat(occurrences("drainTargets")).containsOnly(Map.entry("DeparturePushRun.java", 5),
                                                              Map.entry("DrainCommandRegistry.java", 1),
                                                              Map.entry("FencedDrainSink.java", 9));
     }
