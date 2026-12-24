@@ -310,7 +310,7 @@ class EntityRetentionAfterCutTest {
         var candidate = fold.checkpointCandidate(PARTITION, -1L).unwrap();
 
         assertThat(candidate.throughOffset()).as("control: the claim").isEqualTo(claim);
-        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, claim, candidate.snapshot(), candidate.lineage()).await().isSuccess()).isTrue();
+        assertThat(substrate.saveCheckpoint(KEYSPACE, PARTITION, claim, candidate.snapshot(), candidate.lineage(), candidate.generation()).await().isSuccess()).isTrue();
         assertThat(retentionFloor(STREAM, PARTITION)).as("control: the floor follows the committed pointer").isEqualTo(claim);
     }
 
