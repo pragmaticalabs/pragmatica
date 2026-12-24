@@ -28,6 +28,20 @@ import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaMigrationLockValue;
+import org.pragmatica.aether.slice.kvstore.RouteState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.FsmWarningValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DirectiveReceiptValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRouteValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionEpochValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaMigrationLockKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.FsmWarningKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DirectiveReceiptKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeclaredRouteKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterConfigKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.AdmissionEpochKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.CommunityKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
@@ -97,25 +111,54 @@ class RebuildEquivalenceTest {
     private static final int SETTLED = 12;
     private static final int LONG_ENOUGH = 40;
 
+    private static final String COMMUNITY_TOML = """
+        [community.%s]
+        target_size = 1
+        [community.%s.placement.l0]
+        source = "source-1"
+        minimum = 0
+        weight = 1
+        """.formatted(MbWorld.C, MbWorld.C);
+
     /// The fields that may differ, each with its reason.
-    private static final Map<String, String> HARMLESS = Map.of("incarnationStart",
-                                                               "the clock of this incarnation: it starts at the rebuild",
-                                                               "tickCount",
-                                                               "counts the ticks of this incarnation",
-                                                               "txSeq",
-                                                               "numbers the submissions of one incarnation; a correlation id names the incarnation too",
-                                                               "genCounter",
-                                                               "a generation orders by the leader's view first, and the successor's view is higher",
-                                                               "submitted",
-                                                               "the submissions in flight belong to the old leader; the settled rows are compared",
-                                                               "sampledAfterRebuild",
-                                                               "false until the first seam sample after the rebuild (R-2.11)",
-                                                               "fresh",
-                                                               "the warning evidence of this incarnation, empty at the rebuild (#3274, rule O)",
-                                                               "orphanTargets",
-                                                               "the two-tick clock of an orphan target starts again at the rebuild",
-                                                               "orphanTargetScanTick",
-                                                               "the tick of the last orphan scan, in this incarnation's count");
+    private static final Map<String, String> HARMLESS = Map.ofEntries(Map.entry("incarnationStart",
+                                                                                "the clock of this incarnation: it starts at the rebuild"),
+                                                                      Map.entry("tickCount",
+                                                                                "counts the ticks of this incarnation"),
+                                                                      Map.entry("txSeq",
+                                                                                "numbers the submissions of one incarnation; a correlation id names the incarnation too"),
+                                                                      Map.entry("genCounter",
+                                                                                "a generation orders by the leader's view first (AetherValue.Generation), and the successor's view is higher"),
+                                                                      Map.entry("submitted",
+                                                                                "the submissions in flight belong to the old leader; the settled rows are compared"),
+                                                                      Map.entry("sampledAfterRebuild",
+                                                                                "false until the first seam sample after the rebuild (R-2.11)"),
+                                                                      Map.entry("fresh",
+                                                                                "the warning evidence of this incarnation, empty at the rebuild (#3274, rule O)"),
+                                                                      Map.entry("orphanTargets",
+                                                                                "the two-tick clock of an orphan target starts again at the rebuild"),
+                                                                      Map.entry("orphanTargetScanTick",
+                                                                                "the tick of the last orphan scan, in this incarnation's count"),
+                                                                      Map.entry("ownerByBase",
+                                                                                "the last blueprint indexed, so the snapshot order decides; read only for a base whose committed target names no owner (Blueprints.java:308) or an owner that no longer declares it (:330)"),
+                                                                      Map.entry("applyClocks",
+                                                                                "a leader change restarts the apply deadline clock by design (Deadlines.java:23, L-21); read only at Deadlines.java:123"),
+                                                                      Map.entry("admittedAt",
+                                                                                "read only at Divergence.java:86, inside a max with incarnationStart, which is later for the successor: a full T starts again"),
+                                                                      Map.entry("livenessSince",
+                                                                                "the liveness window of a listed core starts again at the rebuild (R-2.11 (b)); read only at Liveness.java:84, which it can only delay"),
+                                                                      Map.entry("joined",
+                                                                                "joins seen after the rebuild only, by design (R-2.11, D-4 (ii)); read at Departures.java:28, DepartureFlow.java:366 and Liveness.java:119, each only for a node with a DEPARTED record"),
+                                                                      Map.entry("inherited",
+                                                                                "the DEPARTED records found at the rebuild (H-1); read only at Joins.java:498: evidence re-admits a worker the old leader itself recorded, by design"),
+                                                                      Map.entry("announcementSeenAt",
+                                                                                "when this leader heard each community, empty at the rebuild by design (R-2.14c, R-2.15); read only at Absence.java:193: no worker is judged absent before its governor is heard"),
+                                                                      Map.entry("unjudgeableWarned",
+                                                                                "W1: the worker class is reported unjudgeable at each takeover; pinned by w1_takeoverWithWorkers_raisesTheUnjudgeableWarningUntilTheGovernorIsHeard"),
+                                                                      Map.entry("activationWrites",
+                                                                                "numbers the activation windows of one incarnation; read only at Communities.java:87 and compared at :108 with a draft of the same incarnation"),
+                                                                      Map.entry("schemaDispatchedAt",
+                                                                                "the successor dispatches a pending migration again and stamps it (#2773); read only at Schemas.java:206, the start of the quiet time"));
 
     /// The fields of which only a part may differ: what is compared of them.
     private static final Map<String, UnaryOperator<Object>> COMPARED_PART = Map.of("leader",
@@ -125,7 +168,21 @@ class RebuildEquivalenceTest {
                                                                                    "seenAt",
                                                                                    RebuildEquivalenceTest::pairsOnly,
                                                                                    "timers",
-                                                                                   RebuildEquivalenceTest::withoutPostActivation);
+                                                                                   RebuildEquivalenceTest::withoutExtraPasses,
+                                                                                   "openText",
+                                                                                   RebuildEquivalenceTest::withoutUnjudgeable,
+                                                                                   "closeText",
+                                                                                   RebuildEquivalenceTest::withoutUnjudgeable,
+                                                                                   "warningRows",
+                                                                                   RebuildEquivalenceTest::withoutUnjudgeable);
+
+    /// The old leader's write commits on one side and is lost on the other, so the rows differ until the successor has written it again: only
+    /// the rows both settle in are compared. For [State#DELETE_PENDING] the models are compared too.
+    private static final Set<State> WRITE_LOST = Set.of(State.GOALS_IN_FLIGHT,
+                                                        State.TARGETS_IN_FLIGHT,
+                                                        State.OLDER_TARGETS_IN_FLIGHT,
+                                                        State.DEPARTURE_IN_FLIGHT,
+                                                        State.CLEANUP_LOST);
 
     /// The fields that stay empty in every state here.
     private static final Set<String> NEVER_FILLED = Set.of();
@@ -155,7 +212,13 @@ class RebuildEquivalenceTest {
         SCHEMA_FAILED(RebuildEquivalenceTest::schemaFailed),
         NODE_ROWS(RebuildEquivalenceTest::nodeRows),
         WORKERS(RebuildEquivalenceTest::workers),
-        WORKER_GONE(RebuildEquivalenceTest::workerGone);
+        WORKER_GONE(RebuildEquivalenceTest::workerGone),
+        OTHER_ROWS(RebuildEquivalenceTest::otherRows),
+        GOALS_IN_FLIGHT(RebuildEquivalenceTest::goalsInFlight),
+        TARGETS_IN_FLIGHT(RebuildEquivalenceTest::targetsInFlight),
+        OLDER_TARGETS_IN_FLIGHT(RebuildEquivalenceTest::olderTargetsInFlight),
+        DEPARTURE_IN_FLIGHT(RebuildEquivalenceTest::departureInFlight),
+        CLEANUP_LOST(RebuildEquivalenceTest::cleanupLost);
         private final Consumer<FsmHarness> build;
         State(Consumer<FsmHarness> build) {
             this.build = build;
@@ -231,7 +294,8 @@ class RebuildEquivalenceTest {
     /// A stale entry would hide a field that a later change makes decide something.
     @Test
     void everyHarmlessField_exists() {
-        assertThat(fieldsOf(State.RUNNING.lived().model()).keySet()).containsAll(HARMLESS.keySet());
+        assertThat(fieldsOf(State.RUNNING.lived().model()).keySet()).containsAll(HARMLESS.keySet())
+                  .containsAll(COMPARED_PART.keySet());
     }
 
     /// The fields no state fills: they are empty in both models, so the comparison says nothing about them.
@@ -254,8 +318,8 @@ class RebuildEquivalenceTest {
         return never;
     }
 
-    // -- the known bugs --------------------------------------------------------------------------------------------
-    /// G1 (`Indexer`, `ownerByBase`): the last blueprint indexed owns the base, so with two versions stored the owner depends on the order of the snapshot.
+    // -- the bugs this comparison found, and W1 --------------------------------------------------------------------------------------------
+    /// G1, fixed: with two versions stored `ownerByBase` depends on the order of the snapshot, so the committed target names the owner.
     @ParameterizedTest
     @EnumSource(Order.class)
     void g1_ownerOfABaseWithTwoVersions_isRebuiltAsItWas(Order order) {
@@ -284,6 +348,26 @@ class RebuildEquivalenceTest {
         assertThat(unloads(rebuilt)).isEqualTo(unloads(lived));
     }
 
+    /// W1: a new leader has not heard the governor yet, so it reports the worker class as unjudgeable, and closes the report once it has.
+    /// This pins today's behaviour; whether a takeover should raise it at all is a ticket.
+    @Test
+    void w1_takeoverWithWorkers_raisesTheUnjudgeableWarningUntilTheGovernorIsHeard() {
+        var lived = State.WORKERS.lived();
+        var rebuilt = changeLeader(State.WORKERS.lived(), Order.SORTED);
+
+        assertThat(unjudgeableIsOpen(lived)).isFalse();
+        assertThat(unjudgeableIsOpen(rebuilt)).isTrue();
+        workerIsListed(rebuilt);
+        tick(rebuilt);
+        assertThat(unjudgeableIsOpen(rebuilt)).isFalse();
+    }
+
+    private static boolean unjudgeableIsOpen(FsmHarness h) {
+        return h.store.get(new FsmWarningKey(Warnings.UNJUDGEABLE, "worker"))
+                      .filter(row -> row instanceof FsmWarningValue warning && warning.open())
+                      .isPresent();
+    }
+
     private static List<AetherKey> unloads(FsmHarness h) {
         return h.submits()
                 .stream()
@@ -297,7 +381,7 @@ class RebuildEquivalenceTest {
                 .toList();
     }
 
-    /// The states whose owner of ORDERS G1 rebuilds wrong: those where the last version put is not the last one the snapshot lists.
+    /// The states whose `ownerByBase` is rebuilt differently: those where the last version put is not the last one the snapshot lists.
     private static List<State> twoVersions(Order order) {
         return order == Order.SORTED
                ? List.of(State.OLDER_REGISTERED, State.DOWNGRADED)
@@ -319,14 +403,20 @@ class RebuildEquivalenceTest {
         var where = new TreeMap<String, List<State>>();
 
         for (var state : states) {
-            var lived = reconciled(state.lived());
+            if (WRITE_LOST.contains(state)) {
+                continue;
+            }
+
+            var untouched = state.lived();
+            var firstNew = untouched.model().genCounter;
+            var lived = reconciled(untouched);
             var rebuilt = changeLeader(state.lived(), order);
             var before = fieldsOf(lived.model());
             var after = fieldsOf(rebuilt.model());
 
             for (var field : before.keySet()) {
-                var left = comparedPart(field, before.get(field));
-                var right = comparedPart(field, after.get(field));
+                var left = comparedPart(field, before.get(field), firstNew);
+                var right = comparedPart(field, after.get(field), firstNew);
 
                 if (!HARMLESS.containsKey(field) && !Objects.equals(left, right)) {
                     found.putIfAbsent(field, difference(left, right));
@@ -340,7 +430,8 @@ class RebuildEquivalenceTest {
         return found;
     }
 
-    /// By state: the commands of the takeover, of the action, and the rows the cluster settles in.
+    /// By state: the submissions of the takeover (a pending migration is dispatched again by design, #2773), the commands of the action, and
+    /// the rows the cluster settles in.
     private static Map<String, String> actionDifferences(Order order, Action action, List<State> states) {
         var found = new TreeMap<String, String>();
 
@@ -350,19 +441,32 @@ class RebuildEquivalenceTest {
             var lived = reconciled(untouched);
             var rebuilt = changeLeader(state.lived(), order);
 
-            compare(found, state + " takeover", commands(lived, firstNew), commands(rebuilt, firstNew));
+            if (comparesCommands(state)) {
+                compare(found, state + " takeover", commands(lived, firstNew), commands(rebuilt, firstNew));
+            }
+
             settleInFlight(lived);
             lived.clearLog();
             rebuilt.clearLog();
             action.run.accept(lived);
             action.run.accept(rebuilt);
-            compare(found, state + " " + action, commands(lived, firstNew), commands(rebuilt, firstNew));
+            if (comparesCommands(state)) {
+                compare(found,
+                        state + " " + action,
+                        commandsAndDispatches(lived, firstNew),
+                        commandsAndDispatches(rebuilt, firstNew));
+            }
+
             play(lived, LONG_ENOUGH);
             play(rebuilt, LONG_ENOUGH);
             compare(found, state + " " + action + " settled", rows(lived), rows(rebuilt));
         }
 
         return found;
+    }
+
+    private static boolean comparesCommands(State state) {
+        return state != State.DELETE_PENDING && !WRITE_LOST.contains(state);
     }
 
     private static void compare(Map<String, String> found, String name, Object lived, Object rebuilt) {
@@ -432,10 +536,12 @@ class RebuildEquivalenceTest {
         return all;
     }
 
-    private static Object comparedPart(String field, Object value) {
-        return COMPARED_PART.getOrDefault(field,
-                                          UnaryOperator.identity())
-                            .apply(value);
+    private static Object comparedPart(String field, Object value, long firstNew) {
+        return field.equals("desired")
+               ? maskedGoals(value, firstNew)
+               : COMPARED_PART.getOrDefault(field,
+                                            UnaryOperator.identity())
+                              .apply(value);
     }
 
     /// The successor holds the leadership under a higher view; the node is the same.
@@ -453,12 +559,25 @@ class RebuildEquivalenceTest {
         return ((Map<?, ?>) seenAt).keySet();
     }
 
-    /// The reconcile 2 s after an activation is one more pass of the new leader.
-    private static Object withoutPostActivation(Object timers) {
+    /// Both kinds only request one more reconcile pass (Lifecycle.java:250), and `Rebuild` queues one itself.
+    private static Object withoutExtraPasses(Object timers) {
         return ((Set<?>) timers).stream()
                                 .map(TimerId.class::cast)
-                                .filter(timer -> timer.kind() != TimerId.Kind.POST_ACTIVATION)
+                                .filter(timer -> timer.kind() != TimerId.Kind.POST_ACTIVATION && timer.kind() != TimerId.Kind.RECONCILE)
                                 .collect(Collectors.toSet());
+    }
+
+    /// W1 has its own test.
+    private static Object withoutUnjudgeable(Object byWarning) {
+        return ((Map<?, ?>) byWarning).entrySet()
+                                      .stream()
+                                      .filter(entry -> !isUnjudgeable(entry.getKey()))
+                                      .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    private static boolean isUnjudgeable(Object key) {
+        return key instanceof FsmWarningKey warning && warning.code()
+                                                              .equals(Warnings.UNJUDGEABLE);
     }
 
     private static Set<List<Object>> commands(FsmHarness h, long firstNew) {
@@ -467,12 +586,20 @@ class RebuildEquivalenceTest {
         for (var submit : h.submits()) {
             submit.transaction()
                   .mutations()
+                  .stream()
+                  .filter(mutation -> !isUnjudgeable(mutation.key()))
                   .forEach(mutation -> commands.add(List.of(submit.kind(),
                                                             mutation.key(),
                                                             mutation.expected().map(value -> masked(value, firstNew)),
                                                             mutation.replacement().map(value -> masked(value, firstNew)))));
             submit.transaction().guards().forEach(guard -> commands.add(List.of(submit.kind(), guard)));
         }
+
+        return commands;
+    }
+
+    private static Set<List<Object>> commandsAndDispatches(FsmHarness h, long firstNew) {
+        var commands = commands(h, firstNew);
 
         h.effects(ClusterEffect.DispatchMigration.class).forEach(dispatch -> commands.add(List.of(dispatch)));
 
@@ -484,6 +611,14 @@ class RebuildEquivalenceTest {
         return value instanceof SliceDesiredValue desired && issuedAfter(desired.generation(), firstNew)
                ? new SliceDesiredValue(desired.goal(), NEW_GENERATION, desired.issuedAt())
                : value;
+    }
+
+    private static Object maskedGoals(Object desired, long firstNew) {
+        return ((Map<?, ?>) desired).entrySet()
+                                    .stream()
+                                    .collect(Collectors.toMap(Map.Entry::getKey,
+                                                              entry -> masked(entry.getValue(),
+                                                                              firstNew)));
     }
 
     private static boolean issuedAfter(Generation generation, long firstNew) {
@@ -638,10 +773,7 @@ class RebuildEquivalenceTest {
 
     private static void deletePending(FsmHarness h) {
         running(h);
-        h.holdKinds = Set.of(SubmitKind.BLUEPRINT_REMOVAL);
-        delete(h);
-        h.holdKinds = Set.of();
-        assertThat(h.held).as("control: the removal is in flight").isNotEmpty();
+        holding(h, SubmitKind.BLUEPRINT_REMOVAL, RebuildEquivalenceTest::delete);
     }
 
     private static void deletedStillUnloading(FsmHarness h) {
@@ -693,6 +825,60 @@ class RebuildEquivalenceTest {
         workers(h);
         workerLeaves(h);
         play(h, 1);
+    }
+
+    /// Committed rows no other state holds: a schema lock, the cluster config, the admission high-water, a receipt and a declared route.
+    private static void otherRows(FsmHarness h) {
+        running(h);
+        h.seed(new SchemaMigrationLockKey("ds"),
+               new SchemaMigrationLockValue("ds", CORE_1, h.wallMs, h.wallMs + 60_000L, 1L));
+        h.seed(ClusterConfigKey.CURRENT,
+               new ClusterConfigValue(Option.some(COMMUNITY_TOML), "test", "1.0.0", List.of(), 3, 3, "forge", 1L, 0L));
+        h.seed(AdmissionEpochKey.INSTANCE, new AdmissionEpochValue(7L));
+        h.seed(new DirectiveReceiptKey(CORE_1), new DirectiveReceiptValue(ActivationDirectiveValue.CORE));
+        h.seed(new DeclaredRouteKey(ORDERS, "GET", "/orders"),
+               new DeclaredRouteValue(app("1.0.0").asString(), "attempt-1.0.0", new RouteState.Published()));
+        h.drain();
+    }
+
+    private static void goalsInFlight(FsmHarness h) {
+        holding(h, SubmitKind.GOALS, RebuildEquivalenceTest::published);
+    }
+
+    /// Two deployed versions and no committed target: here the owner index alone names the owner.
+    private static void targetsInFlight(FsmHarness h) {
+        holding(h, SubmitKind.TARGETS, held -> deployBoth(held, "1.0.0", ORDERS, "2.0.0", ORDERS_V2));
+    }
+
+    private static void olderTargetsInFlight(FsmHarness h) {
+        holding(h, SubmitKind.TARGETS, held -> deployBoth(held, "2.0.0", ORDERS_V2, "1.0.0", ORDERS));
+    }
+
+    private static void deployBoth(FsmHarness h,
+                                   String first,
+                                   Artifact firstOrders,
+                                   String second,
+                                   Artifact secondOrders) {
+        deploy(h, first, firstOrders);
+        deploy(h, second, secondOrders);
+    }
+
+    private static void departureInFlight(FsmHarness h) {
+        running(h);
+        holding(h, SubmitKind.DEPARTURE, RebuildEquivalenceTest::depart);
+    }
+
+    /// The worker's DEPARTED record stands, because the cleanup that retires it did not commit.
+    private static void cleanupLost(FsmHarness h) {
+        workers(h);
+        holding(h, SubmitKind.CLEANUP, RebuildEquivalenceTest::workerLeaves);
+    }
+
+    private static void holding(FsmHarness h, SubmitKind kind, Consumer<FsmHarness> step) {
+        h.holdKinds = Set.of(kind);
+        step.accept(h);
+        h.holdKinds = Set.of();
+        assertThat(h.held).as("control: %s is in flight", kind).isNotEmpty();
     }
 
     private static BlueprintId app(String version) {
