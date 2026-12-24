@@ -484,10 +484,14 @@ final class DeparturePushRun {
         enumeratedKeys++;
     }
 
+    /// Under `transitions`, L as it is NOW: the drain set this node was told, itself, and every target that answered "draining"
+    /// ([#lost]). That answer may come before the drain set names the target; without it a key whose only deliverer refused would
+    /// have no other target planned.
     private Set<NodeId> leavingSet() {
         var leaving = new HashSet<>(drainSet.get());
 
         leaving.add(node.nodeId());
+        leaving.addAll(lost);
 
         return Set.copyOf(leaving);
     }
