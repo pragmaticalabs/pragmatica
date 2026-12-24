@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.stream.IntStream;
 
 import org.pragmatica.aether.node.ManageableNode;
+import org.pragmatica.aether.node.NodeCodecs;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -20,8 +21,8 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.messaging.MessageRouter;
-import org.pragmatica.serialization.Deserializer;
-import org.pragmatica.serialization.Serializer;
+import org.pragmatica.serialization.FrameworkCodecs;
+import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.utility.ULID;
 
 import static org.mockito.ArgumentMatchers.anyList;
@@ -32,8 +33,10 @@ import static org.mockito.Mockito.when;
 /// than the newer write, which is committed first, and nothing of it is applied. Reads (`Get`) are never refused.
 final class LateSubmissions {
     static final NodeId SELF = new NodeId("node-self");
+    /// The codec of a node: a batch id hashes the encoded commands, so a stub that encodes nothing cannot make a batch.
+    private static final SliceCodec NODE_CODEC = NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs());
 
-    final KVStore<AetherKey, AetherValue> store = new KVStore<>(MessageRouter.mutable(), mock(Serializer.class), mock(Deserializer.class));
+    final KVStore<AetherKey, AetherValue> store = new KVStore<>(MessageRouter.mutable(), NODE_CODEC, NODE_CODEC);
     /// Every submission that carries a write, refused ones included.
     final List<List<KVCommand<AetherKey>>> writes = new ArrayList<>();
     private final Deque<List<KVCommand<AetherKey>>> newer = new ArrayDeque<>();
