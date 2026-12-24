@@ -1122,7 +1122,7 @@ class RebuildEquivalenceTest {
         publishNext(h, "2.0.0", "a2", Option.none(), ORDERS_V2);
         play(h, SETTLED);
         assertThat(outcomeOf(h, "2.0.0").status()).as("control: 2.0.0 is closed").isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
-        assertThat(h.store.containsKey(new DeploymentApplyKey(app("1.0.0")))).as("control: 1.0.0 is open").isTrue();
+        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("control: 1.0.0 is open").isTrue();
         changeLeader(h, Order.SORTED);
 
         assertThat(targetsWhilePlaying(h)).as("the target never moves").hasSize(1);
@@ -1277,7 +1277,7 @@ class RebuildEquivalenceTest {
 
     private static void assertOvertakenApplyEnded(FsmHarness h) {
         assertThat(versionOf(h, ORDERS)).as("2.0.0 still runs").isEqualTo(Option.some(ORDERS_V2.version()));
-        assertThat(h.store.containsKey(new DeploymentApplyKey(app("1.0.0")))).as("the apply of 1.0.0 is open").isFalse();
+        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("the apply of 1.0.0 is open").isFalse();
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
         assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo("apply-deadline-exceeded: overtaken by org.example:app:2.0.0");
     }
