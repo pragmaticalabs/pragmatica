@@ -41,12 +41,6 @@ class ClusterApplyCommand implements Callable<Integer> {
     @CommandLine.Option(names = "--dry-run", description = "Show what an apply would do; nothing is stored")
     private boolean dryRun;
 
-    @CommandLine.Option(names = "--yes", description = "Skip confirmation prompt")
-    private boolean skipConfirmation;
-
-    @CommandLine.Option(names = "--full-check", description = "Run full network pre-flight checks before apply")
-    private boolean fullCheck;
-
     @CommandLine.ParentCommand
     private ClusterCommand parent;
 
