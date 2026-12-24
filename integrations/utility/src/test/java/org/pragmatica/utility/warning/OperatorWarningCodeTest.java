@@ -753,4 +753,19 @@ class OperatorWarningCodeTest {
         assertThat(OperatorWarningCode.ROUTE_UNPUBLISH_AWAIT_SETTLED.subsystem()).isEqualTo("deployment");
         assertThat(OperatorWarningCode.ROUTE_UNPUBLISH_AWAIT_SETTLED.recoveryOf().unwrap()).isEqualTo(OperatorWarningCode.ROUTE_UNPUBLISH_AWAIT_EXPIRED);
     }
+
+    /// #4470: the literals are alert keys. The two refusals are WARNING; the retirement is a record and closes nothing.
+    @Test
+    void streamCatalog_refusalsAreWarnings_andARetirementIsAnInfoRecord() {
+        assertThat(OperatorWarningCode.STREAM_CATALOG_ENTRY_REFUSED.code()).isEqualTo("stream-catalog-entry-refused");
+        assertThat(OperatorWarningCode.STREAM_CATALOG_ENTRY_REFUSED.level()).isEqualTo(WarningLevel.WARNING);
+        assertThat(OperatorWarningCode.STREAM_CATALOG_ENTRY_REFUSED.subsystem()).isEqualTo("stream-catalog");
+        assertThat(OperatorWarningCode.STREAM_SETTINGS_CHANGE_REFUSED.code()).isEqualTo("stream-settings-change-refused");
+        assertThat(OperatorWarningCode.STREAM_SETTINGS_CHANGE_REFUSED.level()).isEqualTo(WarningLevel.WARNING);
+        assertThat(OperatorWarningCode.STREAM_SETTINGS_CHANGE_REFUSED.subsystem()).isEqualTo("stream-catalog");
+        assertThat(OperatorWarningCode.STREAM_DEFINITION_RETIRED.code()).isEqualTo("stream-definition-retired");
+        assertThat(OperatorWarningCode.STREAM_DEFINITION_RETIRED.level()).isEqualTo(WarningLevel.INFO);
+        assertThat(OperatorWarningCode.STREAM_DEFINITION_RETIRED.subsystem()).isEqualTo("stream-catalog");
+        assertThat(OperatorWarningCode.STREAM_DEFINITION_RETIRED.recoveryOf().isEmpty()).isTrue();
+    }
 }

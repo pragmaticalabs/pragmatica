@@ -1368,6 +1368,16 @@ public enum OperatorWarningCode {
     /// the core has now handshaken and agrees on every label the cluster requires to agree, so the node goes on to sync. Raised only
     /// after the warning was, once per wait episode.
     CONSENSUS_QUORUM_COMPLETE("consensus-quorum-complete", "consensus", WarningLevel.INFO, CONSENSUS_QUORUM_INCOMPLETE),
+    /// A committed stream configuration gets no stream catalog entry (#4470): its name is no stream address, it carries no incarnation, its shape is
+    /// not positive, another configuration of the same address has the entry, or a newer version wrote the stored definition. Raised by the leader,
+    /// once per leadership and reason. Subject is the stored configuration name.
+    STREAM_CATALOG_ENTRY_REFUSED("stream-catalog-entry-refused", "stream-catalog", WarningLevel.WARNING),
+    /// The committed configuration of a stream asks for a change an existing stream cannot take (#4470), so its catalog entry keeps the earlier
+    /// settings. Raised by the leader, once per leadership while the difference lasts. Subject is the stored configuration name.
+    STREAM_SETTINGS_CHANGE_REFUSED("stream-settings-change-refused", "stream-catalog", WarningLevel.WARNING),
+    /// The leader retired the catalog entry of a stream whose committed configuration is gone (#4470). INFO: a record of the end of the stream,
+    /// it opens no alarm. Subject is the stream address.
+    STREAM_DEFINITION_RETIRED("stream-definition-retired", "stream-catalog", WarningLevel.INFO),
     /// The recovery of [#ROUTE_UNPUBLISH_AWAIT_EXPIRED], same subject: the removal that outlived the bound has settled (success or failure).
     /// Published by the node that raised the warning, only after its published warning.
     ROUTE_UNPUBLISH_AWAIT_SETTLED("route-unpublish-await-settled",
