@@ -629,7 +629,8 @@ public sealed interface Blueprints {
     // -- step 1: the awaited-target watch (#1109, B-036) ------------------------------------------------------------
     /// A target put that has not committed is watched. Once the artifact has waited for the bound, the operator is told
     /// once, and the put is re-submitted at most once per bound while the blueprint is still desired (6.2: 1 per 2 min).
-    /// A put whose target committed, or whose blueprint is gone, is forgotten and the wait ends.
+    /// A put whose target committed, or whose blueprint is gone, is forgotten and the wait ends. So is a put over a target that committed
+    /// meanwhile and that its blueprint may not change: a re-send expects the target the mirror holds now, so it would replace it.
     static ClusterModel sweepAwaited(ClusterModel m, Ctx ctx) {
         var bound = ctx.settings().timing().awaitedTarget();
 
@@ -654,15 +655,16 @@ public sealed interface Blueprints {
         var artifact = base.withVersion(pending.currentVersion());
 
         if (permits(m, artifact) || !m.blueprintsByArtifact.containsKey(artifact) || !ownerPublished(m, pending)) {
-            endAwaited(m,
-                       ctx,
-                       artifact,
-                       permits(m, artifact)
-                       ? "the committed target now names it"
-                       : "the blueprint is no longer desired");
-            m.pendingTargetPuts = m.pendingTargetPuts.remove(base);
+            return forgetPending(m,
+                                 ctx,
+                                 artifact,
+                                 permits(m, artifact)
+                                 ? "the committed target now names it"
+                                 : "the blueprint is no longer desired");
+        }
 
-            return m;
+        if (!ownerMayWriteTarget(m, base, pending)) {
+            return forgetPending(m, ctx, artifact, "the committed target does not name its blueprint");
         }
 
         var existing = m.awaitedTargets.get(artifact).or(new AwaitedTarget(ctx.nowMs(), false, ctx.nowMs()));
@@ -698,6 +700,19 @@ public sealed interface Blueprints {
         return pending.owningBlueprint()
                       .filter(m.blueprints::containsKey)
                       .isPresent();
+    }
+
+    private static boolean ownerMayWriteTarget(ClusterModel m, ArtifactBase base, SliceTargetValue pending) {
+        return pending.owningBlueprint()
+                      .filter(owner -> mayWriteTarget(m, owner, base))
+                      .isPresent();
+    }
+
+    private static ClusterModel forgetPending(ClusterModel m, Ctx ctx, Artifact artifact, String why) {
+        endAwaited(m, ctx, artifact, why);
+        m.pendingTargetPuts = m.pendingTargetPuts.remove(artifact.base());
+
+        return m;
     }
 
     private static ClusterModel endAwaited(ClusterModel m, Ctx ctx, Artifact artifact, String why) {
