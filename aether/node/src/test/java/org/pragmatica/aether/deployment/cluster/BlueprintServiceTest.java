@@ -105,6 +105,7 @@ import java.util.function.Supplier;
 import java.util.jar.Attributes;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
+import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 
 import static org.pragmatica.aether.api.ManagementApiResponses.BlueprintStatusResponse;
@@ -815,15 +816,11 @@ class BlueprintServiceTest {
             // apply, repairing the end state while silently losing #759's same-batch property. The
             // retry makes the system robust in a way that hid the breakage from the mutation that
             // used to catch it, and this line is what restores the discrimination.
-            assertThat(batchesContainingBoth(blueprintKey, outcomeKey).getFirst()
-                                                                      .stream()
-                                                                      .filter(command -> outcomeKey.equals(command.key()))
-                                                                      .toList())
-                    .as("the outcome write in that batch must be a Put of the apply-start record — a "
-                        + "Remove satisfies the key-level assertion above while leaving the record to "
-                        + "be written later, outside the batch #759 guarantees")
-                    .singleElement()
-                    .isInstanceOf(KVCommand.Put.class);
+            assertThat(outcomeWrites(batchesContainingBoth(blueprintKey, outcomeKey).getFirst(), blueprintKey, outcomeKey))
+                    .as("the outcome write in the blueprint's transaction must put the apply-start record — a "
+                        + "removal satisfies the key-level assertion above while leaving the record to "
+                        + "be written later, outside the commit #759 guarantees")
+                    .containsExactly(Option.some(AetherValue.DeploymentOutcomeStatus.IN_PROGRESS));
         }
 
         /// The same grouping on the deletion path (`removeFromStore`). A blueprint whose
@@ -994,7 +991,7 @@ class BlueprintServiceTest {
                 public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands) {
                     Promise<List<R>> applied = super.apply(commands);
 
-                    if (!raced[0] && commands.stream().anyMatch(command -> blueprintKey.equals(command.key()))) {
+                    if (!raced[0] && commands.stream().anyMatch(command -> touches(command, blueprintKey))) {
                         raced[0] = true;
                         var published = (AetherValue.AppBlueprintValue) liveStore.get(blueprintKey).unwrap();
 
@@ -1101,6 +1098,26 @@ class BlueprintServiceTest {
             return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
                    ? transaction.mutations().stream().anyMatch(mutation -> key.equals(mutation.key()))
                    : key.equals(command.key());
+        }
+
+        /// The status each mutation of `outcomeKey` puts, within the transactions that write `blueprintKey`;
+        /// empty for a removal.
+        private static List<Option<AetherValue.DeploymentOutcomeStatus>> outcomeWrites(List<KVCommand<AetherKey>> batch,
+                                                                                       AetherKey blueprintKey,
+                                                                                       AetherKey outcomeKey) {
+            return batch.stream()
+                        .filter(command -> touches(command, blueprintKey))
+                        .flatMap(command -> mutationsOf(command))
+                        .filter(mutation -> outcomeKey.equals(mutation.key()))
+                        .map(mutation -> mutation.replacement()
+                                                 .map(value -> ((AetherValue.DeploymentOutcomeValue) value).status()))
+                        .toList();
+        }
+
+        private static Stream<? extends KVCommand.Mutation<?, ?>> mutationsOf(KVCommand<AetherKey> command) {
+            return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
+                   ? transaction.mutations().stream()
+                   : Stream.empty();
         }
 
         private void seedFailedOutcome(TestKVStore targetStore, BlueprintId id) {
