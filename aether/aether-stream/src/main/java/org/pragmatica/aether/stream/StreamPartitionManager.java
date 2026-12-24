@@ -36,6 +36,7 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 
 import org.pragmatica.aether.slice.ConsistencyMode;
 import org.pragmatica.aether.slice.HotWindowDeclaration;
@@ -50,6 +51,7 @@ import org.pragmatica.aether.slice.fence.OwnershipDomain;
 import org.pragmatica.aether.slice.fence.OwnershipEpochHighWater;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.EntityCheckpointKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EpochStart;
@@ -2200,17 +2202,20 @@ public final class StreamPartitionManager implements AutoCloseable {
         entries.appliedConfigs().remove(streamName);
 
         return option(streams.remove(streamName)).toResult(new StreamError.StreamNotFound(streamName))
-                     .flatMap(this::closeAndRelease)
-                     .onSuccess(_ -> publishStreamConfigRemoval(streamName));
+                     .flatMap(entry -> destroyEntry(streamName, entry));
+    }
+
+    private Result<Unit> destroyEntry(String streamName, StreamEntry entry) {
+        return closeAndRelease(entry).onSuccess(_ -> publishStreamConfigRemoval(streamName, some(entry.config())));
     }
 
     /// #2627: the Remove joins the name's commit lane ([#inLane]), so it is submitted only after an in-flight
     /// config `Put` of the same name (a publish-path auto-create whose wait elapsed) has settled — the Remove can no
     /// longer commit first and leave that `Put` to re-hydrate a ghost stream. A `createStream` that follows queues
-    /// behind this Remove the same way.
+    /// behind this Remove the same way. `held` is the config of the entry this node dropped, none when it held no ring.
     @Contract
-    private void publishStreamConfigRemoval(String streamName) {
-        clusterNode.onPresent(node -> inLane(streamName, () -> applyRemoveCommand(node, streamName)));
+    private void publishStreamConfigRemoval(String streamName, Option<StreamConfig> held) {
+        clusterNode.onPresent(node -> inLane(streamName, () -> applyRemoveCommand(node, streamName, held)));
     }
 
     /// #3796: a destroy at a node that holds no ring for the stream. The caller has established, from the catalog, that the stream
@@ -2218,7 +2223,7 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// down ([#onStreamConfigRemove], which also drops the applied life). Without a cluster node (minimal runtime) no removal is
     /// submitted, as in [#destroyStream].
     public Result<Unit> destroyUnmaterialized(String streamName) {
-        publishStreamConfigRemoval(streamName);
+        publishStreamConfigRemoval(streamName, none());
 
         return Result.unitResult();
     }
@@ -2553,15 +2558,54 @@ public final class StreamPartitionManager implements AutoCloseable {
         abstract Result<Unit> republished();
     }
 
-    private Promise<Unit> applyRemoveCommand(ClusterNode<KVCommand<AetherKey>> node, String streamName) {
-        var key = StreamConfigKey.streamConfigKey(streamName);
-        var remove = new KVCommand.Remove<AetherKey>(key);
-
-        return node.apply(List.of(remove))
+    private Promise<Unit> applyRemoveCommand(ClusterNode<KVCommand<AetherKey>> node,
+                                             String streamName,
+                                             Option<StreamConfig> held) {
+        return node.apply(removeCommands(streamName, held))
                    .onFailure(cause -> log.warn("Failed to publish stream config removal for {}: {}",
                                                 streamName,
                                                 cause.message()))
                    .mapToUnit();
+    }
+
+    /// #1657: the checkpoint pointers of an entity log are removed in the batch that removes its config. A pointer is fenced to the
+    /// highest offset it ever held, so one left behind would refuse every checkpoint of a log created again under the same name until
+    /// that log passed the old offset, and the retention floor would trust it. Never removed on create: a create that loses to another
+    /// one would remove the pointers of the winner's life.
+    ///
+    /// Limit: a pointer put submitted before the destroy and ordered after it still lands.
+    private List<KVCommand<AetherKey>> removeCommands(String streamName, Option<StreamConfig> held) {
+        var config = Stream.<AetherKey> of(StreamConfigKey.streamConfigKey(streamName));
+
+        return Stream.concat(config,
+                             checkpointPointers(streamName, held))
+                     .<KVCommand<AetherKey>> map(KVCommand.Remove::new)
+                     .toList();
+    }
+
+    private Stream<AetherKey> checkpointPointers(String streamName, Option<StreamConfig> held) {
+        return streamName.startsWith(ENTITY_STREAM_PREFIX)
+               ? checkpointPointers(streamName, partitionsToRemove(streamName, held))
+               : Stream.empty();
+    }
+
+    private static Stream<AetherKey> checkpointPointers(String streamName, int partitions) {
+        var keyspace = streamName.substring(ENTITY_STREAM_PREFIX.length());
+
+        return IntStream.range(0, partitions).mapToObj(partition -> EntityCheckpointKey.entityCheckpointKey(keyspace,
+                                                                                                            partition));
+    }
+
+    /// The committed count, else the count of the entry this node dropped. With neither the config removal still goes out and the
+    /// pointers stay, named by the WARN.
+    private int partitionsToRemove(String streamName, Option<StreamConfig> held) {
+        return committedConfigSource.committedConfig(streamName)
+                                    .orElse(held)
+                                    .map(StreamConfig::partitions)
+                                    .onEmpty(() -> log.warn("Stream '{}' is removed but its partition count is not known on this node:"
+                                                           + " its checkpoint pointers stay",
+                                                            streamName))
+                                    .or(0);
     }
 
     /// Test-only seam (#2972): called with the stream name at the start of [#onStreamConfigPut], before the stream is
