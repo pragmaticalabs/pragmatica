@@ -61,9 +61,9 @@ class AetherCliEndpointPrecedenceTest {
 
     @BeforeEach
     void listeners() throws IOException {
-        context = listener(contextRequests);
-        explicit = listener(explicitRequests);
-        variable = listener(variableRequests);
+        context = listener(contextRequests, "fresh");
+        explicit = listener(explicitRequests, "other");
+        variable = listener(variableRequests, "fresh");
     }
 
     @AfterEach
@@ -73,7 +73,7 @@ class AetherCliEndpointPrecedenceTest {
         variable.stop(0);
     }
 
-    private static HttpServer listener(List<String> requests) throws IOException {
+    private static HttpServer listener(List<String> requests, String clusterName) throws IOException {
         var server = HeldPort.httpServer();
 
         server.createContext("/",
@@ -84,7 +84,8 @@ class AetherCliEndpointPrecedenceTest {
                                              + " key=" + exchange.getRequestHeaders()
                                                                  .getFirst("X-API-Key"));
                                  var body = responseFor(exchange.getRequestMethod(),
-                                                        exchange.getRequestURI().getPath()).getBytes(StandardCharsets.UTF_8);
+                                                        exchange.getRequestURI().getPath(),
+                                                        clusterName).getBytes(StandardCharsets.UTF_8);
 
                                  exchange.sendResponseHeaders(200, body.length);
                                  exchange.getResponseBody()
@@ -96,7 +97,12 @@ class AetherCliEndpointPrecedenceTest {
         return server;
     }
 
-    private static String responseFor(String method, String path) {
+    /// `cluster destroy` acts only on a node whose status names the cluster it was asked to destroy (#1032).
+    private static String responseFor(String method, String path, String clusterName) {
+        if (method.equals("GET") && path.endsWith("/cluster/status")) {
+            return "{\"clusterName\":\"" + clusterName + "\"}";
+        }
+
         return method.equals("GET") && path.endsWith("/cluster/keys")
                ? ONE_ACTIVE_KEY
                : "{}";

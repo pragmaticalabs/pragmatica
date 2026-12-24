@@ -6,14 +6,14 @@ admit|external=false|role=Worker|ledger=none -> none
 admit|external=false|role=Worker|ledger=3/5/false -> none
 admit|external=false|role=Worker|ledger=3/5/true -> none
 admit|external=false|role=Worker|ledger=0/1/true -> none
-admit|external=true|role=core|ledger=none -> capacity-reservation/repl-1 E:absent -> R:CapacityReservationValue[sourceName=east, sourceBinding=external-uncounted, intendedRole=core, phase=DISPATCHED]
-admit|external=true|role=core|ledger=3/5/false -> capacity-reservation/repl-1 E:absent -> R:CapacityReservationValue[sourceName=east, sourceBinding=external-uncounted, intendedRole=core, phase=DISPATCHED]
-admit|external=true|role=core|ledger=3/5/true -> capacity-reservation/repl-1 E:absent -> R:CapacityReservationValue[sourceName=east, sourceBinding=, intendedRole=core, phase=DISPATCHED] ; capacity-ledger/current E:CapacityLedgerValue[allocated=3, version=5, inventoryComplete=true] -> R:CapacityLedgerValue[allocated=4, version=6, inventoryComplete=true]
-admit|external=true|role=core|ledger=0/1/true -> capacity-reservation/repl-1 E:absent -> R:CapacityReservationValue[sourceName=east, sourceBinding=, intendedRole=core, phase=DISPATCHED] ; capacity-ledger/current E:CapacityLedgerValue[allocated=0, version=1, inventoryComplete=true] -> R:CapacityLedgerValue[allocated=1, version=2, inventoryComplete=true]
-admit|external=true|role=Worker|ledger=none -> capacity-reservation/repl-1 E:absent -> R:CapacityReservationValue[sourceName=east, sourceBinding=external-uncounted, intendedRole=worker, phase=DISPATCHED]
-admit|external=true|role=Worker|ledger=3/5/false -> capacity-reservation/repl-1 E:absent -> R:CapacityReservationValue[sourceName=east, sourceBinding=external-uncounted, intendedRole=worker, phase=DISPATCHED]
-admit|external=true|role=Worker|ledger=3/5/true -> capacity-reservation/repl-1 E:absent -> R:CapacityReservationValue[sourceName=east, sourceBinding=, intendedRole=worker, phase=DISPATCHED] ; capacity-ledger/current E:CapacityLedgerValue[allocated=3, version=5, inventoryComplete=true] -> R:CapacityLedgerValue[allocated=4, version=6, inventoryComplete=true]
-admit|external=true|role=Worker|ledger=0/1/true -> capacity-reservation/repl-1 E:absent -> R:CapacityReservationValue[sourceName=east, sourceBinding=, intendedRole=worker, phase=DISPATCHED] ; capacity-ledger/current E:CapacityLedgerValue[allocated=0, version=1, inventoryComplete=true] -> R:CapacityLedgerValue[allocated=1, version=2, inventoryComplete=true]
+admit|external=true|role=core|ledger=none -> capacity-reservation/repl-1 E:absent -> R:CapacityReservationValue[sourceName=east, sourceBinding=external-uncounted, intendedRole=core, phase=DISPATCHED, instanceId=None()]
+admit|external=true|role=core|ledger=3/5/false -> capacity-reservation/repl-1 E:absent -> R:CapacityReservationValue[sourceName=east, sourceBinding=external-uncounted, intendedRole=core, phase=DISPATCHED, instanceId=None()]
+admit|external=true|role=core|ledger=3/5/true -> capacity-reservation/repl-1 E:absent -> R:CapacityReservationValue[sourceName=east, sourceBinding=, intendedRole=core, phase=DISPATCHED, instanceId=None()] ; capacity-ledger/current E:CapacityLedgerValue[allocated=3, version=5, inventoryComplete=true] -> R:CapacityLedgerValue[allocated=4, version=6, inventoryComplete=true]
+admit|external=true|role=core|ledger=0/1/true -> capacity-reservation/repl-1 E:absent -> R:CapacityReservationValue[sourceName=east, sourceBinding=, intendedRole=core, phase=DISPATCHED, instanceId=None()] ; capacity-ledger/current E:CapacityLedgerValue[allocated=0, version=1, inventoryComplete=true] -> R:CapacityLedgerValue[allocated=1, version=2, inventoryComplete=true]
+admit|external=true|role=Worker|ledger=none -> capacity-reservation/repl-1 E:absent -> R:CapacityReservationValue[sourceName=east, sourceBinding=external-uncounted, intendedRole=worker, phase=DISPATCHED, instanceId=None()]
+admit|external=true|role=Worker|ledger=3/5/false -> capacity-reservation/repl-1 E:absent -> R:CapacityReservationValue[sourceName=east, sourceBinding=external-uncounted, intendedRole=worker, phase=DISPATCHED, instanceId=None()]
+admit|external=true|role=Worker|ledger=3/5/true -> capacity-reservation/repl-1 E:absent -> R:CapacityReservationValue[sourceName=east, sourceBinding=, intendedRole=worker, phase=DISPATCHED, instanceId=None()] ; capacity-ledger/current E:CapacityLedgerValue[allocated=3, version=5, inventoryComplete=true] -> R:CapacityLedgerValue[allocated=4, version=6, inventoryComplete=true]
+admit|external=true|role=Worker|ledger=0/1/true -> capacity-reservation/repl-1 E:absent -> R:CapacityReservationValue[sourceName=east, sourceBinding=, intendedRole=worker, phase=DISPATCHED, instanceId=None()] ; capacity-ledger/current E:CapacityLedgerValue[allocated=0, version=1, inventoryComplete=true] -> R:CapacityLedgerValue[allocated=1, version=2, inventoryComplete=true]
 settle|phase=PROVISIONING|mode=EXTERNAL|reservation=none -> none
 settle|phase=PROVISIONING|mode=EXTERNAL|reservation=DISPATCHED//east/core -> none
 settle|phase=PROVISIONING|mode=EXTERNAL|reservation=DISPATCHED/bind/east/core -> none
@@ -171,8 +171,8 @@ settle|phase=RETIRING_OLD|mode=CTM|reservation=UNKNOWN//east/core -> none
 settle|phase=RETIRING_OLD|mode=CTM|reservation=UNKNOWN/bind/east/core -> none
 settle|phase=RETIRING_OLD|mode=CTM|reservation=UNKNOWN/external-uncounted/east/core -> none
 settle|phase=DONE|mode=EXTERNAL|reservation=none -> none
-settle|phase=DONE|mode=EXTERNAL|reservation=DISPATCHED//east/core -> capacity-reservation/repl-1 E:CapacityReservationValue[sourceName=east, sourceBinding=, intendedRole=core, phase=DISPATCHED] -> R:CapacityReservationValue[sourceName=east, sourceBinding=, intendedRole=core, phase=OBSERVED]
-settle|phase=DONE|mode=EXTERNAL|reservation=DISPATCHED/bind/east/core -> capacity-reservation/repl-1 E:CapacityReservationValue[sourceName=east, sourceBinding=bind, intendedRole=core, phase=DISPATCHED] -> R:CapacityReservationValue[sourceName=east, sourceBinding=bind, intendedRole=core, phase=OBSERVED]
+settle|phase=DONE|mode=EXTERNAL|reservation=DISPATCHED//east/core -> capacity-reservation/repl-1 E:CapacityReservationValue[sourceName=east, sourceBinding=, intendedRole=core, phase=DISPATCHED, instanceId=None()] -> R:CapacityReservationValue[sourceName=east, sourceBinding=, intendedRole=core, phase=OBSERVED, instanceId=None()]
+settle|phase=DONE|mode=EXTERNAL|reservation=DISPATCHED/bind/east/core -> capacity-reservation/repl-1 E:CapacityReservationValue[sourceName=east, sourceBinding=bind, intendedRole=core, phase=DISPATCHED, instanceId=None()] -> R:CapacityReservationValue[sourceName=east, sourceBinding=bind, intendedRole=core, phase=OBSERVED, instanceId=None()]
 settle|phase=DONE|mode=EXTERNAL|reservation=DISPATCHED/external-uncounted/east/core -> none
 settle|phase=DONE|mode=EXTERNAL|reservation=OBSERVED//east/core -> none
 settle|phase=DONE|mode=EXTERNAL|reservation=OBSERVED/bind/east/core -> none
@@ -197,9 +197,9 @@ settle|phase=DONE|mode=CTM|reservation=UNKNOWN//east/core -> none
 settle|phase=DONE|mode=CTM|reservation=UNKNOWN/bind/east/core -> none
 settle|phase=DONE|mode=CTM|reservation=UNKNOWN/external-uncounted/east/core -> none
 settle|phase=ROLLED_BACK|mode=EXTERNAL|reservation=none -> none
-settle|phase=ROLLED_BACK|mode=EXTERNAL|reservation=DISPATCHED//east/core -> capacity-reservation/repl-1 E:CapacityReservationValue[sourceName=east, sourceBinding=, intendedRole=core, phase=DISPATCHED] -> R:CapacityReservationValue[sourceName=east, sourceBinding=, intendedRole=core, phase=RELEASED]
-settle|phase=ROLLED_BACK|mode=EXTERNAL|reservation=DISPATCHED/bind/east/core -> capacity-reservation/repl-1 E:CapacityReservationValue[sourceName=east, sourceBinding=bind, intendedRole=core, phase=DISPATCHED] -> R:CapacityReservationValue[sourceName=east, sourceBinding=bind, intendedRole=core, phase=RELEASED]
-settle|phase=ROLLED_BACK|mode=EXTERNAL|reservation=DISPATCHED/external-uncounted/east/core -> capacity-reservation/repl-1 E:CapacityReservationValue[sourceName=east, sourceBinding=external-uncounted, intendedRole=core, phase=DISPATCHED] -> del
+settle|phase=ROLLED_BACK|mode=EXTERNAL|reservation=DISPATCHED//east/core -> capacity-reservation/repl-1 E:CapacityReservationValue[sourceName=east, sourceBinding=, intendedRole=core, phase=DISPATCHED, instanceId=None()] -> R:CapacityReservationValue[sourceName=east, sourceBinding=, intendedRole=core, phase=RELEASED, instanceId=None()]
+settle|phase=ROLLED_BACK|mode=EXTERNAL|reservation=DISPATCHED/bind/east/core -> capacity-reservation/repl-1 E:CapacityReservationValue[sourceName=east, sourceBinding=bind, intendedRole=core, phase=DISPATCHED, instanceId=None()] -> R:CapacityReservationValue[sourceName=east, sourceBinding=bind, intendedRole=core, phase=RELEASED, instanceId=None()]
+settle|phase=ROLLED_BACK|mode=EXTERNAL|reservation=DISPATCHED/external-uncounted/east/core -> capacity-reservation/repl-1 E:CapacityReservationValue[sourceName=east, sourceBinding=external-uncounted, intendedRole=core, phase=DISPATCHED, instanceId=None()] -> del
 settle|phase=ROLLED_BACK|mode=EXTERNAL|reservation=OBSERVED//east/core -> none
 settle|phase=ROLLED_BACK|mode=EXTERNAL|reservation=OBSERVED/bind/east/core -> none
 settle|phase=ROLLED_BACK|mode=EXTERNAL|reservation=OBSERVED/external-uncounted/east/core -> none
