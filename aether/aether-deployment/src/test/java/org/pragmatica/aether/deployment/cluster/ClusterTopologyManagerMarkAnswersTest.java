@@ -30,6 +30,7 @@ import org.pragmatica.aether.environment.InstanceInfo;
 import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.aether.environment.InstanceType;
 import org.pragmatica.aether.environment.ProvisionSpec;
+import org.pragmatica.aether.config.cluster.NodeRole;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.UnconfirmedTerminationKey;
@@ -111,6 +112,8 @@ class ClusterTopologyManagerMarkAnswersTest {
     private final AtomicReference<Runnable> onNextMarksRead = new AtomicReference<>(() -> {});
 
     private final Set<NodeId> live = ConcurrentHashMap.newKeySet();
+    private final AtomicBoolean provisionsAccepted = new AtomicBoolean(false);
+    private final AtomicInteger provisions = new AtomicInteger();
     private final AtomicReference<Runnable> onNextLifeRead = new AtomicReference<>(() -> {});
     private final AtomicBoolean autoHealEnabled = new AtomicBoolean(true);
     private final AtomicReference<Option<String>> refusal = new AtomicReference<>(Option.none());
@@ -196,6 +199,47 @@ class ClusterTopologyManagerMarkAnswersTest {
         settle();
 
         assertWarnedAndMarked(1);
+    }
+
+    /// What "cleared" leaves behind, and the control of the two rows below: an empty listing is taken as the end of the instance, not as a doubt.
+    @Test
+    void cleared_emptyListingIsTakenAsTheEnd() {
+        clearedMarkOfANodeNeverSeen();
+
+        assertThat(ctm.reapRetired(LOST, SourceName.DEFAULT, false).await().isSuccess()).as("gone, by the operator's word").isTrue();
+    }
+
+    @Test
+    void cleared_thenJoinedAgain_emptyListingIsADoubtAgain() {
+        clearedMarkOfANodeNeverSeen();
+
+        ctm.onMembershipDecision(MembershipDecision.nodeJoined(LOST, List.of(SELF, LOST)));
+        settle();
+
+        assertThat(ctm.reapRetired(LOST, SourceName.DEFAULT, false).await().isFailure()).as("the clear was about an earlier life").isTrue();
+    }
+
+    @Test
+    void cleared_thenDispatchedAgainUnderTheSameId_emptyListingIsADoubtAgain() {
+        clearedMarkOfANodeNeverSeen();
+        provisionsAccepted.set(true);
+
+        ctm.provisionReplacement(LOST, Option.none(), Set.of(SELF), NodeRole.WORKER, SourceName.DEFAULT)
+           .await()
+           .onFailure(cause -> org.junit.jupiter.api.Assertions.fail(cause.message()));
+        awaitUntil(() -> provisions.get() == 1);
+        settle();
+
+        assertThat(ctm.reapRetired(LOST, SourceName.DEFAULT, false).await().isFailure()).as("the clear was about an earlier instance").isTrue();
+    }
+
+    /// The mark says a listing succeeded and showed nothing, so no evidence of an instance is left and only the clear speaks for it.
+    private void clearedMarkOfANodeNeverSeen() {
+        showNothing();
+        marks.put(LOST, new UnconfirmedTerminationValue("left by an earlier leader", false, true));
+        ctm.activate();
+        clear(DeleteNotice.BEFORE_THE_ANSWER);
+        settle();
     }
 
     @ParameterizedTest
@@ -1190,7 +1234,13 @@ class ClusterTopologyManagerMarkAnswersTest {
 
         @Override
         public Promise<InstanceInfo> provisionNode(ProvisionSpec spec) {
-            return EnvironmentError.operationNotSupported("provisionNode").promise();
+            if (!provisionsAccepted.get()) {
+                return EnvironmentError.operationNotSupported("provisionNode").promise();
+            }
+
+            provisions.incrementAndGet();
+
+            return Promise.success(instance("i-2"));
         }
 
         @Override

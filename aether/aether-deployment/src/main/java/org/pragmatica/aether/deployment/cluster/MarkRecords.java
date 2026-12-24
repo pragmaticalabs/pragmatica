@@ -128,6 +128,10 @@ record MarkRecords(ConcurrentHashMap<NodeId, MarkRecord> records, AtomicLong num
         return Option.option(records.remove(node)).or(MarkRecord.NONE);
     }
 
+    Option<MarkRecord> dispatched(NodeId node) {
+        return changed(node, MarkRecord::attested, MarkRecord::redispatched);
+    }
+
     Option<MarkRecord> decommissioned(NodeId node, long tenure) {
         var next = next(tenure);
 

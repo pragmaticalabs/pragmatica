@@ -1327,6 +1327,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
         // #1111: the source this create goes to, kept so a drop of the replacement can look the instance up where it was (to be) made.
         replacementSources.put(newNodeId, sourceName);
+        marks.dispatched(newNodeId);
         // #2811: read for the source this create goes to, so the entry the reconciler keeps carries this source's ceiling and no other's.
         var ceiling = ceilingOf(sourceName);
         var baseSpec = ProvisionSpec.provisionSpec(InstanceType.ON_DEMAND,

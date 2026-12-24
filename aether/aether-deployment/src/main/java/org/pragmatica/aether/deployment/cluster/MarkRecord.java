@@ -22,7 +22,8 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 /// - `marked`: the operator warning is open and its mark stands. `clearing`: the delete of that mark by an operator clear is in flight; the record is not
 ///   `marked` meanwhile, and is again if the delete fails ([MarkRecords#clearAnswered]). `adopted`: the mark came from the store at the activation. `stored`: the mark is known committed.
 /// - `seen`: a listing has shown an instance. `absent`: a listing succeeded and showed none. `instances`: the ids last listed.
-/// - `attested`: an operator cleared the mark, so an empty listing is the end of the instance and not a doubt. A listing that shows one ends it.
+/// - `attested`: an operator cleared the mark, so an empty listing is the end of the instance and not a doubt. A listing that shows one ends it, and so does
+///   a create dispatched under the node's id ([#redispatched]).
 /// - `confirmed`: the instances listed are confirmed gone.
 /// - `retryDue`, `refusalPending`: a retry of a failed or of a refused reap is scheduled. A clear keeps both: they are owed work, not the mark.
 /// - `parked`: a reap stopped or held, which the next SWIM FAULTY of the node starts again. It ends with a join (the record goes) and with the activation.
@@ -212,6 +213,11 @@ record MarkRecord(Attempt attempt,
                                                                    retryDue,
                                                                    refusalPending,
                                                                    instances);
+    }
+
+    /// A create under the node's id is going out: what an operator attested was about the instance before it. Nothing else changes, so the attempt is kept.
+    MarkRecord redispatched() {
+        return copy(attempt, closed, false, confirmed, retryDue, refusalPending, instances);
     }
 
     /// The delete the clear asked for committed. A warning raised while it was in flight has a mark of its own and stays, with the attempt that raised it.
