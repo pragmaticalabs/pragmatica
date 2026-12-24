@@ -112,6 +112,21 @@ class StorageFactoryKvMarkerConcurrentWriteTest {
         assertThat(committedMarker()).isEqualTo(Option.some(ENCRYPTED));
     }
 
+    /// A worker's mirror that does not show the newer write yet is not another mode: the committed marker is read through a core.
+    @Test
+    @Timeout(value = 60, unit = SECONDS)
+    void verifyKvMarker_completesOnAWorker_whoseMirrorDoesNotShowTheNewerWriteYet() {
+        var check = keylessCheck();
+        var mirror = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), NODE_CODEC, NODE_CODEC);
+        var kv = EncryptionMarkerKv.workerMarkerKv(mirror, commands -> route(commands, this::otherNodeFirst), () -> true, false);
+
+        assertCompleted(StorageFactory.verifyKvMarker(kv, check, ATTEMPT_TIMEOUT, FAST_BACKOFF, stopped::get), check);
+        assertThat(refusals.get()).isEqualTo(1);
+        assertThat(ownWrites.get()).isEqualTo(1);
+        assertThat(mirror.getTyped(MARKER_KEY, EncryptionMarkerValue.class)).isEqualTo(Option.none());
+        mirror.close();
+    }
+
     private Promise<List<Object>> otherNodeFirst(List<KVCommand<AetherKey>> own) {
         return otherNodeFirst(own, PLAINTEXT);
     }
@@ -159,12 +174,10 @@ class StorageFactoryKvMarkerConcurrentWriteTest {
         return kvStore.getTyped(MARKER_KEY, EncryptionMarkerValue.class);
     }
 
-    /// The read precondition's barrier rounds write nothing and are answered at once; `writes` orders the marker writes.
+    /// Barrier rounds and committed reads are applied at once, in their own slots; `writes` orders the marker writes.
     private Promise<Unit> verify(MarkerWrites writes, StorageFactory.EncryptionMarkerCheck check) {
         var kv = EncryptionMarkerKv.coreMarkerKv(kvStore,
-                                                 commands -> isBarrier(commands)
-                                                             ? Promise.success(List.of())
-                                                             : writes.apply(commands),
+                                                 commands -> route(commands, writes),
                                                  false,
                                                  () -> false,
                                                  () -> false);
@@ -172,9 +185,11 @@ class StorageFactoryKvMarkerConcurrentWriteTest {
         return StorageFactory.verifyKvMarker(kv, check, ATTEMPT_TIMEOUT, FAST_BACKOFF, stopped::get);
     }
 
-    private static boolean isBarrier(List<KVCommand<AetherKey>> commands) {
-        return commands.stream()
-                       .allMatch(KVCommand.Noop.class::isInstance);
+    private Promise<List<Object>> route(List<KVCommand<AetherKey>> commands, MarkerWrites writes) {
+        return commands.getFirst() instanceof KVCommand.FencedWrite<?, ?>
+               ? writes.apply(commands)
+               : kvStore.<Object> applyCommitted(kvStore.createBatch(commands), slot.incrementAndGet())
+                        .async();
     }
 
     private static void assertCompleted(Promise<Unit> outcome, StorageFactory.EncryptionMarkerCheck check) {
