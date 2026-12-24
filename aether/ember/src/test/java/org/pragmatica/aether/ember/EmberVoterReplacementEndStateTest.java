@@ -166,7 +166,10 @@ class EmberVoterReplacementEndStateTest {
     }
 
     private AetherNode silenceAVoter() {
-        var victim = cluster.allNodes().stream().filter(node -> !node.isLeader()).findFirst().orElseThrow();
+        var followers = cluster.allNodes().stream().filter(node -> !node.isLeader()).toList();
+
+        assertThat(followers).isNotEmpty();
+        var victim = followers.getFirst();
 
         assertThat(createsRequested).as("no replacement is asked for before the fault").hasValue(0);
         victim.blackhole(true);
