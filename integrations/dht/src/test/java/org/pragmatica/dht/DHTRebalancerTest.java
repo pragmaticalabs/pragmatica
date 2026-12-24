@@ -27,7 +27,6 @@ import org.pragmatica.consensus.topology.MembershipDecision;
 
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -52,7 +51,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.locks.LockSupport;
 import java.time.Duration;
 import org.pragmatica.lang.Promise;
-import org.pragmatica.testing.Pause;
 import org.pragmatica.testlogging.LogCapture;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.core.LogEvent;
@@ -547,46 +545,45 @@ class DHTRebalancerTest {
         private static final DHTConfig RF2 = new DHTConfig(2, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
         private static final DHTConfig RF3 = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
 
-        /// T3 (H1): 3 nodes at RF 3, one draining: both survivors hold the key, so a never-acked key is owed as REPLICATED: no
-        /// AT_RISK, and the report counts it apart from the sole copies (#3345: the class only shapes the events and the report).
+        /// T3 (#3256): 3 nodes at RF 3, one draining. The ring names both others as replicas, but neither ever answered: no evidence
+        /// of a copy, so the never-acked key is reported as a sole copy at risk.
         @Test
         @Timeout(20)
-        void pushOnDeparture_threeNodeRf3_neverAcked_isReplicated() {
+        void pushOnDeparture_threeNodeRf3_neverAcked_isAtRisk() {
             var ring = ConsistentHashRing.<NodeId>consistentHashRing();
             List.of(LOCAL, PEER_A, PEER_B).forEach(ring::addNode);
             var node = dhtNode(LOCAL, memoryStorageEngine(), ring, RF3);
             node.putLocal(key("t3"), value("payload")).await();
             var run = push(node, ScriptedNetwork.scripted((_, _) -> Reply.DROP), T(300, 0, 50), Set.of());
 
-            assertThat(run.recorder().atRisk()).isEmpty();
-            assertThat(run.recorder().incomplete()).containsExactly(new Incomplete(1, 0));
-            assertThat(run.report().soleCopyAtRisk()).isZero();
-            assertThat(run.report().replicatedAtRisk()).isEqualTo(1);
+            assertThat(run.recorder().atRisk()).as("owed at the deadline without another known holder").containsExactly(1);
+            assertThat(run.recorder().incomplete()).containsExactly(new Incomplete(1, 1));
+            assertThat(run.report().soleCopyAtRisk()).isEqualTo(1);
+            assertThat(run.report().replicatedAtRisk()).isZero();
             assertThat(run.elapsedMillis()).as("ends at its own window, never a sole extra").isLessThan(10_000);
         }
 
-        /// T4 (H1): five nodes at RF 3, a key with a newcomer: two survivors, replicated.
+        /// T4 (#3256): five nodes at RF 3, a key with a newcomer: the two silent ring replicas are no evidence.
         @Test
         @Timeout(20)
-        void pushOnDeparture_fiveNodeRf3_neverAcked_isReplicated() {
+        void pushOnDeparture_fiveNodeRf3_neverAcked_isAtRisk() {
             var ring = fiveNodeRing();
             var node = dhtNode(LOCAL, memoryStorageEngine(), ring, RF3);
             node.putLocal(keyIncluding(ring, 3, LOCAL, "t4"), value("payload")).await();
             var run = push(node, ScriptedNetwork.scripted((_, _) -> Reply.DROP), T(300, 0, 50), Set.of());
 
-            assertThat(run.recorder().atRisk()).isEmpty();
-            assertThat(run.recorder().incomplete()).containsExactly(new Incomplete(1, 0));
-            assertThat(run.report().soleCopyAtRisk()).isZero();
-            assertThat(run.report().replicatedAtRisk()).isEqualTo(1);
+            assertThat(run.recorder().atRisk()).as("owed at the deadline without another known holder").containsExactly(1);
+            assertThat(run.recorder().incomplete()).containsExactly(new Incomplete(1, 1));
+            assertThat(run.report().soleCopyAtRisk()).isEqualTo(1);
+            assertThat(run.report().replicatedAtRisk()).isZero();
             assertThat(run.elapsedMillis()).as("ends at its own window, never a sole extra").isLessThan(10_000);
         }
 
-        /// T4b: self already pruned. RF 1: sole (1 - 1 = 0). RF 3 on 5 nodes pruned to 4: replicated (3 - 1 = 2). The class shows
-        /// in the report and the incomplete event; the sole key, still owed at the deadline, raises AT_RISK there, the replicated
-        /// one never does.
+        /// T4b (#3256): self already pruned, nobody ever acks. The replication factor makes no difference: at RF 1 and at RF 3 the key
+        /// is owed at the deadline without another known holder, so it is a sole copy there and raises AT_RISK.
         @Test
         @Timeout(20)
-        void classify_pruneAhead_usesHolderLowerBound() {
+        void pushOnDeparture_pruneAhead_neverAcked_isAtRiskAtAnyReplicationFactor() {
             var soleRing = fiveNodeRing();
             var soleNode = dhtNode(LOCAL, memoryStorageEngine(), soleRing, RF1);
             soleNode.putLocal(soleKey(soleRing, "t4b-sole"), value("payload")).await();
@@ -604,18 +601,17 @@ class DHTRebalancerTest {
             ring.removeNode(LOCAL);
             var replicated = push(node, ScriptedNetwork.scripted((_, _) -> Reply.DROP), T(200, 300, 50), Set.of());
 
-            assertThat(replicated.report().soleCopyAtRisk()).isZero();
-            assertThat(replicated.report().replicatedAtRisk()).isEqualTo(1);
-            assertThat(replicated.recorder().incomplete()).containsExactly(new Incomplete(1, 0));
-            assertThat(replicated.recorder().atRisk()).isEmpty();
+            assertThat(replicated.report().soleCopyAtRisk()).isEqualTo(1);
+            assertThat(replicated.report().replicatedAtRisk()).isZero();
+            assertThat(replicated.recorder().incomplete()).containsExactly(new Incomplete(1, 1));
+            assertThat(replicated.recorder().atRisk()).containsExactly(1);
         }
 
-        /// E1: self is in the ring, RF 2, the co-drainer B already pruned. The ring put a node that never held the key into B's slot,
-        /// so `currentSet \ leaving` names one "survivor"; the bound subtracts the pruned B: sole. Never acked, it is still owed at
-        /// the deadline: AT_RISK fires there, then the incomplete report.
+        /// E1: self is in the ring, RF 2, the co-drainer B already pruned. The ring put a node that never held the key into B's slot;
+        /// it never acks, so it is no evidence: sole. Still owed at the deadline: AT_RISK fires there, then the incomplete report.
         @Test
         @Timeout(20)
-        void classify_coDrainerPruned_selfInRing_isSole() {
+        void pushOnDeparture_coDrainerPruned_selfInRing_isSole() {
             var ring = fiveNodeRing();
             var node = dhtNode(LOCAL, memoryStorageEngine(), ring, RF2);
             node.putLocal(keyHeldBy(ring, 2, Set.of(LOCAL, PEER_B), "e1"), value("payload")).await();
@@ -929,9 +925,9 @@ class DHTRebalancerTest {
             assertThat(run.report().owed()).isEqualTo(8);
         }
 
-        /// T13:the only plan-time survivor A leaves the ring at the first send. A plan-time survivor is no holder (#3345): without an
-        /// ack the key stays owed, its page keeps being resent after A left, and the report counts it owed (as classed at plan time,
-        /// replicated; the F7 promotion to sole is gone). It has a deliverer, so no AT_RISK.
+        /// T13: the ring's only other replica A leaves the ring at the first send. A ring replica is no holder (#3345): without an ack
+        /// the key stays owed, its page keeps being resent after A left, and at the deadline it is a sole copy at risk (#3256). It has
+        /// a deliverer, so AT_RISK is raised only there.
         @Test
         @Timeout(20)
         void pushOnDeparture_existingReplicaRemovedMidPush_staysOwed() {
@@ -944,9 +940,10 @@ class DHTRebalancerTest {
             var run = push(node, network, T(1_500, 500, 50), Set.of());
 
             assertThat(network.sends()).anyMatch(sent -> sent.atNanos() - t0 > ms(1_500).nanos());
-            assertThat(run.recorder().atRisk()).isEmpty();
-            assertThat(run.recorder().incomplete()).containsExactly(new Incomplete(1, 0));
-            assertThat(run.report().replicatedAtRisk()).isEqualTo(1);
+            assertThat(run.recorder().atRisk()).containsExactly(1);
+            assertThat(run.recorder().incomplete()).containsExactly(new Incomplete(1, 1));
+            assertThat(run.report().soleCopyAtRisk()).isEqualTo(1);
+            assertThat(run.report().replicatedAtRisk()).isZero();
         }
 
         /// T14 (F2): a window already used up sends nothing and reports every sole key.
@@ -1300,11 +1297,11 @@ class DHTRebalancerTest {
         @Timeout(20)
         void pushOnDeparture_unackedAttemptWait_endsAtTheDeadline() {
             var network = ScriptedNetwork.scripted((_, _) -> Reply.DROP);
-            var run = replicatedPageUnder(network, "b-wait");
+            var run = unackedPageUnder(network, "b-wait");
 
             assertThat(run.elapsedMillis()).isLessThan(1_500);
             assertThat(network.sends()).hasSize(1);
-            assertThat(run.report().replicatedAtRisk()).isEqualTo(1);
+            assertThat(run.report().soleCopyAtRisk()).isEqualTo(1);
         }
 
         /// The same for the 3 s pause after a nack.
@@ -1312,14 +1309,14 @@ class DHTRebalancerTest {
         @Timeout(20)
         void pushOnDeparture_nackPause_endsAtTheDeadline() {
             var network = ScriptedNetwork.scripted((_, _) -> Reply.NACK);
-            var run = replicatedPageUnder(network, "b-pause");
+            var run = unackedPageUnder(network, "b-pause");
 
             assertThat(run.elapsedMillis()).isLessThan(1_500);
             assertThat(network.sends()).hasSize(1);
-            assertThat(run.report().replicatedAtRisk()).isEqualTo(1);
+            assertThat(run.report().soleCopyAtRisk()).isEqualTo(1);
         }
 
-        private Run replicatedPageUnder(ScriptedNetwork network, String prefix) {
+        private Run unackedPageUnder(ScriptedNetwork network, String prefix) {
             var ring = fiveNodeRing();
             var node = dhtNode(LOCAL, memoryStorageEngine(), ring, RF2);
             node.putLocal(keyHeldBy(ring, 2, Set.of(LOCAL, PEER_A), prefix), value("payload")).await();
@@ -1459,11 +1456,11 @@ class DHTRebalancerTest {
             assertThat(hungRecorder.atRisk()).isEmpty();
         }
 
-        /// E2: with a co-drainer already pruned the survivors are unknown (`existingAtPlan` empty), so a replicated key whose current
-        /// set then leaves the ring is NOT promoted: disclosed as replicated, never guessed sole.
+        /// E2: a co-drainer is already pruned, and the key's two other ring replicas leave the ring at the first send. None of them
+        /// ever answered: a sole copy at risk (#3256).
         @Test
         @Timeout(20)
-        void pushOnDeparture_coDrainerPruned_survivorsLeave_isNeverPromoted() {
+        void pushOnDeparture_coDrainerPruned_survivorsLeave_isAtRisk() {
             var ring = fiveNodeRing();
             var node = dhtNode(LOCAL, memoryStorageEngine(), ring, RF3);
             var probe = keyHeldBy(ring, 3, Set.of(LOCAL, PEER_B, PEER_C), "b-e2");
@@ -1473,10 +1470,10 @@ class DHTRebalancerTest {
             var network = ScriptedNetwork.scripted((index, _) -> index == 0 ? removeAllAndDrop(ring, survivors) : Reply.DROP);
             var run = push(node, network, T(300, 600, 50), Set.of(PEER_B));
 
-            assertThat(survivors).as("control: two survivors, so the key is replicated at plan time").hasSize(2);
-            assertThat(run.recorder().atRisk()).isEmpty();
-            assertThat(run.report().soleCopyAtRisk()).isZero();
-            assertThat(run.report().replicatedAtRisk()).isEqualTo(1);
+            assertThat(survivors).as("control: two survivors, so the ring names other replicas at plan time").hasSize(2);
+            assertThat(run.recorder().atRisk()).containsExactly(1);
+            assertThat(run.report().soleCopyAtRisk()).isEqualTo(1);
+            assertThat(run.report().replicatedAtRisk()).isZero();
         }
 
         private static Reply removeAllAndDrop(ConsistentHashRing<NodeId> ring, List<NodeId> nodes) {
@@ -1527,28 +1524,6 @@ class DHTRebalancerTest {
                 return Reply.DROP;
             }
 
-            /// Red first (R4): a key anti-entropy brought to the drainer after the fence came from a current holder; the exit re-read
-            /// finds it and does not owe it.
-            @Test
-            @Timeout(20)
-            void keyAfterTheFenceIsNotOwed() {
-                var ring = fiveNodeRing();
-                var node = dhtNode(LOCAL, memoryStorageEngine(), ring, RF1);
-                node.putLocal(soleKey(ring, "h2"), value("payload")).await();
-                var late = key("h2-late");
-                var written = new AtomicBoolean();
-                var network = ScriptedNetwork.scripted((_, sent) -> carries(sent, "h2-late")
-                                                                    ? Reply.DROP
-                                                                    : writeOnceThenAck(node, late, written));
-                var run = direct(node, network, 1_000, 100, Set::of);
-
-                assertThat(written).as("the late key was written during the drain").isTrue();
-                assertThat(node.storage().stamps().await().unwrap()).anyMatch(stamp -> Arrays.equals(stamp.key(), late));
-                assertThat(network.sends()).noneMatch(sent -> carries(sent, "h2-late"));
-                assertThat(run.report().enumeratedKeys()).isEqualTo(1);
-                assertThat(run.report().owed()).isZero();
-            }
-
             private static Reply writeOnceThenAck(DHTNode node, byte[] key, AtomicBoolean written) {
                 if (written.compareAndSet(false, true)) {
                     write(node, key, "rewritten");
@@ -1561,30 +1536,6 @@ class DHTRebalancerTest {
             /// A local write stamped with the wall clock now (HLC), as a client write is.
             private static void write(DHTNode node, byte[] key, String text) {
                 node.putLocalVersioned(key, value(text), HlcTimestamp.pack(System.currentTimeMillis(), LOGICAL.incrementAndGet())).await();
-            }
-
-            /// A key the first inventory missed whose stamp predates the fence is found by the exit re-read and owed.
-            @Test
-            @Timeout(20)
-            void preExitReReadFindsALateKey() {
-                var ring = fiveNodeRing();
-                var late = key("h3-late");
-                var reads = new AtomicInteger();
-                var storage = stampsVia(memory -> memory.stamps()
-                                                        .map(stamps -> reads.getAndIncrement() == 0
-                                                                       ? stamps.stream().filter(stamp -> !Arrays.equals(stamp.key(), late)).toList()
-                                                                       : stamps));
-                var node = dhtNode(LOCAL, storage, ring, RF1);
-                node.putLocal(soleKey(ring, "h3"), value("payload")).await();
-                write(node, late, "late");
-                Pause.pause(Duration.ofNanos(ms(5).nanos()));
-                var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
-                var run = direct(node, network, 1_500, 100, Set::of);
-
-                assertThat(reads.get()).as("the inventory was re-read").isGreaterThanOrEqualTo(2);
-                assertThat(network.sends()).anyMatch(sent -> carries(sent, "h3-late"));
-                assertThat(run.report().enumeratedKeys()).isEqualTo(2);
-                assertThat(run.report().owed()).isZero();
             }
 
             /// Within one tenure, an ack for a page a re-plan cancelled (a joiner took the key over, then left) still counts.

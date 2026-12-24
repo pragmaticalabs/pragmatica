@@ -19,11 +19,12 @@ package org.pragmatica.dht;
 ///
 /// A key is OWED until a holder of it, at the stamp the drainer has, sits in its deliverer set ([DeparturePushRun]).
 ///
-/// - `soleCopyAtRisk`: owed keys no surviving replica held at plan time. Above zero, the drain completed with data at risk.
-/// - `replicatedAtRisk`: owed keys with a surviving replica at plan time; anti-entropy repairs them from it.
+/// - `soleCopyAtRisk`: owed keys for which the run has no confirmed copy on a node that is not leaving (an acknowledgement, then
+///   a probe passed since). Above zero, the drain completed with data at risk.
+/// - `replicatedAtRisk`: owed keys with such a copy, on a node that is not one of the key's deliverers when the push resolves.
 /// - `enumerated`: false when the inventory could not be listed before the deadline, so the owed set is unknown.
 /// - `owed`: every owed key, undeliverable ones included (`soleCopyAtRisk + replicatedAtRisk`).
-/// - `enumeratedKeys`: the keys the inventory held (first read plus keys a re-read found before the fence).
+/// - `enumeratedKeys`: the keys the inventory held, listed after the storage was closed to writes.
 /// - `undeliverable`: owed keys whose own single-key page cannot be encoded; no resend helps them.
 /// - `owedDigest`: a 64-bit hash of the sorted (key, stamp) pairs still owed, 0 when nothing is owed.
 public record DeparturePushReport(int soleCopyAtRisk,

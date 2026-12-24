@@ -107,6 +107,16 @@ final class DhtClientCluster {
         }
 
         @Override
+        public Unit closeToWrites() {
+            return delegate.closeToWrites();
+        }
+
+        @Override
+        public boolean closedToWrites() {
+            return delegate.closedToWrites();
+        }
+
+        @Override
         public Promise<Unit> shutdown() {
             return delegate.shutdown();
         }

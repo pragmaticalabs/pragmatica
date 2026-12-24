@@ -102,14 +102,26 @@ public final class DHTRebalancer {
     /// is still reachable: enumerates every locally-held chunk directly from the storage engine (independent of whether self is
     /// still in the ring), and for each pushes only to the node(s) that NEWLY become responsible post-departure — the delta
     /// `newSet \ oldSet`, never to nodes that were already replicas (storm guard, guards against the reverted `d3e54717e` class).
-    /// FULL replication mode is a no-op (every node already holds everything). The promise ALWAYS succeeds — a departure push must
+    /// The node's storage is closed to writes first ([org.pragmatica.dht.storage.StorageEngine#closeToWrites], #3256): every write admitted before is in the
+    /// first inventory, every later one is refused, so writers cannot keep the push from ending. There is no reopening: a drain
+    /// that started its push ends in a halt.
+    /// ```tla DHTDepartureDrain:Close
+    /// \* The wrong order, never enabled in the code's configs: the close as a step of its own, after the first inventory. Here the
+    /// \* close comes first and waits for the writes in progress, so close and inventory are one step (Replan's start).
+    /// Close(d) ==
+    ///     /\ phase[d] = "listed"
+    ///     /\ phase' = [phase EXCEPT ![d] = "pushing"]
+    ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, known, pruned, flapped, store, view, leaving, inv, rfAt, pages, claimed,
+    ///                    strayNack, deliverers, lost, acked, delivered>>
+    /// ```
+    /// FULL replication mode pushes nothing (every node already holds everything). The promise ALWAYS succeeds — a departure push must
     /// never gate the halt.
     ///
     /// Each key is owed until a holder of it sits in its deliverer set (#3345, [DeparturePushRun]): owed keys are paged to their
     /// targets, re-planned on a change of the ring, a holder lost and each exit attempt, and the push resolves when nothing is owed
     /// and every holder answered the pre-exit probe, or at the window's deadline with what is still owed.
     ///
-    /// @param window   absolute drain-clock deadline, event floor, halt flag and the drain's fence time
+    /// @param window   absolute drain-clock deadline, event floor and halt flag
     /// @param tuning   the resend cadence and the event wait
     /// @param drainSet nodes named or seen draining, re-read at each re-plan (issue #1818, #3345); self need not be in it
     /// @param observer receives the at-risk, delivered and incomplete events
@@ -120,6 +132,8 @@ public final class DHTRebalancer {
                                                         Supplier<Set<NodeId>> drainSet,
                                                         DeparturePushObserver observer) {
         var t0 = System.nanoTime();
+
+        node.storage().closeToWrites();
 
         return config.get()
                      .isFullReplication()
