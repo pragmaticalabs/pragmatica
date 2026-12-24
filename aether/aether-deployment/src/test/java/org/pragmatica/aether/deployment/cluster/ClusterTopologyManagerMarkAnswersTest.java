@@ -165,6 +165,39 @@ class ClusterTopologyManagerMarkAnswersTest {
         assertListedAgainInSilence(1);
     }
 
+    /// An empty listing asked for before the clear and answered after it ends the chain: nothing is left to ask about.
+    @ParameterizedTest
+    @EnumSource(DeleteNotice.class)
+    void forcedClear_listingInFlight_empty_endsSilently_notAskedAgain(DeleteNotice order) {
+        var listing = adoptedMarkWithItsRecheckListing();
+
+        clear(order);
+        listingsFail.set(true);
+        listing.succeed(List.of());
+        settle();
+
+        assertThat(listings.get()).as("listings").isEqualTo(1);
+        assertThat(terminated).as("instances terminated").isEmpty();
+        assertOnlyTheClearWasAnnounced();
+    }
+
+    /// A named limit: a listing that fails after the clear says nothing about the instance, so it is asked for again, and a provider that stays down
+    /// gets the node warned about and marked once more.
+    @ParameterizedTest
+    @EnumSource(DeleteNotice.class)
+    void forcedClear_listingInFlight_failed_askedAgain_warnedAndMarkedAgain(DeleteNotice order) {
+        var listing = adoptedMarkWithItsRecheckListing();
+
+        clear(order);
+        listingsFail.set(true);
+        listing.fail(ANSWER_LOST);
+
+        awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED) == 1);
+        settle();
+
+        assertWarnedAndMarked(1);
+    }
+
     @ParameterizedTest
     @EnumSource(DeleteNotice.class)
     void forcedClear_retryPending_listed_terminatedOnce(DeleteNotice order) {
