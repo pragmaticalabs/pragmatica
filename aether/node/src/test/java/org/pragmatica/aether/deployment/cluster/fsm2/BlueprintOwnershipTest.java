@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.deployment.cluster.fsm2;
+
+import java.util.Set;
+
+import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.artifact.Version;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
+import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
+import org.pragmatica.lang.Option;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
+import static org.pragmatica.aether.deployment.cluster.fsm2.LcSupport.*;
+import static org.assertj.core.api.Assertions.assertThat;
+
+
+/// #4049: a blueprint delete removes a slice target only when the committed target records the deleted blueprint as its owner. A blueprint
+/// that is only registered owns nothing, and the order in which a new leader reads the blueprints decides nothing: the harness hands a new
+/// leader its snapshot sorted by key, so the version named last is the one indexed last.
+class BlueprintOwnershipTest {
+    private static final String V1 = "org.example:app:1.0.0";
+    private static final String V2 = "org.example:app:2.0.0";
+    private static final String FOREIGN = "org.example:other:1.0.0";
+    private static final SliceTargetKey TARGET = new SliceTargetKey(ORDERS.base());
+
+    private static void deploy(FsmHarness h, String id, String attempt, Artifact artifact) {
+        publish(h, blueprint(id, false, attempt, slice(artifact, 1, 1, Set.of())));
+    }
+
+    private static void register(FsmHarness h, String id, Artifact artifact) {
+        h.seed(new AppBlueprintKey(blueprintId(id)), blueprint(id, true, "registered", slice(artifact, 1, 1, Set.of())));
+        h.drain();
+    }
+
+    private static void delete(FsmHarness h, String id) {
+        h.clearLog();
+        h.seedRemove(new AppBlueprintKey(blueprintId(id)));
+        h.drain();
+    }
+
+    private static FsmHarness changeLeader(FsmHarness h) {
+        h.deliver(new ClusterInput.Deactivate());
+        h.commitLeader(FsmHarness.SELF, 3L);
+        h.drain();
+
+        return h.activate();
+    }
+
+    private static void changeLeaderIf(FsmHarness h, boolean newLeader) {
+        if (newLeader) {
+            changeLeader(h);
+        }
+    }
+
+    private static Option<SliceTargetValue> target(FsmHarness h) {
+        return h.store.get(TARGET)
+                      .filter(SliceTargetValue.class::isInstance)
+                      .map(SliceTargetValue.class::cast);
+    }
+
+    private static Option<Version> targetVersion(FsmHarness h) {
+        return target(h).map(SliceTargetValue::currentVersion);
+    }
+
+    private static void assertOwner(FsmHarness h, String id) {
+        assertThat(target(h).flatMap(SliceTargetValue::owningBlueprint)).as("control: the owner the committed target records")
+                  .isEqualTo(Option.some(blueprintId(id)));
+    }
+
+    /// 1.0.0 is deployed and its apply has ended.
+    private static FsmHarness running() {
+        var h = deployed(1);
+
+        node(h, CORE_1, 11).follows(ORDERS);
+        h.drain();
+
+        return h;
+    }
+
+    // Red when: the blueprint indexed last counts as the owner, so a register-only version takes the running one's target with it.
+    @ParameterizedTest(name = "new leader: {0}")
+    @ValueSource(booleans = {false, true})
+    void deletingARegisterOnlyVersion_removesNothingOfTheRunningOne(boolean newLeader) {
+        var h = running();
+
+        register(h, V2, ORDERS);
+        changeLeaderIf(h, newLeader);
+        assertOwner(h, V1);
+        delete(h, V2);
+        assertThat(h.submits(SubmitKind.BLUEPRINT_REMOVAL)).as("nothing of the running 1.0.0 is removed").isEmpty();
+        assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
+    }
+
+    // Red when: a register-only version takes the ownership over, so the deployed one's delete leaves its slice running.
+    @ParameterizedTest(name = "new leader: {0}")
+    @ValueSource(booleans = {false, true})
+    void deletingTheDeployedVersion_besideARegisterOnlyOne_removesItsTarget(boolean newLeader) {
+        var h = running();
+
+        register(h, V2, ORDERS);
+        changeLeaderIf(h, newLeader);
+        assertOwner(h, V1);
+        delete(h, V1);
+        assertThat(target(h)).isEqualTo(Option.none());
+    }
+
+    // Red when: the owner is taken from the order the blueprints were indexed in.
+    @ParameterizedTest(name = "{1} replaced {0}, new leader: {2}")
+    @CsvSource({V1 + "," + V2 + ",false", V1 + "," + V2 + ",true", V2 + "," + V1 + ",false", V2 + "," + V1 + ",true"})
+    void deletingTheReplacedVersion_keepsTheTargetOfTheRunningOne(String replaced, String running, boolean newLeader) {
+        var h = active();
+
+        deploy(h, replaced, "attempt-1", ORDERS);
+        deploy(h, running, "attempt-2", ORDERS_V2);
+        changeLeaderIf(h, newLeader);
+        assertOwner(h, running);
+        delete(h, replaced);
+        assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS_V2.version()));
+        delete(h, running);
+        assertThat(target(h)).as("the running version's own delete removes it").isEqualTo(Option.none());
+    }
+
+    // Red when: a target put in flight counts as the committed target: the committed one still belongs to 1.0.0.
+    @Test
+    void deletingAVersionWhoseTargetIsStillInFlight_keepsTheCommittedTargetOfAnother() {
+        var h = running();
+
+        h.holdKinds.add(SubmitKind.TARGETS);
+        deploy(h, V2, "attempt-2", ORDERS_V2);
+        assertOwner(h, V1);
+        delete(h, V2);
+        assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
+    }
+
+    // Red when: the delete of the replaced version ignores the put in flight of the version that takes the slice over.
+    @Test
+    void deletingTheOwner_whileAnotherVersionTakesTheSliceOver_keepsTheTarget() {
+        var h = running();
+
+        h.holdKinds.add(SubmitKind.TARGETS);
+        deploy(h, V2, "attempt-2", ORDERS_V2);
+        delete(h, V1);
+        assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
+    }
+
+    // Red when: the replay of a removal that failed asks the indexing order whether the target is declared again.
+    @Test
+    void failedRemoval_besideAReplacedVersionIndexedLast_isReplayed() {
+        var h = active();
+
+        deploy(h, V2, "attempt-1", ORDERS_V2);
+        deploy(h, V1, "attempt-2", ORDERS);
+        node(h, CORE_1, 11).follows(ORDERS);
+        h.drain();
+        changeLeader(h);
+        h.policy = FsmHarness.SettlePolicy.FAIL_AND_HOLD;
+        delete(h, V1);
+        h.policy = FsmHarness.SettlePolicy.APPLY;
+        assertThat(targetVersion(h)).as("control: the removal did not commit").isEqualTo(Option.some(ORDERS.version()));
+        h.advance(h.settings.timing().retryBase() + 1_000L);
+        assertThat(target(h)).isEqualTo(Option.none());
+    }
+
+    // Red when: a replaced version that is still published keeps the target of a deleted one from being an orphan.
+    @Test
+    void removalLostWithTheTerm_besideAReplacedVersion_isMadeUpByTheNewLeader() {
+        var h = running();
+
+        deploy(h, V2, "attempt-2", ORDERS_V2);
+        node(h, CORE_1, 11).follows(ORDERS_V2);
+        h.drain();
+        h.policy = FsmHarness.SettlePolicy.LOSE;
+        delete(h, V2);
+        h.policy = FsmHarness.SettlePolicy.APPLY;
+        changeLeader(h);
+        assertThat(targetVersion(h)).as("control: the orphan is committed").isEqualTo(Option.some(ORDERS_V2.version()));
+        h.advance(h.settings.timing().tick() * 6);
+        assertThat(target(h)).isEqualTo(Option.none());
+    }
+
+    // Red when: a rejected blueprint, which a new leader indexes like any other, becomes the owner and the owner's next publish is rejected.
+    @Test
+    void ownersRepublish_afterALeaderChange_isNotRejectedForARejectedBlueprint() {
+        var h = running();
+
+        deploy(h, FOREIGN, "attempt-9", ORDERS);
+        assertThat(h.warns("blueprint-rejected")).as("control: the foreign blueprint is rejected").hasSize(1);
+        changeLeader(h);
+        h.clearLog();
+        deploy(h, V1, "attempt-2", ORDERS_V2);
+        assertThat(h.warns("blueprint-rejected")).isEmpty();
+        assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS_V2.version()));
+    }
+
+    // Red when: a registration claims the slices it names against a blueprint that deploys them.
+    @Test
+    void aRegistration_doesNotKeepAnotherBlueprintFromDeploying() {
+        var h = active();
+
+        register(h, FOREIGN, ORDERS);
+        deploy(h, V1, ATTEMPT, ORDERS);
+        assertThat(h.warns("blueprint-rejected")).isEmpty();
+        assertOwner(h, V1);
+    }
+
+    // Red when: the release of a failed put asks the blueprint indexed last, not the one the put names, for an open apply.
+    @Test
+    void failedPut_besideAnotherVersionIndexedLater_isReleasedForItsOwnersApply() {
+        var h = active();
+
+        h.holdKinds.add(SubmitKind.TARGETS);
+        deploy(h, V1, ATTEMPT, ORDERS);
+        register(h, V2, ORDERS);
+        assertThat(h.model().pendingTargetPuts.containsKey(ORDERS.base())).as("control: the put is in flight").isTrue();
+        h.settleHeld(h.submits(SubmitKind.TARGETS).getFirst(), new Settlement.Failed("injected"));
+        assertThat(h.model().pendingTargetPuts.containsKey(ORDERS.base())).as("released, so the open apply sends it again").isFalse();
+    }
+}
