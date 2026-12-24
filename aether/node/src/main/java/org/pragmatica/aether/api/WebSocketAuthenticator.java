@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.pragmatica.aether.http.handler.HttpRequestContext;
@@ -46,6 +47,7 @@ public final class WebSocketAuthenticator {
     private final TimeSpan recheckInterval;
     private final Map<String, AuthenticatedSession> authenticatedSessions = new ConcurrentHashMap<>();
     private final Map<String, Long> pendingSessions = new ConcurrentHashMap<>();
+    private final AtomicBoolean running = new AtomicBoolean(false);
 
     private final AtomicReference<Option<ScheduledFuture<?>>> recheckTask = new AtomicReference<>(Option.none());
 
@@ -79,13 +81,45 @@ public final class WebSocketAuthenticator {
     }
 
     /// Starts the periodic re-check. A second call while it runs changes nothing.
-    public void start() {}
+    public void start() {
+        if (!running.compareAndSet(false, true)) {
+            return;
+        }
+
+        recheckTask.set(Option.some(SharedScheduler.scheduleAtFixedRate(this::recheckSessions, recheckInterval)));
+    }
 
     /// Stops the periodic re-check.
-    public void stop() {}
+    public void stop() {
+        if (!running.compareAndSet(true, false)) {
+            return;
+        }
+
+        recheckTask.getAndSet(Option.none()).onPresent(task -> task.cancel(false));
+    }
 
     /// Ends every authenticated session whose key has ended.
-    public void recheckSessions() {}
+    public void recheckSessions() {
+        authenticatedSessions.values()
+                             .stream()
+                             .filter(authenticated -> !authenticated.credential()
+                                                                    .stillHolds())
+                             .forEach(this::endSession);
+    }
+
+    /// Leaving the authenticated set comes first: from then on nothing is broadcast to the session, and what it sends is
+    /// refused. A tick and a record change may find the same session; only the one that removes it closes it.
+    private void endSession(AuthenticatedSession authenticated) {
+        var session = authenticated.session();
+
+        if (!authenticatedSessions.remove(session.id(), authenticated)) {
+            return;
+        }
+
+        AuditLog.wsAuthFailure(session.id(), "key_ended");
+        session.send("{\"type\":\"AUTH_FAILED\",\"reason\":\"key_ended\"}");
+        session.close();
+    }
 
     public boolean onOpen(WebSocketSession session) {
         if (!securityEnabled) {
