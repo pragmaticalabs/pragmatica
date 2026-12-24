@@ -1251,9 +1251,10 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
     }
 
     /// The labels list nothing for the node: its recorded instance is read by id, and the slot is returned only on an [AbsenceProof] (#2146).
-    /// A reservation with no recorded instance cannot be proven gone and is kept.
+    /// A node that is listed is not asked about, and a reservation with no recorded instance cannot be proven gone: both are kept.
     private Promise<Unit> releaseUnlisted(NodeId node, SourceName source, String binding, List<InstanceInfo> listing) {
-        return heldReservation(node, source, binding, CapacityReservationPhase.OBSERVED).flatMap(CapacityReservationValue::instanceId)
+        return heldReservation(node, source, binding, CapacityReservationPhase.OBSERVED).filter(_ -> listing.isEmpty())
+                              .flatMap(CapacityReservationValue::instanceId)
                               .fold(Promise::unitPromise,
                                     recorded -> releaseIfGone(node, source, binding, listing, recorded));
     }
