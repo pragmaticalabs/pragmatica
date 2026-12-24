@@ -390,12 +390,15 @@ final class DefaultSchemaHistoryRepository implements SchemaHistoryRepository {
     }
 
     private Promise<Unit> replaceUnkeyed(SqlConnector connector, Option<PrimaryKey> current) {
-        return current.filter(key -> key.keyed() == 0)
-                      .fold(Promise::unitPromise,
-                            key -> execute(connector,
-                                           SchemaHistoryEvolution.replaceKeySql(connector.databaseType(),
-                                                                                schema,
-                                                                                key.name())));
+        return current.fold(() -> execute(connector, SchemaHistoryEvolution.addKeySql(schema)),
+                            key -> replaceWhenUnkeyed(connector, key));
+    }
+
+    private Promise<Unit> replaceWhenUnkeyed(SqlConnector connector, PrimaryKey key) {
+        return key.keyed() == 0
+               ? execute(connector,
+                         SchemaHistoryEvolution.replaceKeySql(connector.databaseType(), schema, key.name()))
+               : Promise.unitPromise();
     }
 
     private static Promise<Unit> execute(SqlConnector connector, String sql) {

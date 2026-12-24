@@ -162,6 +162,12 @@ public sealed interface SchemaHistoryEvolution {
              + ", ADD PRIMARY KEY (version, type, script_key)";
     }
 
+    /// Gives a table without a primary key the one keyed by `(version, type, script_key)`. Only PostgreSQL reports no
+    /// key; duplicate rows make the statement fail.
+    static String addKeySql(Option<PgSchemaName> schema) {
+        return "ALTER TABLE " + qualified(schema, HISTORY_TABLE) + " ADD PRIMARY KEY (version, type, script_key)";
+    }
+
     /// Selects the create and add-column steps (v1, v2) above `currentVersion`. v3 has no fixed statement list: what it
     /// runs depends on what the table already has.
     ///
