@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.stream.Stream;
 import java.util.Map;
+import java.util.function.Predicate;
 
 import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.artifact.Artifact;
@@ -92,7 +93,7 @@ public sealed interface Blueprints {
 
         var put = Routes.classify(m, id, value);
         var slices = restored(m, id, value, put)
-                     ? notOvertaken(m, value)
+                     ? restoredSlices(m, value)
                      : declared(expanded);
 
         m.unnotifiedAttempts = m.unnotifiedAttempts.remove(id);
@@ -119,14 +120,33 @@ public sealed interface Blueprints {
     /// #4049: the published blueprint that overtook `value` on `base`: the last one published after it that declares the base. The re-drive and
     /// the rollback leave such a base alone; a publish does not ask, or a node with a slow clock could not publish.
     static Option<BlueprintId> overtaker(ClusterModel m, AppBlueprintValue value, ArtifactBase base) {
+        return overtaker(m, value, base, _ -> true);
+    }
+
+    private static Option<BlueprintId> overtaker(ClusterModel m,
+                                                 AppBlueprintValue value,
+                                                 ArtifactBase base,
+                                                 Predicate<BlueprintId> standing) {
         return Option.from(m.blueprints.values()
                                        .stream()
                                        .filter(other -> !other.registerOnly() && PUBLISH_ORDER.compare(other, value) > 0)
                                        .filter(other -> declares(m,
                                                                  other.blueprint().id(),
                                                                  base))
+                                       .filter(other -> standing.test(other.blueprint().id()))
                                        .max(PUBLISH_ORDER)).map(other -> other.blueprint()
                                                                               .id());
+    }
+
+    /// The rollback puts `value` before it removes the version it rolls back, so that later version is still published here: it overtakes nothing.
+    /// The draft is still in flight: the store completes an apply after it delivered the notifications of its batch.
+    private static List<ResolvedSlice> restoredSlices(ClusterModel m, AppBlueprintValue value) {
+        return declared(value.blueprint()).stream()
+                       .filter(slice -> overtaker(m,
+                                                  value,
+                                                  slice.artifact().base(),
+                                                  id -> !Outcomes.rollsBackTo(m, id, value)).isEmpty())
+                       .toList();
     }
 
     private static List<ResolvedSlice> notOvertaken(ClusterModel m, AppBlueprintValue value) {

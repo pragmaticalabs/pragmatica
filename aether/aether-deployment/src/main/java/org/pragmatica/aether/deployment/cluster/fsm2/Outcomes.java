@@ -454,6 +454,19 @@ public sealed interface Outcomes {
                   .anyMatch(id -> rollbackInFlight(m, id));
     }
 
+    /// A rollback of `id`, queued or in flight, puts `restored` back.
+    static boolean rollsBackTo(ClusterModel m, BlueprintId id, AppBlueprintValue restored) {
+        return Stream.concat(m.submitted.values().stream().flatMap(submitted -> submitted.drafts()
+                                                                                         .stream()),
+                             m.outbox.stream())
+                     .filter(draft -> draft.kind() == SubmitKind.ROLLBACK && draft.key()
+                                                                                  .equals(new AppBlueprintKey(id)))
+                     .flatMap(draft -> draft.mutations()
+                                            .stream())
+                     .anyMatch(mutation -> mutation.replacement()
+                                                   .equals(Option.some((AetherValue) restored)));
+    }
+
     private static boolean rollbackInFlight(ClusterModel m, BlueprintId id) {
         var key = new AppBlueprintKey(id);
 
