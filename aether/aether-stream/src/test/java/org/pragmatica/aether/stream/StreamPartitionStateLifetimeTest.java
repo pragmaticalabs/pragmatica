@@ -127,7 +127,7 @@ class StreamPartitionStateLifetimeTest {
 
         /// PIN, green by design: the adopted entry shares the stream's state, because the state is keyed by stream, not by entry.
         @Test
-        void adoptConfig_sameLifeStrongerDurability_keepsThePartitionState() {
+        void adoptConfig_sameLife_refusesARaise_andAdoptsALargerRetention_keepingThePartitionState() {
             create(manager);
             seed(manager);
             var enforced = manager.enforcedConfig(STREAM).unwrap();
@@ -136,8 +136,14 @@ class StreamPartitionStateLifetimeTest {
 
             manager.onStreamConfigPut(committed(stronger));
 
-            assertThat(manager.enforcedConfig(STREAM).map(StreamConfig::replicationFactor).or(0))
-                .as("fixture: the stronger config of the same life was adopted").isEqualTo(enforced.replicationFactor() + 1);
+            assertThat(manager.enforcedConfig(STREAM)).as("a raise of the same life is refused").isEqualTo(Option.some(enforced));
+
+            var largerRetention = withMaxCount(enforced, 2000);
+
+            manager.onStreamConfigPut(committed(largerRetention));
+
+            assertThat(manager.enforcedConfig(STREAM)).as("fixture: the larger retention of the same life was adopted")
+                                                      .isEqualTo(Option.some(largerRetention));
             assertThat(manager.heldPartitionRows(STREAM, PARTITION)).as("adoption keeps every row").containsAll(NAMED_ROWS);
             assertThat(manager.replicaVerified(STREAM, PARTITION)).as("epochTrust kept: still verified for the epoch").isTrue();
             assertThat(manager.cutGeneration(STREAM, PARTITION) & CUT_MASK).as("cutGenerations kept").isEqualTo(2L);
@@ -364,6 +370,21 @@ class StreamPartitionStateLifetimeTest {
                                          1,
                                          RetentionPolicy.retentionPolicy(1000, 1024 * 1024, 1).withDeclared(RetentionDimensions.AGE),
                                          "earliest");
+    }
+
+    private static StreamConfig withMaxCount(StreamConfig config, long maxCount) {
+        return new StreamConfig(config.name(),
+                                config.partitions(),
+                                RetentionPolicy.retentionPolicy(maxCount, 1024 * 1024, 1).withDeclared(RetentionDimensions.AGE),
+                                config.autoOffsetReset(),
+                                config.maxEventSizeBytes(),
+                                config.consistencyMode(),
+                                config.replicationFactor(),
+                                config.confirmationFactor(),
+                                config.compression(),
+                                config.encryptionKeyId(),
+                                config.incarnation(),
+                                config.declaration());
     }
 
     private static ValuePut<StreamConfigKey, StreamConfigValue> committed(StreamConfig config) {

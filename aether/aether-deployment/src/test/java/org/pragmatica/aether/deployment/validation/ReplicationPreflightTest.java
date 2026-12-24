@@ -77,7 +77,7 @@ class ReplicationPreflightTest {
     }
 
     private static Result<List<StreamValidationWarning>> validate(SliceJar jar, ReplicationContext context) {
-        return ReplicationPreflight.validate(List.of(jar), Option.none(), context);
+        return ReplicationPreflight.validate(List.of(jar), Option.none(), context, artifact(), _ -> Option.none());
     }
 
     private static SliceJar entityJar(String keys) {

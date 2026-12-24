@@ -526,7 +526,7 @@ class ClusterEventAggregatorTest {
         h.aggregator().onStreamConfigChangeNotApplied(OperationalEvent.StreamConfigChangeNotApplied.streamConfigChangeNotApplied("orders",
                                                                                                                                  1,
                                                                                                                                  3,
-                                                                                                                                 "durability only increases online",
+                                                                                                                                 "replication factors of an existing stream cannot change",
                                                                                                                                  "cfg-id"));
 
         assertThat(h.events()).singleElement().satisfies(event -> {
@@ -536,7 +536,7 @@ class ClusterEventAggregatorTest {
             assertThat(event.details()).containsEntry("stream", "orders")
                                        .containsEntry("requestedConfirmationFactor", "1")
                                        .containsEntry("effectiveConfirmationFactor", "3")
-                                       .containsEntry("reason", "durability only increases online")
+                                       .containsEntry("reason", "replication factors of an existing stream cannot change")
                                        .containsEntry("eventId", "cfg-id");
         });
     }
@@ -552,7 +552,7 @@ class ClusterEventAggregatorTest {
             node.aggregator().onStreamConfigChangeNotApplied(OperationalEvent.StreamConfigChangeNotApplied.streamConfigChangeNotApplied("orders",
                                                                                                                                       1,
                                                                                                                                       3,
-                                                                                                                                      "durability only increases online",
+                                                                                                                                      "replication factors of an existing stream cannot change",
                                                                                                                                       "cfg-id"));
         }
 
