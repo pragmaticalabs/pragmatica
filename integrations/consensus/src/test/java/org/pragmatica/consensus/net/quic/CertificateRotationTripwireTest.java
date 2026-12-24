@@ -122,7 +122,7 @@ class CertificateRotationTripwireTest {
     void rotateCertificate_neverReleasesThePort() {
         var high = startedNetwork(new TripwireTopology(HIGH, false, FAST_PING), MessageRouter.mutable(), networks);
         var port = high.boundPort().or(-1);
-        var shared = high.sharedUdpPort();
+        var shared = high.sharedUdpPort().or(() -> fail("the QUIC network shares its port"));
         var loop = shared.eventLoop().or((EventLoop) null);
 
         assertThat(loop).as("control: the shared socket has a loop before the rotation").isNotNull();
