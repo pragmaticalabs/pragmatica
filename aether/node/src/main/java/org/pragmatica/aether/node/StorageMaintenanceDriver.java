@@ -299,17 +299,16 @@ public final class StorageMaintenanceDriver {
     /// demotion no longer keeps garbage collection from running.
     private Result<Integer> runPass(String part, Supplier<Integer> pass) {
         return Result.lift(Causes::fromThrowable, pass::get)
-                     .onFailure(cause -> raisePassFailed(part,
-                                                         cause.message()))
+                     .onFailure(cause -> raisePassFailed(part, cause))
                      .onSuccessRun(() -> raisePassRecovered(part));
     }
 
-    private void raisePassFailed(String part, String cause) {
+    private void raisePassFailed(String part, Object failure) {
         degrade.degradedFor(OperatorWarningCode.STORAGE_MAINTENANCE_PASS_FAILED,
                             part,
                             "Storage maintenance {} pass failed: {}; it is tried again on the next tick",
                             part,
-                            cause);
+                            failure);
     }
 
     private void raisePassRecovered(String part) {
@@ -341,7 +340,7 @@ public final class StorageMaintenanceDriver {
                 promotionStartedMs.set(NO_CYCLE);
                 promoting.set(false);
                 promotionResult.set(Option.some(Causes.fromThrowable(t).<Integer> result()));
-                raisePassFailed(PART_PROMOTION, t.toString());
+                raisePassFailed(PART_PROMOTION, t);
                 log.warn("Storage promotion cycle could not be started: {} -- the next tick tries again", t.toString());
             }
         }
@@ -360,8 +359,7 @@ public final class StorageMaintenanceDriver {
             var result = Result.lift(Causes::fromThrowable, this::promoteAndObserve)
                                .onFailure(cause -> log.warn("Storage promotion cycle failed: {}",
                                                             cause.message()))
-                               .onFailure(cause -> raisePassFailed(PART_PROMOTION,
-                                                                   cause.message()))
+                               .onFailure(cause -> raisePassFailed(PART_PROMOTION, cause))
                                .onSuccessRun(() -> raisePassRecovered(PART_PROMOTION))
                                .onSuccess(StorageMaintenanceDriver::logPromoted);
 

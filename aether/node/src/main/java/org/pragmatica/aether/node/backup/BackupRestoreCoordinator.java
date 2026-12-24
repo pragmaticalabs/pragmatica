@@ -1151,8 +1151,9 @@ public final class BackupRestoreCoordinator {
         if (cause instanceof RestoreError.Blocked blockedCause && !settled(decision) && announce(blockedCause, decision)) {
             // Also an OperatorWarning cluster event through the node's sink ([BackupWarning.Sink#operatorWarnings]).
             warnings.emit(BackupWarning.backupWarning(Code.BACKUP_RESTORE_BLOCKED,
-                                                      cause.message()
-                                                     + "; this cluster will not start fresh on its own, and writes to cluster state"
+                                                      "",
+                                                      cause,
+                                                      "; this cluster will not start fresh on its own, and writes to cluster state"
                                                      + " stay refused while the restore is blocked. " + incompatibleReleaseNote(blockedCause) + blockedAdvice(decision)));
         } else {
             LOG.debug("Backup restore: transient failure: {} — will retry", cause.message());
@@ -1163,7 +1164,7 @@ public final class BackupRestoreCoordinator {
 
     @Contract
     private void warnThenRetry(Cause cause) {
-        warnings.emit(BackupWarning.backupWarning(Code.BACKUP_RESTORE_REJECTED, cause.message()));
+        warnings.emit(BackupWarning.backupWarning(Code.BACKUP_RESTORE_REJECTED, "", cause, ""));
         scheduleRetry();
     }
 
@@ -1228,8 +1229,9 @@ public final class BackupRestoreCoordinator {
     private void warnRejected(Cause cause, boolean recorded) {
         closeBlocked("the backup restore is no longer blocked: the backup was read, and its restore stopped on a refusal (see backup-restore-rejected)");
         warnings.emit(BackupWarning.backupWarning(Code.BACKUP_RESTORE_REJECTED,
-                                                  cause.message()
-                                                 + "; this build's restore refuses that entry the same way on every attempt, so the restore stops"
+                                                  "",
+                                                  cause,
+                                                  "; this build's restore refuses that entry the same way on every attempt, so the restore stops"
                                                  + " and is not retried, and writes to cluster state stay refused. " + markerNote(recorded)));
     }
 

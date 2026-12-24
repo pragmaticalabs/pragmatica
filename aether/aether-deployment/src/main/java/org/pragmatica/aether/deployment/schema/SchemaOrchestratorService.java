@@ -699,7 +699,7 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
                                       datasourceName,
                                       held,
                                       HELD_BACKOFF_CAP_MS / 1000,
-                                      cause.message());
+                                      cause);
     }
 
     /// An attempt acquired the fence and completed: the consecutive-Held count restarts, and a raised

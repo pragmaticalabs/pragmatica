@@ -6,6 +6,7 @@ package org.pragmatica.aether.api.routes;
 
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -43,7 +44,11 @@ import org.pragmatica.http.server.ResponseWriter;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.type.TypeToken;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.serialization.FrameworkCodecs;
+import org.pragmatica.utility.warning.OperatorWarningCode;
+import org.pragmatica.utility.warning.OperatorWarningSink;
+import org.pragmatica.utility.warning.OperatorWarnings;
 
 import io.netty.handler.codec.http.HttpHeaders;
 import io.netty.handler.codec.http.QueryStringDecoder;
@@ -53,8 +58,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 
 /// #1631 through the REAL `GET /api/v1/events` route handler and a REAL aggregator on the replicated cluster-events
@@ -203,6 +210,33 @@ class EventsFilterRouteTest {
                                    .unwrap();
 
         assertThat(json).contains("\"at\":{\"packed\":" + BOUNDARY_MILLIS * 65536 + ",\"nodeId\":{\"id\":\"" + SELF.id() + "\"}}");
+    }
+
+    /// #4109: from `raise` with a cause to the JSON `GET /api/events` answers, through the sink production binds.
+    @Test
+    void raisedWarningForACause_answersItsClientText_notTheCausesMessage() {
+        var sink = OperatorWarningSink.handingOffTo(() -> false, aggregator::onHandedOffWarning);
+        var cause = Causes.fromThrowable(new IllegalStateException("/var/lib/aether/sentinel-4109"));
+
+        OperatorWarnings.raise(LoggerFactory.getLogger(EventsFilterRouteTest.class),
+                               sink,
+                               OperatorWarningCode.REPLICA_FSYNC_FAILED,
+                               "orders[3]",
+                               "sync failed: {}",
+                               cause);
+
+        var replicaFsync = Map.of("code", List.of(OperatorWarningCode.REPLICA_FSYNC_FAILED.code()));
+
+        await().atMost(Duration.ofSeconds(10))
+               .until(() -> !viewsOf(replicaFsync).isEmpty());
+
+        var json = JsonCodecAdapter.defaultCodec()
+                                   .serialize(viewsOf(replicaFsync).getFirst())
+                                   .map(bytes -> new String(bytes, StandardCharsets.UTF_8))
+                                   .unwrap();
+
+        assertThat(json).doesNotContain("sentinel-4109")
+                        .contains("sync failed: Internal error");
     }
 
     private void emitAroundTheBoundary() {
