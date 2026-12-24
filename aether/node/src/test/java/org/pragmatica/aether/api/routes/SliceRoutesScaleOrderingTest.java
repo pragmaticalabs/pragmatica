@@ -218,6 +218,54 @@ class SliceRoutesScaleOrderingTest {
         assertThat(committedTarget().flatMap(SliceTargetValue::owningBlueprint).map(BlueprintId::base)).isEqualTo(Option.some(BLUEPRINT_ID.base()));
     }
 
+    /// The next versions are registered only, so 1.0.0 is the one that deploys. Red when: the owner depends on the order the records are read
+    /// in, or a registered version is preferred.
+    @Test
+    void scaleCreate_oneVersionDeploysAndOthersAreRegistered_namesTheDeployingVersion() {
+        List.of("2.0.0", "3.0.0", "4.0.0", "5.0.0", "6.0.0")
+            .forEach(version -> commitVersion(version, SLICE, true));
+
+        assertThat(ownerNamedByTheFirstScale()).isEqualTo(Option.some(BLUEPRINT_ID));
+    }
+
+    /// Every version deploys and only 1.0.0 declares the scaled version of the slice. Red when: the owner is a version that declares another one.
+    @Test
+    void scaleCreate_oneVersionDeclaresTheScaledArtifact_namesThatVersion() {
+        List.of("2.0.0", "3.0.0", "4.0.0", "5.0.0", "6.0.0")
+            .forEach(version -> commitVersion(version, V2, false));
+
+        assertThat(ownerNamedByTheFirstScale()).isEqualTo(Option.some(BLUEPRINT_ID));
+    }
+
+    /// Nothing else tells the versions apart. Red when: they are compared as text (9.0.0 above 10.0.0) or a pre-release is above its release.
+    @Test
+    void scaleCreate_versionsDeclareTheSameArtifact_namesTheHighestVersion() {
+        List.of("2.0.0", "9.0.0", "10.0.0-rc1", "10.0.0", "3.0.0")
+            .forEach(version -> commitVersion(version, SLICE, false));
+
+        assertThat(ownerNamedByTheFirstScale()).isEqualTo(Option.some(versionOfTheBlueprint("10.0.0")));
+    }
+
+    private Option<BlueprintId> ownerNamedByTheFirstScale() {
+        var response = answeredOrSubmitted(4);
+
+        commitAllAsTheyArrive();
+        assertThat(status(response)).isEqualTo(HttpStatus.OK);
+
+        return committedTarget().flatMap(SliceTargetValue::owningBlueprint);
+    }
+
+    private void commitVersion(String version, Artifact slice, boolean registerOnly) {
+        var id = versionOfTheBlueprint(version);
+
+        commit(new KVCommand.Put<>(AppBlueprintKey.appBlueprintKey(id),
+                                   AppBlueprintValue.appBlueprintValue(blueprintOf(id, slice).blueprint(), registerOnly)));
+    }
+
+    private static BlueprintId versionOfTheBlueprint(String version) {
+        return BlueprintId.blueprintId(BLUEPRINT_ID.base().asString() + ":" + version).unwrap();
+    }
+
     /// A refusal answers without a submission, so waiting for one would time out.
     private CompletableFuture<SliceRoutesScaleFloorTest.RecordingResponseWriter> answeredOrSubmitted(int instances) {
         var response = CompletableFuture.supplyAsync(() -> SliceRoutesScaleFloorTest.scale(node(), instances));
