@@ -233,8 +233,11 @@ first time it becomes leader after its start, not at the moment of the revocatio
    ```
 
 2. Bring every node up with that file. A node id never returns, so this is not a restart in place:
-   - with a valid key of role OPERATOR, stored or from the configuration files: replace the nodes one at a time under new ids, the leader last
-     (`POST /api/v1/nodes/replace/<node-id>`, see [deployment](deployment.md)). The cluster keeps its quorum;
+   - with a valid key of role OPERATOR, stored or from the configuration files: replace the nodes one at a time, the
+     leader last. For each one, call `POST /api/v1/nodes/replace/<node-id>` with the body
+     `{"replacement": "<fresh id>"}`, then start the new node yourself under that id with the new file (see
+     [deployment](deployment.md)). Do not leave the body out: a node that the leader provisions does not get the file you
+     edited. The cluster keeps its quorum;
    - without one: restart the whole cluster [as above](#restarting-a-whole-cluster--a-regular-start-then-the-restore).
      The replacement call itself takes role OPERATOR, so there is no key to start it with.
 3. Create a stored ADMIN key with it (`POST /api/v1/cluster/keys`) and check that it works. The declared key stays
@@ -249,7 +252,9 @@ Raising the level does not bring back the line of a request that was already ref
 receives the request, before any forward: this `WARN` appears only for a key that the receiving node accepts and the
 owning node does not.
 
-`[verified: EmberConfigAdminKeyRecoveryTest, both ways on three core nodes; workers from the code only]`
+`[verified: EmberConfigAdminKeyRecoveryTest on three core nodes: the whole-cluster restart, and replacement one at a time
+by new nodes that have the entry. The call with a replacement id and starting that node by hand: read from the code, not
+run. Workers: from the code only]`
 
 ## Storage metadata snapshots — a separate mechanism, per node, per storage instance
 

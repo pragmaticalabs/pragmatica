@@ -45,7 +45,8 @@ import org.slf4j.LoggerFactory;
 /// **A stored record is final.** The leg writes only when the store holds neither a [#KEY_ID] record, whatever its
 /// status or role, nor any record with role ADMIN, whatever its status. When there is such a record but no valid ADMIN
 /// key, the leg writes nothing and logs one WARN naming the way back: a key with role ADMIN in the configuration file of
-/// every node, which takes new nodes (one at a time, or a whole-cluster restart). The read decides what the leg attempts; the applier decides what lands: record and audit
+/// every node, which takes new nodes (one at a time, started by the operator, or a whole-cluster restart). The read
+/// decides what the leg attempts; the applier decides what lands: record and audit
 /// entry are ONE [KVCommand.LeaderTransaction] that expects both keys absent under the committed leader, so a [#KEY_ID]
 /// record committed after the read, or a change of leader, refuses the write as a whole. A refused pass fails, and the
 /// registrar's next pass reads the store again.
@@ -127,11 +128,13 @@ public sealed interface BootstrapAdminKeyLeg {
     }
 
     private static Promise<Option<String>> leaveAsStored() {
-        LOG.warn("Bootstrap admin key: the stored API key records include no valid ADMIN key, and a stored record is final, "
-                + "so no key is created. To get back in, declare an API key with role ADMIN (authorization_role = \"ADMIN\") "
-                + "under [app-http.api-keys] in the configuration file of EVERY node: replace the nodes one at a time (takes a "
-                + "valid key with role OPERATOR), or restart the whole cluster and restore. Then create a new ADMIN key via /api/v1/cluster/keys. While only some nodes "
-                + "have the entry, requests with that key are refused at times.");
+        LOG.warn("Bootstrap admin key: the stored API key records include no valid ADMIN key, and a stored record is final "
+                + "while the cluster has it, so no key is created. To get back in, declare an API key with role ADMIN "
+                + "(authorization_role = \"ADMIN\") under [app-http.api-keys] in the configuration file of EVERY node: "
+                + "replace the nodes one at a time, each by POST /api/v1/nodes/replace/<node-id> with "
+                + "{\"replacement\": \"<fresh id>\"} and starting that node yourself (takes a valid key with role OPERATOR), "
+                + "or restart the whole cluster and restore. Then create a new ADMIN key via /api/v1/cluster/keys. While only "
+                + "some nodes have the entry, requests with that key are refused at times.");
 
         return Promise.success(Option.none());
     }
