@@ -504,7 +504,8 @@ final class ConsumerRuntimeState implements StreamConsumerRuntime {
 
         return Promise.allOf(Stream.concat(detaching, committing).toList())
                       .timeout(bound)
-                      .fold(joined -> joined.fold(_ -> unsettledReported(bound), _ -> Promise.unitPromise()));
+                      .fold(joined -> joined.fold(_ -> unsettledReported(bound),
+                                                  _ -> Promise.unitPromise()));
     }
 
     private Promise<Unit> unsettledReported(TimeSpan bound) {
