@@ -287,6 +287,84 @@ class StreamConfigCommitOutcomeTest {
                                       .isSuccess()).isTrue();
     }
 
+    /// A slice's publisher or consumer binding routes by the committed partition count (#3263), so a declaration that
+    /// names another count, and nothing else, is not refused: neither over the applied row nor when it raced it.
+    @Test
+    void bindingCreate_overTheAppliedRow_withAnotherPartitionCount_routesByTheCommittedCount() {
+        manager.createDeclaredStream(config(COMMITTED));
+        var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
+
+        second.onStreamConfigPut(putOf(committed()));
+
+        assertBindingRoutesByTheCommittedCount(second);
+    }
+
+    @Test
+    void bindingCreate_racingTheRow_withAnotherPartitionCount_routesByTheCommittedCount() {
+        manager.createDeclaredStream(config(COMMITTED));
+        var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
+
+        assertBindingRoutesByTheCommittedCount(second);
+    }
+
+    @Test
+    void bindingCreate_overTheAppliedRow_withAnotherFixedSettingAndCount_isRefusedNamingTheSetting() {
+        for (var setting : FixedSetting.besidesPartitions()) {
+            manager.createDeclaredStream(config(COMMITTED));
+            var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
+
+            second.onStreamConfigPut(putOf(committed()));
+
+            assertRefusedNaming(StreamCreateOutcome.ensureExists(second, setting.changed(config(COMMITTED).withPartitions(2))),
+                                setting);
+            manager.destroyStream(STREAM);
+            assertThat(store.get(KEY).isEmpty()).as("fixture: destroyed between the rounds").isTrue();
+        }
+    }
+
+    @Test
+    void bindingCreate_racingTheRow_withAnotherFixedSettingAndCount_isRefusedNamingTheSetting() {
+        for (var setting : FixedSetting.besidesPartitions()) {
+            manager.createDeclaredStream(config(COMMITTED));
+            var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
+
+            assertRefusedNaming(StreamCreateOutcome.ensureExists(second, setting.changed(config(COMMITTED).withPartitions(2))),
+                                setting);
+            manager.destroyStream(STREAM);
+            assertThat(store.get(KEY).isEmpty()).as("fixture: destroyed between the rounds").isTrue();
+        }
+    }
+
+    @Test
+    void bindingCreate_withOtherFactorsAndCount_isRefusedByName_appliedAndRaced() {
+        for (var applied : List.of(true, false)) {
+            for (var factors : List.of(LOWER, HIGHER)) {
+                manager.createDeclaredStream(config(COMMITTED));
+                var second = opened(streamPartitionManager(Long.MAX_VALUE, new LateNode(store)));
+
+                if (applied) {
+                    second.onStreamConfigPut(putOf(committed()));
+                }
+
+                assertThat(causeOf(StreamCreateOutcome.ensureExists(second, config(factors).withPartitions(2)))).isEqualTo(new ChangedOnLiveResource("stream '" + STREAM
+                                                                                                                                                  + "'",
+                                                                                                                                                  COMMITTED,
+                                                                                                                                                  factors));
+                manager.destroyStream(STREAM);
+                assertThat(store.get(KEY).isEmpty()).as("fixture: destroyed between the rounds").isTrue();
+            }
+        }
+    }
+
+    private void assertBindingRoutesByTheCommittedCount(StreamPartitionManager node) {
+        var declared = config(COMMITTED).withPartitions(2);
+        var outcome = StreamCreateOutcome.ensureExists(node, declared);
+
+        assertThat(outcome.isSuccess()).as(outcome.toString()).isTrue();
+        assertThat(StreamPublisherFactory.routedPartitions(node, declared).unwrap()).isEqualTo(1);
+        assertThat(committed().partitions()).isEqualTo(1);
+    }
+
     private void assertRefusedNaming(Result<Unit> outcome, FixedSetting setting) {
         assertThat(causeOf(outcome)).isInstanceOfSatisfying(StreamError.ImmutableKeyChanged.class,
                                                             refusal -> assertThat(refusal.key()).as(setting.name()).isEqualTo(setting.key));
@@ -436,6 +514,10 @@ class StreamConfigCommitOutcomeTest {
 
         FixedSetting(String key) {
             this.key = key;
+        }
+
+        static List<FixedSetting> besidesPartitions() {
+            return List.of(MAX_EVENT_SIZE, ENCRYPTION_KEY, TRUNCATION);
         }
 
         StreamConfig changed(StreamConfig config) {
