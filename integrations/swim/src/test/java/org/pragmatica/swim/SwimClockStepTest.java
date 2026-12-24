@@ -18,13 +18,19 @@ package org.pragmatica.swim;
 import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.lang.utils.TimeSource;
+import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.swim.SwimMember.MemberState;
+import org.pragmatica.swim.SwimMessage.AppGossip;
 import org.pragmatica.swim.SwimMessage.MembershipUpdate;
 import org.pragmatica.swim.SwimMessage.Ping;
 import org.pragmatica.swim.SwimSelfIsolationLatchAtomicityTest.SilentListener;
@@ -53,6 +59,7 @@ class SwimClockStepTest {
     private static final InetSocketAddress ADDR_B = new InetSocketAddress("127.0.0.1", 9202);
     private static final long SHORT_MS = 100;
     private static final long LONG_MS = 600_000;
+    private static final int CHANNEL = 7;
     private static final String ABSENT = "ABSENT";
 
     private final ManualTime time = new ManualTime();
@@ -133,6 +140,57 @@ class SwimClockStepTest {
                                       .isEqualTo(ABSENT);
     }
 
+    /// The time source starts negative: a last-bump stamp of `0` would lie in the future, and no bump would come.
+    @Test
+    void atRiskSelf_bumpsItsIncarnationOnceTheWindowPassed_whenTimeStartsNegative() {
+        var protocol = startedProtocol(LONG_MS);
+
+        protocol.announceJoin(NodeInfo.nodeInfo(SELF_ID, new NodeAddress("127.0.0.1", 9200), Map.of()), "", 1L, List.of());
+        time.pass(LONG_MS / SwimConfig.AT_RISK_WINDOW_DIVISOR - 1);
+        tick();
+        assertThat(protocol.selfIncarnation()).as("one ms short of the at-risk window").isEqualTo(1L);
+
+        time.pass(1);
+        tick();
+        assertThat(protocol.selfIncarnation()).as("the at-risk window has passed").isEqualTo(2L);
+
+        tick();
+        assertThat(protocol.selfIncarnation()).as("at most one bump per window").isEqualTo(2L);
+    }
+
+    /// The time source starts negative: a window start of `0` would lie in the future, and the window would never roll.
+    @Test
+    void appGossip_isAcceptedAgainWhenTheRateWindowPassed_whenTimeStartsNegative() {
+        var protocol = startedProtocol(LONG_MS);
+
+        protocol.putMemberForTest(NODE_B, ADDR_B, MemberState.ALIVE);
+        protocol.registerGossipChannel(CHANNEL, new SilentChannel());
+        time.pass(700);
+        appGossip(protocol, 9);
+        assertThat(protocol.appGossipStats().received()).as("8 of 9 in one window").isEqualTo(8);
+
+        time.pass(999);
+        appGossip(protocol, 1);
+        assertThat(protocol.appGossipStats().received()).as("one ms short of the window its first datagram opened").isEqualTo(8);
+
+        time.pass(1);
+        appGossip(protocol, 1);
+        assertThat(protocol.appGossipStats().received()).as("the window has passed").isEqualTo(9);
+    }
+
+    /// The expiry pass a test asks for is that far from the protocol's own now, not a time of another clock.
+    @Test
+    void expiryPassAskedForByATest_isMeasuredFromTheProtocolsNow() {
+        var protocol = startedProtocol(LONG_MS);
+        var windowMs = suspectNodeA(protocol);
+
+        protocol.expireSuspectMembersForTest(windowMs - 1);
+        assertThat(stateOfA(protocol)).as("one ms short of the window").isEqualTo("SUSPECT");
+
+        protocol.expireSuspectMembersForTest(windowMs);
+        assertThat(stateOfA(protocol)).as("at the window").isEqualTo("FAULTY");
+    }
+
     /// The residency window of [SwimProtocol]'s FAULTY sweep.
     private static long residencyMs(long suspectTimeoutMs) {
         return suspectTimeoutMs * 3;
@@ -198,6 +256,11 @@ class SwimClockStepTest {
                            new Ping(NODE_B, 1L, List.of(MembershipUpdate.membershipUpdate(NODE_A, state, 0, ADDR_A))));
     }
 
+    private static void appGossip(SwimProtocol protocol, int count) {
+        IntStream.range(0, count)
+                 .forEach(_ -> protocol.onMessage(ADDR_B, AppGossip.appGossip(NODE_B, CHANNEL, new byte[]{1})));
+    }
+
     private static String stateOfA(SwimProtocol protocol) {
         var member = protocol.members().get(NODE_A);
 
@@ -206,8 +269,18 @@ class SwimClockStepTest {
                : member.state().name();
     }
 
+    private static final class SilentChannel implements GossipChannel {
+        @Override
+        public Option<byte[]> outgoing(int budgetBytes) {
+            return Option.none();
+        }
+
+        @Override
+        public void incoming(NodeId from, byte[] payload) {}
+    }
+
     /// Time that passes only when a test says so. It starts negative, as `System.nanoTime` may.
-    private static final class ManualTime implements TimeSource {
+    static final class ManualTime implements TimeSource {
         private final AtomicLong nanos = new AtomicLong(-Duration.ofHours(1).toNanos());
 
         @Override

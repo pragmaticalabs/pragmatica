@@ -760,7 +760,7 @@ class SwimProtocolPhaseAwareSuppressionTest {
                 .as("SUSPECT at incarnation 0 arms the first suspicion")
                 .isTrue();
 
-            var farFuture = System.currentTimeMillis() + Duration.ofMinutes(10).toMillis();
+            var farFuture = Duration.ofMinutes(10).toMillis();
 
             protocol.expireSuspectMembersForTest(farFuture);
 
