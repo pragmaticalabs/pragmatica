@@ -113,13 +113,15 @@ class EmberVoterReplacementEndStateTest {
         start("vrb");
         var victim = declareAVoterDead();
 
+        assertThat(nodeIds()).as("the voter still runs when it returns").contains(victim.self());
         victim.blackhole(false);
         // The create is still held, so no replacement pushes the voter out: it leaves on its own departed record.
-        PollUntil.pollUntil(() -> nodeIds().contains(victim.self()),
-                            running -> !running,
+        PollUntil.pollUntil(() -> cluster.exitCodeOf(victim.self().id()),
+                            Option::isPresent,
                             EXIT_BOUND,
                             POLL)
-                 .assertMet("the returned voter is refused and exits; " + picture());
+                 .assertMet("the returned voter exits; " + picture());
+        assertThat(cluster.exitCodeOf(victim.self().id())).as("refused, not drained").isEqualTo(Option.some(AetherNode.EXIT_IDENTITY_REFUSED));
         releaseTheReplacement();
         assertSettlesAtTarget();
         assertVoterReplaced(victim);
