@@ -1,0 +1,2 @@
+### Fixed (2026-12-24 — #4515: Terra database tests run in CI)
+- `TerraDatabaseTest` and `DatabaseApplicationsIT` start their own PostgreSQL 16 with Testcontainers instead of skipping when `terra.test.jdbcUrl` is unset; the property still selects an existing server. Two stale expectations are corrected: a declined payment answers 402, and the revenue report returns zero rows for customers without orders.

@@ -2,6 +2,7 @@ package com.example.voslice;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.pragmatica.aether.http.handler.RequestHeaders;
 import org.pragmatica.aether.slice.ConfigFacade;
 import org.pragmatica.aether.slice.JsonCodecSettings;
@@ -119,6 +120,15 @@ public final class SeatSliceFactory {
                         (codec, buf) -> {
                             var fields = (Map) codec.read(buf);
                             return new org.pragmatica.aether.http.handler.RequestHeaders(fields);
+                        }),
+                    new SliceCodec.TypeCodec<com.example.voslice.SeatId>(com.example.voslice.SeatId.class,
+                        SliceCodec.deterministicTag("com.example.voslice.SeatId"),
+                        (codec, buf, val) -> {
+                            codec.write(buf, val.value());
+                        },
+                        (codec, buf) -> {
+                            var value = (UUID) codec.read(buf);
+                            return new com.example.voslice.SeatId(value);
                         })
                 ));
             }

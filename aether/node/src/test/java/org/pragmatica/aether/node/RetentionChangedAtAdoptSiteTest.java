@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import org.pragmatica.aether.api.OperationalEvent;
+import org.pragmatica.aether.slice.HotWindowDeclaration;
 import org.pragmatica.aether.slice.ReplicationFactors;
 import org.pragmatica.aether.slice.RetentionDeclaration;
 import org.pragmatica.aether.slice.RetentionPolicy;
@@ -115,20 +116,23 @@ class RetentionChangedAtAdoptSiteTest {
                                            });
     }
 
-    /// The controls of the adopt site: a first commit (hydration), an adoption that keeps the bounds (a raised factor), an
-    /// unchanged re-commit and a new life replace no enforced bounds of a life, and raise nothing.
+    /// The controls of the adopt site: a first commit (hydration), a refused raise of a factor (#3564), an adoption that keeps
+    /// the bounds (another `[hot]` window), an unchanged re-commit and a new life replace no enforced bounds of a life, and raise nothing.
     @Test
     void hydrationKeptBoundsAndNewLife_raiseNothing() {
         var node = new Node();
 
         commit(declaring(2 * GIB, 3, 2), node);
         commit(declaring(2 * GIB, 3, 3), node);
-        commit(declaring(2 * GIB, 3, 3), node);
+        assertThat(node.enforcedConfirmationFactor()).as("the factor raise was refused").isEqualTo(2);
+        assertThat(node.notApplied()).as("and announced as not applied").hasSize(1);
+        commit(hotWindow(declaring(2 * GIB, 3, 2)), node);
+        assertThat(node.enforcedHotWindow()).as("premise: the [hot] change was adopted").isTrue();
+        commit(hotWindow(declaring(2 * GIB, 3, 2)), node);
         commit(declaring(GIB, 3, 3).withIncarnation(2L), node);
 
-        assertThat(node.enforcedConfirmationFactor()).as("premise: the factor raise was adopted").isEqualTo(3);
         assertThat(node.enforcedMaxBytes()).as("premise: the new life is enforced").isEqualTo(GIB);
-        assertThat(node.retentionChanges()).as("hydration; factor only; unchanged; another life").isEmpty();
+        assertThat(node.retentionChanges()).as("hydration; refused raise; hot window only; unchanged; another life").isEmpty();
     }
 
     /// Item 3: nodes with EQUAL enforced history (here both refused B) raise the same event with the same id.
@@ -149,8 +153,9 @@ class RetentionChangedAtAdoptSiteTest {
     }
 
     /// Nodes whose enforced configs DIVERGED (a refused B, b hydrated from it) each name the bounds THEY enforced before the
-    /// next adoption, so their ids differ: no equality is claimed across diverged nodes (t3554g-divergence.md). Mutant: take
-    /// the old bounds from the committed prior, which makes both name B's bounds.
+    /// next adoption: no equality is claimed across diverged nodes (t3554g-divergence.md). Their factors differ, so no one config
+    /// is adopted by both (#3564): b refuses the raise to C that a adopts, and a refuses D that b adopts. The KV applier no
+    /// longer commits B, C and D in a row; the test feeds them. Mutant: take the old bounds from the committed prior.
     @Test
     void nodesWhoseEnforcedConfigsDiverged_nameTheirOwnEnforcedOldBounds() {
         var a = new Node();
@@ -162,6 +167,9 @@ class RetentionChangedAtAdoptSiteTest {
         assertThat(a.enforcedMaxBytes()).as("premise: a refused the lowering and keeps the old bounds").isEqualTo(2 * GIB);
         assertThat(b.enforcedMaxBytes()).as("premise: b hydrated from the refused Put").isEqualTo(GIB);
         commit(declaring(3 * GIB, 3, 3), a, b);
+        assertThat(b.retentionChanges()).as("b refused the raise").isEmpty();
+        assertThat(b.notApplied()).as("and announced it").hasSize(1);
+        commit(declaring(4 * GIB, 3, 2), a, b);
 
         assertThat(a.retentionChanges()).singleElement()
                                         .satisfies(event -> assertThat(event.oldBounds()).isEqualTo(boundsOf(2 * GIB)));
@@ -211,13 +219,22 @@ class RetentionChangedAtAdoptSiteTest {
                                                                                 Option.none()));
     }
 
+    private static StreamConfig hotWindow(StreamConfig config) {
+        return config.withDeclaration(StreamDeclaration.streamDeclaration(retention(config.retention()
+                                                                                          .maxBytes()),
+                                                                          Option.none(),
+                                                                          Option.some(HotWindowDeclaration.hotWindowDeclaration(Option.some(1_200_000L),
+                                                                                                                                Option.none())),
+                                                                          Option.none()));
+    }
+
     /// One node: a real manager, and the announcer that reads it.
     private static final class Node {
         private final StreamPartitionManager manager = StreamPartitionManager.streamPartitionManager(Long.MAX_VALUE);
         private final List<OperationalEvent> events = new ArrayList<>();
         private final StreamIsrAnnouncer announcer = StreamIsrAnnouncer.streamIsrAnnouncer(manager::confirmationFactorFor,
                                                                                           manager::confirmationFactorAfter,
-                                                                                          manager::enforcedConfig,
+                                                                                          manager::enforcedCommittedConfig,
                                                                                           (_, _) -> Option.none(),
                                                                                           events::add);
 
@@ -236,6 +253,13 @@ class RetentionChangedAtAdoptSiteTest {
                           .map(config -> config.retention()
                                                .maxBytes())
                           .or(-1L);
+        }
+
+        private boolean enforcedHotWindow() {
+            return manager.enforcedConfig("orders")
+                          .flatMap(StreamConfig::declaration)
+                          .flatMap(StreamDeclaration::hot)
+                          .isPresent();
         }
 
         private int enforcedConfirmationFactor() {

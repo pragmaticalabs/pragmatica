@@ -16,6 +16,7 @@ import java.util.stream.Stream;
 import org.pragmatica.aether.config.AlertConfig;
 import org.pragmatica.aether.config.AlertConfig.WebhookConfig;
 import org.pragmatica.http.HttpOperations;
+import org.pragmatica.http.HttpResult;
 import org.pragmatica.http.JdkHttpOperations;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -187,16 +188,22 @@ public class AlertForwarder implements AsyncCloseable {
         return retryOrFail(ops, url, payload, attempt, cause.message());
     }
 
+    /// A URL that does not parse is a failed delivery, not a throw: `forward` runs on the membership DEAD edge, which
+    /// must go on to publish its event (#4061).
     private Promise<Integer> doSend(HttpOperations ops, String url, String payload) {
-        var request = HttpRequest.newBuilder()
-                                 .uri(URI.create(url))
-                                 .timeout(Duration.ofMillis(config.timeout().millis()))
-                                 .header("Content-Type", "application/json")
-                                 .POST(HttpRequest.BodyPublishers.ofString(payload))
-                                 .build();
+        return Result.lift(() -> webhookRequest(url, payload))
+                     .fold(cause -> cause.<HttpResult<String>> promise(),
+                           ops::sendString)
+                     .map(HttpResult::statusCode);
+    }
 
-        return ops.sendString(request)
-                  .map(org.pragmatica.http.HttpResult::statusCode);
+    private HttpRequest webhookRequest(String url, String payload) {
+        return HttpRequest.newBuilder()
+                          .uri(URI.create(url))
+                          .timeout(Duration.ofMillis(config.timeout().millis()))
+                          .header("Content-Type", "application/json")
+                          .POST(HttpRequest.BodyPublishers.ofString(payload))
+                          .build();
     }
 
     private Promise<Unit> handleStatusCode(HttpOperations ops,
@@ -298,9 +305,9 @@ public class AlertForwarder implements AsyncCloseable {
         sb.append("\"lastError\":\"").append(escapeJson(sfa.lastError())).append("\"");
     }
 
-    /// #926: node-health alerts forward to the configured webhooks like every other alert kind. This is
-    /// the one alerting surface that leaves the cluster entirely, so it is the surface least affected by
-    /// the failure being reported — a webhook POST needs no leader, no quorum and no healthy peer.
+    /// #926: node-health alerts forward to the configured webhooks, as threshold and slice-failure alerts do.
+    /// A webhook is the one alerting surface that leaves the cluster entirely, so it is the surface least
+    /// affected by the failure being reported — a webhook POST needs no leader, no quorum and no healthy peer.
     private void appendNodeHealthFields(StringBuilder sb, AlertEvent.NodeHealthAlert nha) {
         sb.append("\"type\":\"NODE_FAILED\",");
         sb.append("\"nodeId\":\"").append(nha.nodeId().id()).append("\",");

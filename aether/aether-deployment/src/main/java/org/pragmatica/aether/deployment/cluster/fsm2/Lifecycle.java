@@ -111,13 +111,18 @@ public sealed interface Lifecycle {
     /// a re-admission that commits first. A verdict this node never reached is left to C9-C11. Draft 8.1a guard (NT-169): only
     /// an id with residue in the rebuilt model is synthesised, because membership keeps DEAD ids forever while R-4.3.3 removes
     /// the DEPARTED record with the last residue; a ghost id would otherwise get a fresh DEPARTED on every `Rebuild`.
+    /// A node whose committed membership record says it departed is removed the same way, under the same residue guard.
     static List<ClusterInput> removalsAtRebuild(ClusterModel m, Snapshot snapshot) {
-        return Stream.concat(synthesised(m,
-                                         snapshot.dead().cores(),
-                                         ClusterInput.NodeRemoved::new),
-                             synthesised(m,
-                                         snapshot.dead().workers(),
-                                         ClusterInput.WorkerLeave::new))
+        return Stream.of(synthesised(m,
+                                     snapshot.dead().cores(),
+                                     ClusterInput.NodeRemoved::new),
+                         synthesised(m,
+                                     snapshot.dead().workers(),
+                                     ClusterInput.WorkerLeave::new),
+                         synthesised(m,
+                                     m.membership.departedNodes(),
+                                     ClusterInput.NodeRemoved::new))
+                     .flatMap(Function.identity())
                      .toList();
     }
 
@@ -133,7 +138,7 @@ public sealed interface Lifecycle {
     /// C17r residue (draft 8.1a): a committed `NodeDepartureKey(n)` record, a directive, a directive receipt (#3828, G3: a worker whose
     /// directive was removed and whose rows are gone is still owed a DEPARTED record, which C17b retires with the receipt), or desired or
     /// observed rows.
-    private static boolean hasResidue(ClusterModel m, NodeId node) {
+    static boolean hasResidue(ClusterModel m, NodeId node) {
         return m.records.containsKey(node) || m.directives.containsKey(node) || m.desiredByNode.containsKey(node) || m.observedByNode.containsKey(node) || m.receipts.containsKey(node);
     }
 

@@ -21,6 +21,8 @@ final class InMemoryMetadataStore implements MetadataStore {
     private final ConcurrentHashMap<BlockId, BlockLifecycle> lifecycle;
     private final ConcurrentHashMap<String, BlockId> refs = new ConcurrentHashMap<>();
     private final Set<BlockId> unacknowledged = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<BlockId, Long> doubts = new ConcurrentHashMap<>();
+    private final AtomicLong doubtSequence = new AtomicLong();
     private final AtomicLong epoch = new AtomicLong();
     private final AccessTracker accessTracker;
 
@@ -102,6 +104,7 @@ final class InMemoryMetadataStore implements MetadataStore {
     private BlockLifecycle marked(BlockLifecycle record, BlockLifecycle sentinel, AtomicBoolean claimed) {
         claimed.set(true);
         unacknowledged.add(sentinel.blockId());
+        doubts.remove(sentinel.blockId());
 
         return record;
     }
@@ -117,6 +120,23 @@ final class InMemoryMetadataStore implements MetadataStore {
     @Override
     public boolean isUnacknowledged(BlockId blockId) {
         return unacknowledged.contains(blockId);
+    }
+
+    @Override
+    public Option<Long> bytesInDoubt(BlockId blockId) {
+        return option(doubts.get(blockId));
+    }
+
+    @Override
+    @Contract
+    public void doubtBytes(BlockId blockId) {
+        doubts.put(blockId, doubtSequence.incrementAndGet());
+    }
+
+    @Override
+    @Contract
+    public void confirmBytes(BlockId blockId, long doubt) {
+        doubts.remove(blockId, doubt);
     }
 
     /// A claim for a real block replaces a cache-only marker (atomically, against the marker as read: a
@@ -137,6 +157,7 @@ final class InMemoryMetadataStore implements MetadataStore {
 
         if (released) {
             unacknowledged.remove(blockId);
+            doubts.remove(blockId);
             accessTracker.forget(blockId);
         }
 
@@ -166,6 +187,7 @@ final class InMemoryMetadataStore implements MetadataStore {
     public void removeLifecycle(BlockId blockId) {
         lifecycle.remove(blockId);
         unacknowledged.remove(blockId);
+        doubts.remove(blockId);
         accessTracker.forget(blockId);
         epoch.incrementAndGet();
     }
@@ -242,6 +264,8 @@ final class InMemoryMetadataStore implements MetadataStore {
     public void restoreLifecycles(List<BlockLifecycle> entries) {
         lifecycle.clear();
         unacknowledged.clear();
+        doubts.clear();
+        entries.forEach(lc -> doubtBytes(lc.blockId()));
         entries.forEach(lc -> lifecycle.put(lc.blockId(), lc));
         epoch.incrementAndGet();
     }

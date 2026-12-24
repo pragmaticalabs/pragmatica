@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.Channels;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -23,6 +24,7 @@ import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import java.util.zip.CRC32;
 
 import org.pragmatica.lang.Cause;
@@ -193,6 +195,8 @@ public final class AppendLog implements AutoCloseable {
     private static final int CRC_HEADER_BYTES = 8 + 8;
     /// File-size watermark past which a `truncate` triggers a compaction rewrite (else O(1) lazy).
     private static final long COMPACTION_THRESHOLD_BYTES = 8L * 1024 * 1024;
+    /// The one instance of the capability this log's own rewrites -- compaction's temp file, the epoch sidecar -- are admitted with.
+    private static final AhseDiskGuard.WriteClass LOG_REWRITE = new AhseDiskGuard.LogRewrite();
     /// The floor of a log opened without one ([#withSealedFloor]): nothing sealed, so only `lastOffset + 1` follows a record.
     private static final LongSupplier NO_SEALED_FLOOR = () -> - 1L;
 
@@ -242,6 +246,7 @@ public final class AppendLog implements AutoCloseable {
     private volatile Supplier<Result<Unit>> promiseWindowProbe = Result::unitResult;  // test seam: runs between an instance read's promise and its file open
     private volatile Supplier<Result<Unit>> swapWindowProbe = Result::unitResult;  // test seam: runs three times in a compaction swap: before the rename, between the rename and the reopen, after the reopen
     private final TornTailSink sink;
+    private volatile Option<WriterGate.Permit> permit = Option.none();  // held from the open until close has returned; none for a log opened without a gate
 
     private AppendLog(Path file,
                       FileChannel channel,
@@ -368,6 +373,9 @@ public final class AppendLog implements AutoCloseable {
     /// After a full seal-truncate with compaction the WAL is empty (`low` and `head` are `-1`, no `lastEpoch`) while the data
     /// continues in the sealed tier, and `low` depends on the compaction threshold. A caller ranking copies therefore combines
     /// this with what the sealed tier holds, and never ranks or compares on `low` alone (know 744c149fe4).
+    ///
+    /// A read never returns a wrong record; damage above the last covered entry can be reported one read later when an append
+    /// runs at the same time.
     public static Result<LogExtent> inspect(Path file) {
         return inspect(file, NO_HELD_BOUND);
     }
@@ -385,10 +393,19 @@ public final class AppendLog implements AutoCloseable {
     }
 
     private static Result<LogExtent> inspect(Path file, int bufferBytes, long processPromise) {
+        return inspect(file, bufferBytes, processPromise, Result::unitResult);
+    }
+
+    /// [#inspect] with `endWindowProbe` run after the scan and before its end is judged (test seam for a writer that moves the log
+    /// in that window, #4410).
+    static Result<LogExtent> inspect(Path file,
+                                     int bufferBytes,
+                                     long processPromise,
+                                     Supplier<Result<Unit>> endWindowProbe) {
         return Files.exists(file)
                ? Result.lift(t -> new WalError.OpenFailed(file,
                                                           String.valueOf(t.getMessage())),
-                             () -> scanExtent(file, bufferBytes, processPromise))
+                             () -> scanExtent(file, bufferBytes, processPromise, endWindowProbe))
                        .flatMap(scan -> scan)
                        .flatMap(extent -> withHistory(file, extent))
                : missingFileEnd(file, false, processPromise).map(_ -> LogExtent.EMPTY);
@@ -416,15 +433,28 @@ public final class AppendLog implements AutoCloseable {
     /// was never created holds nothing, an empty page, unless `heldBound` is not [#NO_HELD_BOUND]: a log the caller has acknowledged
     /// offsets of is not a log that was never created, and the missing file is [WalError.LogDamaged] (C-A2-5-X2). Same validity rules and the same fixed [#REPLAY_BUFFER_BYTES] buffer as
     /// [#replay]; only delivered payloads are allocated.
+    ///
+    /// A read never returns a wrong record; damage above the last covered entry can be reported one read later when an append
+    /// runs at the same time.
     public static Result<RangePage> readRange(Path file,
                                               long fromOffset,
                                               int maxRecords,
                                               long startPosition,
                                               long heldBound) {
+        return readRange(file, fromOffset, maxRecords, startPosition, heldBound, Result::unitResult);
+    }
+
+    /// [#readRange] with `endWindowProbe` run after the scan and before its end is judged (test seam, as [#inspect]'s).
+    static Result<RangePage> readRange(Path file,
+                                       long fromOffset,
+                                       int maxRecords,
+                                       long startPosition,
+                                       long heldBound,
+                                       Supplier<Result<Unit>> endWindowProbe) {
         return Files.exists(file)
                ? Result.lift(t -> new FileError.ReadFailed(file,
                                                            String.valueOf(t.getMessage())),
-                             () -> rangeScan(file, fromOffset, maxRecords, startPosition, heldBound))
+                             () -> rangeScan(file, fromOffset, maxRecords, startPosition, heldBound, endWindowProbe))
                        .flatMap(scan -> scan)
                : missingFileEnd(file, false, heldBound).map(_ -> RangePage.EMPTY);
     }
@@ -437,15 +467,19 @@ public final class AppendLog implements AutoCloseable {
 
     /// Streaming scan: one reusable buffer, CRC updated chunk by chunk. Imperative I/O leaf, as [#writeSynced].
     @SuppressWarnings("JBCT-EX-01")
-    private static Result<LogExtent> scanExtent(Path file, int bufferBytes, long processPromise) throws IOException {
-        var size = Files.size(file);
+    private static Result<LogExtent> scanExtent(Path file,
+                                                int bufferBytes,
+                                                long processPromise,
+                                                Supplier<Result<Unit>> endWindowProbe) throws IOException {
         var chunk = new byte[Math.max(bufferBytes, HEADER_BYTES)];
         var header = ByteBuffer.wrap(chunk, 0, HEADER_BYTES).order(ByteOrder.BIG_ENDIAN);
         var low = -1L;
         var last = -1L;
         var validEnd = 0L;
 
-        try (var in = Files.newInputStream(file)) {
+        try (var channel = FileChannel.open(file, StandardOpenOption.READ); var in = Channels.newInputStream(channel)) {
+            var size = channel.size();
+
             while (size - validEnd >= HEADER_BYTES && in.readNBytes(chunk, 0, HEADER_BYTES) == HEADER_BYTES) {
                 header.clear();
                 var payloadLen = header.getInt();
@@ -470,11 +504,18 @@ public final class AppendLog implements AutoCloseable {
                       ? offset
                       : low;
             }
+
+            var extent = new LogExtent(low, last, validEnd, size);
+
+            return endWindowProbe.get()
+                                 .flatMap(_ -> endAt(file,
+                                                     channel,
+                                                     extent.validBytes(),
+                                                     extent.fileBytes(),
+                                                     extent.headOffset(),
+                                                     processPromise))
+                                 .map(_ -> extent);
         }
-
-        var extent = new LogExtent(low, last, validEnd, size);
-
-        return endAt(file, validEnd, size, last, processPromise).map(_ -> extent);
     }
 
     @SuppressWarnings("JBCT-EX-01")
@@ -512,8 +553,30 @@ public final class AppendLog implements AutoCloseable {
                                                  long processPromise) {
         return existed
                ? recover(file, sink, sidecarWriter, markerWriter, processPromise)
-               : recover(file, sink, sidecarWriter, markerWriter, processPromise).flatMap(AppendLog::bornWithMarker)
-                        .flatMap(AppendLog::forceCreatedEntry);
+               : recover(file, sink, sidecarWriter, markerWriter, processPromise).flatMap(AppendLog::bornDurably);
+    }
+
+    /// A created log that cannot be made durable is closed: its file may not survive a power loss, so it is not handed out.
+    private static Result<AppendLog> bornDurably(AppendLog log) {
+        return closingOnFailure(log::close, () -> bornWithMarker(log).flatMap(AppendLog::forceCreatedEntry));
+    }
+
+    /// Runs one step of an open. A step that fails or throws ends the open, so `close` runs and no descriptor of the file is
+    /// left behind; a throw becomes the failure, except a `VirtualMachineError`, which propagates after the close.
+    private static Result<AppendLog> closingOnFailure(Runnable close, Supplier<Result<AppendLog>> step) {
+        var succeeded = false;
+
+        try {
+            var result = Result.lift(Causes::fromThrowable, step::get).flatMap(opened -> opened);
+
+            succeeded = result.isSuccess();
+
+            return result;
+        } finally {
+            if (!succeeded) {
+                close.run();
+            }
+        }
     }
 
     /// A log this call CREATES has acked nothing: it is born with a durable `-1` marker (know `6665558916`, S6), so a
@@ -539,12 +602,8 @@ public final class AppendLog implements AutoCloseable {
                  cause.message());
     }
 
-    /// A failed force closes the log it just opened: its file may not survive a power loss, so it is
-    /// not handed out.
     private static Result<AppendLog> forceCreatedEntry(AppendLog log) {
-        return FileOps.forceDirectory(log.file.getParent())
-                      .onFailure(_ -> log.close())
-                      .map(_ -> log);
+        return FileOps.forceDirectory(log.file.getParent()).map(_ -> log);
     }
 
     /// Append a record and GROUP-COMMIT fsync: [#write] in the caller's thread, then [#commit]. The
@@ -614,19 +673,42 @@ public final class AppendLog implements AutoCloseable {
     /// the buffer and the records it delivers, and a corrupt length that fits the file ends the valid prefix without
     /// allocating what it claims (v-2520). A spilled seal replays its range this way; the whole-file read cost the file's
     /// size per seal and failed past 2 GiB. Time stays O(file); a delivered payload is read twice.
+    ///
+    /// The start waits for a running append, cut or compaction ([#replaySource]); the scan runs beside them.
     public Result<Unit> replay(long afterOffset, Consumer<WalRecord> consumer) {
-        var promised = promisedHead();
-        var seed = lastCompactedUpto;
-
         return closed
                ? WalError.General.WAL_CLOSED.result()
-               : Result.lift(t -> new FileError.ReadFailed(file,
-                                                           String.valueOf(t.getMessage())),
-                             () -> replayScan(Math.max(afterOffset, truncatedUpto),
-                                              promised,
-                                              seed,
-                                              consumer))
-                       .flatMap(scanned -> scanned);
+               : replaySource().flatMap(source -> replayFrom(source, afterOffset, consumer));
+    }
+
+    /// The promise, the compaction point and the open file of one replay, taken together under `writeLock` (#4410): a compaction or a
+    /// cut between them would judge the file it left by a promise made for the file before it. The lock is released before the scan.
+    private Result<ReplaySource> replaySource() {
+        synchronized (writeLock) {
+            return openedForReplay(promisedHead(), lastCompactedUpto);
+        }
+    }
+
+    /// The probe sits directly before the open, so a test that drives it observes the hold the open is under.
+    private Result<ReplaySource> openedForReplay(long promised, long seed) {
+        return promiseWindowProbe.get()
+                                 .flatMap(_ -> openedChannel())
+                                 .map(opened -> ReplaySource.replaySource(opened, promised, seed));
+    }
+
+    private Result<FileChannel> openedChannel() {
+        return Result.lift(t -> new FileError.ReadFailed(file,
+                                                         String.valueOf(t.getMessage())),
+                           () -> FileChannel.open(file, StandardOpenOption.READ));
+    }
+
+    private Result<Unit> replayFrom(ReplaySource source, long afterOffset, Consumer<WalRecord> consumer) {
+        return Result.lift(t -> new FileError.ReadFailed(file,
+                                                         String.valueOf(t.getMessage())),
+                           () -> replayScan(source,
+                                            Math.max(afterOffset, truncatedUpto),
+                                            consumer))
+                     .flatMap(scanned -> scanned);
     }
 
     /// The cut generation: it never decreases, it is odd while a [#truncateSuffix] or a compaction is in progress, and it differs
@@ -706,14 +788,29 @@ public final class AppendLog implements AutoCloseable {
     /// Discard all records with `offset <= min(uptoOffset, sealedThrough())`; later records remain
     /// replayable. The seal bound is not the caller's to lift (see the class doc): a `uptoOffset` past
     /// it discards only up to it, and before any seal nothing is discarded. Threshold-lazy: O(1) watermark bump until the file grows past the compaction
-    /// threshold, then a single survivors-rewrite reclaims disk. Refused once fail-stopped:
+    /// threshold -- or, at any size, while the volume is short of space (#4212) -- then a single survivors-rewrite
+    /// reclaims disk. A rewrite the disk guard refuses, or that finds another log
+    /// reclaiming on a volume short of space, is skipped, not failed (#4212):
+    /// the truncate stays the watermark bump and a later one tries again. Refused once fail-stopped:
     /// compaction re-reads the file through a page cache the failed fsync may have desynchronized
     /// from disk, and its `syncedSeq = writtenSeq` publication would un-freeze the fail-stop for an
     /// in-flight append (the silent-hole ack the fail-stop exists to prevent).
     public Result<Unit> truncate(long uptoOffset) {
         return closed
                ? WalError.General.WAL_CLOSED.result()
-               : syncFailure.fold(() -> advanceWatermark(Math.min(uptoOffset, sealedThrough.get())),
+               : syncFailure.fold(() -> advanceWatermark(Math.min(uptoOffset, sealedThrough.get()),
+                                                         this::compactInOwnTurn),
+                                  Cause::result);
+    }
+
+    /// [#truncate(long)] inside `turn`, the volume's reclaim turn its caller already holds ([AhseDiskGuard#inReclaimTurn]): a
+    /// compaction runs in that turn, which stays the caller's to end. A turn of another guard, or one that has ended, is not
+    /// used, and the compaction asks for its own.
+    public Result<Unit> truncate(long uptoOffset, AhseDiskGuard.ReclaimTurn turn) {
+        return closed
+               ? WalError.General.WAL_CLOSED.result()
+               : syncFailure.fold(() -> advanceWatermark(Math.min(uptoOffset, sealedThrough.get()),
+                                                         () -> compactInTurn(turn)),
                                   Cause::result);
     }
 
@@ -759,6 +856,12 @@ public final class AppendLog implements AutoCloseable {
                                                                                                         truncatedUpto)).result();
         }
 
+        return rewriteEpochs(epochsThrough(keepThrough), () -> cutFenced(keepThrough));
+    }
+
+    /// Runs under `writeLock` and `syncLock`, after the disk guard admitted the epoch history's rewrite, the cut's last step: a
+    /// refusal comes before the marker is lowered and before a record is cut (#4212).
+    private Result<Unit> cutFenced(long keepThrough) {
         synchronized (markerLock) {
             return fencingReads(() -> lowerAckedMarker(keepThrough).flatMap(_ -> cutWindowProbe.get())
                                                       .flatMap(_ -> cutRecords(keepThrough)));
@@ -872,7 +975,18 @@ public final class AppendLog implements AutoCloseable {
     /// not follow the last one or a start below the last start, a no-op when it repeats the last entry
     /// exactly.
     public Result<Unit> recordEpochStart(EpochKey key, long startOffset, EpochOrder order) {
-        return unlessClosed(() -> epochs.recordStart(key, startOffset, order));
+        return unlessClosed(() -> rewriteEpochs(epochsAfterStart(key, startOffset),
+                                                () -> epochs.recordStart(key, startOffset, order)));
+    }
+
+    /// Runs under `writeLock`. The history [EpochHistory#recordStart] leaves: unchanged when it repeats the last entry.
+    private List<EpochStart> epochsAfterStart(EpochKey key, long startOffset) {
+        var current = epochs.entries();
+
+        return ! current.isEmpty() && current.getLast()
+                                             .equals(new EpochStart(key, startOffset))
+               ? current
+               : epochsWith(key, startOffset);
     }
 
     /// Runs `operation` under `writeLock` unless the log is closed (#2859): the epoch sidecar is a file of this log, so a
@@ -900,7 +1014,12 @@ public final class AppendLog implements AutoCloseable {
     /// Drop every epoch entry starting above `offset`, durably -- for a log truncated back to `offset`,
     /// where no epoch began past it.
     public Result<Unit> truncateEpochsAbove(long offset) {
-        return unlessClosed(() -> epochs.truncateAbove(offset));
+        return unlessClosed(() -> dropEpochsAbove(offset));
+    }
+
+    /// Runs under `writeLock`.
+    private Result<Unit> dropEpochsAbove(long offset) {
+        return rewriteEpochs(epochsThrough(offset), () -> epochs.truncateAbove(offset));
     }
 
     /// Drop every epoch entry that no written record reaches (#1596): an entry is recorded durably BEFORE the first
@@ -919,7 +1038,7 @@ public final class AppendLog implements AutoCloseable {
 
         return head < 0
                ? Result.unitResult()
-               : epochs.truncateAbove(head);
+               : dropEpochsAbove(head);
     }
 
     /// Drop the given epoch entries that no written record reaches (#1638 F1): each of `entries` whose start lies
@@ -928,13 +1047,28 @@ public final class AppendLog implements AutoCloseable {
     /// above the head that the caller did not name belongs to someone else. Unlike [#truncateEpochsAboveHead] a head of
     /// `-1` is not "unknown": the caller names entries it recorded itself, over a head it knows.
     public Result<Unit> dropEpochStartsAboveHead(long knownHead, List<EpochStart> entries) {
-        return unlessClosed(() -> epochs.removeAbove(Math.max(knownHead, lastOffset), entries));
+        return unlessClosed(() -> dropNamedEpochsAbove(Math.max(knownHead, lastOffset), entries));
+    }
+
+    /// Runs under `writeLock`.
+    private Result<Unit> dropNamedEpochsAbove(long head, List<EpochStart> named) {
+        var kept = epochs.entries()
+                         .stream()
+                         .filter(entry -> entry.startOffset() <= head || !named.contains(entry))
+                         .toList();
+
+        return rewriteEpochs(kept, () -> epochs.removeAbove(head, named));
     }
 
     /// Delete the log's files -- the log, its epoch history, its acked marker, its tail index, any stale temp and its fail-stop mark -- after
     /// [#close], when the log itself is being discarded (a deleted stream). The mark goes too, so a log later created at the same
     /// path does not report the recovery of a fail-stop it never had. Best effort per file; the first failure is returned.
+    /// Fails with [WriterGate.Closed], deleting nothing, once the gate the log was opened through is closed.
     public Result<Unit> deleteFiles() {
+        return whilePermitted("delete of " + file, this::deleteEveryFile);
+    }
+
+    private Result<Unit> deleteEveryFile() {
         var sidecar = EpochHistory.sidecarOf(file);
         var marker = acked.sidecar();
 
@@ -1064,17 +1198,39 @@ public final class AppendLog implements AutoCloseable {
     /// thrown — and the `force` and `close` are chained INDEPENDENTLY, so a failed close-time
     /// fsync never leaks the channel. A fail-stopped WAL SKIPS the close-time force entirely —
     /// that would be the retried fsync the fail-stop exists to prevent.
+    ///
+    /// The log's [WriterGate.Permit] is returned last, once the channel is closed, whatever the close did: until then the
+    /// log may still write. A second close returns it again, which changes nothing.
     @Contract
     @Override
     public void close() {
         closing = true;
-        synchronized (writeLock) {
-            synchronized (syncLock) {
-                synchronized (markerLock) {
-                    closeLocked();
+        try {
+            synchronized (writeLock) {
+                synchronized (syncLock) {
+                    synchronized (markerLock) {
+                        closeLocked();
+                    }
                 }
             }
+        } finally {
+            permit.onPresent(WriterGate.Permit::giveBack);
         }
+    }
+
+    /// Runs `operation`, a change to a file that belongs to this log but is not written through it, under a permit of its own at the
+    /// gate the log was opened through ([WriterGate#whilePermitted]). The log's own permit does not cover such a file: the log
+    /// may be closed already. A log opened without a gate has nothing to ask and runs it.
+    public <T> Result<T> whilePermitted(String writer, Supplier<Result<T>> operation) {
+        return permit.map(held -> held.whilePermitted(writer, operation))
+                     .or(operation);
+    }
+
+    /// Ties `held` to this log, which returns it when it closes. Called once, by [WriterGate], before the log is handed out.
+    AppendLog holding(WriterGate.Permit held) {
+        permit = some(held);
+
+        return this;
     }
 
     /// Runs under `writeLock`, `syncLock` and `markerLock` (#2855, #2859): an in-flight write or group commit finishes before
@@ -1159,7 +1315,9 @@ public final class AppendLog implements AutoCloseable {
     /// Installs `guard`, the disk guard of the volume this log is on (#4197, C-STR-Q10): every frame is admitted as an
     /// ordinary write before it is written, and a frame the guard refuses fails with the retryable
     /// [StorageError.StorageFull], unwritten and WITHOUT fail-stopping the log, so the same offset can be written once
-    /// there is room. Without one every write is admitted. Installed once by the opener before the first write; returns
+    /// there is room. A frame that begins an owner epoch is admitted together with the epoch sidecar's rewrite. The log's own
+    /// rewrites -- the compaction's temp file, and the sidecar when no frame goes with it -- are admitted as
+    /// [AhseDiskGuard.LogRewrite] (#4212). Without one every write is admitted. Installed once by the opener before the first write; returns
     /// this log.
     public AppendLog withDiskGuard(AhseDiskGuard guard) {
         diskGuard = guard;
@@ -1310,19 +1468,57 @@ public final class AppendLog implements AutoCloseable {
     }
 
     /// Runs under `writeLock`. Admitted before the epoch entry, so a refused write leaves neither the entry nor the frame.
-    /// The reservation covers the frame; the epoch entry is a small sidecar rewrite left out of it.
+    /// One reservation covers the frame and, when `key` begins an epoch, the sidecar's rewrite (#4212).
     private Result<Long> writeAttributedGuarded(long offset,
                                                 byte[] payload,
                                                 long timestampMillis,
                                                 EpochKey key,
                                                 EpochOrder order) {
         return diskGuard.admit(AhseDiskGuard.NORMAL,
-                               frameLength(payload))
+                               frameLength(payload) + newEpochBytes(key, offset))
                         .flatMap(reservation -> reservation.settle(writeEpochThenFrame(offset,
                                                                                        payload,
                                                                                        timestampMillis,
                                                                                        key,
                                                                                        order)));
+    }
+
+    /// Runs under `writeLock`, which every writer of the history holds. The bytes [EpochHistory#recordIfNew] will write: none
+    /// for the epoch already current.
+    private long newEpochBytes(EpochKey key, long startOffset) {
+        return epochs.lastKey()
+                     .filter(key::equals)
+                     .fold(() -> sidecarBytes(epochsWith(key, startOffset)),
+                           _ -> 0L);
+    }
+
+    private List<EpochStart> epochsWith(EpochKey key, long startOffset) {
+        return Stream.concat(epochs.entries().stream(),
+                             Stream.of(new EpochStart(key, startOffset)))
+                     .toList();
+    }
+
+    private List<EpochStart> epochsThrough(long offset) {
+        return epochs.entries()
+                     .stream()
+                     .filter(entry -> entry.startOffset() <= offset)
+                     .toList();
+    }
+
+    private static long sidecarBytes(List<EpochStart> history) {
+        return EpochHistory.encode(history).length;
+    }
+
+    /// Runs under `writeLock`. A sidecar rewrite no frame goes with, `next` being the history it leaves (#4212): admitted as the
+    /// log's own rewrite before `rewrite` changes anything, and refused with the retryable [StorageError.StorageFull], without
+    /// fail-stopping the log. A history that stays as it is writes nothing and asks for nothing.
+    private Result<Unit> rewriteEpochs(List<EpochStart> next, Supplier<Result<Unit>> rewrite) {
+        return next.size() == epochs.entries()
+                                    .size()
+               ? rewrite.get()
+               : diskGuard.admit(LOG_REWRITE,
+                                 sidecarBytes(next))
+                          .flatMap(reservation -> reservation.settle(rewrite.get()));
     }
 
     /// Runs under `writeLock`.
@@ -1509,20 +1705,20 @@ public final class AppendLog implements AutoCloseable {
 
     /// The streaming form of [#scan]: the same validity rules (length frame, then CRC-32 over `offset || timestamp ||
     /// payload`), the same stop at the first torn or corrupt record -- which ends the replay with success only when the last good
-    /// offset reaches `promised`, else with `LogDamaged` ([#endAt]; `seed` is the last good offset before the first record).
+    /// offset reaches the promise of `source`, else with `LogDamaged` ([#endAt]). Closes the channel of `source`.
     /// Positional reads through one fixed buffer: a record is
     /// CRC-checked chunk by chunk FIRST, and only a record that passes and is delivered is materialized, so a length that
     /// fits the file but whose CRC is wrong (a flipped bit in a header) never allocates its payload. Imperative I/O leaf, as
     /// [#scanExtent].
     @SuppressWarnings("JBCT-EX-01")
-    private Result<Unit> replayScan(long afterOffset, long promised, long seed, Consumer<WalRecord> consumer) throws IOException {
-        var chunk = new byte[REPLAY_BUFFER_BYTES];
-        var window = ByteBuffer.wrap(chunk);
-        var header = ByteBuffer.wrap(chunk, 0, HEADER_BYTES).order(ByteOrder.BIG_ENDIAN);
-        var position = 0L;
-        var last = seed;
-
-        try (var channel = FileChannel.open(file, StandardOpenOption.READ)) {
+    private Result<Unit> replayScan(ReplaySource source, long afterOffset, Consumer<WalRecord> consumer) throws IOException {
+        try (var channel = source.channel()) {
+            var chunk = new byte[REPLAY_BUFFER_BYTES];
+            var window = ByteBuffer.wrap(chunk);
+            var header = ByteBuffer.wrap(chunk, 0, HEADER_BYTES).order(ByteOrder.BIG_ENDIAN);
+            var promised = source.promised();
+            var position = 0L;
+            var last = source.seed();
             var size = channel.size();
 
             while (size - position >= HEADER_BYTES && readAt(channel, window, HEADER_BYTES, position) == HEADER_BYTES) {
@@ -1533,29 +1729,29 @@ public final class AppendLog implements AutoCloseable {
                 var storedCrc = header.getInt();
 
                 if (payloadLen < 0) {
-                    return endAt(file, position, size, last, promised);
+                    return endAt(file, channel, position, size, last, promised);
                 }
 
                 if (payloadLen > size - position - HEADER_BYTES) {
-                    return endAt(file, position, size, last, promised);
+                    return endAt(file, channel, position, size, last, promised);
                 }
 
                 var crc = new CRC32();
 
                 crc.update(chunk, 4, CRC_HEADER_BYTES);
                 if (!crcOfPayloadAt(channel, window, position + HEADER_BYTES, payloadLen, crc)) {
-                    return endAt(file, position, size, last, promised);
+                    return endAt(file, channel, position, size, last, promised);
                 }
 
                 if ((int) crc.getValue() != storedCrc) {
-                    return endAt(file, position, size, last, promised);
+                    return endAt(file, channel, position, size, last, promised);
                 }
 
                 if (offset > afterOffset) {
                     var payload = new byte[payloadLen];
 
                     if (readAt(channel, ByteBuffer.wrap(payload), payloadLen, position + HEADER_BYTES) != payloadLen) {
-                        return endAt(file, position, size, last, promised);
+                        return endAt(file, channel, position, size, last, promised);
                     }
 
                     consumer.accept(new WalRecord(offset, timestampMillis, payload));
@@ -1565,7 +1761,7 @@ public final class AppendLog implements AutoCloseable {
                 last = offset;
             }
 
-            return endAt(file, position, size, last, promised);
+            return endAt(file, channel, position, size, last, promised);
         }
     }
 
@@ -1575,19 +1771,20 @@ public final class AppendLog implements AutoCloseable {
                                                long fromOffset,
                                                int maxRecords,
                                                long startPosition,
-                                               long processPromise) throws IOException {
+                                               long processPromise,
+                                               Supplier<Result<Unit>> endWindowProbe) throws IOException {
         var chunk = new byte[REPLAY_BUFFER_BYTES];
         var window = ByteBuffer.wrap(chunk);
         var header = ByteBuffer.wrap(chunk, 0, HEADER_BYTES).order(ByteOrder.BIG_ENDIAN);
         var records = new ArrayList<WalRecord>();
         var position = startPosition;
-        var size = 0L;
         var last = startPosition == 0
                    ? -1L
                    : fromOffset - 1;
 
         try (var channel = FileChannel.open(file, StandardOpenOption.READ)) {
-            size = channel.size();
+            var size = channel.size();
+
             while (records.size() < maxRecords && size - position >= HEADER_BYTES) {
                 if (readAt(channel, window, HEADER_BYTES, position) != HEADER_BYTES) {
                     break;
@@ -1623,28 +1820,74 @@ public final class AppendLog implements AutoCloseable {
                 position += HEADER_BYTES + payloadLen;
                 last = offset;
             }
+
+            var page = new RangePage(List.copyOf(records), position);
+
+            return records.size() == maxRecords
+                   ? success(page)
+                   : rangeEnd(file, channel, page, size, last, processPromise, endWindowProbe);
         }
+    }
 
-        var page = new RangePage(List.copyOf(records), position);
-
-        return records.size() == maxRecords
-               ? success(page)
-               : endAt(file, position, size, last, processPromise).map(_ -> page);
+    private static Result<RangePage> rangeEnd(Path file,
+                                              FileChannel scanned,
+                                              RangePage page,
+                                              long size,
+                                              long last,
+                                              long processPromise,
+                                              Supplier<Result<Unit>> endWindowProbe) {
+        return endWindowProbe.get()
+                             .flatMap(_ -> endAt(file,
+                                                 scanned,
+                                                 page.endPosition(),
+                                                 size,
+                                                 last,
+                                                 processPromise))
+                             .map(_ -> page);
     }
 
     /// The one end decision of every AppendLog reader (C-A2-5): a reader of WAL file `file` may end an answer after record
     /// `lastGood` (the last good offset; `-1` when none) without failing only if `lastGood` reaches every promise on the file --
     /// `processPromise`, the highest record offset the caller's process has published as durable, and the offset of the last
-    /// tail-index entry the WAL confirms. Any other end is [WalError.LogDamaged] at `stopPosition` of `fileBytes`. Both promises
+    /// tail-index entry the WAL confirms within the first `fileBytes` bytes, the size the reader scanned up to. Any other end is
+    /// [WalError.LogDamaged] at `stopPosition` of `fileBytes`. Both promises
     /// are compared by record offset; a bad frame's own offset is never read from its bytes. `processPromise` covers only offsets
     /// above the compaction point ([#promisedHead]), `-1` when the caller has published nothing.
     ///
     /// The hint is read only when `processPromise` has not already decided: a sidecar that cannot be read is no hint, a WAL that
     /// cannot be read fails with [FileError.ReadFailed]. A scan that fills its page is not an end and does not come here.
+    ///
+    /// This form confirms the hint in the file now at `file`: for a caller no append or compaction can overlap (open, or under
+    /// `writeLock`). A scan that a live writer can overlap passes the channel it read.
     static Result<Unit> endAt(Path file, long stopPosition, long fileBytes, long lastGood, long processPromise) {
+        return endAt(file, stopPosition, fileBytes, lastGood, processPromise, entry -> frameEndIn(file, entry));
+    }
+
+    /// [#endAt] for a scan of `scanned` that a live writer can overlap (#4410): the hint is loaded after the scan, so it may name a
+    /// frame appended after `fileBytes` was taken, or a frame of the compacted file that has since replaced the one scanned. It is
+    /// confirmed in `scanned` itself, never in the file now at `file`, and neither kind says anything about this scan.
+    private static Result<Unit> endAt(Path file,
+                                      FileChannel scanned,
+                                      long stopPosition,
+                                      long fileBytes,
+                                      long lastGood,
+                                      long processPromise) {
+        return endAt(file, stopPosition, fileBytes, lastGood, processPromise, entry -> frameEndOf(file, scanned, entry));
+    }
+
+    private static Result<Unit> endAt(Path file,
+                                      long stopPosition,
+                                      long fileBytes,
+                                      long lastGood,
+                                      long processPromise,
+                                      Fn1<Result<Long>, TailIndex.Entry> frameEnd) {
         return lastGood < processPromise
                ? damagedAt(file, stopPosition, fileBytes)
-               : confirmedHintOffset(file).flatMap(hint -> endBelowHint(file, stopPosition, fileBytes, lastGood, hint));
+               : confirmedHintOffset(file, fileBytes, frameEnd).flatMap(hint -> endBelowHint(file,
+                                                                                             stopPosition,
+                                                                                             fileBytes,
+                                                                                             lastGood,
+                                                                                             hint));
     }
 
     private static Result<Unit> endBelowHint(Path file, long stopPosition, long fileBytes, long lastGood, long hint) {
@@ -1657,22 +1900,51 @@ public final class AppendLog implements AutoCloseable {
         return new WalError.LogDamaged(file, stopPosition, fileBytes).result();
     }
 
-    /// The offset of the last entry of the tail-index sidecar of `file` whose WAL frame decodes with a valid CRC and carries exactly
-    /// the entry's offset (open's `hintHolds`), else `-1`.
-    private static Result<Long> confirmedHintOffset(Path file) {
-        return TailIndex.load(file)
-                        .hint()
-                        .fold(() -> Result.success(-1L),
-                              entry -> confirmedOffset(file, entry));
+    /// The offset of the last entry of the tail-index sidecar of `file` when its WAL frame decodes with a valid CRC and carries
+    /// exactly the entry's offset (open's `hintHolds`), else `-1`: an entry the WAL does not confirm is not walked back from. One
+    /// that is confirmed but ends above `fileBytes` shows that the file has grown since that size was taken, and the last entry
+    /// whose frame ends within it is asked instead.
+    private static Result<Long> confirmedHintOffset(Path file,
+                                                    long fileBytes,
+                                                    Fn1<Result<Long>, TailIndex.Entry> frameEnd) {
+        var loaded = TailIndex.load(file);
+
+        return confirmedWithin(loaded, loaded.hint(), fileBytes, frameEnd);
     }
 
-    private static Result<Long> confirmedOffset(Path file, TailIndex.Entry entry) {
+    /// At most three frames are decoded: the newest entry, the last that starts below `fileBytes`, and, when that one straddles it,
+    /// the entry before.
+    private static Result<Long> confirmedWithin(TailIndex.Loaded loaded,
+                                                Option<TailIndex.Entry> hint,
+                                                long fileBytes,
+                                                Fn1<Result<Long>, TailIndex.Entry> frameEnd) {
+        return hint.fold(() -> Result.success(-1L),
+                         entry -> frameEnd.apply(entry)
+                                          .flatMap(end -> end > fileBytes
+                                                          ? confirmedWithin(loaded,
+                                                                            loaded.hintBelow(Math.min(entry.filePos(),
+                                                                                                      fileBytes)),
+                                                                            fileBytes,
+                                                                            frameEnd)
+                                                          : Result.success(confirmedOffset(entry, end))));
+    }
+
+    private static long confirmedOffset(TailIndex.Entry entry, long frameEnd) {
+        return frameEnd == NO_FRAME
+               ? -1L
+               : entry.offset();
+    }
+
+    private static Result<Long> frameEndIn(Path file, TailIndex.Entry entry) {
         return Result.lift(t -> new FileError.ReadFailed(file,
                                                          String.valueOf(t.getMessage())),
-                           () -> frameHolds(file, entry))
-                     .map(holds -> holds
-                                   ? entry.offset()
-                                   : -1L);
+                           () -> openedFrameEnd(file, entry));
+    }
+
+    private static Result<Long> frameEndOf(Path file, FileChannel scanned, TailIndex.Entry entry) {
+        return Result.lift(t -> new FileError.ReadFailed(file,
+                                                         String.valueOf(t.getMessage())),
+                           () -> frameEnd(scanned, entry));
     }
 
     /// What this log promises a reader of its WAL file: the last appended offset, or `-1` when compaction has emptied the file or
@@ -1685,37 +1957,46 @@ public final class AppendLog implements AutoCloseable {
                : -1L;
     }
 
-    /// The frame at `entry.filePos()` is whole inside the file, has a valid CRC and carries exactly `entry.offset()`. Imperative
-    /// I/O leaf, as [#replayScan].
+    /// [#frameEnd]'s answer when there is no such frame.
+    private static final long NO_FRAME = -1L;
+
     @SuppressWarnings("JBCT-EX-01")
-    private static boolean frameHolds(Path file, TailIndex.Entry entry) throws IOException {
+    private static long openedFrameEnd(Path file, TailIndex.Entry entry) throws IOException {
+        try (var channel = FileChannel.open(file, StandardOpenOption.READ)) {
+            return frameEnd(channel, entry);
+        }
+    }
+
+    /// The position behind the frame at `entry.filePos()` when that frame is whole inside the file, has a valid CRC and carries
+    /// exactly `entry.offset()`, else [#NO_FRAME]. Imperative I/O leaf, as [#replayScan].
+    @SuppressWarnings("JBCT-EX-01")
+    private static long frameEnd(FileChannel channel, TailIndex.Entry entry) throws IOException {
         var chunk = new byte[REPLAY_BUFFER_BYTES];
         var window = ByteBuffer.wrap(chunk);
         var header = ByteBuffer.wrap(chunk, 0, HEADER_BYTES).order(ByteOrder.BIG_ENDIAN);
         var at = entry.filePos();
+        var size = channel.size();
 
-        try (var channel = FileChannel.open(file, StandardOpenOption.READ)) {
-            var size = channel.size();
-
-            if (at < 0 || size - at < HEADER_BYTES || readAt(channel, window, HEADER_BYTES, at) != HEADER_BYTES) {
-                return false;
-            }
-
-            var payloadLen = header.getInt();
-            var offset = header.getLong();
-
-            header.getLong();
-            var storedCrc = header.getInt();
-            var crc = new CRC32();
-
-            crc.update(chunk, 4, CRC_HEADER_BYTES);
-
-            return payloadLen >= 0
-                   && payloadLen <= size - at - HEADER_BYTES
-                   && offset == entry.offset()
-                   && crcOfPayloadAt(channel, window, at + HEADER_BYTES, payloadLen, crc)
-                   && (int) crc.getValue() == storedCrc;
+        if (at < 0 || size - at < HEADER_BYTES || readAt(channel, window, HEADER_BYTES, at) != HEADER_BYTES) {
+            return NO_FRAME;
         }
+
+        var payloadLen = header.getInt();
+        var offset = header.getLong();
+
+        header.getLong();
+        var storedCrc = header.getInt();
+        var crc = new CRC32();
+
+        crc.update(chunk, 4, CRC_HEADER_BYTES);
+
+        return payloadLen >= 0 && payloadLen <= size - at - HEADER_BYTES && offset == entry.offset() && crcOfPayloadAt(channel,
+                                                                                                                       window,
+                                                                                                                       at + HEADER_BYTES,
+                                                                                                                       payloadLen,
+                                                                                                                       crc) && (int) crc.getValue() == storedCrc
+               ? at + HEADER_BYTES + payloadLen
+               : NO_FRAME;
     }
 
     @SuppressWarnings("JBCT-EX-01")
@@ -1754,16 +2035,32 @@ public final class AppendLog implements AutoCloseable {
     }
 
     // === truncate / compaction path ===
-    private Result<Unit> advanceWatermark(long uptoOffset) {
+    private Result<Unit> advanceWatermark(long uptoOffset, Supplier<Result<Unit>> compaction) {
         truncatedUpto = Math.max(truncatedUpto, uptoOffset);
 
         return shouldCompact()
-               ? compact()
+               ? compaction.get()
                : unitResult();
     }
 
+    /// One log at a time reclaims on a volume short of space (#4212). FER while another holds the turn: this compaction is skipped as a refused
+    /// one is, and a later truncate tries again. The turn is taken and ended outside the log's locks.
+    private Result<Unit> compactInOwnTurn() {
+        return diskGuard.tryReclaimTurn()
+                        .fold(Result::unitResult,
+                              turn -> turn.endWith(compact()));
+    }
+
+    private Result<Unit> compactInTurn(AhseDiskGuard.ReclaimTurn turn) {
+        return turn.isHeldOn(diskGuard)
+               ? compact()
+               : compactInOwnTurn();
+    }
+
+    /// The size threshold saves rewrites, not space, so it is dropped while the volume is short of space (#4212): many logs below it would
+    /// hold what their truncates discarded for good.
     private boolean shouldCompact() {
-        return writePosition >= COMPACTION_THRESHOLD_BYTES && truncatedUpto > lastCompactedUpto;
+        return truncatedUpto > lastCompactedUpto && (writePosition >= COMPACTION_THRESHOLD_BYTES || diskGuard.isShort());
     }
 
     /// The in-lock `syncFailure` check (not just `truncate`'s entry check) is what closes the
@@ -1782,7 +2079,34 @@ public final class AppendLog implements AutoCloseable {
     private Result<Unit> rewriteSurvivors(long uptoOffset) {
         var layout = new ArrayList<TailIndex.Entry>();
 
-        return survivorBytes(uptoOffset, layout).flatMap(survivors -> fencedSwapIn(survivors, layout, uptoOffset));
+        return survivorBytes(uptoOffset, layout).flatMap(survivors -> swapInAdmitted(survivors, layout, uptoOffset));
+    }
+
+    /// The disk guard admits the survivors, the bytes the temp file will hold, before the file exists (#4212); they are given
+    /// back when the swap fails. FER on a refusal: the compaction is skipped and the truncate succeeds as the lazy watermark it is
+    /// below the threshold. Nothing was written, the log stays usable, and `lastCompactedUpto` has not moved, so the next
+    /// truncate tries again.
+    private Result<Unit> swapInAdmitted(byte[] survivors, List<TailIndex.Entry> layout, long uptoOffset) {
+        return diskGuard.admit(LOG_REWRITE, survivors.length)
+                        .fold(this::skipCompaction,
+                              reservation -> reservation.settle(fencedSwapIn(survivors, layout, uptoOffset)));
+    }
+
+    /// A temp file a crash left behind holds room the next attempt needs, so it goes here too.
+    private Result<Unit> skipCompaction(Cause refusal) {
+        log.debug("Compaction of {} skipped, a later truncate retries it: {}", file, refusal.message());
+
+        return success(discardTemp());
+    }
+
+    /// FER: a temp file that cannot be deleted costs its room until the next compaction overwrites it, and is reported.
+    private Unit discardTemp() {
+        return FileOps.deleteIfExists(tempPath())
+                      .onFailure(cause -> log.warn("Compaction temp file {} could not be deleted: {}",
+                                                   tempPath(),
+                                                   cause.message()))
+                      .mapToUnit()
+                      .or(unit());
     }
 
     private Result<byte[]> survivorBytes(long uptoOffset, List<TailIndex.Entry> layout) {
@@ -1795,7 +2119,8 @@ public final class AppendLog implements AutoCloseable {
     private Result<Unit> fencedSwapIn(byte[] survivors, List<TailIndex.Entry> layout, long uptoOffset) {
         bumpCutGeneration();
 
-        return swapIn(survivors, layout, uptoOffset).onResultRun(this::bumpCutGeneration);
+        return swapIn(survivors, layout, uptoOffset).onFailure(_ -> discardTemp())
+                     .onResultRun(this::bumpCutGeneration);
     }
 
     /// C-A2-1 enforcer 3: the sidecar becomes the index of the compacted file once that file is synced and BEFORE the rename makes
@@ -1855,16 +2180,17 @@ public final class AppendLog implements AutoCloseable {
                                              Fn2<Result<Unit>, Path, byte[]> sidecarWriter,
                                              Fn2<Result<Unit>, Path, byte[]> markerWriter,
                                              long processPromise) {
-        return openChannel(file).flatMap(channel -> recoverFrom(file,
-                                                                channel,
-                                                                sink,
-                                                                sidecarWriter,
-                                                                markerWriter,
-                                                                processPromise));
+        return openChannel(file).flatMap(channel -> closingOnFailure(() -> closeQuietly(file, channel),
+                                                                     () -> recoverFrom(file,
+                                                                                       channel,
+                                                                                       sink,
+                                                                                       sidecarWriter,
+                                                                                       markerWriter,
+                                                                                       processPromise)));
     }
 
     /// The epoch history is loaded before the torn tail is cut: a sidecar that cannot be read refuses the
-    /// open (closing the channel) with the log file untouched -- the ranking it feeds cannot be trusted, and
+    /// open with the log file untouched -- the ranking it feeds cannot be trusted, and
     /// an operator must look before anything is discarded.
     private static Result<AppendLog> recoverFrom(Path file,
                                                  FileChannel channel,
@@ -1872,14 +2198,14 @@ public final class AppendLog implements AutoCloseable {
                                                  Fn2<Result<Unit>, Path, byte[]> sidecarWriter,
                                                  Fn2<Result<Unit>, Path, byte[]> markerWriter,
                                                  long processPromise) {
-        return EpochHistory.load(file, sidecarWriter)
-                           .onFailure(_ -> closeQuietly(file, channel))
-                           .flatMap(history -> recoverWith(file,
-                                                           channel,
-                                                           sink,
-                                                           history,
-                                                           AckedMarker.load(file, markerWriter, FileOps::writeBytes),
-                                                           processPromise));
+        return EpochHistory.load(file, sidecarWriter).flatMap(history -> recoverWith(file,
+                                                                                     channel,
+                                                                                     sink,
+                                                                                     history,
+                                                                                     AckedMarker.load(file,
+                                                                                                      markerWriter,
+                                                                                                      FileOps::writeBytes),
+                                                                                     processPromise));
     }
 
     private static Result<AppendLog> recoverWith(Path file,
@@ -2355,6 +2681,14 @@ public final class AppendLog implements AutoCloseable {
     public record WalRecord(long offset, long timestampMillis, byte[] payload) {}
 
     private record ScanResult(long validEnd, long lastOffset) {}
+
+    /// What one replay reads and is judged by: the open WAL file, the promise for it ([#promisedHead]), and `seed`, the last good
+    /// offset before its first record.
+    private record ReplaySource(FileChannel channel, long promised, long seed) {
+        static ReplaySource replaySource(FileChannel channel, long promised, long seed) {
+            return new ReplaySource(channel, promised, seed);
+        }
+    }
 
     /// What recovery settled on: the end of the valid prefix, the last offset in it, the file's size, and whether the extent came from
     /// a confirmed tail-index hint (`true`) or the full scan.

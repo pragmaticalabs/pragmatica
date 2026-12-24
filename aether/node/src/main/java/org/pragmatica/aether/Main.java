@@ -62,6 +62,7 @@ import org.pragmatica.aether.node.OwnRestoreWatchdog;
 import org.pragmatica.aether.node.StorageFactory;
 import org.pragmatica.aether.node.SwimGossipEncryptors;
 import org.pragmatica.aether.node.labels.ContainerLabelInspector;
+import org.pragmatica.aether.node.storage.StorageIdentityLock;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.cluster.state.kvstore.DispatcherFailureSink;
@@ -153,11 +154,10 @@ public record Main(String[] args) {
                                .withAlerts(resolveAlertConfig(aetherConfig));
 
         config = withResolvedClusterSecret(config, aetherConfig);
-        enforceWalDurabilityBootable(config);
         enforceIdentityLedgerBootable(config);
         // Review catch (#634 batch): assembly failures — the routed-type codec guard included — get
         // the same FATAL + exit shape as the other boot gates, not an uncaught-exception stack trace.
-        var node = AetherNode.aetherNode(config, dispatcherSink)
+        var node = AetherNode.aetherNode(config, dispatcherSink, StorageIdentityLock.Mode.REQUIRED)
                              .onFailure(this::abortBoot)
                              .expect("unreachable: abortBoot exits");
 
@@ -359,19 +359,6 @@ public record Main(String[] args) {
 
     private static final Fn1<Cause, String> MALFORMED_CLUSTER_NAME = Causes.forOneValue("AETHER_CLUSTER_NAME '%s' is malformed — must match "
                                                                                        + "[a-z]([a-z0-9-]{0,61}[a-z0-9])? (lowercase DNS label, 1-63 chars, e.g. a or prod-eu).");
-
-    /// Boot gate (#634 item 2): a node whose stream WAL directory is unwritable must not start unless
-    /// non-durable streams were opted into explicitly — otherwise every publish acks with NO fsync and
-    /// "durable entity" silently becomes "in-memory entity". Delegates to the pure
-    /// [AetherNode#verifyWalBootable] guard (tested via `WalAvailabilityGateTest`), exits on violation —
-    /// the same `verify* -> abortBoot` idiom as the cluster-name and dev-mode gates above. The streams
-    /// block tier gets the same gate (#1567 F12, [AetherNode#verifyStreamSegmentsBootable]).
-    @Contract
-    private void enforceWalDurabilityBootable(AetherNodeConfig config) {
-        AetherNode.verifyWalBootable(config)
-                  .flatMap(_ -> AetherNode.verifyStreamSegmentsBootable(config))
-                  .onFailure(this::abortBoot);
-    }
 
     /// Boot gate (#2429): a stated data path whose identity-ledger directory cannot be created or forced to disk
     /// refuses the boot with a named cause; a synthesized default path never does (it degrades, see

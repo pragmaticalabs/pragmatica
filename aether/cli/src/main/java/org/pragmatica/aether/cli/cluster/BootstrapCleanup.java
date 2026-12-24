@@ -484,7 +484,7 @@ sealed interface BootstrapCleanup {
             return Result.unitResult();
         }
 
-        printVmInventory(servers);
+        printVmInventory(servers, recordedVmIds);
         recordSweptVms(servers, clusterName, recordedVmIds, resolvers);
         var failures = new ArrayList<ReapFailure>();
 
@@ -585,11 +585,32 @@ sealed interface BootstrapCleanup {
     /// transcript must be able to see EXACTLY what the sweep deleted — #572's lesson is that a
     /// dry-run inventory is an inventory of what you can LOSE.
     @Contract
-    private static void printVmInventory(List<Server> servers) {
+    private static void printVmInventory(List<Server> servers, Set<String> recordedVmIds) {
         System.out.printf("  Sweep inventory (%d VM(s)):%n", servers.size());
         for (var server : servers) {
-            System.out.printf("    - %s (id=%d)%n", server.name(), server.id());
+            System.out.printf("    - %s (id=%d, address %s)%s%n",
+                              server.name(),
+                              server.id(),
+                              addressOf(server),
+                              recordedVmIds.contains(String.valueOf(server.id()))
+                              ? ""
+                              : " NOT in the cleanup ledger");
         }
+    }
+
+    /// The public IPv4, else the first private address.
+    private static String addressOf(Server server) {
+        return Option.option(server.publicNet())
+                     .flatMap(net -> Option.option(net.ipv4()))
+                     .map(Server.Ipv4::ip)
+                     .orElse(() -> privateAddressOf(server))
+                     .or("unknown");
+    }
+
+    private static Option<String> privateAddressOf(Server server) {
+        return Option.option(server.privateNet())
+                     .flatMap(nets -> Option.from(nets.stream().findFirst()))
+                     .map(Server.PrivateNet::ip);
     }
 
     @SuppressWarnings("JBCT-EX-01")

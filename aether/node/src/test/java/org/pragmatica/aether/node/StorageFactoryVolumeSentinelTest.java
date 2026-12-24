@@ -14,6 +14,7 @@ import java.util.stream.Stream;
 import org.pragmatica.aether.config.StorageConfig;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.storage.MemoryTier;
 import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.storage.StorageTier;
@@ -98,6 +99,18 @@ class StorageFactoryVolumeSentinelTest {
                                         HermeticStorage.synthesisDefaultsIn(tempDir));
     }
 
+    /// An earlier run of the node: it wrote a snapshot and was shut down, so its mount is free for the next boot.
+    private Unit bootSnapshotAndShutDown(StorageConfig config) {
+        var setup = boot(config).onFailure(cause -> fail("first boot must succeed: " + cause.message()))
+                                .unwrap()
+                                .get(INSTANCE);
+
+        setup.snapshotManager().forceSnapshot();
+        setup.instance().shutdown();
+
+        return Unit.unit();
+    }
+
     private Path sentinelPath() throws IOException {
         try (Stream<Path> files = Files.list(sentinelDir())) {
             return files.findFirst().orElseThrow();
@@ -118,11 +131,7 @@ class StorageFactoryVolumeSentinelTest {
 
     @Test
     void createAll_refusesToBoot_whenAnArmedTierComesBackOverAnEmptyMountPoint() throws IOException {
-        boot(armedConfig()).onFailure(cause -> fail("first boot must succeed: " + cause.message()))
-                           .unwrap()
-                           .get(INSTANCE)
-                           .snapshotManager()
-                           .forceSnapshot();
+        bootSnapshotAndShutDown(armedConfig());
         unmount();
 
         boot(armedConfig()).onSuccess(_ -> fail("an armed tier over an unmounted volume must not boot on empty metadata"))
@@ -153,7 +162,7 @@ class StorageFactoryVolumeSentinelTest {
 
     @Test
     void createAll_boots_whenTheRightVolumeIsRemounted() {
-        boot(armedConfig()).unwrap().get(INSTANCE).snapshotManager().forceSnapshot();
+        bootSnapshotAndShutDown(armedConfig());
 
         boot(armedConfig()).onFailure(cause -> fail("the volume written before must boot: " + cause.message()));
     }
@@ -206,8 +215,8 @@ class StorageFactoryVolumeSentinelTest {
         var underscore = armedConfigAt(tempDir.resolve("vol").resolve("a_b"));
         var nested = armedConfigAt(tempDir.resolve("vol").resolve("a").resolve("b"));
 
-        boot(underscore).unwrap().get(INSTANCE).snapshotManager().forceSnapshot();
-        boot(nested).unwrap().get(INSTANCE).snapshotManager().forceSnapshot();
+        bootSnapshotAndShutDown(underscore);
+        bootSnapshotAndShutDown(nested);
 
         try (Stream<Path> sentinels = Files.list(sentinelDir())) {
             assertThat(sentinels.count()).as("one sentinel per volume").isEqualTo(2);
@@ -215,7 +224,8 @@ class StorageFactoryVolumeSentinelTest {
 
         deleteChildren(tempDir.resolve("vol").resolve("a").resolve("b").resolve("metadata-snapshots"));
 
-        boot(nested).onSuccess(_ -> fail("the unmounted nested volume must refuse"));
+        boot(nested).onSuccess(_ -> fail("the unmounted nested volume must refuse"))
+                    .onFailure(cause -> assertThat(cause.message()).contains("metadata-snapshots"));
         boot(underscore).onFailure(cause -> fail("the other volume is mounted and must boot: " + cause.message()));
     }
 
@@ -241,7 +251,7 @@ class StorageFactoryVolumeSentinelTest {
 
     @Test
     void createAll_refusesToBoot_whenTheWholeVolumeIsGoneAndTheSentinelRemains() throws IOException {
-        boot(armedConfig()).unwrap().get(INSTANCE).snapshotManager().forceSnapshot();
+        bootSnapshotAndShutDown(armedConfig());
         deleteChildren(snapshotDir());
         Files.delete(snapshotDir());
         deleteChildren(tempDir.resolve("volume").resolve("blocks"));

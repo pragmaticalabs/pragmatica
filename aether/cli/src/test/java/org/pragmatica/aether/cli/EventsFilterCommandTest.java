@@ -62,7 +62,17 @@ class EventsFilterCommandTest {
 
     @Test
     void buildEventsQuery_withSince_keepsItAheadOfTheFilters() throws Exception {
-        assertThat(queryFor("--since", "2024-01-15T10:30:00Z", "--severity", "info")).isEqualTo("since=2024-01-15T10:30:00Z&severity=info");
+        assertThat(queryFor("--since", "2024-01-15T10:30:00Z", "--severity", "info")).isEqualTo("since=2024-01-15T10%3A30%3A00Z&severity=info");
+    }
+
+    /// #3733: an unencoded `+02:00` reaches the node as a space and is refused. `EventsFilterRouteTest` in the node
+    /// module decodes this same wire query through the real route.
+    @Test
+    void events_withAnOffsetSince_sendsItPercentEncoded() throws Exception {
+        var exit = executeAgainstNode("events", "--since", "2000-01-01T02:00:00+02:00");
+
+        assertThat(exit).isZero();
+        assertThat(rawQueries).containsExactly("since=2000-01-01T02%3A00%3A00%2B02%3A00");
     }
 
     @Test

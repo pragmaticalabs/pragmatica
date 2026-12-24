@@ -119,6 +119,28 @@ public final class LookupServiceFactory {
                             SliceCodec.expectTag(buf, includeLines$tag == SliceCodec.TAG_TRUE ? SliceCodec.TAG_TRUE : SliceCodec.TAG_FALSE, "test.dto.GetOrderRequest.includeLines");
                             var includeLines = includeLines$tag == SliceCodec.TAG_TRUE;
                             return new test.dto.GetOrderRequest(orderId, includeLines);
+                        }),
+                    new SliceCodec.TypeCodec<test.dto.UserId>(test.dto.UserId.class,
+                        SliceCodec.deterministicTag("test.dto.UserId"),
+                        (codec, buf, val) -> {
+                            buf.writeByte(SliceCodec.TAG_STRING);
+                            SliceCodec.writeString(buf, val.value());
+                        },
+                        (codec, buf) -> {
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_STRING, "test.dto.UserId.value");
+                            var value = SliceCodec.readString(buf);
+                            return new test.dto.UserId(value);
+                        }),
+                    new SliceCodec.TypeCodec<test.dto.OrderId>(test.dto.OrderId.class,
+                        SliceCodec.deterministicTag("test.dto.OrderId"),
+                        (codec, buf, val) -> {
+                            buf.writeByte(SliceCodec.TAG_LONG);
+                            buf.writeLong(val.value());
+                        },
+                        (codec, buf) -> {
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_LONG, "test.dto.OrderId.value");
+                            var value = buf.readLong();
+                            return new test.dto.OrderId(value);
                         })
                 ));
             }

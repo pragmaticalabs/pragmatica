@@ -68,6 +68,7 @@ import org.pragmatica.utility.warning.OperatorWarnings;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.event.Level;
 
 import static org.pragmatica.consensus.topology.TransportObservation.ObservationSource.SWIM;
 import static org.pragmatica.consensus.topology.TransportObservation.peerObservedFaulty;
@@ -898,14 +899,15 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// by `claimant`. Only `peer` is refuted — `claimant` is a live node at that address and is never
     /// touched. The refutation lifts the cold-boot suppression for `peer` (which only ever shields a
     /// never-HEALTHY peer), and a FAULTY edge already suppressed is replayed now rather than at window
-    /// close.
+    /// close. The transport reports every refuted dial, so only a new refutation is a WARN; a repeat is a DEBUG (#1749).
     private void applyIdentityRefutation(NodeId peer, NodeId claimant) {
         requireConfined("applyIdentityRefutation");
-        refutedIdentities.add(peer);
-        LOG.warn("SWIM identity refutation (#1830): a dial to peer {} was answered by {} — a never-HEALTHY {} is no longer cold-boot suppressed",
-                 peer.id(),
-                 claimant.id(),
-                 peer.id());
+        LOG.atLevel(refutedIdentities.add(peer)
+                    ? Level.WARN
+                    : Level.DEBUG).log("SWIM identity refutation (#1830): a dial to peer {} was answered by {} — a never-HEALTHY {} is no longer cold-boot suppressed",
+                                       peer.id(),
+                                       claimant.id(),
+                                       peer.id());
         reevaluateSuppressedFaulty(peer);
         replaySweptDeath(peer);
     }

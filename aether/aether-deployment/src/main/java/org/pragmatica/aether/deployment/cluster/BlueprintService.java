@@ -1001,7 +1001,8 @@ class BlueprintServiceInstance implements BlueprintService {
         return resourcesConfig.filter(BlueprintParser::declaresDeploymentTable)
                               .map(_ -> StreamValidationWarning.streamValidationWarning("resources.toml [deployment]",
                                                                                         "deployment-table-in-resources",
-                                                                                        "has no effect here; write [deployment] in blueprint.toml"))
+                                                                                        "has no effect here; write [deployment] in blueprint.toml"
+                                                                                       + " (jbct-maven-plugin: src/main/blueprint/additions.toml, also for [security.overrides])"))
                               .stream()
                               .toList();
     }
@@ -1177,7 +1178,9 @@ class BlueprintServiceInstance implements BlueprintService {
                               .flatMap(_ -> replicationContext())
                               .flatMap(replication -> ReplicationPreflight.validate(sliceJars,
                                                                                     nodeComposite,
-                                                                                    replication))
+                                                                                    replication,
+                                                                                    expanded.id().artifact(),
+                                                                                    this::committedStreamConfig))
                               .map(warnings -> new Preflighted(expanded,
                                                                warnings,
                                                                declaredRoutesOf(sliceJars)))

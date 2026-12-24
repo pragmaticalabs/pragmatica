@@ -331,6 +331,7 @@ class AppHttpServerAdapter implements AppHttpServer {
     private final TlsRotation tlsRotation = TlsRotation.tlsRotation("app-http");
     private final AppHttpConfig config;
     private final NodeId selfNodeId;
+    private final ForwardReplySender replySender;
     private final HttpRouteRegistry routeRegistry;
     private final Option<HttpRoutePublisher> httpRoutePublisher;
     private final Option<ClusterNetwork> clusterNetwork;
@@ -403,6 +404,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                          AccessibilityFilter accessibilityFilter) {
         this.config = config;
         this.selfNodeId = selfNodeId;
+        this.replySender = ForwardReplySender.forwardReplySender(() -> selfNodeId);
         this.routeRegistry = routeRegistry;
         this.httpRoutePublisher = httpRoutePublisher;
         this.clusterNetwork = clusterNetwork;
@@ -724,6 +726,8 @@ class AppHttpServerAdapter implements AppHttpServer {
 
     @Override
     public Promise<Unit> stop() {
+        // #4063: ends the lifetime of the reply re-sends, so none armed before this runs after it.
+        replySender.stop();
         var servers = context.currentServers();
 
         context.dispatch(new AppHttpEvents.StopRequested());
@@ -2269,19 +2273,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                   request.requestId(),
                   cause.message(),
                   HttpError.causeChain(cause));
-        sendForwardNotApplied(network, request, NotAppliedReason.UNDECODABLE_REQUEST);
-    }
-
-    private void logAndSendForwardError(ClusterNetwork network,
-                                        HttpForwardRequest request,
-                                        String prefix,
-                                        Cause cause) {
-        log.error("{} [{}]: {} (cause chain: {})",
-                  prefix,
-                  request.requestId(),
-                  cause.message(),
-                  HttpError.causeChain(cause));
-        sendForwardError(network, request, prefix + ": " + HttpError.clientMessage(cause));
+        replySender.sendNotApplied(network, request, NotAppliedReason.UNDECODABLE_REQUEST);
     }
 
     @Contract
@@ -2299,7 +2291,7 @@ class AppHttpServerAdapter implements AppHttpServer {
             log.warn("[{}] Forwarded request arrived with {} budget remaining; refusing without dispatch",
                      request.requestId(),
                      deadline.remaining());
-            sendForwardNotApplied(network, request, NotAppliedReason.BUDGET_EXHAUSTED);
+            replySender.sendNotApplied(network, request, NotAppliedReason.BUDGET_EXHAUSTED);
 
             return;
         }
@@ -2326,7 +2318,7 @@ class AppHttpServerAdapter implements AppHttpServer {
 
         if (routerOpt.isEmpty()) {
             log.warn("No local router for forwarded request {} {} [{}]", method, path, request.requestId());
-            sendForwardNotApplied(network, request, NotAppliedReason.ROUTE_NOT_FOUND);
+            replySender.sendNotApplied(network, request, NotAppliedReason.ROUTE_NOT_FOUND);
 
             return;
         }
@@ -2419,7 +2411,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                  httpCtx.path(),
                  cause.message());
         recordSecurityDenial(cause, httpCtx.path(), request.requestId(), method);
-        sendForwardSuccess(network, request, ser, problemResponseData(problem, refusalHeaders(status, cause)));
+        replySender.sendAnswer(network, request, ser, problemResponseData(problem, refusalHeaders(status, cause)));
     }
 
     private Map<String, String> refusalHeaders(HttpStatus status, Cause cause) {
@@ -2478,7 +2470,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                                    Option<ResolvedRoute> routeInfo,
                                    long startTime,
                                    HttpRequestContext httpCtx) {
-        result.apply(cause -> handleForwardFailure(network, request, cause, routeInfo, startTime, httpCtx),
+        result.apply(cause -> handleForwardFailure(network, request, ser, cause, routeInfo, startTime, httpCtx),
                      data -> handleForwardSuccess(network, request, ser, data, routeInfo, startTime, httpCtx));
     }
 
@@ -2493,101 +2485,19 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                          startTime,
                                                          httpCtx.body().length,
                                                          responseData.body().length));
-        sendForwardSuccess(network, request, ser, responseData);
+        replySender.sendAnswer(network, request, ser, responseData);
     }
 
     private void handleForwardFailure(ClusterNetwork network,
                                       HttpForwardRequest request,
+                                      Serializer ser,
                                       Cause cause,
                                       Option<ResolvedRoute> routeInfo,
                                       long startTime,
                                       HttpRequestContext httpCtx) {
         routeInfo.onPresent(info -> recordMetricsFailure(info, startTime, httpCtx.body().length, cause));
         log.warn("[{}] Forwarded request failed (cause chain: {})", request.requestId(), HttpError.causeChain(cause));
-        sendForwardError(network, request, HttpError.clientMessage(cause));
-    }
-
-    private void sendForwardSuccess(ClusterNetwork network,
-                                    HttpForwardRequest request,
-                                    Serializer ser,
-                                    HttpResponseData responseData) {
-        Result.lift1(ser::encode, responseData)
-              .onSuccess(payload -> sendForwardPayload(network, request, payload))
-              .onFailure(cause -> logAndSendForwardError(network, request, "Response serialization failed", cause));
-    }
-
-    /// #2249 F5: a response that does not fit one cluster frame is never sent. The ingress's frame decoder would
-    /// reject it and close the whole FORWARD lane from this node, failing every other forward on it. The slice has
-    /// already run, so the request is answered, not refused: the ingress receives a small 502 ProblemDetail ("response
-    /// too large to forward") as an ordinary answer, which it neither retries nor re-sends.
-    private void sendForwardPayload(ClusterNetwork network, HttpForwardRequest request, byte[] payload) {
-        var forwardResponse = forwardSuccess(request, payload);
-
-        network.validateOutboundMessage(forwardResponse)
-               .onSuccess(_ -> sendForwardResponse(network, request, forwardResponse))
-               .onFailure(_ -> sendResponseTooLarge(network, request, payload.length));
-    }
-
-    private HttpForwardResponse forwardSuccess(HttpForwardRequest request, byte[] payload) {
-        return new HttpForwardResponse(selfNodeId,
-                                       request.correlationId(),
-                                       request.requestId(),
-                                       true,
-                                       payload,
-                                       request.pipeline());
-    }
-
-    private void sendForwardResponse(ClusterNetwork network, HttpForwardRequest request, HttpForwardResponse response) {
-        network.send(request.sender(), response);
-        log.trace("Sent forward success response [{}]", request.requestId());
-    }
-
-    private void sendResponseTooLarge(ClusterNetwork network, HttpForwardRequest request, int payloadBytes) {
-        log.warn("[{}] Forwarded response encodes to {} bytes, over the cluster frame limit; answering 502 instead",
-                 request.requestId(),
-                 payloadBytes);
-        var problem = ProblemDetail.problemDetail(HttpStatus.BAD_GATEWAY,
-                                                  RESPONSE_TOO_LARGE_DETAIL,
-                                                  "",
-                                                  request.requestId());
-        var response = problemResponseData(problem, Map.of("Content-Type", "application/problem+json"));
-
-        Result.lift1(serializer.unwrap()::encode,
-                     response)
-              .onSuccess(encoded -> sendForwardResponse(network,
-                                                        request,
-                                                        forwardSuccess(request, encoded)))
-              .onFailure(cause -> sendForwardError(network, request, RESPONSE_TOO_LARGE_DETAIL));
-    }
-
-    static final String RESPONSE_TOO_LARGE_DETAIL = "Response too large to forward from the node that served it";
-
-    /// #2244 F1: the three refusals this receiver makes BEFORE any router or slice code runs (request undecodable,
-    /// wire budget exhausted on arrival, no local route) prove the request was not applied here, so they are
-    /// answered out of band and the sender may re-send them to another node whatever the method. Everything after
-    /// dispatch (a slice failure, a response that cannot be encoded) goes back as [HttpForwardResponse] with
-    /// `success=false`, which the sender treats as "may have been applied". A host authorization refusal is an
-    /// ordinary 401/403 answer and is not re-sent anyway.
-    private void sendForwardNotApplied(ClusterNetwork network, HttpForwardRequest request, NotAppliedReason reason) {
-        network.send(request.sender(),
-                     new HttpForwardNotApplied(selfNodeId,
-                                               request.correlationId(),
-                                               request.requestId(),
-                                               reason,
-                                               request.pipeline()));
-        log.debug("Sent forward not-applied response [{}]: {}", request.requestId(), reason);
-    }
-
-    private void sendForwardError(ClusterNetwork network, HttpForwardRequest request, String errorMessage) {
-        var forwardResponse = new HttpForwardResponse(selfNodeId,
-                                                      request.correlationId(),
-                                                      request.requestId(),
-                                                      false,
-                                                      errorMessage.getBytes(StandardCharsets.UTF_8),
-                                                      request.pipeline());
-
-        network.send(request.sender(), forwardResponse);
-        log.trace("Sent forward error response [{}]: {}", request.requestId(), errorMessage);
+        replySender.sendFailure(network, request, ser, HttpError.clientMessage(cause));
     }
 
     @Override
@@ -2702,7 +2612,7 @@ class AppHttpServerAdapter implements AppHttpServer {
     }
 
     /// The one encoder of a problem answered across a forward: the ingress replays status, headers and body.
-    private static HttpResponseData problemResponseData(ProblemDetail problem, Map<String, String> headers) {
+    static HttpResponseData problemResponseData(ProblemDetail problem, Map<String, String> headers) {
         return HttpResponseData.httpResponseData(problem.status(), headers, ProblemDetailJson.CODEC.encode(problem));
     }
 

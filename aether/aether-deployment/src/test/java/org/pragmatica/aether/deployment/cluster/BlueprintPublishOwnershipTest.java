@@ -40,11 +40,15 @@ import org.pragmatica.aether.slice.SliceManifest;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.http.SecurityOverrideApplier;
+import org.pragmatica.aether.http.handler.HttpRouteDefinition;
+import org.pragmatica.aether.http.handler.security.SecurityPolicy;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.BlueprintStreamBindingsKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.BlueprintStreamBindingsValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaReach;
@@ -2082,6 +2086,35 @@ class BlueprintPublishOwnershipTest {
                             .map(StreamValidationWarning::rule)
                             .filter("deployment-table-in-resources"::equals)
                             .toList();
+        }
+
+        /// #4412: the file `GenerateBlueprintAdditionsTest` pins the packaged `blueprint.toml` of an additions file to.
+        /// The plugin module cannot call publish, so the two tests share it.
+        @Test
+        void publishFromArtifact_appliesTheAdditions_fromTheBlueprintThePluginPackages() throws IOException {
+            var generated = Files.readString(Path.of("../../jbct/jbct-maven-plugin/src/test/resources/blueprint-with-additions.toml"));
+
+            publish(OWNER_COORDS, jarWithBlueprint(generated, Option.none()))
+                .onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
+
+            assertThat(deployedSchemaRequired()).isFalse();
+            assertThat(deployedPolicyOfOrdersRoute()).isEqualTo(SecurityPolicy.roleRequired("admin"));
+        }
+
+        /// What the node serves the route with: the declared `public` under the stored blueprint's overrides.
+        private SecurityPolicy deployedPolicyOfOrdersRoute() {
+            var overrides = store.get(AppBlueprintKey.appBlueprintKey(OWNER))
+                                 .map(AppBlueprintValue.class::cast)
+                                 .unwrap()
+                                 .blueprint()
+                                 .securityOverrides();
+            var declared = HttpRouteDefinition.httpRouteDefinition("GET",
+                                                                   "/api/orders/",
+                                                                   "",
+                                                                   "",
+                                                                   SecurityPolicy.publicRoute());
+
+            return SecurityOverrideApplier.applyOverride(declared, overrides).security();
         }
 
         private byte[] jarWith(String blueprintExtra, Option<String> resourcesToml) {

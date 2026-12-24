@@ -904,12 +904,21 @@ class CapacityLifecycleGoldenTest {
             }
         }
 
+        /// The reservation of `X`. An observed one names its instance, except an external node's: the operator started it (#2146).
         CapacityReservationValue reservation(String source, String binding, String role, CapacityReservationPhase phase) {
-            return new CapacityReservationValue(source, binding, role, phase);
+            return reservation(X, source, binding, role, phase);
+        }
+
+        private static CapacityReservationValue reservation(NodeId node, String source, String binding, String role, CapacityReservationPhase phase) {
+            var value = new CapacityReservationValue(source, binding, role, phase);
+
+            return phase == CapacityReservationPhase.OBSERVED && !CapacityControlledLifecycle.isExternalBinding(binding)
+                   ? value.withInstanceId("instance-" + node.id())
+                   : value;
         }
 
         void seedReservation(NodeId node, String source, String binding, String role, CapacityReservationPhase phase) {
-            put(new AetherKey.CapacityReservationKey(node), reservation(source, binding, role, phase));
+            put(new AetherKey.CapacityReservationKey(node), reservation(node, source, binding, role, phase));
         }
 
         void deleteReservation(NodeId node) {
@@ -1100,7 +1109,7 @@ class CapacityLifecycleGoldenTest {
                 @Override public boolean isCloudManaged() { return true; }
                 @Override public Promise<InstanceInfo> instanceStatus(InstanceId instanceId, SourceName source) {
                     calls.add("status(" + instanceId.value() + ")");
-                    return Promise.success(instance("status"));
+                    return instanceId.value().startsWith("instance-") ? recorded(instanceId) : Promise.success(instance("status"));
                 }
                 @Override public void resetProvisionerState(Option<ClusterName> name) { calls.add("reset"); }
                 @Override public Promise<List<InstanceInfo>> listInstances(Map<String, String> tagFilter) {
@@ -1111,6 +1120,15 @@ class CapacityLifecycleGoldenTest {
                     calls.add("list(" + source.value() + ")");
                     return listing();
                 }
+            };
+        }
+
+        /// The by-id read agrees with the label lookup: an unlisted machine is gone.
+        private Promise<InstanceInfo> recorded(InstanceId instanceId) {
+            return switch (answer) {
+                case EMPTY -> EnvironmentError.instanceNotFound(instanceId).promise();
+                case FOUND -> Promise.success(instance(instanceId.value().substring("instance-".length())));
+                case FAIL -> Causes.<InstanceInfo>cause("transient inventory failure").promise();
             };
         }
 

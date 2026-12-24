@@ -18,9 +18,11 @@ import org.pragmatica.cluster.state.kvstore.AssignmentGuarded;
 import org.pragmatica.cluster.state.kvstore.FencedWriteOnly;
 import org.pragmatica.cluster.state.kvstore.HolderGuarded;
 import org.pragmatica.cluster.state.kvstore.LeaderAuthorizedKey;
+import org.pragmatica.cluster.state.kvstore.PresenceGuarded;
 import org.pragmatica.cluster.state.kvstore.RestoreAuthorityKey;
 import org.pragmatica.cluster.state.kvstore.RetiredWithUnit;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
+import org.pragmatica.cluster.state.kvstore.ValueTypedKey;
 import org.pragmatica.cluster.state.kvstore.WriteOnceKey;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.CommunityId;
@@ -1211,6 +1213,36 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         }
     }
 
+    /// #2981: the key of the ONE committed fact "a remote backup is configured" of the cluster, whose value is [AetherValue.BackupRemoteValue].
+    /// Runtime state: a cold start writes it again from the configuration, so it is not backed up and a write of it does not make a backup due.
+    /// Replicated to workers. A
+    /// [LeaderAuthorizedKey]: only a leader transaction writes it. A [ValueTypedKey]: it holds nothing but its own value type.
+    record BackupRemoteKey() implements RuntimeKey, LeaderAuthorizedKey, ValueTypedKey {
+        public static final BackupRemoteKey INSTANCE = new BackupRemoteKey();
+        private static final String KEY = "backup-remote/current";
+
+        @Override
+        public Class<?> valueType() {
+            return AetherValue.BackupRemoteValue.class;
+        }
+
+        @Override
+        public String asString() {
+            return KEY;
+        }
+
+        @Override
+        public String toString() {
+            return KEY;
+        }
+
+        public static Result<BackupRemoteKey> backupRemoteKey(String key) {
+            return KEY.equals(key)
+                   ? success(INSTANCE)
+                   : BACKUP_REMOTE_KEY_FORMAT_ERROR.apply(key).result();
+        }
+    }
+
     record ConfigKey(String key, Option<NodeId> nodeScope) implements ClusterStateKey {
         private static final String CLUSTER_PREFIX = "config/";
         /// A node-scoped override lives under its own top-level prefix, never under [#CLUSTER_PREFIX]:
@@ -2038,6 +2070,8 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
     Fn1<Cause, String> DRAIN_LEDGER_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid drain-ledger key format: %s");
 
     Fn1<Cause, String> ADMISSION_EPOCH_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid admission-epoch key format: %s");
+
+    Fn1<Cause, String> BACKUP_REMOTE_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid backup-remote key format: %s");
 
     Fn1<Cause, String> ACTIVATION_DIRECTIVE_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid activation key format: %s");
 
@@ -3410,6 +3444,8 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
         Fn1<Cause, String> PARTITION_META_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams partition-meta key format: %s");
 
+        Fn1<Cause, String> LANDING_MARK_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams landing-mark key format: %s");
+
         Fn1<Cause, String> CURSOR_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams cursor key format: %s");
 
         Fn1<Cause, String> CONSUMER_GROUP_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams group key format: %s");
@@ -3513,6 +3549,58 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
             }
         }
 
+        /// #2981: how far the committed metadata of one partition has landed in the remote backup, whose value is
+        /// [AetherValue.Streams.LandingMarkValue]. Runtime state: it describes the backup, so it is not part of one and a write of it does not make
+        /// a backup due. Replicated to workers as [PartitionMetaKey] is. A [LeaderAuthorizedKey], and [PresenceGuarded] on the
+        /// [PartitionMetaKey] of the same partition: a mark is written only for a partition whose metadata is committed and stays
+        /// so. A [ValueTypedKey]: it holds nothing but its own value type.
+        record LandingMarkKey(StreamUid uid, int partition) implements RuntimeKey, LeaderAuthorizedKey, PresenceGuarded, ValueTypedKey {
+            private static final String PREFIX = ROOT + "landing-mark/";
+
+            @Override
+            public StructuredKey requiredKey() {
+                return new Streams.PartitionMetaKey(uid, partition);
+            }
+
+            @Override
+            public Class<?> valueType() {
+                return AetherValue.Streams.LandingMarkValue.class;
+            }
+
+            @Override
+            public String asString() {
+                return PREFIX + uid.text() + "/" + partition;
+            }
+
+            @Override
+            public String toString() {
+                return asString();
+            }
+
+            /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+            public LandingMarkKey {
+                partition = Streams.nonNegativePartition(partition).fold(AetherKey::refuse, value -> value);
+            }
+
+            public static Result<LandingMarkKey> landingMarkKey(StreamUid uid, int partition) {
+                return Streams.nonNegativePartition(partition).map(checked -> new Streams.LandingMarkKey(uid, checked));
+            }
+
+            public static Result<LandingMarkKey> landingMarkKey(String key) {
+                var error = LANDING_MARK_KEY_FORMAT_ERROR.apply(key);
+
+                return Streams.body(key, PREFIX, LANDING_MARK_KEY_FORMAT_ERROR)
+                              .flatMap(text -> Streams.segments(text, 2, error))
+                              .flatMap(parts -> fromParts(parts, error));
+            }
+
+            private static Result<LandingMarkKey> fromParts(String[] parts, Cause error) {
+                return Result.all(Streams.uid(parts[0], error),
+                                  Streams.number(parts[1], error))
+                             .map(LandingMarkKey::new);
+            }
+        }
+
         /// The cursor of one consumer group on one partition (spec 3.2), whose value is [AetherValue.Streams.CursorValue]. Cluster state, backed up.
         /// An [AssignmentGuarded] key (A-STR-1 Q6): the applier admits a put only while the committed [AetherValue.Streams.ConsumerGroupValue] under
         /// [Streams.ConsumerGroupKey] of THIS uid and group carries the same `generation` as the value's `groupGeneration`.
@@ -3594,7 +3682,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         }
 
         /// The durable fold checkpoint of one entity partition (spec 3.2), whose value is [AetherValue.Streams.EntityCheckpointValue]. Cluster
-        /// state, backed up. No key marker: the value is `MonotonicFenced`, so the fence is the value's.
+        /// state, backed up. No key marker: the value is `ScopedMonotonic`, so the fence is the value's.
         record EntityCheckpointKey(StreamUid uid, int partition) implements ClusterStateKey {
             private static final String PREFIX = ROOT + "entity-checkpoint/";
 

@@ -55,6 +55,17 @@ jobs:
   # `if:`, not the renamed form. Neither form may be a required name, so each `name:` stays an expression AND has a draft arm; the
   # arm reads the event payload, never an output of this job (a cancelled or failed push-dedupe has none). A payload without
   # the field (push, merge_group, workflow_dispatch) is not a draft and runs. Pinned by tools/test_ci_push_dedupe.py.
+  #
+  # light: a pull request whose head and base are both this repository was tested on the project's own build hosts
+  # before it was marked ready, so its run tests nothing: test-group is skipped, and build-and-test, forge-tests, stub-suites and
+  # the ember and consensus shards start, say why, and report success. static-gates runs in full, and so do the stub-suites
+  # checks that exist only on a pull request (lint, flake allow-list, .temper). The label `full-ci` turns this off: it is read
+  # from the API, so "Re-run all jobs" sees a label added after the run started. A fork, an unreadable answer and every
+  # merge_group, push and workflow_dispatch run is not light. The steps read one switch, `no_tests` (light, or documentation
+  # only; build-and-test reads `light`, since the test groups run on a documentation change). Until the queue runs them, such a PR has NOT run on GitHub:
+  # the module tests, forge-tests with its blueprint JBCT check, the shards and the stub suites. Tests that only depend on the
+  # change (ember, the blueprint deployments) may run for the first time in the queue. A change to consensus, membership, DHT,
+  # ownership or node start/stop should carry `full-ci`.
   push-dedupe:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -65,6 +76,9 @@ jobs:
     outputs:
       skip: ${{ steps.lookup.outputs.skip }}
       skip_tests: ${{ steps.lookup.outputs.skip_tests }}
+      docs_only: ${{ steps.docs.outputs.docs_only }}
+      light: ${{ steps.scope.outputs.light }}
+      no_tests: ${{ steps.docs.outputs.docs_only == 'true' || steps.scope.outputs.light == 'true' }}
     steps:
       - name: Is this push already covered by a pull_request run or a passed merge-queue run of the same commit?
         id: lookup
@@ -109,6 +123,46 @@ jobs:
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
           echo "skip_tests=$skip_tests" >> "$GITHUB_OUTPUT"
           echo "skip=$skip skip_tests=$skip_tests"
+      - name: Is this a pull request of this repository that does not ask for the full run?
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          light=false
+          if [ "$EVENT" = pull_request ]; then
+            if pr=$(gh api -X GET "repos/$REPO/pulls/$PR") && verdict=$(printf '%s' "$pr" | jq -er --arg repo "$REPO" '
+              if (.head.repo.full_name | type) != "string" or (.labels | type) != "array" then "full: origin or labels unreadable"
+              elif .head.repo.full_name != $repo or .base.repo.full_name != $repo then "full: the pull request comes from a fork"
+              elif any(.labels[]; .name == "full-ci") then "full: label full-ci"
+              else "light" end'); then
+              echo "test scope of pull request $PR: $verdict"
+              if [ "$verdict" = light ]; then light=true; fi
+            else
+              echo "::warning::pull request unreadable, running the tests"
+            fi
+          fi
+          echo "light=$light" >> "$GITHUB_OUTPUT"
+      # A change that touches documentation only runs no step of forge-tests, the ember and consensus shards and stub-suites, and
+      # skips quarantine (tools/ci/docs-only.py). A required job is guarded step by step, never by its job `if:`, which would
+      # post its unexpanded `name:`. Neither step may fail this job: with no answer every job runs.
+      - name: Checkout the commit and its parents, for the documentation check
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        continue-on-error: true
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          sparse-checkout: tools/ci
+      - name: Does this change touch documentation only?
+        id: docs
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        continue-on-error: true
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: python3 -I -B tools/ci/docs-only.py
   # #3745: a dependency the restored cache lacks (cache keys are pom hashes, and only a push to the release branch saves one, so
   # a change that adds a dependency has no cache holding it) was fetched from Central by every job at once, and one 429 that
   # outlasted the #3280 retries failed a required check. This job fetches the missing part ONCE, with a longer retry budget, and
@@ -210,6 +264,12 @@ jobs:
           python3 -B -m unittest discover -s tools -p test_check_test_ports.py
           python3 -B tools/check-test-ports.py
 
+      # #1209: the README stays on the published release, so this compares its own two places and reads no pom.
+      - name: README versions agree
+        run: |
+          python3 -B -m unittest discover -s tools -p test_readme_versions.py
+          python3 -B tools/check-readme-versions.py
+
       # The Ember shard planner (#1643): every Ember test class lands in exactly one shard, for any shard count, and a class
       # with no weight plans at the default. The weights regenerate from a CI run's reports (tools/regen-shard-weights.py).
       - name: Ember shard planner pins
@@ -229,6 +289,9 @@ jobs:
       # test job must honour skip_tests while static-gates and forge-tests keep running.
       - name: Push dedupe pins
         run: python3 -B -m unittest discover -s tools -p test_ci_push_dedupe.py
+
+      - name: Documentation-only shortcut pins
+        run: python3 -B -m unittest discover -s tools -p test_ci_docs_only.py
 
       # Release checksums (#2235): SHA256SUMS covers every published asset by bare name; the check goes red when one is dropped.
       - name: Release checksums pins
@@ -344,7 +407,7 @@ jobs:
   # The groups are tools/ci-test-groups.txt (regenerated from a run's reports); the matrix list must name exactly its groups.
   test-group:
     needs: [push-dedupe, deps-prime]
-    if: ${{ !cancelled() && github.event.pull_request.draft != true && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true' }}
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && needs.push-dedupe.result == 'success' && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true' && needs.push-dedupe.outputs.light != 'true' }}
     name: test-group-${{ matrix.group }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
@@ -494,15 +557,23 @@ jobs:
     timeout-minutes: 15
 
     steps:
+      - name: Say why nothing is tested here
+        if: needs.push-dedupe.outputs.light == 'true'
+        run: echo "::notice::not tested in this run - a pull request from this repository was tested before it was marked ready; the merge queue tests everything, and the label full-ci tests everything here"
+
       - name: Static gates and every test group passed
         run: |
           echo "static-gates: ${{ needs.static-gates.result }}, test-group: ${{ needs.test-group.result }}"
-          [ "${{ needs.static-gates.result }}" = success ] && [ "${{ needs.test-group.result }}" = success ]
+          [ "${{ needs.static-gates.result }}" = success ] || exit 1
+          if [ "${{ needs.push-dedupe.outputs.light }}" = true ] && [ "${{ needs.test-group.result }}" = skipped ]; then exit 0; fi
+          [ "${{ needs.test-group.result }}" = success ]
 
       - name: Checkout code
+        if: needs.push-dedupe.outputs.light != 'true'
         uses: actions/checkout@v5
 
       - name: Download every group's test results
+        if: needs.push-dedupe.outputs.light != 'true'
         uses: actions/download-artifact@v5
         with:
           pattern: test-results-*
@@ -510,10 +581,13 @@ jobs:
           path: reports
 
       # A group that passed having tested nothing would still be green above; this fails a listed module that wrote no report.
+      # It also fails a reactor module's *IT class that no group's failsafe reports name (#3517): an unbound or skipped failsafe.
       - name: Every grouped module reported
+        if: needs.push-dedupe.outputs.light != 'true'
         run: python3 -B tools/ci-test-groups.py verify-reports reports
 
       - name: Upload merged test results
+        if: needs.push-dedupe.outputs.light != 'true'
         uses: actions/upload-artifact@v6
         with:
           name: test-results
@@ -529,16 +603,23 @@ jobs:
     timeout-minutes: 35
 
     steps:
+      - name: Say why nothing is tested here
+        if: needs.push-dedupe.outputs.no_tests == 'true'
+        run: echo "::notice::not tested in this run - ${{ needs.push-dedupe.outputs.docs_only == 'true' && 'the change touches documentation only' || 'a pull request from this repository was tested before it was marked ready; the merge queue tests everything, and the label full-ci tests everything here' }}"
+
       - name: Checkout code
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         uses: actions/checkout@v5
 
       - name: Set up Java 25
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         uses: actions/setup-java@v5
         with:
           java-version: '25'
           distribution: 'temurin'
 
       - name: Restore Maven repository (full-set cache, saved by forge-tests)
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
@@ -553,26 +634,32 @@ jobs:
 
       # #3338: a failed-download marker (restored from an older entry) would make this job skip the retry of a 429.
       - name: Drop failed-download markers from the restored repository
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         run: .github/scripts/drop-failed-download-markers.sh
 
       - name: Apply the dependency delta fetched once by deps-prime (#3745)
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         uses: ./.github/actions/apply-m2-delta
 
       - name: Bootstrap annotation processors and Maven plugins
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         run: mvn install -B -DskipTests -pl jbct/jbct-maven-plugin,jbct/slice-processor,aether/pg-tools/pg-codegen -am
 
       - name: Install all artifacts
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         run: mvn install -B -DskipTests
 
       # StreamOwnerFailoverTest runs per PR since #1550 and deploys the standalone test-stream-repl
       # blueprint by coordinates; nothing in the reactor installs it. `clean` for the reason build.sh
       # gives: an incremental build re-jars stale generated factories.
       - name: Build test-stream-repl blueprint
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         run: mvn -B -f aether/tests/blueprints/test-stream-repl/pom.xml clean install -DskipTests
 
       # #1684, #919: the standalone test blueprints and the standalone url-shortener examples are outside the reactor,
       # so no reactor gate checks their format or lint.
       - name: JBCT check standalone test blueprints and examples
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         run: |
           shopt -s nullglob
           blueprints=(aether/tests/blueprints/*/pom.xml)
@@ -584,6 +671,7 @@ jobs:
           echo "JBCT-checked ${#poms[@]} standalone pom(s)"
 
       - name: Run Forge tests
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         run: >
           mvn verify -B -Pwith-e2e -pl aether/forge/forge-tests
           -Dfailsafe.excludedGroups=Heavy,quarantine
@@ -602,7 +690,7 @@ jobs:
       # fail the release branch, and must not be saved as a complete set: the save step requires the prime to have succeeded.
       - name: Prime test-time dependencies of every module (provider, launcher, vintage engine)
         id: prime
-        if: success() && github.event_name == 'push'
+        if: needs.push-dedupe.outputs.no_tests != 'true' && success() && github.event_name == 'push'
         continue-on-error: true
         run: |
           flags="-B -fae -Dgroups=PrimeNoSuchTag__ -Dmaven.test.failure.ignore=true -Dsurefire.failIfNoSpecifiedTests=false -Dfailsafe.failIfNoSpecifiedTests=false"
@@ -624,11 +712,11 @@ jobs:
       # Key m2-full-v4: an existing key is immutable, and v3 lacks the artifacts of nested builds (generated projects).
       # Markers of failed downloads are removed first: a saved marker would make every later job skip the retry of that artifact.
       - name: Drop failed-download markers before saving
-        if: success() && github.event_name == 'push' && steps.prime.outcome == 'success'
+        if: needs.push-dedupe.outputs.no_tests != 'true' && success() && github.event_name == 'push' && steps.prime.outcome == 'success'
         run: .github/scripts/drop-failed-download-markers.sh
 
       - name: Save Maven repository (full-set cache)
-        if: success() && github.event_name == 'push' && steps.prime.outcome == 'success'
+        if: needs.push-dedupe.outputs.no_tests != 'true' && success() && github.event_name == 'push' && steps.prime.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: ~/.m2/repository
@@ -636,7 +724,7 @@ jobs:
 
       - name: Upload Forge test results
         uses: actions/upload-artifact@v6
-        if: always()
+        if: needs.push-dedupe.outputs.no_tests != 'true' && always()
         with:
           name: forge-test-results
           if-no-files-found: error
@@ -664,16 +752,23 @@ jobs:
       SHARD: ${{ matrix.shard }}
 
     steps:
+      - name: Say why nothing is tested here
+        if: needs.push-dedupe.outputs.no_tests == 'true'
+        run: echo "::notice::not tested in this run - ${{ needs.push-dedupe.outputs.docs_only == 'true' && 'the change touches documentation only' || 'a pull request from this repository was tested before it was marked ready; the merge queue tests everything, and the label full-ci tests everything here' }}"
+
       - name: Checkout code
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         uses: actions/checkout@v5
 
       - name: Set up Java 25
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         uses: actions/setup-java@v5
         with:
           java-version: '25'
           distribution: 'temurin'
 
       - name: Restore Maven repository (full-set cache, saved by forge-tests)
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
@@ -688,16 +783,20 @@ jobs:
 
       # #3338: a failed-download marker (restored from an older entry) would make this job skip the retry of a 429.
       - name: Drop failed-download markers from the restored repository
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         run: .github/scripts/drop-failed-download-markers.sh
 
       - name: Apply the dependency delta fetched once by deps-prime (#3745)
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         uses: ./.github/actions/apply-m2-delta
 
       - name: Bootstrap annotation processors and Maven plugins
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         run: mvn install -B -DskipTests -pl jbct/jbct-maven-plugin,jbct/slice-processor,aether/pg-tools/pg-codegen -am
 
       # Prints every shard's predicted total; fails if one is over budget (raise the matrix list) or this shard is empty.
       - name: Plan this shard
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         id: plan
         run: |
           python3 -B -m unittest discover -s tools -p test_ember_shard.py
@@ -705,19 +804,22 @@ jobs:
           echo "classes=$classes" >> "$GITHUB_OUTPUT"
 
       - name: Install Ember's upstream modules
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         run: mvn install -B -DskipTests -pl aether/ember -am
 
       - name: Run Ember tests (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         run: mvn test -B -pl aether/ember -Dtest="${{ steps.plan.outputs.classes }}" -Dsurefire.failIfNoSpecifiedTests=false
         timeout-minutes: 30
 
       # The plan-completed gate passes a run with zero tests; this fails one. Every class assigned to this shard must have reported.
       - name: Verify this shard ran its classes
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         run: python3 -B tools/ember-shard.py --shards "$SHARDS" --index "$SHARD" --verify aether/ember/target/surefire-reports
 
       - name: Upload Ember test results
         uses: actions/upload-artifact@v6
-        if: always()
+        if: needs.push-dedupe.outputs.no_tests != 'true' && always()
         with:
           name: ember-test-results-${{ matrix.shard }}
           if-no-files-found: error
@@ -743,16 +845,23 @@ jobs:
       SHARD: ${{ matrix.shard }}
 
     steps:
+      - name: Say why nothing is tested here
+        if: needs.push-dedupe.outputs.no_tests == 'true'
+        run: echo "::notice::not tested in this run - ${{ needs.push-dedupe.outputs.docs_only == 'true' && 'the change touches documentation only' || 'a pull request from this repository was tested before it was marked ready; the merge queue tests everything, and the label full-ci tests everything here' }}"
+
       - name: Checkout code
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         uses: actions/checkout@v5
 
       - name: Set up Java 25
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         uses: actions/setup-java@v5
         with:
           java-version: '25'
           distribution: 'temurin'
 
       - name: Restore Maven repository (full-set cache, saved by forge-tests)
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
@@ -767,16 +876,20 @@ jobs:
 
       # #3338: a failed-download marker (restored from an older entry) would make this job skip the retry of a 429.
       - name: Drop failed-download markers from the restored repository
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         run: .github/scripts/drop-failed-download-markers.sh
 
       - name: Apply the dependency delta fetched once by deps-prime (#3745)
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         uses: ./.github/actions/apply-m2-delta
 
       - name: Bootstrap annotation processors and Maven plugins
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         run: mvn install -B -DskipTests -pl jbct/jbct-maven-plugin,jbct/slice-processor,aether/pg-tools/pg-codegen -am
 
       # Prints every shard's predicted total; fails if one is over budget (raise the matrix list) or this shard is empty.
       - name: Plan this shard
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         id: plan
         run: |
           python3 -B -m unittest discover -s tools -p test_consensus_shard.py
@@ -784,19 +897,22 @@ jobs:
           echo "classes=$classes" >> "$GITHUB_OUTPUT"
 
       - name: Install Consensus's upstream modules
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         run: mvn install -B -DskipTests -pl integrations/consensus -am
 
       - name: Run Consensus tests (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         run: mvn test -B -pl integrations/consensus -Dtest="${{ steps.plan.outputs.classes }}" -Dsurefire.failIfNoSpecifiedTests=false
         timeout-minutes: 25
 
       # The plan-completed gate passes a run with zero tests; this fails one. Every class assigned to this shard must have reported.
       - name: Verify this shard ran its classes
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         run: python3 -B tools/ember-shard.py --module consensus --shards "$SHARDS" --index "$SHARD" --verify integrations/consensus/target/surefire-reports
 
       - name: Upload Consensus test results
         uses: actions/upload-artifact@v6
-        if: always()
+        if: needs.push-dedupe.outputs.no_tests != 'true' && always()
         with:
           name: consensus-test-results-${{ matrix.shard }}
           if-no-files-found: error
@@ -809,7 +925,7 @@ jobs:
   # job excludes the tag (tools/check-quarantine.py); this job clears each exclusion and selects only the tag.
   quarantine:
     needs: push-dedupe
-    if: github.event.pull_request.draft != true && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true'
+    if: github.event.pull_request.draft != true && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true' && needs.push-dedupe.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -915,35 +1031,43 @@ jobs:
     timeout-minutes: 25
 
     steps:
+      - name: Say why nothing is tested here
+        if: needs.push-dedupe.outputs.no_tests == 'true'
+        run: echo "::notice::not tested in this run - ${{ needs.push-dedupe.outputs.docs_only == 'true' && 'the change touches documentation only' || 'a pull request from this repository was tested before it was marked ready; the merge queue tests everything, and the label full-ci tests everything here' }}"
+
       # Full history: the flake allow-list growth check below needs the merge base of the PR head and its base branch.
       - name: Checkout code
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
       - name: Tools the suites use
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         run: bash --version | head -1 && awk --version 2>&1 | head -1 && sed --version | head -1 && command -v mktemp tee perl pgrep mkfifo unzip javac jar javap
 
       # #2029: run-tests.sh runs lint-tests.sh under `set -euo pipefail`, so a finding that is not in lint-baseline.txt aborts
       # every integration run before anything is provisioned. CI never ran it, so the PR that introduced the finding merged green.
       # Waivers are keyed by file + line content, so only a NEW or EDITED finding fails here, not a shifted line.
       - name: Integration test lint
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         run: bash aether/tests/integration/lint-tests.sh
 
       # The flake allow-list (testing/src/test/resources/flake-scan-allowlist.txt) only shrinks. FlakeScanTest keeps it honest
       # (a stale entry fails); this step refuses an entry the PR adds relative to its merge base, so no count is hand-kept and
       # concurrent PRs that each delete entries do not conflict. Runs in this job because it is already a required context.
       - name: Flake allow-list does not grow
-        if: github.event_name == 'pull_request'
+        if: needs.push-dedupe.outputs.docs_only != 'true' && github.event_name == 'pull_request'
         run: tools/ci/check-flake-allowlist-growth.sh "origin/${{ github.base_ref }}" "${{ github.event.pull_request.head.sha }}"
 
       # .temper/mutants.json is a lane's local mutant spec: committed only on a throwaway detached worktree commit, never pushed
       # (ruling C-MUT-BRANCH, #4269). A PR diff touching .temper/ is a defect; deletions pass.
       - name: No .temper paths in the PR
-        if: github.event_name == 'pull_request'
+        if: needs.push-dedupe.outputs.docs_only != 'true' && github.event_name == 'pull_request'
         run: tools/ci/check-no-temper-paths.sh "origin/${{ github.base_ref }}" "${{ github.event.pull_request.head.sha }}"
 
       - name: Run harness stub suites
+        if: needs.push-dedupe.outputs.no_tests != 'true'
         env:
           STUB_SUITE_PGID_FILE: ${{ runner.temp }}/stub-suite-pgids.txt
         run: |
@@ -953,7 +1077,7 @@ jobs:
       # An independent check of the runner's own "none left" claim: a ps snapshot written to a file,
       # matched against the process group of every suite the runner recorded.
       - name: No stub-suite process survives
-        if: always()
+        if: needs.push-dedupe.outputs.no_tests != 'true' && always()
         run: |
           pgids="${RUNNER_TEMP}/stub-suite-pgids.txt"
           snap="${RUNNER_TEMP}/ps-after-stub-suites.txt"

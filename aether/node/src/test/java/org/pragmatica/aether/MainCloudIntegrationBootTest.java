@@ -27,13 +27,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// docker one whose integration can be created, are unchanged. (A docker section can ALSO be refused: its provider rejects a `[backup]
 /// path` outside `/data`.)
 ///
-/// The child JVM is real `Main`. `[storage.streams] wal_path` points under a regular FILE so the very next gate after the cloud step (the stream
-/// WAL directory check) refuses deterministically on every machine; a run that gets PAST the cloud step stops there with exit 1 and that
+/// The child JVM is real `Main`. `[storage.streams] wal_path` points under a regular FILE so the very next gate after the cloud step (taking the
+/// stream volume and its storage id, which needs an explicit `wal_path` to exist) refuses deterministically on every machine; a run that gets PAST the cloud step stops there with exit 1 and that
 /// gate's message, which is the control proving the cloud step let it through.
 class MainCloudIntegrationBootTest {
     private static final int CLOUD_REFUSED = 69;
     private static final int NEXT_GATE_EXIT = 1;
-    private static final String NEXT_GATE = "stream WAL directory";
+    private static final String NEXT_GATE = "The configured wal_path";
     private static final long DEADLINE_SECONDS = 90;
 
     private record Run(int exit, String out, String err) {}
@@ -231,7 +231,7 @@ class MainCloudIntegrationBootTest {
         return ClusterTestPorts.freeTcpAndUdpPort();
     }
 
-    /// `[storage.streams] wal_path` (the section the loader reads) under a regular file: the WAL directory cannot be created anywhere, so
+    /// `[storage.streams] wal_path` (the section the loader reads) under a regular file: the WAL directory cannot exist on any machine, so
     /// the gate that follows the cloud step refuses on every machine, whether or not the default `/data/aether/...` is creatable.
     private static String walUnderAFile(Path dir) throws Exception {
         var blocker = Files.writeString(dir.resolve("blocker"), "x");

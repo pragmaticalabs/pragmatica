@@ -97,6 +97,8 @@ class ClusterConfigRoutesUpgradeFenceTest {
 
         assertThat(result.isFailure()).isTrue();
         result.onFailure(cause -> assertThat(cause).isInstanceOf(ClusterConfigRoutes.UpgradeError.AlreadyAtVersion.class));
+        // The CLI recognizes the no-op answer by this wording (#3454).
+        result.onFailure(cause -> assertThat(cause.message()).contains("already at version 1.0.0"));
         assertUnchanged(store, 1, "1.0.0");
     }
 

@@ -954,6 +954,8 @@ public interface SystemTags {
         // Membership Wave 1 lane L7c (C-L5A-1): a node's NodeReady direct message, inside the same reservation; 3153..3169 are later
         // membership types.
         pin(table, 3152, "org.pragmatica.aether.deployment.membership.committed.NodeReadyMessage");
+        // Membership Wave 1: a voter's suspicion report direct message, inside the same reservation; 3154..3169 are later membership types.
+        pin(table, 3153, "org.pragmatica.aether.deployment.membership.committed.SuspicionReportMessage");
         // DHT Wave 1 D1 (C-DHT-1 Q1, C-SEAM-2): integrations/dht-api's ring types, inside the dht-w1 reservation 3240..3299 of
         // wire-tag-ranges.txt. RingId and CommunityId moved here from aether.slice.kvstore (their old tags 3131, 3137, 3138 are retired).
         pin(table, 3240, "org.pragmatica.dht.api.RingId.Global");
@@ -1026,6 +1028,12 @@ public interface SystemTags {
         pin(table, 3210, "org.pragmatica.aether.stream.rpc.StreamForwardRpc.ForwardReadReply");
         pin(table, 3211, "org.pragmatica.aether.stream.rpc.ForwardRefusal");
         pin(table, 3212, "org.pragmatica.aether.stream.rpc.ForwardRefusal.Kind");
+        // #2981: the committed "remote configured" fact and the landing mark of a partition, inside the streams-w1 reservation 3170..3239.
+        pin(table, 3213, "org.pragmatica.aether.slice.kvstore.AetherKey.BackupRemoteKey");
+        pin(table, 3214, "org.pragmatica.aether.slice.kvstore.AetherValue.BackupRemoteValue");
+        pin(table, 3215, "org.pragmatica.aether.slice.kvstore.AetherValue.BackupRemoteState");
+        pin(table, 3216, "org.pragmatica.aether.slice.kvstore.AetherKey.Streams.LandingMarkKey");
+        pin(table, 3217, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.LandingMarkValue");
         // Rabia Wave 1 RG (C-RAB-SEQ-1.am1): the redesign's wire records, inside the rabia-w1 reservation 3300..3339 of
         // wire-tag-ranges.txt only; 3305 is the outcome BatchCommitted carries (#4333); 3306..3339 are later Rabia types.
         pin(table, 3300, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.VoterHeartbeat");

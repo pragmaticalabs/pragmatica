@@ -255,6 +255,7 @@ Statuses in the table:
 | `**/src/main/java/org/pragmatica/jbct/parser/v6/**` | jbct/jbct-parser |
 | `**/testlogging/RefusingHttpClient.java` | test-logging |
 | `**/testlogging/SourceWalk.java` | test-logging |
+| `**/testlogging/ParallelScan.java` | test-logging |
 
 <!-- END GENERATED -->
 

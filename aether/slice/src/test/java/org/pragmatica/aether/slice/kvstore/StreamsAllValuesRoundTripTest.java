@@ -77,12 +77,13 @@ class StreamsAllValuesRoundTripTest {
                          new Row("FenceTarget", FenceTarget.fenceTarget(A)),
                          new Row("PartitionMetaValue fence some", partitionMeta(Set.of(A, B), starts, Option.some(FenceTarget.fenceTarget(B)))),
                          new Row("PartitionMetaValue fence none", partitionMeta(Set.of(A), starts, Option.none())),
+                         new Row("LandingMarkValue", Streams.LandingMarkValue.landingMarkValue(5L << 32, 7L)),
                          new Row("CursorValue", CursorValue.cursorValue(10L, E, 3L, 1_000L, 7L)),
                          new Row("GroupKind", GroupKind.READER),
                          new Row("GroupAssignment", GroupAssignment.groupAssignment(NODE)),
                          new Row("ConsumerGroupValue", ConsumerGroupValue.consumerGroupValue(4L, assignments, GroupKind.DECLARATIVE)),
                          new Row("CheckpointBlockId", blockId),
-                         new Row("EntityCheckpointValue", EntityCheckpointValue.entityCheckpointValue(12L, blockId, 99L)),
+                         new Row("EntityCheckpointValue", EntityCheckpointValue.entityCheckpointValue(12L, E, blockId, 99L)),
                          new Row("StreamHolderValue", StreamHolderValue.streamHolderValue(5L, 6L, Option.some("boot-1"))));
     }
 
