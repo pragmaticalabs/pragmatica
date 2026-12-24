@@ -1,0 +1,43 @@
+# #4032: files that read a TomlDocument by name, outside the registry and the parser. See RawTomlReadTest.
+# path | number of raw reads | reason. The list only shrinks: lower or remove an entry when a file reads less.
+aether/aether-config/src/main/java/org/pragmatica/aether/config/ConfigLoader.java | 99 | node config (aether.toml); to move to ConfigKey handles
+aether/aether-config/src/main/java/org/pragmatica/aether/config/SharedTierConfig.java | 10 | [storage.<instance>.shared] sections of the node config
+aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/CloudCredentialSchema.java | 1 | [cloud.credentials] section of a parsed config
+aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/ClusterBootstrapConfigParser.java | 53 | cluster config parser
+aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/ClusterBootstrapConfigValidator.java | 6 | cluster config validation
+aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/CommunityPlacementParser.java | 5 | cluster config, community placement
+aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/CommunityPolicyParser.java | 6 | cluster config, community policy
+aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/IncludeResolver.java | 4 | cluster config includes: reads include list and merges whole documents
+aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/NodeConfigComposer.java | 4 | composes node config from cluster config documents
+aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/NodeUserDataRenderer.java | 2 | cluster config values rendered into node user data
+aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/PlaceholderConfigResolver.java | 3 | placeholder resolution over whole documents
+aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/ReplicationDefaultsParser.java | 2 | cluster config, replication defaults
+aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/RollbackPolicyParser.java | 3 | cluster config, rollback policy
+aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/SourceCloudBindings.java | 12 | cluster config, per-source cloud sections
+aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/TemplateInheritanceResolver.java | 7 | cluster config template inheritance over whole documents
+aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/TomlDocumentMerger.java | 4 | merges whole documents
+aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/SourceComputeRegistry.java | 1 | named section of the composed node config
+aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/validation/StreamResourceValidator.java | 1 | slice resources.toml stream sections
+aether/cli/src/main/java/org/pragmatica/aether/cli/AetherCli.java | 1 | blueprint [[slices]]
+aether/cli/src/main/java/org/pragmatica/aether/cli/cluster/BootstrapPhaseFormation.java | 2 | cluster config, app-http keys
+aether/cli/src/main/java/org/pragmatica/aether/cli/cluster/ClusterNameToml.java | 1 | [cluster] name of the operator config
+aether/cli/src/main/java/org/pragmatica/aether/cli/cluster/ClusterRegistry.java | 3 | ~/.aether/clusters.toml
+aether/cli/src/main/java/org/pragmatica/aether/cli/cluster/ProviderResolver.java | 2 | [backup] section of the cluster config
+aether/cli/src/main/java/org/pragmatica/aether/cli/cluster/init/InPlaceTomlMerge.java | 8 | init: merges generated config into an existing file
+aether/ember/src/main/java/org/pragmatica/aether/ember/EmberConfig.java | 15 | forge.toml
+aether/forge/forge-load/src/main/java/org/pragmatica/aether/forge/load/LoadConfigLoader.java | 1 | load test config
+aether/resource/api/src/main/java/org/pragmatica/aether/resource/config/InMemoryConfigService.java | 13 | runtime config service: caller-supplied section and key
+aether/slice/src/main/java/org/pragmatica/aether/slice/SliceStore.java | 1 | slice config section flattened into resource properties
+aether/slice/src/main/java/org/pragmatica/aether/slice/blueprint/BlueprintParser.java | 13 | blueprint
+aether/slice/src/main/java/org/pragmatica/aether/slice/blueprint/PgNotificationConfigParser.java | 2 | slice resources.toml, pg notifications
+aether/slice/src/main/java/org/pragmatica/aether/slice/blueprint/StreamConfigParser.java | 12 | blueprint and resources.toml stream sections
+aether/slice/src/main/java/org/pragmatica/aether/slice/blueprint/StreamSection.java | 2 | keys of one [streams.<alias>] section
+integrations/config/config-service/src/main/java/org/pragmatica/config/source/TomlConfigSource.java | 1 | generic config source: exposes a whole section
+jbct/jbct-core/src/main/java/org/pragmatica/jbct/config/PartialConfig.java | 23 | jbct.toml
+jbct/jbct-core/src/main/java/org/pragmatica/jbct/slice/SliceConfig.java | 1 | {SliceName}.toml slice config
+jbct/jbct-derive/src/main/java/org/pragmatica/jbct/derive/parse/LivingSystemParser.java | 1 | living-system sheet
+jbct/jbct-derive/src/main/java/org/pragmatica/jbct/derive/parse/SheetParser.java | 7 | answer sheet
+jbct/jbct-derive/src/main/java/org/pragmatica/jbct/derive/parse/TomlAccess.java | 1 | sheet access over whole document
+jbct/slice-processor/src/main/java/org/pragmatica/jbct/slice/routing/RouteConfigLoader.java | 17 | slice routes config
+jbct/slice-processor/src/main/java/org/pragmatica/jbct/slice/topic/TopicDurabilityLoader.java | 1 | slice resources.toml topic sections
+terra/runtime/src/main/java/org/pragmatica/terra/TerraBlueprint.java | 5 | terra blueprint: walks whole document
