@@ -33,7 +33,6 @@ import org.pragmatica.aether.stream.engine.PartitionState.SyncPhase.Lost;
 import org.pragmatica.aether.stream.storage.StoredRecord;
 
 import static org.pragmatica.aether.stream.engine.PartitionEffect.ClosePartition.closePartition;
-import static org.pragmatica.aether.stream.engine.PartitionEffect.DiscardLocal.discardLocal;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.FetchRange.fetchRange;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.RefuseAppend.refuseAppend;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.ReportCopyLost.reportCopyLost;
@@ -56,17 +55,20 @@ import static org.pragmatica.lang.Option.some;
 /// The steps of [Follower]. `self` is the storage the copy lives on; `retryMs` is how long the copy waits without progress before it asks
 /// again.
 ///
-/// **What a copy keeps.** Three rules decide it, each with one enforcer:
+/// **What a copy keeps.** Four rules decide it:
 /// - a page is applied only by the state that asked for it, and only for the one fetch still open ([#fetched]);
 /// - a copy drops its records and begins higher only on the answer to its open fetch, and never while it is in the in-sync set ([#reclaimed]);
-/// - only an in-sync copy acks, and only what is durable here ([#settled]).
+/// - only an in-sync copy acks, and only what is durable here ([#settled]);
+/// - a member that holds less than it promised is reported lost, whatever else the applied metadata says ([#hasLostRecords]).
 ///
 /// An open fetch always asks for the record after the end of the log: it is sent only when the whole log is durable, and every step that moves
 /// the end of the log closes it or replaces it. A fetch follows a sync, never overtakes it, so a record is asked for once unless an answer is late.
 ///
 /// **No step, on purpose:** [ReplicaAck] and [ProbeReplied] are for an owner and a candidate; [LeaseRenewed] and [LeaseExpired] end nothing here.
 ///
-/// **Not built yet:** [FenceProbed]. It is not answered, so the candidate counts this copy as silent.
+/// **Not built yet:**
+/// - [FenceProbed] is not answered, so the candidate counts this copy as silent, and no batch is refused for a fence;
+/// - a lost copy is not discarded: it keeps its log and stays lost until it has no place any more or the stream is gone.
 record FollowerStep(StorageId self, long retryMs) {
     static FollowerStep followerStep(StorageId self, long retryMs) {
         return new FollowerStep(self, retryMs);
@@ -97,8 +99,9 @@ record FollowerStep(StorageId self, long retryMs) {
         return stepResult(follower, List.of());
     }
 
-    /// A value that is not newer than the applied one is a late duplicate and changes nothing. A lost copy stays lost while the in-sync set
-    /// names it, also as the appointed owner: it holds less than it acknowledged, so it may not serve.
+    /// A value that is not newer than the applied one is a late duplicate and changes nothing. A lost copy stays lost, in the in-sync set or
+    /// not and also as the appointed owner: it holds less than it acknowledged, so it may not serve. For the same reason the lost check comes
+    /// before the appointment.
     private StepResult applied(Follower follower, MetaCommitted committed) {
         var meta = committed.meta();
 
@@ -111,9 +114,11 @@ record FollowerStep(StorageId self, long retryMs) {
         }
 
         if (follower.sync() instanceof Lost) {
-            return isMember(meta)
-                   ? unchanged(follower.withMeta(meta))
-                   : discarded(follower.withMeta(meta));
+            return unchanged(follower.withMeta(meta));
+        }
+
+        if (hasLostRecords(meta, follower.log())) {
+            return reportedLost(follower.withMeta(meta), committed.nowMs());
         }
 
         return meta.owner()
@@ -130,17 +135,15 @@ record FollowerStep(StorageId self, long retryMs) {
 
         var next = follower.withMeta(meta);
 
-        if (next.sync() instanceof Aligning) {
-            return aligned(next, nowMs);
-        }
-
-        return hasLostRecords(next)
-               ? reportedLost(next, nowMs)
+        return next.sync() instanceof Aligning
+               ? aligned(next, nowMs)
                : unchanged(next);
     }
 
     /// Cuts the log by this copy's own applied history and asks the owner for the rest. While the start of the epoch is not known, which
     /// records are foreign is not known either: an old log may be as long as the owner's and still hold other records.
+    ///
+    /// A member below its promise does not wait for that start. The promotion that commits it may itself wait until this copy is removed.
     ///
     /// No ack is sent here, where the model may send one: the first answer of the owner tells how far it is, and an empty one is enough.
     ///
@@ -166,6 +169,10 @@ record FollowerStep(StorageId self, long retryMs) {
     ///                  acked, readSnap, servedReads, servedAfterCut, crashes>>
     /// ```
     private StepResult aligned(Follower follower, long nowMs) {
+        if (hasLostRecords(follower.meta(), follower.log())) {
+            return reportedLost(follower, nowMs);
+        }
+
         return knowsEpochStart(follower.meta())
                ? cut(follower,
                      follower.log().alignedTo(follower.meta().epochStarts()),
@@ -173,13 +180,8 @@ record FollowerStep(StorageId self, long retryMs) {
                : unchanged(follower);
     }
 
-    private StepResult cut(Follower follower, LocalLog log, long nowMs) {
+    private static StepResult cut(Follower follower, LocalLog log, long nowMs) {
         var next = follower.withLog(log);
-
-        if (hasLostRecords(next)) {
-            return reportedLost(follower, nowMs);
-        }
-
         var from = log.highOffset() + 1;
         var fetch = fetchRange(next.epoch(), next.owner(), from);
 
@@ -417,7 +419,10 @@ record FollowerStep(StorageId self, long retryMs) {
         var log = follower.log().promised();
 
         return stepResult(follower.withLog(log),
-                          List.of(sendReplicaAck(follower.epoch(), follower.owner(), log.durableOffset())));
+                          List.of(sendReplicaAck(follower.epoch(),
+                                                 follower.owner(),
+                                                 log.durableOffset(),
+                                                 log.promisedOffset())));
     }
 
     /// Asks for the record after the end of the log, unless an answer is still awaited or a record is not durable yet: its sync asks then.
@@ -452,46 +457,17 @@ record FollowerStep(StorageId self, long retryMs) {
         };
     }
 
-    /// The records a member acknowledged count for the owner, so its log goes only after its removal was applied here.
+    /// The log is kept, also outside the in-sync set: the applied set may be older than a committed one that names this copy. A report from a
+    /// copy that is no member is safe, because only a member can be removed.
     private StepResult damaged(Follower follower, long nowMs) {
-        if (follower.sync() instanceof Lost) {
-            return unchanged(follower);
-        }
-
-        return isMember(follower.meta())
-               ? reportedLost(follower, nowMs)
-               : discarded(follower);
+        return follower.sync() instanceof Lost
+               ? unchanged(follower)
+               : reportedLost(follower, nowMs);
     }
 
     private StepResult reportedLost(Follower follower, long nowMs) {
         return stepResult(follower.withSync(lost()).withoutFetch().quietSince(nowMs),
                           List.of(reportCopyLost(self)));
-    }
-
-    /// Reached only when the applied in-sync set does not name this copy. The promise outlives the log, so an expand that still
-    /// commits for the discarded copy finds it below its promise.
-    ///
-    /// ```tla StreamPartition:DiscardDamaged
-    /// \* The node discards the lost copy only once its removal from ISR is committed, then
-    /// \* re-enters through Unproven (follower catch-up via FetchRange, rejoin via two-phase expand).
-    /// DiscardDamaged(n) ==
-    ///   /\ up[n] /\ damaged[n] /\ role[n] = "Damaged"
-    ///   /\ LastMeta.uid = localUid[n]
-    ///   /\ (Mut = "discard_before_isr_removal" \/ (applied[n] = Len(hist) /\ n \notin View(n).isr))
-    ///   /\ damaged' = [damaged EXCEPT ![n] = FALSE]
-    ///   /\ prom' = IF Mut = "discard_forgets_promise" THEN [prom EXCEPT ![n] = [ep |-> 0, off |-> 0, known |-> TRUE]] ELSE prom
-    ///   /\ log' = [log EXCEPT ![n] = << >>]
-    ///   /\ durable' = [durable EXCEPT ![n] = 0]
-    ///   /\ hw' = [hw EXCEPT ![n] = 0]
-    ///   /\ cutGen' = [cutGen EXCEPT ![n] = @ + 1]
-    ///   /\ role' = [role EXCEPT ![n] = "Unproven"]
-    ///   /\ UNCHANGED <<fins, damages, streamUid, hist, applied, up, localUid, localEp, pendingIsr,
-    ///                  pendingFrom, promoStart, fencedAt, leaseAnc, floor, nodeFloor, pend, msgs,
-    ///                  acked, readSnap, servedReads, servedAfterCut, crashes>>
-    /// ```
-    private static StepResult discarded(Follower follower) {
-        return stepResult(unproven(follower.uid(), follower.partition(), some(follower.meta())),
-                          List.of(discardLocal()));
     }
 
     private static StepResult gone(Follower follower) {
@@ -516,9 +492,11 @@ record FollowerStep(StorageId self, long retryMs) {
                : -1;
     }
 
-    private boolean hasLostRecords(Follower follower) {
-        return isMember(follower.meta()) && follower.log()
-                                                    .isBelowPromise();
+    /// Whether `log`, read against the history of `meta`, ends below what this copy promised while the in-sync set of `meta` counts on it.
+    /// That reading is only for the question; the log itself is cut in [#aligned].
+    private boolean hasLostRecords(PartitionMetaValue meta, LocalLog log) {
+        return isMember(meta) && log.alignedTo(meta.epochStarts())
+                                    .isBelowPromise();
     }
 
     private boolean isMember(PartitionMetaValue meta) {

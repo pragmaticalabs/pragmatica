@@ -79,6 +79,14 @@ class LocalLogTest {
         assertThat(localLog(0, 9, 7, 8, List.of(FIRST)).alignedTo(List.of(FIRST))).isEqualTo(localLog(0, 7, 7, 8, List.of(FIRST)));
     }
 
+    /// The promise stays, because nothing tells whether a later epoch replaced those records.
+    @Test
+    void alignedTo_cutsALogThatBeginsWithRecordsOfUnknownEpoch_andKeepsThePromise() {
+        assertThat(durableLog(0, 5).alignedTo(List.of(FIRST))).isEqualTo(localLog(0, -1, -1, 5, List.of(FIRST)));
+        assertThat(durableLog(2, 9, SECOND).alignedTo(List.of(FIRST, SECOND))).isEqualTo(localLog(2, 1, 1, 9, List.of(FIRST, SECOND)));
+        assertThat(durableLog(4, 9, SECOND).alignedTo(List.of(FIRST, SECOND))).isEqualTo(durableLog(4, 9, FIRST, SECOND));
+    }
+
     /// The log lost the records from 3 on. Those a later epoch replaced are not missing; those it kept still are.
     @Test
     void alignedTo_lowersThePromise_whenALaterEpochReplacedOnlyLostRecords() {

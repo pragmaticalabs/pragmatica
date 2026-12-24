@@ -84,11 +84,17 @@ public sealed interface PartitionEffect {
         }
     }
 
-    /// Tell owner `to` that this copy is durable up to `durableOffset`. The executor makes that offset durable as the promise of this copy before
-    /// it sends: after a restart, a log that ends below the promise is how the copy knows that it lost records.
-    record SendReplicaAck(OwnerEpoch epoch, StorageId to, long durableOffset) implements PartitionEffect {
-        public static SendReplicaAck sendReplicaAck(OwnerEpoch epoch, StorageId to, long durableOffset) {
-            return new SendReplicaAck(epoch, to, durableOffset);
+    /// Tell owner `to` that this copy is durable up to `durableOffset`. Before it sends, the executor makes `promisedOffset` durable with `epoch`
+    /// as the promise of this copy: after a restart, a log that ends below the promise is how the copy knows that it lost records.
+    ///
+    /// The executor stores the promise as given, never the maximum of it and the stored one: an alignment lowers it rightly. It is above
+    /// `durableOffset` when the copy was refilled and is not yet back at what it once acknowledged.
+    record SendReplicaAck(OwnerEpoch epoch, StorageId to, long durableOffset, long promisedOffset) implements PartitionEffect {
+        public static SendReplicaAck sendReplicaAck(OwnerEpoch epoch,
+                                                    StorageId to,
+                                                    long durableOffset,
+                                                    long promisedOffset) {
+            return new SendReplicaAck(epoch, to, durableOffset, promisedOffset);
         }
     }
 
@@ -152,7 +158,8 @@ public sealed interface PartitionEffect {
     }
 
     /// Discard the local log of a lost copy, once its removal from the in-sync set was applied here.
-    /// The promise of the copy stays: an expand may still commit on the strength of an ack sent before.
+    /// The promise of the copy stays, and the epoch history of its log with it: an expand may still commit on the strength of an ack sent before,
+    /// and only the history tells whether a later epoch replaced the promised records. No step emits this effect yet.
     record DiscardLocal() implements PartitionEffect {
         public static DiscardLocal discardLocal() {
             return new DiscardLocal();

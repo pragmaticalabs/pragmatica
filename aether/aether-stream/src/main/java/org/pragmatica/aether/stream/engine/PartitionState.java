@@ -136,6 +136,9 @@ public sealed interface PartitionState {
     /// next offset to assign, the first offset not known durable, 0 for an empty log). Whoever builds a state or an event from them passes the
     /// bound minus one: a bound passed as it is names a record that is not durable, and it would be published.
     ///
+    /// The log is durable to its end when the ownership begins, `durableOffset == highOffset`: a sync started under an earlier epoch is not
+    /// counted, so nothing would report such a record durable.
+    ///
     /// `fencedAt` is the highest epoch a probe fenced this replica at, none when no probe came.
     ///
     /// `finishBases` holds, for each replica being added, the revision its last proposed finish was built on; none while no finish was proposed.
@@ -345,7 +348,8 @@ public sealed interface PartitionState {
             }
         }
 
-        /// The copy holds less than it acknowledged. It was reported, and stores, fetches and acks nothing until metadata without it was applied.
+        /// The copy is damaged or holds less than it acknowledged. It was reported, and stores, fetches and acks nothing any more. It keeps its
+        /// log and stays lost, also after metadata without it was applied: its discard is not built yet.
         record Lost() implements SyncPhase {
             public static Lost lost() {
                 return new Lost();

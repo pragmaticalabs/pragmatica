@@ -560,8 +560,8 @@
 /// ```
 ///
 /// ApplyMeta: PENDING-CODE Wave 2: the transition function on applied partition metadata. [PartitionEngine] has the part of an owner in the same
-/// stream life: a newer in-sync set or `cf`, and the end of its ownership, to `Unproven`. The roles a replica takes from there, the lost copy
-/// and the new stream life are not built.
+/// stream life: a newer in-sync set or `cf`, and the end of its ownership, to `Unproven`. [FollowerStep] has the part of a follower: a new epoch,
+/// the lost check, and leaving. What `Unproven` and `Promoting` do with it, the new stream life and the discard of a lost copy are not built.
 ///
 /// ```tla StreamPartition:ApplyMeta
 /// ApplyMeta(n) ==
@@ -778,6 +778,7 @@
 /// ```
 ///
 /// DamageCopy: PENDING-CODE Wave 2: the damage is the environment; the code is the refusal to serve from such a copy and its report ([PartitionEffect.ReportCopyLost]).
+/// [FollowerStep] has both for a follower; those of an owner are not built.
 ///
 /// ```tla StreamPartition:DamageCopy
 /// \* The copy's WAL ends below its own promise: durable records are gone and the reader
@@ -821,6 +822,27 @@
 ///   /\ UNCHANGED <<prom, fins, damaged, damages, streamUid, applied, up, role, localUid, localEp, log, durable,
 ///                  hw, cutGen, pendingIsr, pendingFrom, promoStart, fencedAt, leaseAnc, floor,
 ///                  nodeFloor, msgs, acked, readSnap, servedReads, servedAfterCut, crashes>>
+/// ```
+///
+/// DiscardDamaged: PENDING-CODE Wave 2: the discard of a lost copy after its removal was applied.
+///
+/// ```tla StreamPartition:DiscardDamaged
+/// \* The node discards the lost copy only once its removal from ISR is committed, then
+/// \* re-enters through Unproven (follower catch-up via FetchRange, rejoin via two-phase expand).
+/// DiscardDamaged(n) ==
+///   /\ up[n] /\ damaged[n] /\ role[n] = "Damaged"
+///   /\ LastMeta.uid = localUid[n]
+///   /\ (Mut = "discard_before_isr_removal" \/ (applied[n] = Len(hist) /\ n \notin View(n).isr))
+///   /\ damaged' = [damaged EXCEPT ![n] = FALSE]
+///   /\ prom' = IF Mut = "discard_forgets_promise" THEN [prom EXCEPT ![n] = [ep |-> 0, off |-> 0, known |-> TRUE]] ELSE prom
+///   /\ log' = [log EXCEPT ![n] = << >>]
+///   /\ durable' = [durable EXCEPT ![n] = 0]
+///   /\ hw' = [hw EXCEPT ![n] = 0]
+///   /\ cutGen' = [cutGen EXCEPT ![n] = @ + 1]
+///   /\ role' = [role EXCEPT ![n] = "Unproven"]
+///   /\ UNCHANGED <<fins, damages, streamUid, hist, applied, up, localUid, localEp, pendingIsr,
+///                  pendingFrom, promoStart, fencedAt, leaseAnc, floor, nodeFloor, pend, msgs,
+///                  acked, readSnap, servedReads, servedAfterCut, crashes>>
 /// ```
 ///
 /// CommitFinish: PENDING-CODE Wave 2: the commit of a proposed finish, only at the revision it was built on.

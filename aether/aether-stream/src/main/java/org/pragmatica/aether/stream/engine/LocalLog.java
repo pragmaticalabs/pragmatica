@@ -15,10 +15,11 @@ import org.pragmatica.lang.Option;
 
 /// The log of a copy as its state machine knows it. **Offsets are inclusive**, as in [PartitionState.Owner]: `highOffset` is the last record held,
 /// `durableOffset` the last one durable here, each `lowOffset - 1` while the log holds none. `promisedOffset` is the highest record this copy
-/// ever acknowledged, -1 for none; it survives a discard of the log.
+/// ever acknowledged, -1 for none; it survives a discard of the log, and `history` is kept with it. Without the history nothing tells whether a
+/// later epoch replaced the promised records, and the copy counts them as lost.
 ///
 /// `history` holds the epoch starts the log was last aligned to. Every record held belongs to the last epoch of `history` that starts at or
-/// below it, so the epoch of a record is read from here and not stored per record.
+/// below it, so the epoch of a record is read from here and not stored per record. A record below the first start has no known epoch.
 ///
 /// The factory is total: the offsets are what the storage reports, and nothing here can judge them.
 public record LocalLog(long lowOffset,
@@ -54,9 +55,18 @@ public record LocalLog(long lowOffset,
 
     /// The log cut to the part it shares with `committed`. A record is cut if an epoch later than its own starts at or below it. The records not
     /// yet durable go too: a sync of an earlier epoch is not counted any more, so nothing would ever report them durable.
+    ///
+    /// A log that begins with a record of unknown epoch is cut to nothing. The promise is not lowered for it: whether those records were replaced
+    /// is not known, so a member reports itself lost, which is the safe side.
+    ///
+    /// The low offset is kept. That needs a log that does not begin above the start of a later epoch it has not seen, which holds while no copy
+    /// reclaims records above its own high watermark.
     LocalLog alignedTo(List<PartitionEpochStart> committed) {
         var sharedEnd = foreignOffsets(committed).min().orElse(Long.MAX_VALUE) - 1;
-        var end = Math.min(durableOffset, sharedEnd);
+        var knownEnd = epochAt(lowOffset).isEmpty()
+                       ? lowOffset - 1
+                       : sharedEnd;
+        var end = Math.min(durableOffset, knownEnd);
 
         return localLog(lowOffset, end, end, Math.min(promisedOffset, sharedEnd), committed);
     }

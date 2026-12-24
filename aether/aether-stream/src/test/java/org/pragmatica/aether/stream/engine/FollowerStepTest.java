@@ -25,7 +25,6 @@ import static org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionM
 import static org.pragmatica.aether.stream.engine.FollowerStep.followerStep;
 import static org.pragmatica.aether.stream.engine.LocalLog.localLog;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.ClosePartition.closePartition;
-import static org.pragmatica.aether.stream.engine.PartitionEffect.DiscardLocal.discardLocal;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.FetchRange.fetchRange;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.RefuseAppend.refuseAppend;
 import static org.pragmatica.aether.stream.engine.PartitionEffect.ReportCopyLost.reportCopyLost;
@@ -58,7 +57,7 @@ import static org.pragmatica.lang.Option.some;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
-/// The follower's steps (streams spec 5.1). `SELF` copies the log of `OWNER`. Epoch `OLD` wrote the offsets 0 to 3, `EPOCH` those from 4 on.
+/// The follower's steps. `SELF` copies the log of `OWNER`. Epoch `OLD` wrote the offsets 0 to 3, `EPOCH` those from 4 on.
 /// Every scenario begins with [FollowerStep#entered] and is driven by events in the order the executor and the owner produce them.
 class FollowerStepTest {
     private static final StorageId SELF = storage(1);
@@ -165,7 +164,7 @@ class FollowerStepTest {
     }
 
     private static PartitionEffect ack(long offset) {
-        return sendReplicaAck(EPOCH, OWNER, offset);
+        return sendReplicaAck(EPOCH, OWNER, offset, offset);
     }
 
     private static PartitionEffect fetch(long from) {
@@ -199,6 +198,12 @@ class FollowerStepTest {
         @Test
         void entered_cutsNothing_whenTheLogEndsWhereTheEpochBegan() {
             assertThat(entered(member(), oldLog(3)).effects()).containsExactly(fetch(4));
+        }
+
+        /// The storage reports records but not which epochs wrote them, so none of them may be acked.
+        @Test
+        void entered_cutsTheRecordsOfUnknownEpoch() {
+            assertThat(entered(outsider(), localLog(0, 5, 5, 5, List.of())).effects()).containsExactly(truncateLocal(0), fetch(0));
         }
 
         @Test
@@ -444,15 +449,40 @@ class FollowerStepTest {
             assertThat(run(lostMember(), ticked(NOW + RETRY)).effects()).containsExactly(reportCopyLost(SELF));
         }
 
+        /// The discard of a lost copy is not built: after its removal it still only reports itself, which can remove no one any more.
         @Test
-        void step_discardsALostCopy_onlyAfterItsRemovalIsApplied() {
-            var stillMember = run(lostMember(), metaCommitted(meta(REVISION + 1, OWNER, SELF), NOW));
+        void step_keepsALostCopyLost_afterItsRemovalIsApplied() {
             var removal = meta(REVISION + 2, OWNER, OTHER);
+            var stillMember = run(lostMember(), metaCommitted(meta(REVISION + 1, OWNER, SELF), NOW));
             var removed = run(stillMember.state(), metaCommitted(removal, NOW));
 
             assertThat(stillMember.effects()).isEmpty();
             assertThat(followerIn(stillMember).sync()).isEqualTo(lost());
-            assertThat(removed).isEqualTo(stepResult(unproven(UID, PARTITION, some(removal)), List.of(discardLocal())));
+            assertThat(removed.effects()).isEmpty();
+            assertThat(followerIn(removed).sync()).isEqualTo(lost());
+            assertThat(followerIn(removed).meta()).isEqualTo(removal);
+            assertThat(followerIn(removed).log()).isEqualTo(followerIn(stillMember).log());
+            assertThat(run(removed.state(), ticked(NOW + RETRY)).effects()).containsExactly(reportCopyLost(SELF));
+        }
+
+        /// Entered again under the new epoch it would copy and ack on top of a damaged log.
+        @Test
+        void step_staysLost_underALaterEpoch() {
+            var starts = List.of(OLD_START, START, partitionEpochStart(NEXT, 4));
+
+            for (var later : List.of(meta(OTHER, NEXT, REVISION + 1, starts, OTHER, SELF), meta(OTHER, NEXT, REVISION + 1, starts, OTHER, OWNER))) {
+                var result = run(lostMember(), metaCommitted(later, NOW));
+
+                assertThat(result.effects()).isEmpty();
+                assertThat(followerIn(result).sync()).isEqualTo(lost());
+            }
+        }
+
+        @Test
+        void step_closesALostCopy_whenThePlacementNoLongerNamesIt() {
+            var elsewhere = partitionMetaValue(OWNER, OWNER, EPOCH, Set.of(OWNER, OTHER), Set.of(OWNER, OTHER), List.of(OLD_START, START), none(), 2, REVISION + 1);
+
+            assertThat(run(lostMember(), metaCommitted(elsewhere, NOW))).isEqualTo(stepResult(closed(UID, PARTITION), List.of(closePartition())));
         }
 
         @Test
@@ -464,10 +494,68 @@ class FollowerStepTest {
             assertThat(followerIn(result).sync()).isEqualTo(lost());
         }
 
+        /// The applied metadata may be older than a committed expand that names this copy, so its log is kept.
         @Test
-        void step_discardsADamagedCopyAtOnce_outsideTheInSyncSet() {
-            assertThat(run(inSyncAtThree(outsider()), logDamaged(NOW))).isEqualTo(stepResult(unproven(UID, PARTITION, some(outsider())),
-                                                                                             List.of(discardLocal())));
+        void step_reportsADamagedCopy_outsideTheInSyncSet() {
+            var before = inSyncAtThree(outsider());
+            var result = run(before, logDamaged(NOW));
+
+            assertThat(result.effects()).containsExactly(reportCopyLost(SELF));
+            assertThat(followerIn(result).sync()).isEqualTo(lost());
+            assertThat(followerIn(result).log()).isEqualTo(((Follower) before).log());
+        }
+
+        /// The copy promised 5 and was refilled to 3 from an owner that holds no more.
+        private static StepResult refilledToThree(List<PartitionEpochStart> history) {
+            return run(entered(outsider(), localLog(0, -1, -1, 5, history)).state(), page(0, 0, 3, 3), synced(3));
+        }
+
+        /// The executor stores the promise the ack carries. After a restart it is all that tells the copy that it lacks 4 and 5.
+        @Test
+        void step_acksWithItsWholePromise_andARestartFindsTheLoss() {
+            var history = List.of(OLD_START, START);
+            var refilled = refilledToThree(history);
+
+            assertThat(refilled.effects()).containsExactly(sendReplicaAck(EPOCH, OWNER, 3, 5));
+
+            var stored = ((PartitionEffect.SendReplicaAck) refilled.effects().getFirst()).promisedOffset();
+            var restarted = entered(meta(REVISION + 1, OWNER, OTHER, SELF), localLog(0, 3, 3, stored, history));
+
+            assertThat(restarted.effects()).containsExactly(reportCopyLost(SELF));
+        }
+
+        /// The promise on 4 and 5 was given under the old epoch, and the kept history says so.
+        @Test
+        void step_isNotLost_whenALaterEpochReplacedWhatItPromised() {
+            var refilled = refilledToThree(List.of(OLD_START));
+            var result = run(refilled.state(), metaCommitted(meta(REVISION + 1, OWNER, OTHER, SELF), NOW));
+
+            assertThat(refilled.effects()).containsExactly(ack(3));
+            assertThat(result.effects()).isEmpty();
+            assertThat(followerIn(result).sync()).isEqualTo(inSync());
+        }
+
+        @Test
+        void step_isLost_whenItIsAppointedOwnerBelowItsPromise() {
+            var appointed = meta(SELF, NEXT, REVISION + 1, List.of(OLD_START, START), SELF, OTHER);
+            var result = run(refilledToThree(List.of(OLD_START, START)).state(), metaCommitted(appointed, NOW));
+
+            assertThat(result.effects()).containsExactly(reportCopyLost(SELF));
+            assertThat(followerIn(result).sync()).isEqualTo(lost());
+        }
+
+        /// The promotion that commits the start of the epoch may wait until this copy is removed, so the report does not wait for the start.
+        @Test
+        void entered_reportsAMemberBelowItsPromise_whileTheStartOfTheEpochIsNotApplied() {
+            var early = entered(meta(OWNER, EPOCH, REVISION, List.of(OLD_START), OWNER, SELF), localLog(0, 1, 1, 3, List.of(OLD_START)));
+
+            assertThat(early.effects()).containsExactly(reportCopyLost(SELF));
+            assertThat(followerIn(early).sync()).isEqualTo(lost());
+        }
+
+        @Test
+        void entered_reportsAMemberWithRecordsOfUnknownEpoch() {
+            assertThat(entered(member(), localLog(0, 5, 5, 5, List.of())).effects()).containsExactly(reportCopyLost(SELF));
         }
 
         /// The copy acked up to 5, was discarded, and the expand proposed on that ack commits before the copy is back at 5.
