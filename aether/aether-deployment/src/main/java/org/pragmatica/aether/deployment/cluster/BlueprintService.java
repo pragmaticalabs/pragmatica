@@ -1178,7 +1178,9 @@ class BlueprintServiceInstance implements BlueprintService {
                               .flatMap(_ -> replicationContext())
                               .flatMap(replication -> ReplicationPreflight.validate(sliceJars,
                                                                                     nodeComposite,
-                                                                                    replication))
+                                                                                    replication,
+                                                                                    expanded.id().artifact(),
+                                                                                    this::committedStreamConfig))
                               .map(warnings -> new Preflighted(expanded,
                                                                warnings,
                                                                declaredRoutesOf(sliceJars)))
