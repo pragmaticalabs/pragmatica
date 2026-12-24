@@ -119,6 +119,10 @@ class AetherKeyWriteRuleTest {
         var first = value(valueType, true, merged);
         var second = value(valueType, false, merged);
         var name = valueType.getSimpleName();
+        // An assignment-guarded key is written by the holder of the assignment: commit that authority first.
+        if (key instanceof AssignmentGuarded assignment) {
+            put(store, (AetherKey) assignment.guardKey(), value(AetherValue.ConsumerGroupTombstone.class, true, merged));
+        }
 
         put(store, key, first);
         // A plain put cannot create these: the writer is not the leader, or the guarding record is not there.
@@ -167,7 +171,9 @@ class AetherKeyWriteRuleTest {
         }
 
         if (key instanceof AssignmentGuarded assignment) {
-            when(assignment.guardKey()).thenReturn(new Object());
+            var authority = mock(AetherKey.SliceTargetKey.class);
+
+            when(assignment.guardKey()).thenReturn(authority);
         }
 
         return key;
@@ -183,6 +189,10 @@ class AetherKeyWriteRuleTest {
         var name = first
                    ? "a"
                    : "b";
+
+        if (value instanceof AssignmentTokenBearing claim) {
+            when(claim.guardToken()).thenReturn("token");
+        }
 
         if (value instanceof VersionFenced version) {
             when(version.fenceVersion()).thenReturn(1L);
