@@ -30,6 +30,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.concurrent.PublishSlot;
 import org.pragmatica.lang.io.TimeSpan;
@@ -47,6 +48,7 @@ import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
+import io.netty.channel.ChannelPipeline;
 import io.netty.channel.EventLoop;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
@@ -90,6 +92,11 @@ public sealed interface QuicClusterServer {
     /// same dispatch path (an event-loop thread) real inbound frames run on. Empty until the server has
     /// bound.
     Option<EventLoop> loopbackEventLoop();
+    /// Serve `renewed` to every handshake that starts from now on. The UDP socket and its event loop stay: only the QUIC codec on
+    /// the live channel is replaced, so SWIM on the shared port (#3899) is not interrupted. The connections accepted so far are
+    /// closed by the replaced codec, AFTER the new one is installed: a dialer that re-dials at that close gets the new certificate.
+    /// A failure to build the new codec changes nothing: the old one keeps serving.
+    Promise<Unit> renewSslContext(QuicSslContext renewed);
 
     /// Callback for new peer connections after Hello handshake completes.
     @FunctionalInterface
@@ -247,6 +254,11 @@ public sealed interface QuicClusterServer {
         public Option<EventLoop> loopbackEventLoop() {
             return Option.empty();
         }
+
+        @Override
+        public Promise<Unit> renewSslContext(QuicSslContext renewed) {
+            return Promise.unitPromise();
+        }
     }
 }
 
@@ -261,6 +273,8 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     private static final long INITIAL_MAX_STREAMS = 64;
     /// #3635: bound on terminating an owned group after a failed bind (enforced on the loop and, by timeout, caller-side).
     private static final long OWNED_GROUP_TERMINATION_MS = 5_000L;
+    /// The QUIC codec's name in the channel pipeline, by which a certificate rotation finds and replaces it.
+    private static final String QUIC_CODEC = "quic-codec";
 
     private final NodeId selfId;
     private final NodeAddress selfAddress;
@@ -381,12 +395,59 @@ final class QuicClusterServerInstance implements QuicClusterServer {
         return option(eventLoopGroup).map(EventLoopGroup::next);
     }
 
+    @Override
+    public Promise<Unit> renewSslContext(QuicSslContext renewed) {
+        return serverChannel.current()
+                            .async(rotationFailed("Server not running"))
+                            .flatMap(channel -> renewCodec(channel, renewed));
+    }
+
+    private static Cause rotationFailed(String detail) {
+        return QuicTransportError.CertificateRotationFailed.FACTORY.apply(detail);
+    }
+
+    private static Cause codecSwapFailed(Throwable thrown) {
+        return rotationFailed(String.valueOf(thrown));
+    }
+
+    private Promise<Unit> renewCodec(Channel channel, QuicSslContext renewed) {
+        return Promise.promise(promise -> submitCodecSwap(channel, renewed, promise));
+    }
+
+    /// The submit is lifted too: the loop of a server stopped meanwhile rejects the task, and the rotation must still settle.
+    @Contract
+    private void submitCodecSwap(Channel channel, QuicSslContext renewed, Promise<Unit> promise) {
+        Result.lift(QuicClusterServerInstance::codecSwapFailed,
+                    () -> channel.eventLoop()
+                                 .execute(() -> promise.resolve(swapCodec(channel.pipeline(), renewed))))
+              .onFailure(promise::fail);
+    }
+
+    /// Runs on the channel's event loop, so no datagram is read between the two codecs. The presence check comes first because a
+    /// codec that is built and never added to a pipeline leaks its native configuration; a closed channel has lost its codec.
+    private Result<Unit> swapCodec(ChannelPipeline pipeline, QuicSslContext renewed) {
+        return option(pipeline.get(QUIC_CODEC)).toResult(rotationFailed("Server channel is closed"))
+                                               .flatMap(_ -> replaceCodec(pipeline, renewed));
+    }
+
+    private Result<Unit> replaceCodec(ChannelPipeline pipeline, QuicSslContext renewed) {
+        return Result.lift(QuicClusterServerInstance::codecSwapFailed,
+                           () -> buildQuicCodec(renewed)).flatMap(codec -> installCodec(pipeline, codec));
+    }
+
+    /// Netty links and initializes the new codec before it tells the old one that it was removed, and the old one closes its
+    /// connections only then.
+    private static Result<Unit> installCodec(ChannelPipeline pipeline, ChannelHandler codec) {
+        return Result.lift(QuicClusterServerInstance::codecSwapFailed,
+                           () -> pipeline.replace(QUIC_CODEC, QUIC_CODEC, codec)).mapToUnit();
+    }
+
     @SuppressWarnings("JBCT-PAT-01")  // Netty bootstrap pattern with side-effecting handlers
     private void bindServer(int port, Promise<Unit> promise) {
         var group = resolveEventLoop();
 
         eventLoopGroup = group;
-        var codec = buildQuicCodec();
+        var codec = buildQuicCodec(sslContext);
         // #1719 / #1015 — the cluster port is bound EXCLUSIVELY (no SO_REUSEADDR). With it, a second reuse-enabled socket
         // (another node or process on the host) binds the same port silently, and on Linux the later socket then
         // receives every datagram for it: this node goes deaf mid-stream (#1727) and the BindFailed guard below could
@@ -500,14 +561,14 @@ final class QuicClusterServerInstance implements QuicClusterServer {
             @Contract
             protected void initChannel(NioDatagramChannel channel) {
                 channel.pipeline()
-                       .addLast(sharedPort.demux(),
-                                codec);
+                       .addLast(sharedPort.demux())
+                       .addLast(QUIC_CODEC, codec);
             }
         };
     }
 
-    private io.netty.channel.ChannelHandler buildQuicCodec() {
-        return new QuicServerCodecBuilder().sslContext(sslContext)
+    private ChannelHandler buildQuicCodec(QuicSslContext serverSsl) {
+        return new QuicServerCodecBuilder().sslContext(serverSsl)
                                            .maxIdleTimeout(MAX_IDLE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                                            .initialMaxData(INITIAL_MAX_DATA)
                                            .initialMaxStreamDataBidirectionalLocal(INITIAL_MAX_STREAM_DATA)

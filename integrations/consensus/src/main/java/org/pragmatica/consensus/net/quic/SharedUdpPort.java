@@ -42,7 +42,8 @@ import static org.pragmatica.lang.Unit.unit;
 /// The cluster's one UDP socket as SWIM sees it (#3899): a stable seam the transport owns, in front of whichever
 /// [QuicClusterServer] instance currently holds the bound channel.
 ///
-/// The server rebuilds on certificate rotation, so SWIM cannot hold the server's channel. It holds this port: the
+/// A server's channel exists only from its bind to its stop, so SWIM cannot hold it. It holds this port, and a certificate
+/// rotation keeps the channel (the server replaces only its QUIC codec, behind [#demux]): the
 /// server [#publish]es the channel it bound and [#release]s it when it stops, the SWIM transport [#attach]es a
 /// [Receiver] once and [#send]s through whatever channel is current. A datagram is split by [UdpDemux] in a handler
 /// ahead of the QUIC codec ([#demux]): QUIC packets continue to the codec untouched, SWIM frames end here.
@@ -90,7 +91,7 @@ public final class SharedUdpPort {
         }
     }
 
-    /// Called by the owner of the socket before it closes the channel. Clears only `channel`: a rebuilt server that has
+    /// Called by the owner of the socket before it closes the channel. Clears only `channel`: a later server that has
     /// already published its own channel is not cleared by the old server's late stop.
     @Contract
     public void release(Channel channel) {

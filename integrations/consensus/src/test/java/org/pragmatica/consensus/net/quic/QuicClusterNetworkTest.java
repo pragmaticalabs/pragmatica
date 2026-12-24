@@ -705,16 +705,13 @@ class QuicClusterNetworkTest {
             router.addRoute(StubProtocolMessage.class, received::add);
             var network = createAndStartNetwork(self, List.of(), router);
 
-            // Cert rotation stops+rebuilds the server (new event loop group); the loopback loop is cleared
-            // then re-pinned. A self-send after rotation must deliver on the NEW pinned loop. (The
-            // clear-during-window itself takes the same empty-loop drop path proven by
-            // send_toSelf_beforeStart_reportsDrop_notFalseSent — no RejectedExecutionException.)
+            // Cert rotation keeps the server's event loop group, so the pinned loopback loop stays valid.
             network.rotateCertificate(serverSsl, clientSsl).await(AWAIT_TIMEOUT)
                    .onFailure(cause -> fail("cert rotation failed: " + cause.message()));
 
             network.send(self, stubProtocolMessage(self));
 
-            awaitTrue(() -> received.size() == 1, "self-send delivers after cert rotation re-pins the loopback loop");
+            awaitTrue(() -> received.size() == 1, "self-send delivers on the pinned loopback loop after cert rotation");
         }
     }
 

@@ -31,12 +31,11 @@ import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.client
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.serverSsl;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.startedNetwork;
 
-/// Inventory row U-021 / A-10.2 (cluster T assessment, rc4 `7c786db0d3`), fixed by #3635: `rebuildAndStart` now reads `closed`
-/// (before it builds and again after it assigns), so a rotation that is in flight when `stop()` completes builds nothing,
-/// fails with `NETWORK_STOPPED`, and leaves the stopped transport unbound. This was a tripwire pair; the fix enabled its real
-/// assertion and deleted the arm that pinned the old behaviour (a stopped transport rebound by a late rotation).
+/// Inventory row U-021 / A-10.2 (cluster T assessment, rc4 `7c786db0d3`), fixed by #3635: a stopped transport used to be rebound
+/// by a rotation that finished after `stop()`. This was a tripwire pair; the fix enabled its real assertion and deleted the arm
+/// that pinned the old behaviour. A rotation now replaces only the QUIC codec on the live channel (#3899) and binds nothing.
 ///
-/// The rotation is held in flight by the old server's graceful event-loop shutdown (seconds), which `stop()` does not wait for.
+/// The stop follows the rotation at once, so either may finish first; `QuicClusterNetworkLifecycleTest` holds the rotation open.
 @Timeout(60)
 class StopDuringRotationTripwireTest {
     private final List<QuicClusterNetwork> networks = new ArrayList<>();
@@ -61,7 +60,7 @@ class StopDuringRotationTripwireTest {
     }
 
     /// Whether the stopped node has a bound server port once the rotation that was in flight at `stop()` has finished. The
-    /// rotation's own outcome is awaited, not asserted: `QuicClusterNetworkLifecycleTest` pins that it fails `NETWORK_STOPPED`.
+    /// rotation's own outcome is awaited, not asserted: `QuicClusterNetworkLifecycleTest` pins what an overtaken one reports.
     private boolean stoppedNodeIsBoundAfterALateRotation() {
         var network = startedNetwork(new TripwireTopology(new NodeId("rot-stop"), false, TimeSpan.timeSpan(30).seconds()),
                                      MessageRouter.mutable(),

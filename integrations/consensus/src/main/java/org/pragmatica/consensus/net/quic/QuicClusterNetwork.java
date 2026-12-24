@@ -132,8 +132,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// Longest an offline-buffered request frame may be held (#1996). A policy default replaced at boot from the
     /// cluster timeout configuration; 30s matches the longest caller wait the cluster ships with.
     private volatile TimeSpan offlineBufferCap = TimeSpan.timeSpan(30).seconds();
-    private volatile QuicSslContext serverSslContext;
-    private volatile QuicSslContext clientSslContext;
+    private final QuicSslContext serverSslContext;
+    private final QuicSslContext clientSslContext;
     private final Map<NodeId, PeerState> peers = new ConcurrentHashMap<>();
     /// #2981 step 6: the labels each peer presented in its most recent Hello; present iff the peer has completed a
     /// handshake on this node. Written before routing in the attach funnel, overwritten on every reconnection (an
@@ -582,16 +582,16 @@ public class QuicClusterNetwork implements ClusterNetwork {
     }
 
     private volatile QuicClusterServer server;
-    /// #3899: the one UDP socket SWIM shares with the QUIC server. Owned here, not by a server instance: the server is
-    /// rebuilt on certificate rotation, and SWIM's receiver and sends must survive that.
+    /// #3899: the one UDP socket SWIM shares with the QUIC server. Owned here, not by a server instance: SWIM
+    /// attaches to it before a server exists and holds it across a failed start and its retry.
     private final SharedUdpPort sharedUdpPort = SharedUdpPort.sharedUdpPort();
     private volatile QuicClusterClient client;
 
     /// #3635 test seam — see [#builtObserverForTests]. No-op unless a test installs one.
     private volatile BiConsumer<QuicClusterServer, QuicClusterClient> builtObserver = (_, _) -> {};
 
-    /// #3635 test seam — see [#beforeRebuildForTests]. No-op unless a test installs one.
-    private volatile Runnable beforeRebuild = () -> {};
+    /// #3635 test seam — see [#beforeCertificateSwapForTests]. No-op unless a test installs one.
+    private volatile Runnable beforeCertificateSwap = () -> {};
 
     /// #3635 test seam — see [#releaseTapForTests]. Identity unless a test installs one.
     private volatile UnaryOperator<Promise<Unit>> releaseTap = release -> release;
@@ -922,8 +922,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// send-to-self delivers on the same kind of thread — and in the same FIFO order — as a real inbound
     /// frame. Threaded via `.map` on the start chain (NOT `.onSuccess`): the loop MUST be pinned before
     /// the start promise the caller awaits resolves, otherwise a send-to-self racing start-completion
-    /// finds no pinned loop and drops. Re-run after each (re)start: cert rotation ([#rebuildAndStart])
-    /// rebuilds the server and its event loop group, invalidating the previously pinned loop.
+    /// finds no pinned loop and drops. Certificate rotation keeps the
+    /// server's event loop group, so the loop stays pinned until [#stop].
     /// Reads the server started by the caller, not the field: a stop racing the start nulls `server` (#1366's
     /// shape, one step later).
     private Unit captureLoopbackLoop(QuicClusterServer startedServer, Unit unit) {
@@ -1430,38 +1430,39 @@ public class QuicClusterNetwork implements ClusterNetwork {
                : Option.empty();
     }
 
-    /// Rotate TLS certificates by restarting the QUIC server with new SSL contexts.
-    /// Connections this node accepted close with the old server and their dialers reconnect; connections it dialed
-    /// are not drained and keep the old certificate until they end.
-    @SuppressWarnings("JBCT-PAT-01")  // Lifecycle: stop old server, update contexts, start new
+    /// Rotate TLS certificates on the running QUIC server: its UDP socket and event loop stay, and so does everything that rides
+    /// them (SWIM on [#sharedUdpPort], the self-loopback lane). New dials use the new certificate from here on, new inbound
+    /// handshakes from the moment the server's codec is replaced. Connections this node accepted are closed by that replacement
+    /// and their dialers reconnect; connections it dialed are not drained and keep the old certificate until they end.
+    ///
+    /// A rotation that fails leaves the server serving the old certificate, and a later rotation can succeed. A rotation racing
+    /// stop() (#3635) builds no server and no client, and fails with `NETWORK_STOPPED`.
     public Promise<Unit> rotateCertificate(QuicSslContext newServerSsl, QuicSslContext newClientSsl) {
-        return boundPort().async(QuicTransportError.CertificateRotationFailed.FACTORY.apply("Server not running"))
-                        .flatMap(port -> stopAndRestartServer(port, newServerSsl, newClientSsl));
+        return option(server).filter(current -> current.boundPort()
+                                                       .isPresent())
+                     .async(QuicTransportError.CertificateRotationFailed.FACTORY.apply("Server not running"))
+                     .flatMap(current -> renewCertificates(current, newServerSsl, newClientSsl));
     }
 
-    @SuppressWarnings("JBCT-PAT-01")  // Lifecycle: update contexts, stop old, start new
-    private Promise<Unit> stopAndRestartServer(int port, QuicSslContext newServerSsl, QuicSslContext newClientSsl) {
-        // Update client context immediately — new outbound connections use the new cert
-        clientSslContext = newClientSsl;
-        // #3635: the one client serves every rotation (see rebuildAndStart); dials that start from here use the new cert.
-        option(client).onPresent(current -> current.renewSslContext(newClientSsl));
-        serverSslContext = newServerSsl;
-        // #487: unpin the loopback loop before the OLD server's event loop group is shut down, so a
-        // self-send during the cert-rotation window takes the drop+WARN fallback (NoPeerState) instead of
-        // a RejectedExecutionException on a terminating loop. `rebuildAndStart` re-pins the new loop.
-        // Invariant: loopbackLoop is empty OR points at a live loop — never a stopped one.
-        loopbackLoop = Option.empty();
-        // Stop old server, then immediately create and start new one
-        var oldServer = server;
-        var stopPromise = oldServer != null
-                          ? oldServer.stop()
-                          : Promise.unitPromise();
+    private Promise<Unit> renewCertificates(QuicClusterServer current, QuicSslContext newServerSsl, QuicSslContext newClientSsl) {
+        // #3635: the one client serves every rotation; dials that start from here use the new cert.
+        option(client).onPresent(dialer -> dialer.renewSslContext(newClientSsl));
+        beforeCertificateSwap.run();
 
-        return stopPromise.flatMap(_ -> rebuildAndStart(port, newServerSsl, newClientSsl));
+        return current.renewSslContext(newServerSsl)
+                      .fold(this::rotationOutcome)
+                      .onSuccess(_ -> log.info("QUIC server now serves the renewed certificate"))
+                      .onFailure(cause -> log.error("Failed to renew the QUIC server's certificate: {}", cause.message()));
     }
 
-    /// The release a re-check performs when it finds the network stopped, at both sites ([#startOnPort] #1461, [#rebuildAndStart]
-    /// #3635). Close-chain rule: every release runs, the FIRST failure wins. The first failure is the stop the re-check
+    /// A stop() that raced the rotation is what the caller must act on, whether the swap ran before the channel closed or not.
+    private Promise<Unit> rotationOutcome(Result<Unit> swapped) {
+        return closed.get()
+               ? NETWORK_STOPPED.promise()
+               : swapped.async();
+    }
+
+    /// The release the re-check of [#startOnPort] performs when it finds the network stopped (#1461). Close-chain rule: every release runs, the FIRST failure wins. The first failure is the stop the re-check
     /// observed: it is what triggers the release, so the outcome is `NETWORK_STOPPED` whatever the release does after it.
     ///
     /// FER (degrade forward): a failed release is absorbed with a WARN rather than displacing the stop. Guarantee earned: the
@@ -1472,63 +1473,6 @@ public class QuicClusterNetwork implements ClusterNetwork {
                          .onFailure(cause -> log.warn("Releasing the transport built after stop() failed: {}",
                                                       cause.message()))
                          .fold(_ -> NETWORK_STOPPED.<Unit> promise());
-    }
-
-    /// #3635: a rotation racing stop() builds nothing after the stop, in the #1461 shape of [#startOnPort]. A stop that
-    /// landed while the old server was stopping is seen by the first check, and nothing is built. A stop that overtakes
-    /// the first check may have read `server`/`client` before they were assigned and released nothing, so the check
-    /// is repeated after the assignment and this rotation releases what it just built. Either way the rotation fails
-    /// with `NETWORK_STOPPED`.
-    private Promise<Unit> rebuildAndStart(int port, QuicSslContext newServerSsl, QuicSslContext newClientSsl) {
-        if (closed.get()) {
-            return NETWORK_STOPPED.promise();
-        }
-
-        beforeRebuild.run();
-        server = QuicClusterServer.quicClusterServer(self.id(),
-                                                     self.address(),
-                                                     self.labels(),
-                                                     serializer,
-                                                     deserializer,
-                                                     quicMetrics,
-                                                     newServerSsl,
-                                                     Option.empty(),
-                                                     this::onPeerConnected,
-                                                     this::onMessageReceived,
-                                                     bootTokens,
-                                                     this::onLaneStreamEvent,
-                                                     sharedUdpPort);
-        // #3635: the client is NOT rebuilt. It owns an event-loop group and the per-peer datagram-channel map, and a
-        // replacement orphaned both with the old client's dialed connections (documented to outlive a rotation). Only
-        // its TLS context for later dials changes (stopAndRestartServer). None exists only when a stop() overtook the first
-        // check and cleared it; the one built here is then released by the re-check below.
-        if (client == null) {
-            client = QuicClusterClient.quicClusterClient(self.id(),
-                                                         self.address(),
-                                                         self.labels(),
-                                                         serializer,
-                                                         deserializer,
-                                                         quicMetrics,
-                                                         newClientSsl,
-                                                         Option.empty(),
-                                                         this::onMessageReceived,
-                                                         bootTokens,
-                                                         this::onLaneStreamEvent);
-        }
-
-        builtObserver.accept(server, client);
-        if (closed.get()) {
-            return releaseAndReportStopped();
-        }
-
-        var serverRef = server;
-
-        return serverRef.start(port)
-                        .map(unit -> captureLoopbackLoop(serverRef, unit))
-                        .onSuccess(_ -> log.info("QUIC server restarted on port {} with renewed certificate", port))
-                        .onFailure(cause -> log.error("Failed to restart QUIC server after certificate rotation: {}",
-                                                      cause.message()))
-                        .mapToUnit();
     }
 
     /// #3635: a failed start releases what it built, server AND client, before the failure is reported: both own an
@@ -4350,19 +4294,19 @@ public class QuicClusterNetwork implements ClusterNetwork {
         return client;
     }
 
-    /// Package-private test seam (#3635) — told, on every `startOnPort` or rotation rebuild that gets past its first guard,
-    /// which server and client it holds (a rotation builds a server and keeps the client it found). A failed start releases
+    /// Package-private test seam (#3635) — told, on every `startOnPort` that gets past its first guard, which server and client
+    /// it built (a rotation builds neither). A failed start releases
     /// and clears both fields, so a test cannot read them afterwards; this is how it still reaches the event-loop groups
     /// the failed start owned.
     void builtObserverForTests(BiConsumer<QuicClusterServer, QuicClusterClient> observer) {
         builtObserver = observer;
     }
 
-    /// Package-private test seam (#3635) — run by a rotation rebuild after its first `closed` check and before it assigns
-    /// `server`/`client`: the window a racing stop() can land in. A test runs stop() here to reach the re-check.
+    /// Package-private test seam (#3635) — run by a rotation after it found the server bound and before it swaps the server's
+    /// certificate: a window a racing stop() can land in. A test runs stop() here.
     @Contract
-    void beforeRebuildForTests(Runnable hook) {
-        beforeRebuild = hook;
+    void beforeCertificateSwapForTests(Runnable hook) {
+        beforeCertificateSwap = hook;
     }
 
     /// Package-private test seam (#3635) — wraps the release a re-check performs after finding the network stopped (see

@@ -24,7 +24,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
@@ -259,7 +259,7 @@ class QuicClusterNetworkLifecycleTest {
     /// #3635, L1: certificate rotation keeps ONE client — and so one owned group and one datagram-channel map — and only
     /// swaps the TLS context its later dials use. Each rotation moves to a new cluster secret, and a peer of that secret
     /// trusts only the new certificate, so its accepting the dial pins the DIAL, not just the field. Mutations that redden
-    /// it: rebuild the client in `rebuildAndStart` (identity), drop `renewSslContext` from `stopAndRestartServer` (context),
+    /// it: rebuild the client in `renewCertificates` (identity), drop its `renewSslContext` from there (context),
     /// build the dial codec from a context captured at construction (dial).
     @Test
     void rotations_keepOneClientAndItsLiveGroup_andRenewItsDialContext() throws Exception {
@@ -309,10 +309,9 @@ class QuicClusterNetworkLifecycleTest {
         assertThat(awaitPortFree(port)).as("control: UDP port %d free after stop", port).isTrue();
     }
 
-    /// #3635, F1: stop() lands while the rotation is stopping the old server (Netty's 2 s quiet period), so the rebuild
-    /// starts after the stop. It builds nothing and the rotation fails with `NETWORK_STOPPED`; before, it bound a new
-    /// server and built a new client that no later stop() could release. Mutation that reddens it: drop the first
-    /// `closed` check in `rebuildAndStart` (a second pair is built, even though the re-check releases it).
+    /// #3635, F1: stop() lands while the rotation is in flight. The rotation is held open by a task that blocks the shared
+    /// socket's event loop, where the codec swap has to run, until stop() was called. The rotation then fails with
+    /// `NETWORK_STOPPED` and builds nothing. Mutation that reddens it: drop the `closed` check in `rotationOutcome`.
     @Test
     void stopDuringRotation_buildsNothing_andFailsTheRotation() throws Exception {
         var network = network();
@@ -320,70 +319,62 @@ class QuicClusterNetworkLifecycleTest {
 
         network.startOnPort(0).await(AWAIT).onFailure(cause -> fail("start failed: " + cause.message()));
         var port = network.boundPort().or(-1);
+        var loop = network.sharedUdpPort().flatMap(SharedUdpPort::eventLoop).or((io.netty.channel.EventLoop) null);
+        var loopHeld = new CompletableFuture<Unit>();
 
-        var passedFirstCheck = new AtomicBoolean();
+        assertThat(loop).as("control: the started network's socket has a loop").isNotNull();
+        loop.execute(loopHeld::join);
 
-        network.beforeRebuildForTests(() -> passedFirstCheck.set(true));
-        var rotation = network.rotateCertificate(serverSsl("stop-during-rotated"), clientSsl("stop-during-rotated"));
-        network.stop().await(AWAIT).onFailure(cause -> fail("stop failed: " + cause.message()));
-        var outcome = rotation.await(AWAIT);
+        Promise<Unit> rotation;
+        Promise<Unit> stop;
 
-        assertThat(passedFirstCheck.get()).as("control: stop() landed before the first check, so the rebuild never got past it (the seam is run only after it)").isFalse();
+        try {
+            rotation = network.rotateCertificate(serverSsl("stop-during-rotated"), clientSsl("stop-during-rotated"));
+            stop = network.stop();
+            assertThat(rotation.isResolved()).as("control: the rotation is still in flight when stop() was called").isFalse();
+        } finally {
+            loopHeld.complete(Unit.unit());
+        }
+
+        assertRotationReportsTheStop(rotation.await(AWAIT));
+        stop.await(AWAIT).onFailure(cause -> fail("stop failed: " + cause.message()));
+        assertStopReleasedTheStartsPair(network, built, port);
+    }
+
+    /// #3635, F1: stop() lands between the rotation's bound-port check and the codec swap (the `beforeCertificateSwapForTests`
+    /// seam runs it there), so the swap finds the server's channel gone. The rotation reports the stop, not its own failure.
+    /// Mutation that reddens it: drop the `closed` check in `rotationOutcome`.
+    @Test
+    void stopBeforeTheCertificateSwap_buildsNothing_andFailsTheRotation() throws Exception {
+        var network = network();
+        var built = observeBuilt(network);
+        var racingStop = new AtomicReference<Promise<Unit>>();
+
+        network.startOnPort(0).await(AWAIT).onFailure(cause -> fail("start failed: " + cause.message()));
+        var port = network.boundPort().or(-1);
+
+        network.beforeCertificateSwapForTests(() -> racingStop.set(network.stop()));
+        var outcome = network.rotateCertificate(serverSsl("window-rotated"), clientSsl("window-rotated")).await(AWAIT);
+
+        assertThat(racingStop.get()).as("control: the stop ran before the swap").isNotNull();
         assertRotationReportsTheStop(outcome);
-        assertThat(built).as("nothing is built after the stop: only the start's pair").hasSize(1);
+        racingStop.get().await(AWAIT).onFailure(cause -> fail("stop failed: " + cause.message()));
+        assertStopReleasedTheStartsPair(network, built, port);
+    }
+
+    private static void assertStopReleasedTheStartsPair(QuicClusterNetwork network, List<Built> built, int port) throws InterruptedException {
+        assertThat(built).as("the rotation builds nothing: only the start's pair").hasSize(1);
         assertThat(network.boundPort().isEmpty()).as("no bound server after stop").isTrue();
         assertThat(network.clientForTests()).as("no client after stop").isNull();
         assertThat(awaitPortFree(port)).as("UDP port %d free after stop", port).isTrue();
+        assertTerminatesSoon(built.getFirst().server(), "the server group");
+        assertTerminatesSoon(built.getFirst().client(), "the client group");
     }
 
-    /// #3635, F1: stop() overtakes the rebuild's first `closed` check and runs before `server`/`client` are assigned, so
-    /// it releases only the old pair. The test reaches that window deterministically: the `beforeRebuildForTests` seam
-    /// runs stop() between the check and the assignment. The re-check after the assignment releases what the rotation
-    /// built: the new server never binds, the new client's group terminates, and the rotation fails with
-    /// `NETWORK_STOPPED`. Mutation that reddens it: drop the re-check after the assignment.
-    @Test
-    void stopInsideTheRebuildWindow_releasesWhatTheRotationBuilt() throws Exception {
-        var network = started();
-        var built = observeBuilt(network);
-        var racingStop = new AtomicReference<Promise<Unit>>();
-
-        network.beforeRebuildForTests(() -> racingStop.set(network.stop()));
-        var outcome = network.rotateCertificate(serverSsl("window-rotated"), clientSsl("window-rotated")).await(AWAIT);
-
-        assertThat(racingStop.get()).as("control: the stop ran inside the rebuild window").isNotNull();
-        racingStop.get().await(AWAIT).onFailure(cause -> fail("stop failed: " + cause.message()));
-        assertRotationReportsTheStop(outcome);
-        assertThat(built).as("control: the rotation got past its first check and built a pair").hasSize(1);
-        assertThat(built.getFirst().serverInstance().eventLoopGroupForTest().isEmpty()).as("the rotation's server never bound").isTrue();
-        assertThat(network.boundPort().isEmpty()).as("no bound server after stop").isTrue();
-        assertThat(network.clientForTests()).as("no client after stop").isNull();
-        assertTerminatesSoon(built.getFirst().client(), "the client the rotation built after the stop");
-    }
-
-    /// #3635, LOW-2, rotation site. Close-chain rule: every release runs, the FIRST failure wins. The first failure is the
-    /// stop the re-check observed, so a release that then fails does not displace it: the rotation still fails with
-    /// `NETWORK_STOPPED`, and the release still ran (the client the rotation built terminates). Mutation that reddens it:
-    /// propagate the release's failure instead of the stop (`flatMap` in `releaseAndReportStopped`).
-    @Test
-    void failedReleaseInTheRotationRecheck_stillReportsTheStop() throws Exception {
-        var network = started();
-        var built = observeBuilt(network);
-        var racingStop = new AtomicReference<Promise<Unit>>();
-        var failedReleases = new AtomicInteger();
-
-        network.releaseTapForTests(failingRelease(failedReleases));
-        network.beforeRebuildForTests(() -> racingStop.set(network.stop()));
-        var outcome = network.rotateCertificate(serverSsl("failed-release-rotated"), clientSsl("failed-release-rotated")).await(AWAIT);
-
-        assertThat(racingStop.get()).as("control: the stop ran inside the rebuild window").isNotNull();
-        assertThat(failedReleases.get()).as("control: the re-check's release ran and failed").isEqualTo(1);
-        assertRotationReportsTheStop(outcome);
-        racingStop.get().await(AWAIT).onFailure(cause -> fail("stop failed: " + cause.message()));
-        assertTerminatesSoon(built.getFirst().client(), "the client the rotation built after the stop, released despite the failing tap");
-    }
-
-    /// #3635, LOW-2, `startOnPort` site (#1461): the same rule, the same helper. The stop runs from the built-observer, which
-    /// runs after the assignment and before the re-check. Mutation that reddens it: as above.
+    /// #3635, LOW-2, `startOnPort` re-check (#1461). Close-chain rule: every release runs, the FIRST failure wins. The first
+    /// failure is the stop the re-check observed, so a release that then fails does not displace it. The stop runs from the built-observer, which
+    /// runs after the assignment and before the re-check. Mutation that reddens it: propagate the
+    /// release's failure instead of the stop (`flatMap` in `releaseAndReportStopped`).
     @Test
     void failedReleaseInTheStartRecheck_stillReportsTheStop() throws Exception {
         var network = network();
