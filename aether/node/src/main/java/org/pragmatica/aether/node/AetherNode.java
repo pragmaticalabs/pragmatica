@@ -100,7 +100,6 @@ import org.pragmatica.aether.resource.db.DatasourceConnectionProvider;
 import org.pragmatica.aether.slice.delegation.TaskGroup;
 import org.pragmatica.aether.deployment.loadbalancer.LoadBalancerManager;
 import org.pragmatica.aether.deployment.node.NodeDeploymentManager;
-import org.pragmatica.aether.deployment.wiring.NodeFsmInterpreter;
 import org.pragmatica.aether.dht.HighWaterOwnerEpochGate;
 import org.pragmatica.aether.endpoint.EndpointRegistry;
 import org.pragmatica.aether.endpoint.TopicSubscriptionRegistry;
@@ -2465,7 +2464,7 @@ public interface AetherNode extends ManageableNode {
             }
 
             private Promise<Unit> deploymentWiringStopped(long deadline) {
-                return deploymentWiring.stop(TimeSpan.timeSpan(NodeFsmInterpreter.millisLeft(deadline)).millis())
+                return deploymentWiring.stopBy(deadline)
                                        .async();
             }
 
