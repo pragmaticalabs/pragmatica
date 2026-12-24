@@ -3,6 +3,7 @@
 package org.pragmatica.cluster.state.kvstore;
 
 import io.netty.buffer.ByteBuf;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.StateMachine.Batch;
@@ -518,6 +519,7 @@ class KVStoreSubmissionStampTest {
     }
 
     @Test
+    @Tag("fenced-write-only-drop")
     void latePut_ofAFencedWriteOnlyKey_isDroppedAndCountedOnce() {
         var key = new FencedOnly("fenced");
 
