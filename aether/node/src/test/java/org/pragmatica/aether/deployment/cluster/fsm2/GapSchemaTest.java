@@ -38,6 +38,18 @@ class GapSchemaTest {
         return new SchemaVersionValue(datasource, 1, "m1", status, "g:a:1", OWNER, 2, FsmHarness.START_WALL, SchemaReach.MIGRATED);
     }
 
+    /// Red when: the gate matches a schema record on the full blueprint id: a migration that failed under the version before still holds the slice.
+    @Test
+    void gate_holdsOnAFailedRecordOfAnEarlierVersion() {
+        var h = threeCores();
+
+        h.seedQuietly(new SchemaVersionKey("mine"), schema("mine", SchemaStatus.FAILED));
+        h.seedQuietly(new SliceTargetKey(ORDERS.base()), ownedTarget(ORDERS, 1, 1, blueprintId("org.example:app:2.0.0")));
+        h.activate();
+
+        assertThat(Schemas.blocking(h.model(), ORDERS)).extracting(SchemaVersionValue::datasourceName).containsExactly("mine");
+    }
+
     /// Red when: a slice is held by another blueprint's schema, or by any schema when its blueprint does not require one.
     @Test
     void gate_holdsOnTheOwnersSchema_onlyWhenTheOwnerRequiresOne() {

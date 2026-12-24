@@ -194,6 +194,12 @@ public sealed interface Indexer {
         removeBlueprint(m, id);
         m.blueprints = m.blueprints.put(id, value);
         value.blueprint().loadOrder().forEach(slice -> indexSlice(m, id, slice));
+        if (!value.registerOnly()) {
+            value.blueprint()
+                 .loadOrder()
+                 .forEach(slice -> m.ownerByBase = m.ownerByBase.put(slice.artifact().base(),
+                                                                     id));
+        }
 
         return m;
     }
@@ -202,7 +208,6 @@ public sealed interface Indexer {
         var artifact = slice.artifact();
 
         m.blueprintsByArtifact = Idx.add(m.blueprintsByArtifact, artifact, id);
-        m.ownerByBase = m.ownerByBase.put(artifact.base(), id);
         m.dependencies = m.dependencies.put(artifact, setOf(slice.dependencies()));
         slice.dependencies().forEach(dependency -> m.dependents = Idx.add(m.dependents, dependency, artifact));
 
