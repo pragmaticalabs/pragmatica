@@ -51,8 +51,8 @@ public interface PartitionStorage extends AutoCloseable {
     /// none())` is a full discard. A write not yet synced is not confirmed any more, and the cut generation moves on.
     ///
     /// The caller does not append until the Promise has resolved. [AhsePartitionStorage] keeps the new start across a reopen; after
-    /// a failure it refuses every member but this one and [#close] with [PartitionStorageError.RestartUnfinished] once the discard
-    /// has begun. [MemoryPartitionStorage] keeps nothing across a reopen.
+    /// a failure once the discard has begun it refuses appends, reads, seals, cuts and reclaims with
+    /// [PartitionStorageError.RestartUnfinished], until a restart succeeds. [MemoryPartitionStorage] keeps nothing across a reopen.
     Promise<Long> restartAt(long lowOffset, Option<OwnerEpoch> lastEpoch);
     /// An atomic snapshot of the six bounds: `(lowOffset, sealedOffset, durableOffset, highOffset, lastEpoch,
     /// cutGeneration)`.
