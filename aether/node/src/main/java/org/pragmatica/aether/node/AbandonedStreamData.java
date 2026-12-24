@@ -7,14 +7,18 @@ package org.pragmatica.aether.node;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.pragmatica.aether.node.storage.StorageIdentityLock;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.storage.WriterGate;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.utility.warning.OperatorWarnings;
@@ -41,12 +45,23 @@ import static org.pragmatica.lang.Unit.unit;
 /// for a never-raised warning (harmless), which is why the marker goes first. A marker that cannot be written is stated in the warning text.
 /// A crash between the raise and the marker delete raises the clear once more on the next boot, which closes an already closed
 /// warning and is harmless. The event hand-off is fire-and-forget, so "accepted" means the sink call returned; a process that dies
-/// before the hand-off publishes leaves the warning open, as does any lost event. It never deletes, moves or opens a data file; an
+/// before the hand-off publishes leaves the warning open, as does any lost event.
+///
+/// Two directories are no data (#3923). Under the volume root the claim directory of the storage identity
+/// ([StorageIdentityLock#CLAIM_DIR]) is skipped, and nothing else. Under an explicit WAL root a directory is skipped only when it was
+/// listed and is empty; one with any entry, or one that cannot be listed, is reported whatever its name. When both are one root, both
+/// rules hold. A node without a storage id runs [#checkWithoutStorageId]: the same scan, but it neither writes nor deletes the marker.
+///
+/// It never deletes, moves or opens a data file; an
 /// unreadable directory is logged and skipped (forward recovery at the boot boundary: the check is advisory and must not stop a node).
 public interface AbandonedStreamData {
     Logger log = LoggerFactory.getLogger(AbandonedStreamData.class);
     /// Name of the marker file written beside the stream data root while an abandoned-data warning may be open.
     String MARKER = ".stream-data-abandoned";
+
+    /// Ends the warning text of a node without a storage id.
+    String NO_MARKER_WITHOUT_ID = " This node runs without a storage id and writes nothing to the volume, so it left no marker and this"
+                                + " warning will not clear automatically.";
 
     /// A directory of another NodeId; `bytes` is -1 when its size could not be read.
     record Abandoned(Path path, long bytes) {
@@ -55,21 +70,35 @@ public interface AbandonedStreamData {
         }
     }
 
-    /// Scans both bases and raises the warning, or the recovery when nothing is abandoned.
+    /// Scans both bases and raises the warning, or the recovery when nothing is abandoned. The marker is written and deleted under a
+    /// permit of `writerGate`, the gate of the volume it is in; once that gate is closed the marker stays as it is.
     @Contract
-    static void check(OperatorWarningSink sink, Path streamSegmentsDir, Path walBaseDir, String selfId) {
-        var roots = Stream.of(streamSegmentsDir, walBaseDir)
-                          .filter(base -> isKeyedBy(base, selfId))
-                          .map(AbandonedStreamData::parentOf)
-                          .distinct()
-                          .toList();
-        var found = roots.stream().flatMap(root -> foreignDirectories(root, selfId).stream()).toList();
+    static void check(OperatorWarningSink sink,
+                      Path streamSegmentsDir,
+                      Path walBaseDir,
+                      String selfId,
+                      WriterGate writerGate) {
+        var found = abandoned(streamSegmentsDir, walBaseDir, selfId);
         var root = parentOf(streamSegmentsDir);
 
         if (found.isEmpty()) {
-            recover(sink, root);
+            recover(sink, root, writerGate);
         } else {
-            warn(sink, found, root, selfId);
+            warn(sink, found, root, selfId, writerGate);
+        }
+    }
+
+    /// The same scan for a node that runs without a storage id (#3923). Such a node writes nothing to the volume, so it leaves no marker
+    /// and says that the warning will not clear; it deletes none either, so an earlier warning is cleared by a later boot with an id.
+    @Contract
+    static void checkWithoutStorageId(OperatorWarningSink sink,
+                                      Path streamSegmentsDir,
+                                      Path walBaseDir,
+                                      String selfId) {
+        var found = abandoned(streamSegmentsDir, walBaseDir, selfId);
+
+        if (!found.isEmpty()) {
+            raiseAbandoned(sink, parentOf(streamSegmentsDir), selfId, message(found) + NO_MARKER_WITHOUT_ID);
         }
     }
 
@@ -78,22 +107,31 @@ public interface AbandonedStreamData {
     /// opposite order could leave a warning that never clears. A marker that cannot be written does not hide the warning (data at risk
     /// must surface): its text says the warning will not clear by itself (FER: the failure is carried to the operator in the warning).
     @Contract
-    private static void warn(OperatorWarningSink sink, List<Abandoned> found, Path root, String selfId) {
+    private static void warn(OperatorWarningSink sink,
+                             List<Abandoned> found,
+                             Path root,
+                             String selfId,
+                             WriterGate writerGate) {
         var marker = root.resolve(MARKER);
-        var text = writeMarker(marker, selfId).fold(cause -> message(found) + unclearable(marker, cause),
-                                                    _ -> message(found));
+        var text = writeMarker(marker, selfId, writerGate).fold(cause -> message(found) + unclearable(marker, cause),
+                                                                _ -> message(found));
 
+        raiseAbandoned(sink, root, selfId, text);
+    }
+
+    @Contract
+    private static void raiseAbandoned(OperatorWarningSink sink, Path root, String selfId, String text) {
         OperatorWarnings.raise(log, sink, OperatorWarningCode.STREAM_DATA_ABANDONED, subject(selfId, root), "{}", text);
     }
 
     /// Raises one clear per node id the marker holds (each closes exactly the warning that node raised), then deletes the marker.
     @Contract
-    private static void recover(OperatorWarningSink sink, Path root) {
+    private static void recover(OperatorWarningSink sink, Path root, WriterGate writerGate) {
         var marker = root.resolve(MARKER);
 
         if (Files.exists(marker)) {
             markedIds(marker).forEach(id -> clear(sink, root, id));
-            deleteMarker(marker);
+            deleteMarker(marker, writerGate);
         }
     }
 
@@ -123,14 +161,19 @@ public interface AbandonedStreamData {
                    .toList();
     }
 
-    private static Result<Unit> writeMarker(Path marker, String selfId) {
+    private static Result<Unit> writeMarker(Path marker, String selfId, WriterGate writerGate) {
+        return writerGate.whilePermitted(marker.toString(),
+                                         () -> addToMarker(marker, selfId))
+                         .onFailure(cause -> log.warn("Cannot write marker {}, the warning will not be cleared by a later boot: {}",
+                                                      marker,
+                                                      cause.message()));
+    }
+
+    private static Result<Unit> addToMarker(Path marker, String selfId) {
         return existingIds(marker).map(ids -> idsWith(ids, selfId))
                           .flatMap(content -> lift(Causes::fromThrowable,
                                                    () -> Files.writeString(marker, content)))
-                          .mapToUnit()
-                          .onFailure(cause -> log.warn("Cannot write marker {}, the warning will not be cleared by a later boot: {}",
-                                                       marker,
-                                                       cause.message()));
+                          .mapToUnit();
     }
 
     private static String idsWith(List<String> existing, String selfId) {
@@ -152,13 +195,15 @@ public interface AbandonedStreamData {
              + "), so this warning will not clear automatically.";
     }
 
-    private static Unit deleteMarker(Path marker) {
-        return lift(Causes::fromThrowable,
-                    () -> Files.deleteIfExists(marker)).mapToUnit()
-                   .onFailure(cause -> log.warn("Cannot delete marker {}, the next boot clears again: {}",
-                                                marker,
-                                                cause.message()))
-                   .or(unit());
+    private static Unit deleteMarker(Path marker, WriterGate writerGate) {
+        return writerGate.whilePermitted(marker.toString(),
+                                         () -> lift(Causes::fromThrowable,
+                                                    () -> Files.deleteIfExists(marker)))
+                         .mapToUnit()
+                         .onFailure(cause -> log.warn("Cannot delete marker {}, the next boot clears again: {}",
+                                                      marker,
+                                                      cause.message()))
+                         .or(unit());
     }
 
     /// The warning text: what was found, that nothing was touched, and the operator action.
@@ -192,28 +237,77 @@ public interface AbandonedStreamData {
                    .getParent();
     }
 
-    private static List<Abandoned> foreignDirectories(Path root, String selfId) {
+    private static List<Abandoned> abandoned(Path streamSegmentsDir, Path walBaseDir, String selfId) {
+        var volumeRoot = keyedRoot(streamSegmentsDir, selfId);
+        var walRoot = keyedRoot(walBaseDir, selfId);
+
+        return Stream.concat(volumeRoot.stream(),
+                             walRoot.stream())
+                     .distinct()
+                     .flatMap(root -> foreignDirectories(root,
+                                                         dir -> isData(dir,
+                                                                       selfId,
+                                                                       volumeRoot.equals(Option.some(root)),
+                                                                       walRoot.equals(Option.some(root)))).stream())
+                     .toList();
+    }
+
+    private static Option<Path> keyedRoot(Path base, String selfId) {
+        return isKeyedBy(base, selfId)
+               ? Option.some(parentOf(base))
+               : Option.none();
+    }
+
+    private static boolean isData(Path dir, String selfId, boolean underVolumeRoot, boolean underWalRoot) {
+        return ! isNamed(dir, selfId)
+               && !(underVolumeRoot && isNamed(dir, StorageIdentityLock.CLAIM_DIR))
+               && !(underWalRoot && isKnownEmpty(dir));
+    }
+
+    private static boolean isNamed(Path dir, String name) {
+        return dir.getFileName()
+                  .toString()
+                  .equals(name);
+    }
+
+    /// True only for a directory that was listed and has no entry. One that cannot be listed may hold data, so it is not empty.
+    private static boolean isKnownEmpty(Path dir) {
+        return lift(Causes::fromThrowable,
+                    () -> Files.list(dir)).flatMap(entries -> lift(Causes::fromThrowable,
+                                                                   () -> hasNoEntry(entries)))
+                   .onFailure(cause -> log.warn("Cannot list {}, reporting it as stream data: {}",
+                                                dir,
+                                                cause.message()))
+                   .or(false);
+    }
+
+    private static boolean hasNoEntry(Stream<Path> entries) {
+        try (entries) {
+            return entries.findAny()
+                          .isEmpty();
+        }
+    }
+
+    private static List<Abandoned> foreignDirectories(Path root, Predicate<Path> isData) {
         return Files.isDirectory(root)
-               ? scan(root, selfId)
+               ? scan(root, isData)
                : List.of();
     }
 
-    private static List<Abandoned> scan(Path root, String selfId) {
+    private static List<Abandoned> scan(Path root, Predicate<Path> isData) {
         return lift(Causes::fromThrowable,
                     () -> Files.list(root)).flatMap(entries -> lift(Causes::fromThrowable,
-                                                                    () -> foreign(entries, selfId)))
+                                                                    () -> foreign(entries, isData)))
                    .onFailure(cause -> log.warn("Cannot scan {} for abandoned stream data, skipping it: {}",
                                                 root,
                                                 cause.message()))
                    .or(List.of());
     }
 
-    private static List<Abandoned> foreign(Stream<Path> entries, String selfId) {
+    private static List<Abandoned> foreign(Stream<Path> entries, Predicate<Path> isData) {
         try (entries) {
             return entries.filter(Files::isDirectory)
-                          .filter(dir -> !dir.getFileName()
-                                             .toString()
-                                             .equals(selfId))
+                          .filter(isData)
                           .sorted()
                           .map(dir -> Abandoned.abandoned(dir,
                                                           sizeOf(dir)))
