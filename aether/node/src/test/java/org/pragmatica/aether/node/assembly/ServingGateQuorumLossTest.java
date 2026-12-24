@@ -251,7 +251,7 @@ class ServingGateQuorumLossTest {
         assertThat(fixture.warnings.get(1).subject()).isEqualTo(SELF.id());
         assertThat(fixture.warnings.get(1).message()).contains(SELF.id())
                                                      .contains("node is not a voter")
-                                                     .contains("restart it");
+                                                     .contains("fresh NodeId");
         fixture.close();
     }
 

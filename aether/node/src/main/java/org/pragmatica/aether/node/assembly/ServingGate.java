@@ -4,12 +4,16 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.assembly;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
+import org.pragmatica.aether.deployment.membership.committed.NodePhase;
+import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.AppliedRecord;
+import org.pragmatica.aether.deployment.membership.committed.NodeRecordApplier.NodeSide;
 import org.pragmatica.aether.deployment.membership.committed.QuorumServingMonitor;
 import org.pragmatica.aether.invoke.InvocationAdmission;
 import org.pragmatica.aether.node.stream.StreamConsumerManager;
@@ -28,7 +32,8 @@ import org.slf4j.LoggerFactory;
 
 /// The node's reversible serving gate (#4271): an armed FSM2 core whose committed quorum heartbeat stops arriving refuses new
 /// slice execution and stream delivery, and serves again after the next majority heartbeat, once a consensus read shows its own record is
-/// not departed. Losing the quorum neither drains nor exits it; a core the majority removed exits when it applies its DEPARTED record.
+/// not departed. Losing the quorum neither drains nor exits it. A core that is out of the voters after the heal stays closed and
+/// raises a warning; nothing brings it back or stops it (known gap, #4502).
 ///
 /// Refused: slice execution, through the node's one shared admission ([#admission], used by both `InvocationAdmission.gated`
 /// sites), and stream delivery ([#fence]: no consumer attaches or reads while the gate is closed).
@@ -49,6 +54,8 @@ public final class ServingGate {
     private final List<Runnable> reopeningActions = new CopyOnWriteArrayList<>();
     private volatile OperatorWarningSink warnings = OperatorWarningSink.logOnly();
     private volatile Supplier<Option<VoterConfiguration>> voterRoster = Option::none;
+    /// When the gate last closed; none while it has not closed.
+    private volatile Option<Instant> closedSince = Option.none();
 
     private ServingGate(NodeId self) {
         this.self = self;
@@ -143,11 +150,12 @@ public final class ServingGate {
     }
 
     private Unit closed() {
+        closedSince = Option.some(Instant.now());
         OperatorWarnings.raise(log,
                                warnings,
                                OperatorWarningCode.QUORUM_SERVING_GATE_CLOSED,
                                self.id(),
-                               "Node {} saw no majority quorum heartbeat within the quorum timeout and refuses slice execution and stream delivery. It resumes after the next majority heartbeat, once a consensus read of its own record shows it was not removed. If the majority removed it, it exits with code 78 when it applies that record: start it under a fresh NodeId",
+                               "Node {} saw no majority quorum heartbeat within the quorum timeout and refuses slice execution and stream delivery. It resumes after the next majority heartbeat, once a consensus read of its own record shows it was not removed. A core that is no longer a voter stays closed and raises quorum-serving-gate-reopen-blocked",
                                self.id());
 
         return runAll(closingActions, "serving-gate-closed-");
@@ -173,9 +181,35 @@ public final class ServingGate {
                                       warnings,
                                       OperatorWarningCode.QUORUM_SERVING_GATE_REOPEN_BLOCKED,
                                       self.id(),
-                                      "Node {} receives majority quorum heartbeats but keeps refusing slice execution and stream delivery: the consensus read of its own record that must precede reopening gives no usable answer ({}). The read is repeated on every quorum tick. Check that the node is a core voter and reaches the majority; if it is not voted back in, restart it",
+                                      "Node {} receives majority quorum heartbeats but has refused slice execution and stream delivery since {}: the consensus read of its own record that must precede reopening gives no usable answer ({}). The node is {}; its applied record is {}. The read is repeated on every quorum tick. If the node stays out of the voters, replace it with a node under a fresh NodeId",
                                       self.id(),
-                                      reason.message());
+                                      closedSince.map(Instant::toString).or("an unknown time"),
+                                      reason.message(),
+                                      voterStanding(),
+                                      appliedPhase());
+    }
+
+    private String voterStanding() {
+        return voterRoster.get()
+                          .map(this::standingIn)
+                          .or("without an installed voter roster");
+    }
+
+    private String standingIn(VoterConfiguration roster) {
+        var place = roster.contains(self)
+                    ? "in"
+                    : "out of";
+
+        return place + " the installed voter roster (epoch " + roster.epoch() + ")";
+    }
+
+    private String appliedPhase() {
+        return monitor.get()
+                      .map(QuorumServingMonitor::nodeSide)
+                      .map(NodeSide::applied)
+                      .flatMap(AppliedRecord::phase)
+                      .map(NodePhase::name)
+                      .or("absent");
     }
 
     private Unit reopenUnblocked() {
