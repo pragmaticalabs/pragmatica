@@ -361,7 +361,10 @@ class BlueprintOwnershipTest {
     }
 
     /// Publishes `slices` as a later blueprint of the other application, over `previous` if it had one.
-    private static void deployForeign(FsmHarness h, String attempt, Option<AppBlueprintValue> previous, ResolvedSlice... slices) {
+    private static void deployForeign(FsmHarness h,
+                                      String attempt,
+                                      Option<AppBlueprintValue> previous,
+                                      ResolvedSlice... slices) {
         publish(h, foreign(++h.wallMs, attempt, slices), previous);
     }
 
@@ -457,7 +460,7 @@ class BlueprintOwnershipTest {
     void refusedBlueprintAfterLeaderChange_whoseOwnerIsDeleted_keepsTheOrphanTargetWhileItsApplyIsOpen() {
         var h = running();
 
-        deployForeign(h, "attempt-9", Option.none(), one(ORDERS));
+        deployForeign(h, "attempt-9", Option.none(), one(ORDERS_V2));
         h.policy = FsmHarness.SettlePolicy.LOSE;
         delete(h, V1);
         h.policy = FsmHarness.SettlePolicy.APPLY;
