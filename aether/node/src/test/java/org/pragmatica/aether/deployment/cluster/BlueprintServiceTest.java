@@ -946,8 +946,8 @@ class BlueprintServiceTest {
                     .isEqualTo(Option.some(AetherValue.DeploymentOutcomeStatus.SUCCEEDED));
         }
 
-        /// #1974 — a newer publish of the same id committed before the confirmation read, and its apply
-        /// already holds a terminal. That record is not this publish's to replace.
+        /// #1974 — a newer publish of the same id committed right after this one, and its apply already holds a terminal. That record is not
+        /// this publish's to replace.
         @Test
         void publish_supersededByANewerPublish_doesNotOverwriteTheNewerAttemptsTerminal() {
             var racedService = publishRacingTheFsm(attempt -> AetherValue.DeploymentOutcomeValue.failed(List.of(REDEPLOY_SLICE.asString()),
@@ -962,10 +962,10 @@ class BlueprintServiceTest {
                     .isEqualTo(Option.some("a-newer-attempt"));
         }
 
-        /// #1974 — an IN_PROGRESS record is an apply-start that landed, whichever publish wrote it: a competing
-        /// publish of the id writes an identical one, so replacing it gains nothing. Unchanged by the attempt binding.
+        /// #1974 — the publish's own IN_PROGRESS is committed with its records, so one that a competing publish of the id commits afterwards is not
+        /// this publish's to replace.
         @Test
-        void publish_whoseApplyStartLostToAnotherInProgressRecord_isNotRetried() {
+        void publish_followedByAnotherInProgressRecord_leavesIt() {
             var racedService = publishRacingTheFsm(attempt -> AetherValue.DeploymentOutcomeValue.inProgress(2L, 2L, "a-competing-attempt"),
                                                    false);
 
