@@ -87,7 +87,7 @@ class RebuildEquivalenceTest {
     private static final Artifact ORDERS_V3 = artifact("org.example:orders:3.0.0");
     private static final Artifact ORDERS_OLD = artifact("org.example:orders:0.9.0");
     private static final List<Artifact> SLICES = List.of(ORDERS_OLD, ORDERS, ORDERS_V2, ORDERS_V3, BILLING);
-    private static final NodeId WORKER = node("worker-1");
+    private static final NodeId WORKER = NodeId.nodeId("worker-1").unwrap();
 
     private static final ResourceAddress TOPIC = ResourceAddress.resourceAddress("org.example", "orders", "1.0.0").unwrap();
 
