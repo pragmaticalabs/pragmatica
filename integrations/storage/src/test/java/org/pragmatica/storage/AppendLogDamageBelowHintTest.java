@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 /// Ruling C-A2-1: a read of the log that meets damage inside `[0, writePosition)` fails `LogDamaged`; it never returns success with a
 /// prefix shorter than the log. An open from a tail-index hint leaves damage below the hint in place (E2), so every reader that
 /// stops early on a bad frame is exercised here against such a file: the replay, the read-only inspect and the read-only range read.
-/// The compaction refuses such a file (E2), and so does a suffix cut, unless it keeps no record.
+/// The compaction refuses such a file (E2), and so does a suffix cut; only a discard of the whole log empties it.
 class AppendLogDamageBelowHintTest {
     private static final int HEADER_BYTES = 24;
 
@@ -117,12 +117,12 @@ class AppendLogDamageBelowHintTest {
         assertThat(extent.unwrap().headOffset()).isEqualTo(1L);
     }
 
-    /// A cut that keeps no record has no prefix to measure, so the damaged log is emptied and takes appends from 0 again.
+    /// A discard of the whole log has no prefix to measure, so the damaged log is emptied and takes appends from 0 again.
     @Test
-    void truncateSuffix_keepingNothing_emptiesADamagedLog() {
+    void discardAll_emptiesADamagedLog() {
         hintedLogWithDamage(false);
         var log = AppendLog.open(file()).unwrap();
-        var cut = log.truncateSuffix(-1L);
+        var cut = log.discardAll();
         var last = log.lastOffset();
 
         append(log, 0, 1, 1000);
@@ -138,7 +138,23 @@ class AppendLogDamageBelowHintTest {
         assertThat(delivered).containsExactly(0L);
     }
 
-    /// The counter-pin: keeping even the first record needs the scan, so the cut is refused and the file is left as it was.
+    /// The counter-pin: a suffix cut that keeps nothing is refused like every other cut, and the file is left as it was.
+    @Test
+    void truncateSuffix_keepingNothing_refusesADamagedLog() {
+        hintedLogWithDamage(false);
+
+        assertCutRefused(-1L);
+    }
+
+    /// Damage on both sides of the cut point: frame 2 would be kept, frame 4 would be cut.
+    @Test
+    void truncateSuffix_damageBelowAndAboveTheCut_failsLogDamaged_fileUnchanged() {
+        hintedLogWithDamage(false);
+        corruptFrame(file(), framePositions(file()).get(4));
+
+        assertCutRefused(3L);
+    }
+
     @Test
     void truncateSuffix_keepingTheFirstRecord_refusesADamagedLog() {
         hintedLogWithDamage(false);
@@ -280,6 +296,19 @@ class AppendLogDamageBelowHintTest {
     }
 
     // === helpers ===
+    private void assertCutRefused(long keepThrough) {
+        var before = read(file());
+        var log = AppendLog.open(file()).unwrap();
+        Cause failure = log.truncateSuffix(keepThrough).fold(cause -> cause, unit -> null);
+        var last = log.lastOffset();
+
+        log.close();
+
+        assertThat(failure).isInstanceOf(AppendLog.WalError.LogDamaged.class);
+        assertThat(last).isEqualTo(9L);
+        assertThat(read(file())).isEqualTo(before);
+    }
+
 
     /// Ten 1000-byte frames closed, one frame damaged (frame 2) and a hand-made index entry at frame 5: a hinted open leaves the damage.
     private void hintedLogWithDamage(boolean lengthOverrun) {

@@ -12,6 +12,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -417,6 +418,38 @@ class AhsePartitionStorageRestartTest {
         assertAll(() -> assertThat(first).as("restart").isEqualTo(Result.success(START)),
                   () -> assertThat(second).as("second restart").isEqualTo(Result.success(START)),
                   () -> assertUsableFrom(START, some(LAST)));
+    }
+
+    /// The restart stops after its first anchor, so it is the open that empties the damaged log.
+    @Test
+    void aRestartOfADamagedLogThatStopped_isFinishedByTheNextOpen() throws IOException {
+        damaged().close();
+        var fixture = StreamsFixture.over(root);
+        var storage = fixture.open();
+
+        fixture.anchorAnswerLost = true;
+        assertThat(storage.restartAt(START, some(LAST)).await().isFailure()).isTrue();
+        storage.close();
+
+        assertUsableFrom(START, some(LAST));
+    }
+
+    /// The counter-pin: only a restart gives up a damaged log. A cut to 0 is refused and every byte stays.
+    @Test
+    void aLogWithADamagedRecord_refusesACutToZero_andKeepsItsFile() throws IOException {
+        var storage = damaged();
+        var log = largestFile(root.resolve("logs"));
+        var before = Files.readAllBytes(log);
+        var cut = storage.truncateFrom(0L).await();
+        var high = storage.bounds().highOffset();
+
+        storage.close();
+
+        assertAll(() -> assertThat(cut.isFailure()).as("cut=%s", cut).isTrue(),
+                  () -> cut.onFailure(cause -> assertThat(cause).isInstanceOf(WalError.LogDamaged.class)),
+                  () -> assertThat(high).isEqualTo(64L),
+                  () -> assertThat(Files.readAllBytes(log).length).isEqualTo(before.length),
+                  () -> assertThat(Arrays.equals(Files.readAllBytes(log), before)).as("file unchanged").isTrue());
     }
 
     @Test

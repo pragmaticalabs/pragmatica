@@ -81,7 +81,6 @@ import static org.pragmatica.aether.stream.storage.PartitionStorageError.TailGap
 public final class AhsePartitionStorage implements PartitionStorage {
     /// The sparse mini-index stride of the blocks this storage writes `[provisional: tuned with the block size by #3947]`.
     static final int MINI_INDEX_STRIDE = 64;
-    private static final long NOTHING = -1L;  // the offset a log is cut after to keep no record
 
     private final StorageInstance storage;
     private final StreamUid streamUid;
@@ -643,12 +642,13 @@ public final class AhsePartitionStorage implements PartitionStorage {
     }
 
     /// The steps between the two anchors. Each can run again after a crash or a failure: an empty log is cut to empty, which also
-    /// empties the epoch history the next step writes, and deleting an absent reference succeeds.
+    /// empties the epoch history the next step writes, and deleting an absent reference succeeds. A restart gives up every record, so
+    /// a damaged log is emptied here; [#truncateFrom] refuses it.
     private static Promise<Unit> emptied(AppendLog log,
                                          AnchorBlockIndex discarded,
                                          LogStart start,
                                          Fn1<Promise<Unit>, BlockIndexEntry> delete) {
-        return log.truncateSuffix(NOTHING)
+        return log.discardAll()
                   .flatMap(_ -> start.lastEpoch()
                                      .fold(Result::unitResult,
                                            epoch -> epochBefore(log, start, epoch)))

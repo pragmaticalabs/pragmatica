@@ -817,7 +817,8 @@ public final class AppendLog implements AutoCloseable {
     /// Discard every record with `offset > keepThrough` and every owner-epoch entry that began above it, durably
     /// (#1730 phase 2, KIP-101): the log's tail diverged from the committed owner's, and the records above the last
     /// common offset were never acknowledged, so they leave the log instead of coming back at the next restart.
-    /// `keepThrough` at or above the last offset changes nothing; `-1` empties the log.
+    /// `keepThrough` at or above the last offset changes nothing; `-1` empties the log. A cut that has to shorten a log with damage
+    /// below its tail-index hint is refused with [WalError.LogDamaged], also at `-1`; only [#discardAll] empties such a log.
     ///
     /// Order: an acked marker above `keepThrough` is lowered to it durably (file and directory forced) BEFORE anything is
     /// cut, and a marker that cannot be lowered refuses the cut; a crash after the lowering leaves a marker at or below
@@ -834,37 +835,43 @@ public final class AppendLog implements AutoCloseable {
     public Result<Unit> truncateSuffix(long keepThrough) {
         return closed
                ? WalError.General.WAL_CLOSED.result()
-               : syncFailure.fold(() -> cutSuffix(keepThrough), Cause::result);
+               : syncFailure.fold(() -> cutSuffix(keepThrough, () -> keptRecords(keepThrough)), Cause::result);
+    }
+
+    /// [#truncateSuffix] at `-1` for a caller that gives up every record, the damaged ones too: nothing is kept, so nothing is scanned
+    /// for, and damage does not refuse it. Everything else is as there, the refusal below the discarded prefix included.
+    public Result<Unit> discardAll() {
+        return cutSuffix(-1L, () -> Result.success(new ScanResult(0L, -1L)));
     }
 
     /// Takes `writeLock` then `syncLock`, the order [#compact] uses; the in-lock `syncFailure` check closes the race
     /// with a fail-stop recorded after the entry check, as there. The in-lock `closed` check (#2859) closes the race with a
     /// [#close] that completed between the entry check and these locks: the channel is gone, and a cut would fail-stop the log.
-    private Result<Unit> cutSuffix(long keepThrough) {
+    private Result<Unit> cutSuffix(long keepThrough, Supplier<Result<ScanResult>> kept) {
         synchronized (writeLock) {
             synchronized (syncLock) {
                 return closed
                        ? WalError.General.WAL_CLOSED.result()
-                       : syncFailure.fold(() -> cutSuffixLocked(keepThrough), Cause::result);
+                       : syncFailure.fold(() -> cutSuffixLocked(keepThrough, kept), Cause::result);
             }
         }
     }
 
-    private Result<Unit> cutSuffixLocked(long keepThrough) {
+    private Result<Unit> cutSuffixLocked(long keepThrough, Supplier<Result<ScanResult>> kept) {
         if (keepThrough < truncatedUpto) {
             return new WalError.TruncateFailed("cut at %d is below the discarded prefix (%d)".formatted(keepThrough,
                                                                                                         truncatedUpto)).result();
         }
 
-        return rewriteEpochs(epochsThrough(keepThrough), () -> cutFenced(keepThrough));
+        return rewriteEpochs(epochsThrough(keepThrough), () -> cutFenced(keepThrough, kept));
     }
 
     /// Runs under `writeLock` and `syncLock`, after the disk guard admitted the epoch history's rewrite, the cut's last step: a
     /// refusal comes before the marker is lowered and before a record is cut (#4212).
-    private Result<Unit> cutFenced(long keepThrough) {
+    private Result<Unit> cutFenced(long keepThrough, Supplier<Result<ScanResult>> kept) {
         synchronized (markerLock) {
             return fencingReads(() -> lowerAckedMarker(keepThrough).flatMap(_ -> cutWindowProbe.get())
-                                                      .flatMap(_ -> cutRecords(keepThrough)));
+                                                      .flatMap(_ -> cutRecords(keepThrough, kept)));
         }
     }
 
@@ -883,17 +890,16 @@ public final class AppendLog implements AutoCloseable {
         return unit();
     }
 
-    private Result<Unit> cutRecords(long keepThrough) {
-        if (keepThrough >= lastOffset) {
-            return epochs.truncateAbove(keepThrough);
-        }
-        // Below 0 no record is kept, so none is scanned for: a log with damage below its tail-index hint can still be emptied.
-        var kept = keepThrough < 0
-                   ? Result.success(new ScanResult(0L, -1L))
-                   : readRegion().flatMap(buf -> keptPrefix(buf, keepThrough));
+    private Result<Unit> cutRecords(long keepThrough, Supplier<Result<ScanResult>> kept) {
+        return keepThrough >= lastOffset
+               ? epochs.truncateAbove(keepThrough)
+               : kept.get()
+                     .flatMap(this::shorten)
+                     .flatMap(_ -> epochs.truncateAbove(keepThrough));
+    }
 
-        return kept.flatMap(this::shorten)
-                   .flatMap(_ -> epochs.truncateAbove(keepThrough));
+    private Result<ScanResult> keptRecords(long keepThrough) {
+        return readRegion().flatMap(buf -> keptPrefix(buf, keepThrough));
     }
 
     /// Runs under `markerLock`. The lowered marker names the epoch the history attributes `ceiling` to.
