@@ -7,8 +7,10 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.consensus.rabia.CorrelationId;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
@@ -52,6 +54,52 @@ class KVStoreSubmissionStampTest {
         }
     }
 
+    private record Epoch(long epoch) implements EpochBearing<Long> {
+        @Override
+        public Long fenceEpoch() {
+            return epoch;
+        }
+    }
+
+    private record Authorized(String text) implements LeaderAuthorized {}
+
+    private record FencedOnly(String id) implements StructuredKey, FencedWriteOnly {}
+
+    /// The shape of the encryption marker: write-once, and written by a fenced write only.
+    private record Marker(String id) implements StructuredKey, WriteOnceKey, FencedWriteOnly {}
+
+    private record WriteOnce(String id) implements StructuredKey, WriteOnceKey {}
+
+    private record Token(String guardToken) implements AssignmentTokenBearing {}
+
+    private record Assigned(String id) implements StructuredKey, AssignmentGuarded {
+        @Override
+        public Object guardKey() {
+            return GUARD;
+        }
+    }
+
+    private record Hold(String fenceHolder, long fenceVersion) implements HolderFenced {
+        @Override
+        public boolean fenceReleases() {
+            return false;
+        }
+    }
+
+    private record Held(String id) implements StructuredKey, HolderGuarded {
+        @Override
+        public Option<Object> holderKey() {
+            return Option.some(GUARD);
+        }
+    }
+
+    private record Bound(String token) implements HolderBound {
+        @Override
+        public Option<String> boundHolder() {
+            return Option.some(token);
+        }
+    }
+
     private static final Serializer NO_BYTES = new Serializer() {
         @Override public <T> void write(ByteBuf buffer, T value) {}
     };
@@ -62,7 +110,10 @@ class KVStoreSubmissionStampTest {
     private static final Key KEY = new Key("key");
     private static final Key OTHER = new Key("other");
     private static final Key NEVER_WRITTEN = new Key("never-written");
+    private static final Key GUARD = new Key("guard");
     private static final LeaderValue LEADER = new LeaderValue(new NodeId("core"), 5);
+
+    private static final Cause NOT_REFUSED = Causes.cause("the transaction was not refused");
 
     private final KVStore<StructuredKey, Object> store = new KVStore<>(MessageRouter.mutable(), NO_BYTES, NO_VALUE);
     private long slot;
@@ -439,6 +490,278 @@ class KVStoreSubmissionStampTest {
         assertThat(target.get(new Key("a"))).isEqualTo(Option.some("kept"));
     }
 
+    // --- a late command its own fence refuses returns its ordinary refusal: the stamp judges only what would write ---
+
+    @Test
+    void latePut_refusedByItsValueFence_returnsTheStoredValue() {
+        applied(3, put(KEY, new Version(3)));
+
+        assertThat(submit(2, put(KEY, new Version(2)))).isEqualTo(Result.success(List.of(Option.some(new Version(3)))));
+        assertThat(store.get(KEY)).isEqualTo(Option.some(new Version(3)));
+    }
+
+    @Test
+    void latePut_refusedByTheEpochFence_isCountedOnce() {
+        applied(3, put(KEY, new Epoch(5)));
+
+        assertThat(submit(2, put(KEY, new Epoch(4)))).isEqualTo(Result.success(List.of(Option.some(new Epoch(5)))));
+        assertThat(store.staleEpochRefusals()).isEqualTo(1);
+    }
+
+    @Test
+    void latePut_refusedByASpecialKey_returnsTheStoredValue() {
+        applied(1, put(LeaderKey.INSTANCE, LEADER));
+        applied(3, transaction(new KVCommand.Mutation<>(KEY, Option.none(), Option.some(new Authorized("a")))));
+
+        assertThat(submit(2, put(KEY, "late"))).isEqualTo(Result.success(List.of(Option.some(new Authorized("a")))));
+    }
+
+    @Test
+    void latePut_ofAFencedWriteOnlyKey_isDroppedAndCountedOnce() {
+        var key = new FencedOnly("fenced");
+
+        applied(3, fencedWrite(put(key, "a")));
+
+        assertThat(submit(2, put(key, "late"))).isEqualTo(Result.success(List.of(Option.some("a"))));
+        assertThat(store.fencedWriteOnlyDrops()).isEqualTo(1);
+    }
+
+    @Test
+    void lateFencedWrite_refusedByItsFence_returnsThatRefusal_andWritesNothing() {
+        applied(3, put(KEY, new Version(3)));
+
+        assertTransactionRefused(submit(2, fencedWrite(put(OTHER, "late"), put(KEY, new Version(2)))), KVCommand.RefusalKind.ARM, Option.some(KEY));
+        assertThat(store.get(OTHER)).isEqualTo(Option.none());
+    }
+
+    @Test
+    void lateLeaderTransaction_ofAnotherLeader_returnsTheLeaderRefusal() {
+        applied(3, put(LeaderKey.INSTANCE, new LeaderValue(new NodeId("next"), 6)), put(KEY, "a"));
+
+        assertTransactionRefused(submit(2, transaction(replace(KEY, "a", "late"))), KVCommand.RefusalKind.LEADER, Option.none());
+    }
+
+    @Test
+    void lateLeaderTransaction_whoseWitnessMoved_returnsTheWitnessRefusal() {
+        applied(1, put(LeaderKey.INSTANCE, LEADER));
+        applied(3, put(KEY, "a"), put(OTHER, "moved"));
+
+        assertTransactionRefused(submit(2, witnessing(LEADER, OTHER, Option.some("read"), replace(KEY, "a", "late"))),
+                                 KVCommand.RefusalKind.WITNESS,
+                                 Option.some(OTHER));
+    }
+
+    @Test
+    void lateLeaderTransaction_whoseExpectedValueMoved_returnsTheExpectedRefusal() {
+        applied(1, put(LeaderKey.INSTANCE, LEADER));
+        applied(3, put(KEY, "moved"));
+
+        assertTransactionRefused(submit(2, transaction(replace(KEY, "read", "late"))), KVCommand.RefusalKind.EXPECTED, Option.some(KEY));
+        assertThat(store.get(KEY)).isEqualTo(Option.some("moved"));
+    }
+
+    @Test
+    void lateRemove_refusedByItsOwnFence_isStillJudgedByTheStamp() {
+        applied(3, put(LeaderKey.INSTANCE, LEADER));
+
+        assertRefusedHere(submit(2, remove(LeaderKey.INSTANCE)), LeaderKey.INSTANCE, 3);
+    }
+
+    // --- all guards hold, the stamp is older: refused as a late submission ---
+
+    @Test
+    void lateFencedWrite_whoseValueMovedAwayAndBack_isRefused() {
+        applied(1, put(KEY, new Version(1)));
+        applied(3, put(KEY, new Version(2)));
+        applied(4, remove(KEY));
+        applied(5, put(KEY, new Version(1)));
+
+        assertRefusedHere(submit(2, fencedWrite(put(KEY, new Version(2)))), KEY, 5);
+        assertThat(store.get(KEY)).isEqualTo(Option.some(new Version(1)));
+    }
+
+    @Test
+    void latePutAndTransaction_whoseKeyIsAbsentAgainAfterARemoval_areRefused() {
+        applied(1, put(LeaderKey.INSTANCE, LEADER), put(KEY, new Version(1)));
+        applied(3, remove(KEY));
+
+        assertRefusedHere(submit(2, put(KEY, new Version(1))), KEY, 3);
+        assertRefusedHere(submit(2, transaction(new KVCommand.Mutation<>(KEY, Option.none(), Option.some("late")))), KEY, 3);
+        assertThat(store.get(KEY)).isEqualTo(Option.none());
+    }
+
+    // --- batches: a guard an earlier command of the batch can make true does not excuse a late write ---
+
+    @Test
+    void lateWrite_whoseAssignmentAnEarlierCommandWrites_isRefusedWhole() {
+        var cursor = new Assigned("cursor");
+
+        applied(1, put(GUARD, new Token("first")));
+        applied(4, put(cursor, new Token("first")));
+
+        assertRefusedHere(submit(3, put(GUARD, new Token("second")), put(cursor, new Token("second"))), cursor, 4);
+        assertThat(store.get(GUARD)).isEqualTo(Option.some(new Token("first")));
+        assertThat(store.get(cursor)).isEqualTo(Option.some(new Token("first")));
+    }
+
+    @Test
+    void lateFencedWrite_whoseHolderAnEarlierCommandWrites_isRefusedWhole() {
+        var row = new Held("row");
+
+        applied(1, put(GUARD, new Hold("first", 1)));
+        applied(4, put(row, new Bound("first")));
+
+        assertRefusedHere(submit(3, fencedWrite(put(GUARD, new Hold("second", 2))), fencedWrite(put(row, new Bound("second")))), row, 4);
+        assertThat(store.get(GUARD)).isEqualTo(Option.some(new Hold("first", 1)));
+        assertThat(store.get(row)).isEqualTo(Option.some(new Bound("first")));
+    }
+
+    @Test
+    void lateLeaderTransaction_whoseLeaderAnEarlierCommandWrites_isRefusedWhole() {
+        var next = new LeaderValue(new NodeId("next"), 6);
+
+        applied(1, put(LeaderKey.INSTANCE, LEADER));
+        applied(4, put(KEY, "a"));
+
+        assertRefusedHere(submit(3, put(LeaderKey.INSTANCE, next), transactionOf(next, replace(KEY, "a", "late"))), KEY, 4);
+        assertThat(store.get(LeaderKey.INSTANCE)).isEqualTo(Option.some(LEADER));
+        assertThat(store.get(KEY)).isEqualTo(Option.some("a"));
+    }
+
+    @Test
+    void lateLeaderTransaction_whoseWitnessAnEarlierTransactionWrites_isRefusedWhole() {
+        applied(1, put(LeaderKey.INSTANCE, LEADER), put(OTHER, "x"));
+        applied(4, put(KEY, "a"));
+
+        assertRefusedHere(submit(3,
+                                 transaction(replace(OTHER, "x", "y")),
+                                 witnessing(LEADER, OTHER, Option.some("y"), replace(KEY, "a", "late"))),
+                          KEY,
+                          4);
+        assertThat(store.get(OTHER)).isEqualTo(Option.some("x"));
+        assertThat(store.get(KEY)).isEqualTo(Option.some("a"));
+    }
+
+    @Test
+    void lateLeaderTransaction_whoseWitnessAnEarlierCommandRemoves_isRefusedWhole() {
+        applied(1, put(LeaderKey.INSTANCE, LEADER), put(OTHER, "x"));
+        applied(4, put(KEY, "a"));
+
+        assertRefusedHere(submit(3, remove(OTHER), witnessing(LEADER, OTHER, Option.none(), replace(KEY, "a", "late"))), KEY, 4);
+        assertThat(store.get(OTHER)).isEqualTo(Option.some("x"));
+    }
+
+    @Test
+    void lateLeaderTransaction_whoseExpectedValueAnEarlierMergeWrites_isRefusedWhole() {
+        applied(1, put(LeaderKey.INSTANCE, LEADER));
+        applied(4, put(KEY, Names.names("a")));
+
+        assertRefusedHere(submit(3, put(KEY, Names.names("b")), transaction(replace(KEY, Names.names("a", "b"), "late"))), KEY, 4);
+        assertThat(store.get(KEY)).isEqualTo(Option.some(Names.names("a")));
+    }
+
+    @Test
+    void lateWrite_whoseAssignmentALaterCommandWrites_isRefusedByItsFence_andTheLaterCommandApplies() {
+        var cursor = new Assigned("cursor");
+
+        applied(1, put(GUARD, new Token("first")));
+        applied(4, put(cursor, new Token("first")));
+
+        assertThat(submit(3, put(cursor, new Token("second")), put(GUARD, new Token("second")))).isEqualTo(Result.success(List.of(Option.some(new Token("first")),
+                                                                                                                                  Option.some(new Token("first")))));
+        assertThat(store.get(cursor)).isEqualTo(Option.some(new Token("first")));
+        assertThat(store.get(GUARD)).isEqualTo(Option.some(new Token("second")));
+    }
+
+    @Test
+    void mixedBatch_appliesTheOtherCommands_whenTheLateOneIsRefusedByItsFence() {
+        applied(1, put(OTHER, "old"));
+        applied(3, put(KEY, new Version(3)));
+
+        applied(2, put(OTHER, "new"), put(KEY, new Version(2)), put(NEVER_WRITTEN, "first"));
+
+        assertThat(store.get(OTHER)).isEqualTo(Option.some("new"));
+        assertThat(store.get(KEY)).isEqualTo(Option.some(new Version(3)));
+        assertThat(store.get(NEVER_WRITTEN)).isEqualTo(Option.some("first"));
+    }
+
+    // --- a late re-put of the committed value of a write-once key changes nothing and succeeds ---
+
+    @Test
+    void lateIdenticalPut_ofAWriteOnceKey_succeeds_andKeepsTheHigherStamp() {
+        var marker = new Marker("marker");
+
+        applied(3, fencedWrite(put(marker, "mode")));
+
+        var results = submit(2, fencedWrite(put(marker, "mode"))).unwrap();
+
+        assertThat(((KVCommand.TransactionResult) results.getFirst()).accepted()).isTrue();
+        assertThat(store.get(marker)).isEqualTo(Option.some("mode"));
+        assertRefusedHere(submit(2, remove(marker)), marker, 3);
+    }
+
+    @Test
+    void lateIdenticalBarePut_ofAWriteOnceKey_returnsTheStoredValue() {
+        var key = new WriteOnce("once");
+
+        applied(3, put(key, "mode"));
+
+        assertThat(submit(2, put(key, "mode"))).isEqualTo(Result.success(List.of(Option.some("mode"))));
+    }
+
+    @Test
+    void lateIdenticalPut_ofAWriteOnceKey_doesNotExcuseTheOtherKeysOfItsFencedWrite() {
+        var marker = new Marker("marker");
+
+        applied(3, fencedWrite(put(marker, "mode"), put(KEY, "new")));
+
+        assertRefusedHere(submit(2, fencedWrite(put(marker, "mode"), put(KEY, "late"))), KEY, 3);
+        assertThat(store.get(KEY)).isEqualTo(Option.some("new"));
+    }
+
+    @Test
+    void latePutOfAnotherValue_ofAWriteOnceKey_isNeverStored() {
+        var marker = new Marker("marker");
+        var absent = new Marker("absent");
+
+        applied(3, fencedWrite(put(marker, "mode")), remove(absent));
+
+        assertTransactionRefused(submit(2, fencedWrite(put(marker, "other"))), KVCommand.RefusalKind.ARM, Option.some(marker));
+        assertRefusedHere(submit(2, fencedWrite(put(absent, "mode"))), absent, 3);
+        assertThat(store.get(marker)).isEqualTo(Option.some("mode"));
+        assertThat(store.get(absent)).isEqualTo(Option.none());
+    }
+
+    @Test
+    void lateIdenticalPut_ofAnOrdinaryKey_isRefused() {
+        applied(3, put(KEY, "same"));
+
+        assertRefusedHere(submit(2, put(KEY, "same")), KEY, 3);
+    }
+
+    // --- the decision reads only the storage, the stamps and the batch: two cores decide alike, one of them joined by snapshot ---
+
+    @Test
+    void twoCores_decideFencedAndLateCommandsAlike_andEndEqual() {
+        var codec = codec();
+        var source = codecStore(codec);
+        var joined = codecStore(codec);
+
+        submitTo(source, codec, 10, put(LeaderKey.INSTANCE, LEADER), put(KEY, "a"), put(OTHER, "x"));
+        submitTo(source, codec, 30, put(KEY, "b"));
+        assertThat(joined.restoreSnapshot(source.makeSnapshot().unwrap()).isSuccess()).isTrue();
+
+        assertSameOutcome(source, joined, codec, 20, transaction(replace(KEY, "a", "late")));
+        assertSameOutcome(source, joined, codec, 20, transaction(replace(KEY, "b", "late")));
+        assertSameOutcome(source, joined, codec, 20, put(OTHER, "y"), witnessing(LEADER, OTHER, Option.some("y"), replace(KEY, "b", "late")));
+        assertSameOutcome(source, joined, codec, 21, put(OTHER, "z"), put(LeaderKey.INSTANCE, new LeaderValue(new NodeId("deposed"), 4)));
+        assertSameOutcome(source, joined, codec, 22, put(LeaderKey.INSTANCE, new LeaderValue(new NodeId("next"), 6)));
+
+        assertThat(source.get(KEY)).isEqualTo(Option.some("b"));
+        assertThat(source.get(OTHER)).isEqualTo(Option.some("z"));
+        assertThat(Arrays.equals(source.makeSnapshot().unwrap(), joined.makeSnapshot().unwrap())).isTrue();
+    }
+
     // --- helpers ---
 
     private static ULID stamp(long number) {
@@ -522,7 +845,42 @@ class KVStoreSubmissionStampTest {
     }
 
     private static KVCommand<StructuredKey> transaction(KVCommand.Mutation<StructuredKey, Object> mutation) {
-        return new KVCommand.LeaderTransaction<>(mutation.key(), "transaction", LEADER, List.of(), List.of(mutation));
+        return transactionOf(LEADER, mutation);
+    }
+
+    private static KVCommand<StructuredKey> transactionOf(LeaderValue leader, KVCommand.Mutation<StructuredKey, Object> mutation) {
+        return new KVCommand.LeaderTransaction<>(mutation.key(), "transaction", leader, List.of(), List.of(mutation));
+    }
+
+    private static KVCommand<StructuredKey> witnessing(LeaderValue leader,
+                                                       StructuredKey witness,
+                                                       Option<Object> read,
+                                                       KVCommand.Mutation<StructuredKey, Object> mutation) {
+        return new KVCommand.LeaderTransaction<>(mutation.key(),
+                                                 "transaction",
+                                                 leader,
+                                                 List.of(new KVCommand.ReadWitness<>(witness, read)),
+                                                 List.of(mutation));
+    }
+
+    @SafeVarargs
+    private static KVCommand<StructuredKey> fencedWrite(KVCommand.Put<StructuredKey, Object>... puts) {
+        return new KVCommand.FencedWrite<>("write", List.of(puts));
+    }
+
+    private static void assertTransactionRefused(Result<List<Object>> outcome, KVCommand.RefusalKind kind, Option<Object> key) {
+        assertThat(outcome.map(List::getLast)
+                          .map(KVCommand.TransactionResult.class::cast)
+                          .flatMap(result -> result.refusal().toResult(NOT_REFUSED))).isEqualTo(Result.success(KVCommand.Refusal.refusal(kind, key)));
+    }
+
+    @SafeVarargs
+    private void assertSameOutcome(KVStore<StructuredKey, Object> source,
+                                   KVStore<StructuredKey, Object> joined,
+                                   SliceCodec codec,
+                                   long number,
+                                   KVCommand<StructuredKey>... commands) {
+        assertThat(submitTo(joined, codec, number, commands)).isEqualTo(submitTo(source, codec, number, commands));
     }
 
     private static KVStore<StructuredKey, Object> codecStore(SliceCodec codec) {
