@@ -35,7 +35,7 @@ import static org.pragmatica.aether.environment.SourceName.sourceNameOrDefault;
 /// #980 — the CLI half of the bootstrap admin key.
 ///
 /// The defect this pins against: `aether cluster init` never writes an API key, so
-/// `extractConfiguredApiKey` returned EMPTY, the phase-7 quorum poll went out unauthenticated, and a
+/// the configured-key lookup returned EMPTY, the phase-7 quorum poll went out unauthenticated, and a
 /// genuinely healthy cluster answered `401 X-API-Key header required` — after which the tooling tore
 /// it down. The key must now be DERIVED from the cluster secret this run minted in phase VALIDATE,
 /// which is the same value the node registers in KV at first leadership.
