@@ -9,6 +9,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
@@ -43,6 +44,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.update.DeploymentError.SliceOwnershipConflict;
 
 import static org.pragmatica.aether.update.DeploymentManagerImplStatusTest.commit;
 import static org.pragmatica.aether.update.DeploymentManagerImplStatusTest.committingNode;
@@ -432,7 +434,8 @@ class DeploymentRecordFenceTest {
     @Nested
     class OverlappingStarts {
         /// The shared slice already runs the version both blueprints name, so the first start leaves the late one's basis as it was. The other
-        /// blueprint takes the shared slice before it starts: the refusal names its rollout, not the owner of the slice.
+        /// blueprint takes the shared slice before it starts, so the late start is refused for its owner: the write is built before the overlap
+        /// is checked. The overlap itself is what refuses another version of the same blueprint.
         @Test
         void start_otherBlueprintSharingAnUnchangedSliceCommitsFirst_refusedNamingIt() {
             shareAnUnchangedSliceWith(OTHER_BLUEPRINT);
@@ -442,7 +445,13 @@ class DeploymentRecordFenceTest {
                 succeeded(start(OTHER_BLUEPRINT, NEW));
             });
 
-            assertRefusedFor(start(), OTHER_BLUEPRINT);
+            var refusal = causeOf(start());
+
+            assertThat(activeRecords()).extracting(DeploymentValue::blueprintId)
+                      .containsExactly(OTHER_BLUEPRINT);
+            assertThat(refusal).isEqualTo(SliceOwnershipConflict.sliceOwnershipConflict(BlueprintId.blueprintId(BLUEPRINT).unwrap(),
+                                                                                        Map.of(THIRD_SLICE.base(),
+                                                                                               BlueprintId.blueprintId(OTHER_BLUEPRINT).unwrap())));
             assertThat(committedTarget().currentVersion()).isEqualTo(OLD);
         }
 
