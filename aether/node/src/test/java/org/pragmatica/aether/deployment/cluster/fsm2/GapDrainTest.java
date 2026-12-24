@@ -15,12 +15,14 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.UnresponsiveEntry;
+import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.aether.slice.kvstore.CommunityState;
 import org.pragmatica.lang.Option;
 import org.pragmatica.consensus.NodeId;
@@ -425,6 +427,120 @@ class GapDrainTest {
         drain(h, CORE_1);
         assertThat(replacementsPlaced(h)).as("core-2 is excluded").isZero();
         assertGoal(h, CORE_1, SliceGoal.ACTIVE, "nothing replaced it");
+    }
+
+    // -- a drain during a rollout (#4049, C-4049-DRAIN am1, D2) ------------------------------------------------------
+    /// A canary of `ORDERS_V2` is running on core-4 with one instance; `ORDERS` is the old version and still routed.
+    private static void canary(FsmHarness h, String placement) {
+        h.seedQuietly(new SliceTargetKey(ORDERS.base()), target(ORDERS_V2, 1, 1, placement));
+        h.seedQuietly(new VersionRoutingKey(ORDERS.base()),
+                      new VersionRoutingValue(ORDERS.version(), ORDERS_V2.version(), 1, 3, FsmHarness.START_WALL));
+    }
+
+    private static FsmHarness threeOldInACanary() {
+        var h = harness(CORE_1, CORE_2, CORE_3, CORE_4, CORE_5);
+
+        canary(h, "CORE_ONLY");
+        activeOn(h, CORE_1, 11L);
+        activeOn(h, CORE_2, 12L);
+        activeOn(h, CORE_3, 13L);
+        seedGoal(h, CORE_4, ORDERS_V2, SliceGoal.ACTIVE, G1);
+        seedRow(h, CORE_4, ORDERS_V2, SliceObservedState.ACTIVE, G1, 14L);
+
+        return h;
+    }
+
+    private static void leaves(FsmHarness h, NodeId node, long token) {
+        node(h, node, token).follows(ORDERS);
+        h.drain();
+        h.seedRemove(new SliceObservedKey(node, ORDERS));
+        h.drain();
+        steps(h);
+    }
+
+    /// Red when: an old version still routed has no count of its own (one ACTIVE elsewhere releases each original: 3 -> 2 -> 1), or the
+    /// replacement is counted as one more instance to hold (the count grows by one per drain).
+    @Test
+    void rollout_twoNodesDrainedInTurn_threeOldInstancesStayActive() {
+        var h = threeOldInACanary();
+
+        drain(h, CORE_1);
+        assertThat(hosts(h, ORDERS)).as("one replacement, the original waits for it")
+                  .containsExactly(CORE_1, CORE_2, CORE_3, CORE_5);
+        becomesActive(h, CORE_5, 15L);
+        steps(h);
+        assertThat(hosts(h, ORDERS)).as("three old instances after the first drain")
+                  .containsExactly(CORE_2, CORE_3, CORE_5);
+        leaves(h, CORE_1, 11L);
+        assertThat(h.model().drainLoops.contains(CORE_1)).as("the first drain ended").isFalse();
+        h.seams = h.seams.withDraining(Set.of(CORE_1, CORE_2));
+        h.activate();
+        steps(h);
+        assertThat(hosts(h, ORDERS)).as("one replacement, the original waits for it")
+                  .containsExactly(CORE_2, CORE_3, CORE_4, CORE_5);
+        becomesActive(h, CORE_4, 14L);
+        steps(h);
+        assertThat(hosts(h, ORDERS)).as("three old instances after the second drain")
+                  .containsExactly(CORE_3, CORE_4, CORE_5);
+    }
+
+    /// Red when: two originals on draining nodes share one replacement, or either goes before both replacements are ACTIVE.
+    @Test
+    void rollout_twoNodesDrainingAtOnce_eachOldInstanceGetsItsOwnReplacement() {
+        var h = threeOldInACanary();
+
+        drain(h, CORE_1, CORE_2);
+        assertThat(hosts(h, ORDERS)).as("two replacements, both originals wait")
+                  .containsExactly(CORE_1, CORE_2, CORE_3, CORE_4, CORE_5);
+        becomesActive(h, CORE_5, 15L);
+        steps(h);
+        assertGoal(h, CORE_1, SliceGoal.ACTIVE, "two ACTIVE elsewhere, three held");
+        assertGoal(h, CORE_2, SliceGoal.ACTIVE, "two ACTIVE elsewhere, three held");
+        becomesActive(h, CORE_4, 14L);
+        steps(h);
+        assertThat(hosts(h, ORDERS)).as("three old instances after both drains")
+                  .containsExactly(CORE_3, CORE_4, CORE_5);
+    }
+
+    /// Red when: an old version still routed is placed by the default (the cores) and not by the target's placement.
+    @Test
+    void rollout_workersOnlyOldVersion_isReplacedOnAWorker_neverOnACore() {
+        var h = harness(CORE_1, CORE_2, CORE_3);
+
+        activeCommunity(h, WORKER_1, WORKER_2);
+        canary(h, "WORKERS_ONLY");
+        activeOn(h, WORKER_1, 21L);
+        h.seams = h.seams.withReady(Set.of(CORE_1, CORE_2, CORE_3, WORKER_1, WORKER_2));
+        drain(h, WORKER_1);
+        assertThat(hosts(h, ORDERS)).as("the replacement is on the other worker").containsExactly(WORKER_1, WORKER_2);
+    }
+
+    /// Red when: with no worker left, a core takes the old version's instance, or its last ACTIVE instance goes.
+    @Test
+    void rollout_workersOnlyOldVersion_noOtherWorker_theOriginalStays() {
+        var h = harness(CORE_1, CORE_2, CORE_3);
+
+        activeCommunity(h, WORKER_1);
+        canary(h, "WORKERS_ONLY");
+        activeOn(h, WORKER_1, 21L);
+        drain(h, WORKER_1);
+        assertThat(hosts(h, ORDERS)).as("no core is given a worker slice").containsExactly(WORKER_1);
+    }
+
+    /// Red when: the hold outlives the rollout: an old instance, or the replacement still on its way, stays after the routing is gone.
+    @Test
+    void rollout_completesDuringTheDrain_noOldInstanceIsLeft() {
+        var h = threeOldInACanary();
+
+        drain(h, CORE_1);
+        assertGoal(h, CORE_1, SliceGoal.ACTIVE, "control: the drain waits for the replacement");
+        assertGoal(h, CORE_5, SliceGoal.LOADED, "control: the replacement is on its way");
+        h.seedRemove(new VersionRoutingKey(ORDERS.base()));
+        h.drain();
+        steps(h);
+        assertThat(hosts(h, ORDERS)).as("no old instance is left or placed again").isEmpty();
+        assertThat(h.model().drainLoops.contains(CORE_1)).as("the drain ended").isFalse();
+        assertThat(hosts(h, ORDERS_V2)).as("the new version is untouched").containsExactly(CORE_4);
     }
 
     private static NodeSim node(FsmHarness h, NodeId node, long token) {
