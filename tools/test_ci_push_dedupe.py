@@ -453,5 +453,137 @@ class DraftTest(unittest.TestCase):
                 self.assertEqual(group(file, {"event_name": "merge_group", "sha": SHA, "event": {}}), f"{prefix}-{SHA}")
 
 
+class ScopeTest(unittest.TestCase):
+    """O-1224-SPEED: the push-dedupe `scope` step, executed. `light` is true only for a pull request whose head and base are both
+    this repository and which does not carry `full-ci`; every other event and every unreadable answer runs the tests. It reads
+    the pull request from the API, not the event payload, so that re-running a run sees a label added after it started."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="ci-scope-"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        gh = self.dir / "gh"
+        gh.write_text('#!/bin/bash\n'
+                      'echo "$*" >> "$FAKE_GH_LOG"\n'
+                      'if [ "$FAKE_GH_MODE" = error ]; then cat "$FAKE_GH_JSON"; echo "HTTP 502" >&2; exit 1; fi\n'
+                      'cat "$FAKE_GH_JSON"\n')
+        gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+
+    def light(self, body, event="pull_request", mode="ok"):
+        script = self.dir / "step.sh"
+        script.write_text(step_block(WORKFLOW.read_text(), "scope"))
+        (self.dir / "answer.json").write_text(body)
+        out = self.dir / "github-output"
+        out.write_text("")
+        env = dict(os.environ, PATH=f"{self.dir}:{os.environ['PATH']}", GH_TOKEN="t", EVENT=event, REPO="o/r", PR="7",
+                   GITHUB_OUTPUT=str(out), FAKE_GH_JSON=str(self.dir / "answer.json"),
+                   FAKE_GH_LOG=str(self.dir / "gh-calls"), FAKE_GH_MODE=mode)
+        done = subprocess.run(["bash", "-e", str(script)], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        return dict(line.split("=", 1) for line in out.read_text().splitlines())["light"]
+
+    @staticmethod
+    def pr(head="o/r", base="o/r", labels=()):
+        return json.dumps({"head": {"repo": head and {"full_name": head}}, "base": {"repo": {"full_name": base}},
+                           "labels": [{"name": name} for name in labels]})
+
+    def test_a_pull_request_from_this_repository_is_light(self):
+        self.assertEqual(self.light(self.pr(labels=["bug", "run-heavy"])), "true")
+        self.assertIn("repos/o/r/pulls/7", (self.dir / "gh-calls").read_text())
+
+    def test_the_label_full_ci_runs_everything(self):
+        self.assertEqual(self.light(self.pr(labels=["bug", "full-ci"])), "false")
+
+    def test_a_fork_runs_everything(self):
+        self.assertEqual(self.light(self.pr(head="someone/r")), "false")
+
+    def test_a_base_in_another_repository_runs_everything(self):
+        self.assertEqual(self.light(self.pr(head="someone/r", base="someone/r")), "false")
+
+    def test_other_events_run_everything(self):
+        for event in ("merge_group", "push", "workflow_dispatch", "schedule", ""):
+            with self.subTest(event=event):
+                self.assertEqual(self.light(self.pr(), event=event), "false")
+
+    def test_an_unreadable_origin_runs_everything(self):
+        deleted_fork = self.pr(head=None)
+        no_labels = json.dumps({"head": {"repo": {"full_name": "o/r"}}, "base": {"repo": {"full_name": "o/r"}}})
+        for body in ("", "<html>502</html>", '"x"', '{"message":"Not Found"}', deleted_fork, no_labels):
+            with self.subTest(body=body):
+                self.assertEqual(self.light(body), "false")
+
+    def test_a_failed_call_runs_everything_whatever_it_printed(self):
+        self.assertEqual(self.light(self.pr(), mode="error"), "false")
+
+
+class LightRunTest(unittest.TestCase):
+    """What a light run does to each job: no test step runs, every required name still posts success with a line saying why,
+    and the checks that exist only on a pull request keep running."""
+    GUARD = "needs.push-dedupe.outputs.light != 'true'"
+    WHY = "Say why nothing is tested here"
+    REPORT_WHY = ["build-and-test", "forge-tests", "stub-suites", "ember-shard", "consensus-shard"]
+    KEPT = {"stub-suites": {"Checkout code", "Tools the suites use", "Integration test lint", "Flake allow-list does not grow",
+                            "No .temper paths in the PR"},
+            "build-and-test": {"Static gates and every test group passed"}}
+    PUSH_ONLY = "github.event_name == 'push'"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.jobs = jobs(WORKFLOW.read_text())
+
+    def steps(self, job):
+        found = re.split(r"^      - ", self.jobs[job], flags=re.M)[1:]
+        return {re.match(r"name: (.*)", step).group(1): step for step in found}
+
+    def test_the_verdict_is_published_from_the_live_pull_request(self):
+        block = self.jobs["push-dedupe"]
+        self.assertIn("light: ${{ steps.scope.outputs.light }}", block)
+        self.assertIn("PR: ${{ github.event.pull_request.number }}", block)
+
+    def test_every_other_step_of_a_reporting_job_is_skipped_on_a_light_run(self):
+        for job in self.REPORT_WHY:
+            for name, step in self.steps(job).items():
+                condition = re.search(r"^        if: (.*)$", step, re.M)
+                condition = condition.group(1) if condition else ""
+                with self.subTest(job=job, step=name):
+                    if name == self.WHY:
+                        self.assertIn("needs.push-dedupe.outputs.light == 'true'", condition)
+                        self.assertIn("::notice::", step)
+                    elif name in self.KEPT.get(job, set()) or self.PUSH_ONLY in condition:
+                        self.assertNotIn("outputs.light", condition)
+                    else:
+                        self.assertIn(self.GUARD, condition)
+            self.assertIn(self.WHY, self.steps(job))
+            self.assertLessEqual(self.KEPT.get(job, set()), set(self.steps(job)))
+
+    def test_the_test_groups_are_skipped_whole(self):
+        dedupe = {"result": "success", "outputs": {"skip": "false", "skip_tests": "false", "light": "true"}}
+        outcomes = {i: j.outcome(pull_request(draft=False), dedupe) for i, j in workflow_jobs("ci.yml").items()}
+        self.assertEqual({i for i, (runs, _) in outcomes.items() if not runs}, {"test-group"})
+
+    def test_static_gates_and_quarantine_do_not_read_the_verdict(self):
+        for job in ("static-gates", "quarantine", "deps-prime"):
+            with self.subTest(job=job):
+                self.assertNotIn("outputs.light", self.jobs[job])
+
+    def gate(self, static, groups, light):
+        """build-and-test's verdict step, executed with the expressions filled in."""
+        step = self.steps("build-and-test")["Static gates and every test group passed"]
+        script = step_block("id: gate\n" + step, "gate")
+        for expression, value in (("needs.static-gates.result", static), ("needs.test-group.result", groups),
+                                  ("needs.push-dedupe.outputs.light", light)):
+            script = script.replace("${{ " + expression + " }}", value)
+        self.assertNotIn("${{", script)
+        return subprocess.run(["bash", "-e", "-c", script], capture_output=True, timeout=60).returncode == 0
+
+    def test_build_and_test_accepts_skipped_groups_on_a_light_run_only(self):
+        self.assertTrue(self.gate("success", "success", "false"))
+        self.assertTrue(self.gate("success", "skipped", "true"))
+        for static, groups, light in (("success", "skipped", "false"), ("success", "skipped", ""), ("failure", "skipped", "true"),
+                                      ("skipped", "skipped", "true"), ("success", "failure", "true"),
+                                      ("success", "cancelled", "true"), ("success", "failure", "false")):
+            with self.subTest(static=static, groups=groups, light=light):
+                self.assertFalse(self.gate(static, groups, light))
+
+
 if __name__ == "__main__":
     unittest.main()
