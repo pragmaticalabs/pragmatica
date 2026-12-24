@@ -770,6 +770,7 @@ public final class StreamEntityLogSubstrate implements EntityLogSubstrate {
     /// #1657: a log destroyed, created again or cut since the state was read makes the block stale, and publishing now would put a
     /// pointer of it in front of the log as it is. A destroy removes the pointers in its own batch. The check reads this node's view: a
     /// destroy this node has not applied yet is not seen, and a put submitted before the destroy but ordered after it still lands.
+    /// The comparison and the put are not one step: a destroy or cut applied between them is not seen either.
     private Promise<Unit> publishInLife(EntityCheckpointKey key,
                                         long generation,
                                         Option<ClaimedBlock> replaced,
