@@ -19,6 +19,9 @@ import org.pragmatica.aether.api.ClusterEvent;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.delegation.TaskGroup;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.StreamPartitionOwnershipValue;
+import org.pragmatica.aether.slice.stream.SystemStreams;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.testing.Pause;
@@ -86,6 +89,8 @@ class EmberNonOwnerServedEventsTest {
             assertThat(cluster.killNode(serving).await(STOP_BOUND).isSuccess()).isTrue();
             var gone = serving;
             StreamTripwireSupport.awaitUntil(() -> servingAgreed() && !serving().equals(gone), BUDGET_MS, "a new DEPLOYMENT owner replaces " + gone);
+            // The killed node also owned the event partition, and the owner finder emits its control once: with no owner it is dropped.
+            StreamTripwireSupport.awaitUntil(this::eventPartitionOwnedByALiveCore, BUDGET_MS, "a live core owns the event partition after " + gone);
             owner = eventOwner("a" + round);
             serving = serving();
         }
@@ -100,17 +105,24 @@ class EmberNonOwnerServedEventsTest {
         assertAcked("config remove", send(port, "DELETE", "/api/v1/config/w2503.key", "application/json", ""));
         assertAcked("blueprint deploy", send(port, "POST", "/api/v1/blueprints", "application/toml", blueprint));
         assertAcked("blueprint delete", send(port, "DELETE", "/api/v1/blueprints/" + id, "application/json", ""));
-        Pause.pause(SETTLE);
+
+        Predicate<ClusterEvent> configSet = e -> e instanceof ClusterEvent.ConfigChanged && has(e, "key", "w2503.key") && has(e, "action", "set");
+        Predicate<ClusterEvent> configRemoved = e -> e instanceof ClusterEvent.ConfigChanged && has(e, "key", "w2503.key") && has(e, "action", "remove");
+        Predicate<ClusterEvent> blueprintDeployed = e -> e instanceof ClusterEvent.BlueprintDeployed && has(e, "artifactCoords", id);
+        Predicate<ClusterEvent> blueprintDeleted = e -> e instanceof ClusterEvent.BlueprintDeleted && has(e, "artifactId", id);
+
+        awaitOnEveryReader(List.of(configSet, configRemoved, blueprintDeployed, blueprintDeleted));
+        // A duplicate is looked for below, after the owner finder has let its own settle time pass.
 
         assertThat(eventOwner("z")).as("control: the event owner did not move during the requests").isEqualTo(owner);
         assertThat(serving()).as("control: the serving node did not move during the requests").isEqualTo(serving);
 
         for (var reader : cluster.allNodes()) {
             var name = reader.self().id();
-            var set = matching(reader, e -> e instanceof ClusterEvent.ConfigChanged && has(e, "key", "w2503.key") && has(e, "action", "set"));
-            var removed = matching(reader, e -> e instanceof ClusterEvent.ConfigChanged && has(e, "key", "w2503.key") && has(e, "action", "remove"));
-            var deployed = matching(reader, e -> e instanceof ClusterEvent.BlueprintDeployed && has(e, "artifactCoords", id));
-            var deleted = matching(reader, e -> e instanceof ClusterEvent.BlueprintDeleted && has(e, "artifactId", id));
+            var set = matching(reader, configSet);
+            var removed = matching(reader, configRemoved);
+            var deployed = matching(reader, blueprintDeployed);
+            var deleted = matching(reader, blueprintDeleted);
 
             assertThat(set).as("config set, read on %s", name).hasSize(1);
             assertThat(removed).as("config remove, read on %s", name).hasSize(1);
@@ -149,6 +161,27 @@ class EmberNonOwnerServedEventsTest {
                       .filter(event -> has(event, "mark", mark))
                       .map(event -> event.details().get("emittedOn"))
                       .toList();
+    }
+
+    private void awaitOnEveryReader(List<Predicate<ClusterEvent>> expected) {
+        StreamTripwireSupport.awaitUntil(() -> cluster.allNodes().stream().allMatch(reader -> readsAll(reader, expected)),
+                                         BUDGET_MS,
+                                         "every core reads all the request events");
+    }
+
+    private static boolean readsAll(AetherNode reader, List<Predicate<ClusterEvent>> expected) {
+        return expected.stream().noneMatch(filter -> matching(reader, filter).isEmpty());
+    }
+
+    private boolean eventPartitionOwnedByALiveCore() {
+        var key = AetherKey.StreamPartitionOwnershipKey.streamPartitionOwnershipKey(SystemStreams.CLUSTER_EVENTS.asString(), 0);
+
+        return cluster.allNodes()
+                      .stream()
+                      .allMatch(node -> node.kvStore()
+                                            .getTyped(key, StreamPartitionOwnershipValue.class)
+                                            .map(record -> cluster.getNode(record.owner().id()).isPresent())
+                                            .or(false));
     }
 
     private void awaitServing() {
