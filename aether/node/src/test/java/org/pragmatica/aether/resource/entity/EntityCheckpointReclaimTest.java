@@ -303,12 +303,12 @@ class EntityCheckpointReclaimTest {
             return Promise.success(List.of());
         });
 
-        assertThat(substrate.saveCheckpoint(KEYSPACE, 0, 3L, snapshot("v3"), Option.none()).await().isSuccess()).isTrue();
+        assertThat(substrate.saveCheckpoint(KEYSPACE, 0, 3L, snapshot("v3")).await().isSuccess()).isTrue();
         lagging.forEach(this::apply);
         lagging.clear();
         var first = pointed(0);
 
-        assertThat(substrate.saveCheckpoint(KEYSPACE, 0, 4L, snapshot("v4"), Option.none()).await().isSuccess()).isTrue();
+        assertThat(substrate.saveCheckpoint(KEYSPACE, 0, 4L, snapshot("v4")).await().isSuccess()).isTrue();
         lagging.forEach(this::apply);
         var second = pointed(0);
 
@@ -331,12 +331,12 @@ class EntityCheckpointReclaimTest {
         var displaced = save(winner, 0, 5L, snapshot("v5"), Option.none());
         var winnerSwapped = new AtomicBoolean();
         var loser = substrate(checkpointReclaim(TimeSpan.timeSpan(0).millis(), FAST_RETRY), commands -> {
-            winnerSwapped.set(winner.saveCheckpoint(KEYSPACE, 0, 9L, snapshot("v9"), Option.none()).await().isSuccess());
+            winnerSwapped.set(winner.saveCheckpoint(KEYSPACE, 0, 9L, snapshot("v9")).await().isSuccess());
 
             return apply(commands);
         });
 
-        assertThat(loser.saveCheckpoint(KEYSPACE, 0, 7L, snapshot("v7"), Option.none()).await().isSuccess()).isTrue();
+        assertThat(loser.saveCheckpoint(KEYSPACE, 0, 7L, snapshot("v7")).await().isSuccess()).isTrue();
         var own = shared.puts.stream().distinct().filter(id -> !id.equals(displaced) && !id.equals(pointed(0))).findFirst().orElseThrow();
 
         assertThat(winnerSwapped.get()).as("control: the winner swapped in between").isTrue();
@@ -353,7 +353,7 @@ class EntityCheckpointReclaimTest {
         var loser = substrate(checkpointReclaim(SHORT_GRACE, FAST_RETRY));
         var displaced = save(loser, 0, 5L, snapshot("v5"), Option.none());
         var winner = substrate(checkpointReclaim(SHORT_GRACE, FAST_RETRY), commands -> {
-            assertThat(loser.saveCheckpoint(KEYSPACE, 0, 7L, snapshot("v7"), Option.none()).await().isSuccess()).isTrue();
+            assertThat(loser.saveCheckpoint(KEYSPACE, 0, 7L, snapshot("v7")).await().isSuccess()).isTrue();
 
             return apply(commands);
         });
@@ -393,7 +393,7 @@ class EntityCheckpointReclaimTest {
         var substrate = substrate(checkpointReclaim(TimeSpan.timeSpan(0).millis(), FAST_RETRY));
         var crashing = substrate(checkpointReclaim(TimeSpan.timeSpan(0).millis(), FAST_RETRY), _ -> Promise.success(List.of()));
 
-        assertThat(crashing.saveCheckpoint(KEYSPACE, 0, 5L, snapshot("same"), Option.none()).await().isSuccess()).as("control: the pointer Put never lands").isTrue();
+        assertThat(crashing.saveCheckpoint(KEYSPACE, 0, 5L, snapshot("same")).await().isSuccess()).as("control: the pointer Put never lands").isTrue();
         var orphan = shared.puts.getLast();
 
         var committed = save(substrate, 0, 5L, snapshot("same"), Option.none());
@@ -437,7 +437,7 @@ class EntityCheckpointReclaimTest {
         var kept = save(substrate, 0, 1L, snapshot("v1"), Option.none());
 
         fail.set(true);
-        assertThat(substrate.saveCheckpoint(KEYSPACE, 0, 2L, snapshot("v2"), Option.none()).await().isFailure()).isTrue();
+        assertThat(substrate.saveCheckpoint(KEYSPACE, 0, 2L, snapshot("v2")).await().isFailure()).isTrue();
         pause(PAST_SHORT_GRACE_MS);
         assertThat(pointed(0)).isEqualTo(kept);
         assertThat(readable(kept)).as("the block the pointer names stays").isTrue();
@@ -884,7 +884,7 @@ class EntityCheckpointReclaimTest {
         var substrate = substrate(checkpointReclaim(TimeSpan.timeSpan(0).millis(), FAST_RETRY));
 
         shared.failThenLandLater.set(1);
-        assertThat(substrate.saveCheckpoint(KEYSPACE, 0, 5L, snapshot("v5"), Option.none()).await().isFailure()).as("control: the put failed").isTrue();
+        assertThat(substrate.saveCheckpoint(KEYSPACE, 0, 5L, snapshot("v5")).await().isFailure()).as("control: the put failed").isTrue();
         var stale = shared.puts.getLast();
         var current = save(substrate, 0, 5L, snapshot("v5"), Option.none());
 
@@ -927,7 +927,7 @@ class EntityCheckpointReclaimTest {
     /// Option.none())`: the two blocks differ only in the per-put nonce.
     private BlockId failedPutThatLanded(EntityLogSubstrate substrate, int partition, long through) {
         shared.landThenFailPuts.set(1);
-        assertThat(substrate.saveCheckpoint(KEYSPACE, partition, through, snapshot("v" + through), Option.none()).await().isFailure())
+        assertThat(substrate.saveCheckpoint(KEYSPACE, partition, through, snapshot("v" + through)).await().isFailure())
                 .as("control: the put failed indeterminately").isTrue();
         var stale = shared.puts.getLast();
 
@@ -1008,7 +1008,7 @@ class EntityCheckpointReclaimTest {
     }
 
     private BlockId save(EntityLogSubstrate substrate, String keyspace, int partition, long through, byte[] snapshot) {
-        assertThat(substrate.saveCheckpoint(keyspace, partition, through, snapshot, Option.none()).await().isSuccess()).isTrue();
+        assertThat(substrate.saveCheckpoint(keyspace, partition, through, snapshot).await().isSuccess()).isTrue();
 
         return BlockId.fromHex(kv.getTyped(EntityCheckpointKey.entityCheckpointKey(keyspace, partition), EntityFoldCheckpointValue.class)
                                  .or(() -> fail("no pointer"))
@@ -1022,7 +1022,7 @@ class EntityCheckpointReclaimTest {
 
     /// Saves, and answers the block the committed pointer names afterwards.
     private BlockId save(EntityLogSubstrate substrate, int partition, long through, byte[] snapshot, Option<byte[]> lineage) {
-        assertThat(substrate.saveCheckpoint(KEYSPACE, partition, through, snapshot, lineage).await().isSuccess()).as("the save resolves").isTrue();
+        assertThat(substrate.saveCheckpoint(KEYSPACE, partition, through, snapshot, lineage, substrate.cutGeneration(KEYSPACE, partition)).await().isSuccess()).as("the save resolves").isTrue();
 
         return pointed(partition);
     }

@@ -634,7 +634,8 @@ final class EntityFold {
     ///
     /// @param throughOffset the offset the checkpoint may claim
     /// @param snapshot      the encoded contents: every record through that offset, and beyond it only records the log has committed
-    record CheckpointCandidate(long throughOffset, byte[] snapshot, Option<byte[]> lineage) {}
+    /// @param generation    the [EntityLogSubstrate#cutGeneration] the fold was built under
+    record CheckpointCandidate(long throughOffset, byte[] snapshot, Option<byte[]> lineage, long generation) {}
 
     /// A checkpoint for `partition` that claims MORE than `notAbove`, or [Option#none] when there is none —
     /// either because the fold has not advanced past `notAbove`, or because this node has nothing to say
@@ -686,7 +687,7 @@ final class EntityFold {
         var lineage = substrate.lineageAt(keyspace, partition, claim);
 
         return isCurrent(partition, data)
-               ? Option.some(new CheckpointCandidate(claim, snapshot, lineage))
+               ? Option.some(new CheckpointCandidate(claim, snapshot, lineage, data.generation))
                : Option.none();
     }
 

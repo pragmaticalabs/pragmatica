@@ -385,7 +385,7 @@ class EmberCheckpointReclaimTest {
     }
 
     private static void save(EntityLogSubstrate substrate, int partition, long through, byte[] snapshot, Option<byte[]> lineage) {
-        assertThat(substrate.saveCheckpoint(KEYSPACE, partition, through, snapshot, lineage).await(SAVE_BOUND).fold(Cause::message, _ -> "saved"))
+        assertThat(substrate.saveCheckpoint(KEYSPACE, partition, through, snapshot, lineage, substrate.cutGeneration(KEYSPACE, partition)).await(SAVE_BOUND).fold(Cause::message, _ -> "saved"))
             .as("the save of partition " + partition + " at " + through + " resolves")
             .isEqualTo("saved");
     }

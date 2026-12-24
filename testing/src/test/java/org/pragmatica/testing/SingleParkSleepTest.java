@@ -814,7 +814,7 @@ class SingleParkSleepTest {
 
     @Test
     void hits_theWholeRepository_hasNoParkSleepHit_everyCountOnlyAndNegativeObservationSiteIsConverted() throws IOException {
-        var scan = FlakeScan.scan(repositoryRoot());
+        var scan = FlakeScan.repositoryScan(repositoryRoot());
 
         assertThat(scan.examinedFiles()).as("positive control: the scan reached every converted file").containsAll(CONVERTED_FILES);
         assertThat(scan.hits().stream().filter(hit -> hit.kind() == FlakeScan.Kind.PARK_SLEEP).map(FlakeScan.Hit::key)).as(GATE_SCOPE).isEmpty();
