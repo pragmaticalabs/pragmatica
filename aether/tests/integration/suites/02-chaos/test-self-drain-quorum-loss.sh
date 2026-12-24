@@ -285,7 +285,7 @@ wait_for_container_exit() {
         if [ "$status" = "exited" ]; then
             return 0
         fi
-        sleep 1
+        sleep 1  # sleep-ok: poll interval of a loop with a deadline, waiting for the container to exit
     done
     # Final post-deadline sample — guards against the 1s sleep landing past
     # deadline and missing a container that exited within the budget.
@@ -400,7 +400,7 @@ test_pick_victims_and_kill_three_simultaneously() {
         fi
         [ "$running_count" -eq 5 ] && break
         [ "$SECONDS" -ge "$settle_deadline" ] && break
-        sleep 3
+        sleep 3  # sleep-ok: poll interval of a loop with a deadline, waiting for five running nodes
     done
     if [ "$running_count" -eq -1 ]; then
         log_fail "Pre-kill precondition: docker host UNREACHABLE (${running}) — this is a transport failure, NOT an empty cluster"
@@ -963,7 +963,7 @@ test_confirm_quorum_loss_race() {
                 fi
             fi
         fi
-        sleep 3
+        sleep 3  # sleep-ok: poll interval of a loop with a deadline, waiting for a verdict
     done
 
     if [ -z "$verdict" ]; then

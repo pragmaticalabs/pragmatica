@@ -51,12 +51,17 @@ class StubDeploymentManager implements DeploymentManager {
     }
 
     @Override
-    public Option<Deployment> status(String deploymentId) {
-        return Option.none();
+    public Result<Deployment> status(String deploymentId) {
+        return DeploymentError.DeploymentNotFound.deploymentNotFound(deploymentId).result();
     }
 
     @Override
     public List<Deployment> list() {
+        return List.of();
+    }
+
+    @Override
+    public List<Deployment> listUnreadable() {
         return List.of();
     }
 
