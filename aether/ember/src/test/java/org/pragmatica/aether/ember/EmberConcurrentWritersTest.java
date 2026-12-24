@@ -410,15 +410,16 @@ class EmberConcurrentWritersTest {
     /// The control of the stamp check on whole nodes: an id minted first, submitted after a newer one wrote the same key, is refused.
     @SuppressWarnings("unchecked")
     private void assertAnOlderSubmissionIsRefused() {
-        var node = (ClusterNode<KVCommand<AetherKey>>) field(cluster.allNodes().getFirst(), "clusterNode");
+        var node = (ClusterNode<KVCommand<AetherKey>>) field(cluster.allNodes().getFirst(),
+                                                             "clusterNode");
         var older = node.submissionIds().next();
         var newer = node.submissionIds().next();
 
         node.apply(newer, probe("DEBUG")).await(MARKER_BOUND).expect("the newer write of the probe key is applied");
-
         var late = node.apply(older, probe("TRACE")).await(MARKER_BOUND);
 
-        assertThat(late.fold(StaleSubmission.class::isInstance, _ -> false)).as("the older submission is refused: %s", late)
+        assertThat(late.fold(StaleSubmission.class::isInstance, _ -> false)).as("the older submission is refused: %s",
+                                                                                late)
                   .isTrue();
     }
 
@@ -485,7 +486,8 @@ class EmberConcurrentWritersTest {
             for (var write : contendedWrites.getOrDefault(decided.batchId(), List.of())) {
                 if (stamp.compareTo(newest.getOrDefault(contested(write), "")) < 0) {
                     late.add(new LateWrite(decided.batchId(), write.getKey()));
-                } else if (!decided.refused() && admits(Option.option(held.get(write.getKey())), write.getValue())) {
+                } else if (!decided.refused() && admits(Option.option(held.get(write.getKey())),
+                                                        write.getValue())) {
                     held.put(write.getKey(), write.getValue());
                     newest.put(contested(write), stamp);
                 }
@@ -533,7 +535,7 @@ class EmberConcurrentWritersTest {
                            ((Map<?, ?>) batch.getValue()).values()
                                                          .stream()
                                                          .anyMatch(entry -> ((SubmissionOutcome) field(entry, "outcome")).refusal()
-                                                                                                                      .isPresent()));
+                                                                                                                         .isPresent()));
     }
 
     private static Stream<String> staleKeyOf(Object committed) {

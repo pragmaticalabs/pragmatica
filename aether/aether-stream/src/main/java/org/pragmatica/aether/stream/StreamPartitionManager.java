@@ -2476,7 +2476,8 @@ public final class StreamPartitionManager implements AutoCloseable {
 
     /// The caller of the destroy was already answered, so the config that stays is only visible here.
     private static Decision<AetherKey, Unit> otherLifeLeft(String streamName) {
-        log.info("Stream config removal for {}: the committed config holds another life than the destroyed one and stays", streamName);
+        log.info("Stream config removal for {}: the committed config holds another life than the destroyed one and stays",
+                 streamName);
 
         return new Decision.Done<>(unit());
     }

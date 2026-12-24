@@ -627,7 +627,9 @@ class BlueprintServiceInstance implements BlueprintService {
                                                                   int attempt,
                                                                   Cause cause) {
         return cause instanceof EnsureWrite.NotSettled
-               ? outcomeStartGivenUp(expanded, attempt, "not settled: every submission of it was refused as older than a newer write")
+               ? outcomeStartGivenUp(expanded,
+                                     attempt,
+                                     "not settled: every submission of it was refused as older than a newer write")
                : cause.promise();
     }
 

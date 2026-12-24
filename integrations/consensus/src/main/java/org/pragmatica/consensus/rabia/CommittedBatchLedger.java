@@ -94,7 +94,8 @@ final class CommittedBatchLedger {
     /// #4334: one id can be decided twice (a majority of voters lacked its entry), and the second decision is then refused. The first one was
     /// applied, so that outcome stands; only the position moves to the latest record.
     private static Committed keepApplied(Committed held, Committed latest) {
-        return held.outcome().kind() == CommittedOutcome.APPLIED
+        return held.outcome()
+                   .kind() == CommittedOutcome.APPLIED
                ? new Committed(latest.sequence(), held.outcome())
                : latest;
     }
