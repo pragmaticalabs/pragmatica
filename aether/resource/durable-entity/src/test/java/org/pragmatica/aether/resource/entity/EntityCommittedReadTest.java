@@ -520,7 +520,7 @@ class EntityCommittedReadTest {
 
         @Override
         public Promise<Unit> saveCheckpoint(String keyspace, int partition, long throughOffset, byte[] snapshot) {
-            return saveCheckpoint(keyspace, partition, throughOffset, snapshot, Option.none());
+            return saveCheckpoint(keyspace, partition, throughOffset, snapshot, Option.none(), cutGeneration(keyspace, partition));
         }
 
         @Override
