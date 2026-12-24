@@ -40,6 +40,7 @@ public class CstIoFactoryCallRule implements CstLintRule {
 
     /// A qualified name ending in type names: an optional lower-case package, then capitalised segments.
     private static final String TYPE_NAME = "(?<![\\w$.])((?:[a-z_$][\\w$]*\\s*\\.\\s*)*(?:[A-Z][\\w$]*\\s*\\.\\s*)*[A-Z][\\w$]*)";
+
     private static final Pattern STATIC_CALL = Pattern.compile(TYPE_NAME + "\\s*\\.\\s*[a-z_$][\\w$]*\\s*\\(");
     private static final Pattern CONSTRUCTION = Pattern.compile("\\bnew\\s+([A-Za-z_$][\\w$.]*)");
     private static final Pattern METHOD_REFERENCE = Pattern.compile(TYPE_NAME + "\\s*::\\s*([a-z_$][\\w$]*)");
@@ -66,8 +67,7 @@ public class CstIoFactoryCallRule implements CstLintRule {
     }
 
     private static boolean isBusinessFile(Cursor root, String source) {
-        return BUSINESS_FILES.contains(FileTypeClassifier.classify(root)) || !AnchorDetector.anchorsOf(root, source)
-                                                                                            .isEmpty();
+        return BUSINESS_FILES.contains(FileTypeClassifier.classify(root)) || !AnchorDetector.anchorsOf(root, source).isEmpty();
     }
 
     /// One place that calls into a type: where it is in the masked source and the type's name as written.
@@ -83,8 +83,12 @@ public class CstIoFactoryCallRule implements CstLintRule {
 
         return Stream.concat(qualifiedCalls(masked),
                              importedCalls(root, masked))
-                     .filter(call -> !code.covers(lineAt(masked, call.offset())))
-                     .filter(call -> isIoType(root, packageName, call.typeName(), ctx))
+                     .filter(call -> !code.covers(lineAt(masked,
+                                                         call.offset())))
+                     .filter(call -> isIoType(root,
+                                              packageName,
+                                              call.typeName(),
+                                              ctx))
                      .map(call -> diagnostic(masked, call, ctx));
     }
 
@@ -93,8 +97,7 @@ public class CstIoFactoryCallRule implements CstLintRule {
                                  .results()
                                  .map(match -> Call.call(match.start(1),
                                                          match.group(1)))
-                                 .filter(call -> !CONSTANT.matcher(call.typeName())
-                                                          .matches());
+                                 .filter(call -> !CONSTANT.matcher(call.typeName()).matches());
         var constructions = CONSTRUCTION.matcher(masked)
                                         .results()
                                         .map(match -> Call.call(match.start(),
@@ -105,8 +108,7 @@ public class CstIoFactoryCallRule implements CstLintRule {
                                          .map(match -> Call.call(match.start(1),
                                                                  match.group(1)));
 
-        return Stream.of(statics, constructions, references)
-                     .flatMap(calls -> calls);
+        return Stream.of(statics, constructions, references).flatMap(calls -> calls);
     }
 
     /// `Type::new`, or `Type::type`, the factory named after its type.
@@ -142,8 +144,8 @@ public class CstIoFactoryCallRule implements CstLintRule {
         var candidates = TypeReferences.candidatesFor(root, packageName, typeName);
 
         return candidates.size() == 1 && ctx.tree()
-                                            .filter(tree -> isIoTarget(tree,
-                                                                       candidates.getFirst()))
+                                            .filter(tree -> candidates.stream()
+                                                                      .allMatch(candidate -> isIoTarget(tree, candidate)))
                                             .isPresent();
     }
 

@@ -66,7 +66,8 @@ record IoCode(boolean wholeFile, List<LineRange> stepFactories) {
                                        .map(type -> AnchorDetector.stepFactoriesOf(root, type, source))
                                        .or(List.of());
 
-        return Stream.concat(anchored, shaped.stream())
+        return Stream.concat(anchored,
+                             shaped.stream())
                      .distinct()
                      .toList();
     }

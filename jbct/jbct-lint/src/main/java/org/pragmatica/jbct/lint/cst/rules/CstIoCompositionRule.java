@@ -25,6 +25,7 @@ import static org.pragmatica.jbct.parser.CstNodes.*;
 /// Business mode only, and only for a judged file ([IoCode]): test roots are not judged. Severity ships at ERROR.
 public class CstIoCompositionRule implements CstLintRule {
     private static final String RULE_ID = "JBCT-IO-03";
+
     private static final Set<MethodShape> COMPOSITIONS = Set.of(MethodShape.SEQUENCER, MethodShape.FORK_JOIN);
 
     @Override

@@ -61,8 +61,7 @@ public class CstLiftOutsideIoRule implements CstLintRule {
     /// Where the names of the methods called `lift...` stand in their own declarations.
     private static Set<Integer> declarationOffsets(Cursor root, String masked) {
         return findAllMethods(root).stream()
-                             .filter(method -> LIFT_NAME.matcher(FileTypeClassifier.methodName(method))
-                                                        .matches())
+                             .filter(method -> LIFT_NAME.matcher(FileTypeClassifier.methodName(method)).matches())
                              .flatMap(method -> LIFT_CALL.matcher(masked)
                                                          .results()
                                                          .filter(call -> call.start() >= anchorOf(method).spanStart())
