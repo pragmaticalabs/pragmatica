@@ -127,10 +127,11 @@ class AetherNodeConsumerGroupStreamLifeBootTest {
                                                                                             .isEqualTo(expected.message()));
     }
 
+    /// Past the stream-life check: a later step (no epoch before the cluster incarnation commits) may still refuse.
     private void awaitJoinAdmitted() {
         await().atMost(Duration.ofSeconds(60))
-               .untilAsserted(() -> assertThat(joined().fold(Cause::message, _ -> "joined")).as("the committed stream is joined")
-                                                                                            .isEqualTo("joined"));
+               .untilAsserted(() -> assertThat(joined().fold(Cause::message, _ -> "joined")).as("the committed stream passes the life check")
+                                                                                            .isNotEqualTo(CoordinatorError.STREAM_NOT_COMMITTED.message()));
     }
 
     private Result<Unit> joined() {

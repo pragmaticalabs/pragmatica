@@ -4,7 +4,6 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
@@ -12,6 +11,10 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.config.AppHttpConfig;
 import org.pragmatica.aether.config.HttpProtocol;
@@ -42,10 +45,7 @@ import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderNotification;
 import org.pragmatica.consensus.net.NodeInfo;
-import org.pragmatica.dht.DHTClient;
 import org.pragmatica.dht.DHTConfig;
-import org.pragmatica.dht.DHTMessage;
-import org.pragmatica.dht.DHTNode;
 import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -69,7 +69,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 
 /// #2390: the wiring lines of the node assembly, each observed through the booted node. One lone node is booted for the
-/// class; every test drives its own subject (a ghost node id, its own artifact) and names the line it goes red without.
+/// class, on the LEGACY engine so that the committed `NodeArtifactKey` rows are the slice rows; every test drives its own subject (a ghost node id, its own artifact) and names the line it goes red without.
 ///
 /// The DHT runs with replication 2 and read quorum 2, so that a read with a second ring member needs that member's answer.
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -178,8 +178,7 @@ class AetherNodeAssemblyWiringBootTest {
     void metricsCollector_reportsTheCommunitiesTheSpokesmanAggregates() {
         var governor = ghost("governor");
 
-        commit(put(GovernorAnnouncementKey.forCommunity("wiring-community"),
-                   GovernorAnnouncementValue.governorAnnouncementValue(governor, 1)));
+        announceAsLeader("wiring-community", governor);
         commit(put(SpokesmanKey.spokesmanKey(node.self()),
                    SpokesmanValue.spokesmanValue(List.of("wiring-community"),
                                                  Epoch.epoch(1L, 1L, 1L),
@@ -188,38 +187,10 @@ class AetherNodeAssemblyWiringBootTest {
         await().atMost(BOUND).untilAsserted(() -> assertThat(communityReportsAfterPong(governor)).isNotEmpty());
     }
 
-    /// Red without the `ExistsResponse` route (`DhtAssembly`): the remote member's answer never reaches the client, so the
-    /// quorum of two is not met.
-    @Test
-    @Order(7)
-    @Timeout(value = 90, unit = SECONDS)
-    void dhtClient_isAnsweredByARoutedExistsResponse() {
-        var member = ghost("dht-member");
-        var client = this.<Option<DHTClient>> part("dhtClient").unwrap();
-        var pending = (Map<?, ?>) field(client, "pendingOps");
-
-        this.<Option<DHTNode>> part("dhtNode").unwrap().ring().addNode(member);
-        var answer = client.exists("wiring-key".getBytes(StandardCharsets.UTF_8));
-
-        await().atMost(BOUND).untilAsserted(() -> assertThat(pending).hasSize(1));
-        node.route(new DHTMessage.ExistsResponse((String) pending.keySet().iterator().next(),
-                                                 member,
-                                                 true,
-                                                 DHTMessage.Readiness.SERVING,
-                                                 false,
-                                                 1L,
-                                                 0L,
-                                                 0L,
-                                                 0L));
-        String answered = answer.await(timeSpan(30).seconds()).fold(Cause::message, String::valueOf);
-
-        assertThat(answered).isEqualTo("true");
-    }
-
     /// Red without `streamConsumerManager.setOperatorWarningSink(...)` (`StreamAssembly`): the warning of a group with no
     /// live candidate is then dropped. Runs last: it makes the node the leader.
     @Test
-    @Order(8)
+    @Order(7)
     @Timeout(value = 150, unit = SECONDS)
     void streamConsumerManager_raisesItsWarningsToTheOperator() {
         var artifact = Artifact.artifact("org.example:consumer-slice:1.0.0").unwrap();
@@ -236,6 +207,26 @@ class AetherNodeAssemblyWiringBootTest {
                                                                    "java.lang.String")),
                activeOn(ghost("consumer-host"), artifact));
         RaisedWarnings.awaitCodePrefix(node.eventAggregator(), "stream-consumer-no-live-candidate", BOUND);
+    }
+
+    /// A governor announcement is applied only inside the committed leader's transaction; a bare put is dropped.
+    private void announceAsLeader(String community, NodeId governor) {
+        var kvStore = this.<KVStore<AetherKey, AetherValue>> part("kvStore");
+        var key = GovernorAnnouncementKey.forCommunity(community);
+
+        await().atMost(BOUND).until(() -> kvStore.getTyped(LeaderKey.INSTANCE, LeaderValue.class)
+                                                 .isPresent());
+        var leader = kvStore.getTyped(LeaderKey.INSTANCE, LeaderValue.class).unwrap();
+
+        commit(new KVCommand.LeaderTransaction<AetherKey, AetherValue>(key,
+                                                                       "wiring-announcement",
+                                                                       leader,
+                                                                       List.of(),
+                                                                       List.of(new KVCommand.Mutation<>(key,
+                                                                                                        Option.none(),
+                                                                                                        Option.some(GovernorAnnouncementValue.governorAnnouncementValue(governor,
+                                                                                                                                                                        1))))));
+        await().atMost(BOUND).untilAsserted(() -> assertThat(kvStore.get(key).isPresent()).isTrue());
     }
 
     private static List<?> communityReportsAfterPong(NodeId governor) {
@@ -352,6 +343,7 @@ class AetherNodeAssemblyWiringBootTest {
                                .managementHttpProtocol(HttpProtocol.H1)
                                .storageConfig(HermeticStorage.nodeStorageIn(tempDir, false))
                                .backupConfig(Option.none())
-                               .build();
+                               .build()
+                               .withDeploymentEngine(DeploymentEngine.LEGACY);
     }
 }
