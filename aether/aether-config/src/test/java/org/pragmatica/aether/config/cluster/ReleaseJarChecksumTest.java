@@ -190,6 +190,25 @@ class ReleaseJarChecksumTest {
         assertRefused(run, "checksum mismatch for aether-node.jar");
     }
 
+    /// The two checks are independent: passing one does not excuse the other.
+    @ParameterizedTest
+    @EnumSource(Place.class)
+    void releaseJar_matchingGivenHashWrongSums_isRefused(Place place) {
+        serveSums(sha256("another build") + "  aether-node.jar\n");
+        var run = install(place, RELEASE_URL, sha256(JAR));
+
+        assertRefused(run, "checksum mismatch for aether-node.jar");
+    }
+
+    @ParameterizedTest
+    @EnumSource(Place.class)
+    void releaseJar_matchingSumsWrongGivenHash_isRefused(Place place) {
+        serveSums(sha256(JAR) + "  aether-node.jar\n");
+        var run = install(place, RELEASE_URL, sha256("another build"));
+
+        assertRefused(run, "checksum mismatch for aether-node.jar (");
+    }
+
     @ParameterizedTest
     @EnumSource(Place.class)
     void otherUrl_withoutHash_isInstalledAndReportedUnverified(Place place) {
