@@ -8,7 +8,7 @@
   stop goes on with the `deployment-fsm-stop-timeout` warning, as before. `[verified: AetherNodeStopWedgeBootTest, StopBudgetTest]`
 - **An orderly stop commits its stream consumers' cursors.** The final commits were issued after the router had been quiesced, so the
   stopping node could not learn their outcome and their delivery to the peers was not assured. They now run before the quiesce, for at most `CONSUMER_CURSOR_STOP_FLUSH_BOUND` (3 s), beside the drain, so the budget stays 28 s; the later close no longer waits
-  5 s. A handler still running at the flush keeps its event uncommitted, and that event is delivered again (at-least-once).
+  5 s. A handler that has not finished within the flush's 1 s wait keeps its event uncommitted, and that event is delivered again (at-least-once).
   `[verified: EmberStopCommitsConsumerCursorTest, StreamConsumerRuntimeTest, StopBudgetTest]`
 - **The backup stop ends its wait for git itself, and reports a git it could not kill.** The kill behind the final backup flush was
   given 60 s while the stop waited 1 s for it, so the node was gone before `BACKUP_STOP_FLUSH_FAILED` could say that a push may still

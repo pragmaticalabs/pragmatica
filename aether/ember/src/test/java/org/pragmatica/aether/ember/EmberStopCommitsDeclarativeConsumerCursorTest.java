@@ -36,9 +36,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// #4259, the declarative arm of [EmberStopCommitsConsumerCursorTest]: the consumer is declared by a registration row and attached by the worker's
 /// own `StreamConsumerManager` (no test subscription), and an orderly stop of that worker commits its cursor behind the last handled event.
 ///
-/// A declared consumer takes the default one-second checkpoint interval, which is evaluated only as an event is handled. The events are therefore
-/// published before the declaration, so they are all handled right after the attach and no periodic checkpoint covers them; the control below
-/// asserts that. The committed row must carry the stopped worker's own assignment token, so a successor's commit cannot stand in for the stop's.
+/// A declared consumer takes the default one-second checkpoint interval, and the first ack arms a trailing commit that fires one interval later
+/// (#1385). The events are published before the declaration, so they are all handled right after the attach, and the control and the stop must
+/// follow inside that second: a red control means the host was slower than that, and a commit issued but not yet applied at the leader at the
+/// control would let the assertions pass without the stop flush. The committed row must carry the stopped worker's own assignment token, so a
+/// successor's commit cannot stand in for the stop's.
 @PortBudget
 class EmberStopCommitsDeclarativeConsumerCursorTest {
     private static final int CORES = 3;

@@ -67,7 +67,7 @@ public interface StreamConsumerRuntime extends AutoCloseable {
     /// learn each commit's outcome, which [#close] runs too late for. Every consumer stops taking events and new subscriptions are refused, then each cursor is committed once; a
     /// later [#unsubscribe] or [#close] does not commit it again. The consumers stay registered until then. The returned promise never
     /// fails and settles within `bound`: a commit still open at the bound is counted in [#cursorCommitFailureCount] and logged, per
-    /// consumer. A handler still running keeps its event uncommitted, so that event is delivered again (at-least-once). A second call,
+    /// consumer. A handler that outlasts the 1 s detach wait keeps its event uncommitted, so that event is delivered again (at-least-once). A second call,
     /// or one after [#close], settles at once.
     Promise<Unit> flushCursors(TimeSpan bound);
     /// Client-driven subscription: reaped once idle past the consumer timeout.
