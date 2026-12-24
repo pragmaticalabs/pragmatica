@@ -99,7 +99,7 @@ public sealed interface Blueprints {
         // against; a restore (the rollback re-using the rolled-back attemptId) opens the rows that failure left `Failed`.
         Routes.reconcile(m, ctx, id, put);
 
-        return declare(m, ctx, id, expanded, true);
+        return declare(m, ctx, id, declarable(m, id, expanded).toList(), true);
     }
 
     /// C2: the slices of `expanded` that a blueprint of another base owns, each with its owner. The same rule as a publish and a rollout start
@@ -264,17 +264,17 @@ public sealed interface Blueprints {
         return m;
     }
 
-    /// C4: the target of every slice, in one transaction, plus the judgment removes of a republish (NT-27). A re-drive
-    /// (`republish == false`) repeats the targets and leaves the judgments alone: a permanent failure survives it. A slice whose target `id`
-    /// may not change is left out ([#declarable]).
+    /// C4: the target of each of `slices`, in one transaction, plus the judgment removes of a republish (NT-27). A re-drive
+    /// (`republish == false`) repeats the targets and leaves the judgments alone: a permanent failure survives it. The callers leave out
+    /// the slices whose target `id` may not write ([#declarable], [#redeclarable]).
     private static ClusterModel declare(ClusterModel m,
                                         Ctx ctx,
                                         BlueprintId id,
-                                        ExpandedBlueprint expanded,
+                                        List<ResolvedSlice> slices,
                                         boolean republish) {
         var mutations = new ArrayList<KVCommand.Mutation<AetherKey, AetherValue>>();
 
-        declarable(m, id, expanded).forEach(slice -> mutations.addAll(declareSlice(m, ctx, id, slice, republish)));
+        slices.forEach(slice -> mutations.addAll(declareSlice(m, ctx, id, slice, republish)));
 
         return submitTargets(m, id, mutations);
     }
@@ -287,6 +287,12 @@ public sealed interface Blueprints {
                        .filter(slice -> mayWriteTarget(m,
                                                        id,
                                                        slice.artifact().base()));
+    }
+
+    /// The slices a re-drive may repeat: a rollout decides the target of its slice, and the open apply of the replaced version would put that
+    /// version back.
+    private static Stream<ResolvedSlice> redeclarable(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
+        return declarable(m, id, expanded).filter(slice -> !m.routings.containsKey(slice.artifact().base()));
     }
 
     private static boolean mayWriteTarget(ClusterModel m, BlueprintId id, ArtifactBase base) {
@@ -795,11 +801,11 @@ public sealed interface Blueprints {
     /// the in-flight conjunct the first reconcile after a publish re-submits the batch the declaration just sent (P3-G, G1). A slice the batch
     /// leaves out never needs it.
     private static boolean hasUncommittedTarget(ClusterModel m, BlueprintId id, ExpandedBlueprint expanded) {
-        return declarable(m, id, expanded).anyMatch(slice -> !m.targets.get(slice.artifact().base())
-                                                                       .map(target -> target.currentVersion()
-                                                                                            .equals(slice.artifact()
-                                                                                                         .version()))
-                                                                       .or(false) && !inFlight(m, slice.artifact()));
+        return redeclarable(m, id, expanded).anyMatch(slice -> !m.targets.get(slice.artifact().base())
+                                                                         .map(target -> target.currentVersion()
+                                                                                              .equals(slice.artifact()
+                                                                                                           .version()))
+                                                                         .or(false) && !inFlight(m, slice.artifact()));
     }
 
     /// A put for the artifact's base is in flight, of any version. The key is the base, not the version: a second put on the same
@@ -848,7 +854,7 @@ public sealed interface Blueprints {
 
     private static ClusterModel redeclare(ClusterModel m, Ctx ctx, BlueprintId id, ExpandedBlueprint expanded) {
         m.redriveAt = m.redriveAt.put(id, ctx.monoNs());
-        declare(m, ctx, id, expanded, false);
+        declare(m, ctx, id, redeclarable(m, id, expanded).toList(), false);
 
         return m;
     }
