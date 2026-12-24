@@ -24,7 +24,10 @@ import org.pragmatica.config.ConfigService;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.storage.BlockId;
+import org.pragmatica.storage.MetadataSnapshot;
 import org.pragmatica.storage.MountClaim;
 import org.pragmatica.storage.SnapshotManager;
 import org.pragmatica.testlogging.LogCapture;
@@ -103,6 +106,34 @@ class AetherNodeFinalSnapshotBootTest {
                                                        .allMatch(AetherNodeFinalSnapshotBootTest::isFree));
     }
 
+    /// Only the streams' own write is held: another instance's write ending must not give the stream volume up.
+    @Test
+    @Timeout(value = 90, unit = SECONDS)
+    void stop_whileOnlyTheStreamsSnapshotRuns_keepsTheStreamVolumeClaimedUntilItEnds() {
+        node = boot();
+        node.storageSetups().computeIfPresent(StorageFactory.STREAMS_NAME, (_, setup) -> withSnapshotsHeld(setup));
+
+        var streamVolume = tempDir.resolve("stream-segments").resolve(StorageIdentityLock.CLAIM_DIR);
+
+        assertThat(isFree(streamVolume)).as("fixture: the node claims the stream volume").isFalse();
+
+        try (var logs = LogCapture.capture(NODE_PACKAGE, Level.WARN, false)) {
+            node.stop().await(AetherNode.STOP_BUDGET).unwrap();
+
+            assertThat(node.storageSetups().keySet()).filteredOn(name -> !finalSnapshotLines(logs, name).isEmpty())
+                                                     .as("fixture: only the streams write is still running")
+                                                     .containsExactly(StorageFactory.STREAMS_NAME);
+        }
+
+        assertThat(isFree(streamVolume)).as("the stream volume is kept while the streams write runs").isFalse();
+
+        held.countDown();
+
+        await().atMost(Duration.ofSeconds(20))
+               .untilAsserted(() -> assertThat(isFree(streamVolume)).as("the stream volume is given up once the streams write has ended")
+                                                                    .isTrue());
+    }
+
     /// One instance's snapshot directory cannot be written: the stop names it once and the other instances are written.
     @Test
     @Timeout(value = 90, unit = SECONDS)
@@ -142,6 +173,22 @@ class AetherNodeFinalSnapshotBootTest {
         }
     }
 
+    /// `setup` with a snapshot manager whose final write waits for [#held].
+    private StorageFactory.StorageSetup withSnapshotsHeld(StorageFactory.StorageSetup setup) {
+        return new StorageFactory.StorageSetup(setup.name(),
+                                               setup.instance(),
+                                               HeldSnapshotManager.heldSnapshotManager(setup.snapshotManager(), held),
+                                               setup.readinessGate(),
+                                               setup.metadataStore(),
+                                               setup.demotionManager(),
+                                               setup.garbageCollector(),
+                                               setup.dhtMarkerCheck(),
+                                               setup.committedDiskMarker(),
+                                               setup.promotionManager(),
+                                               setup.prefetchManager(),
+                                               setup.degrade());
+    }
+
     private static List<String> finalSnapshotLines(LogCapture logs, String instance) {
         return logs.messages().stream().filter(line -> line.contains("final metadata snapshot of storage '" + instance + "'")).toList();
     }
@@ -176,5 +223,42 @@ class AetherNodeFinalSnapshotBootTest {
                                                                                         Map.of("artifacts", HermeticStorage.storageConfigAt(tempDir, false))),
                                      () -> {})
                          .unwrap();
+    }
+
+    /// Every call goes to `delegate`; [#snapshotNow] first waits until `release` opens.
+    private record HeldSnapshotManager(SnapshotManager delegate, CountDownLatch release) implements SnapshotManager {
+        static HeldSnapshotManager heldSnapshotManager(SnapshotManager delegate, CountDownLatch release) {
+            return new HeldSnapshotManager(delegate, release);
+        }
+
+        @Override
+        public Result<MetadataSnapshot> snapshotNow() {
+            return Result.lift(Causes::fromThrowable, release::await).flatMap(delegate::snapshotNow);
+        }
+
+        @Override
+        public void maybeSnapshot() {
+            delegate.maybeSnapshot();
+        }
+
+        @Override
+        public void forceSnapshot() {
+            delegate.forceSnapshot();
+        }
+
+        @Override
+        public Result<Option<MetadataSnapshot>> restoreFromLatest() {
+            return delegate.restoreFromLatest();
+        }
+
+        @Override
+        public long lastSnapshotEpoch() {
+            return delegate.lastSnapshotEpoch();
+        }
+
+        @Override
+        public long lastSnapshotTimestamp() {
+            return delegate.lastSnapshotTimestamp();
+        }
     }
 }
