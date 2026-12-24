@@ -14,8 +14,9 @@ import static org.pragmatica.aether.stream.engine.PositionVerdict.NotJudged.notJ
 import static org.pragmatica.aether.stream.engine.PositionVerdict.Valid.valid;
 
 
-/// A position in a partition's log that is kept in committed state (a checkpoint, a cursor), with the owner epoch it was taken under. The state can
-/// outlive the log: a stream keeps its uid when its log is lost, and the new log assigns the same offsets again. The epoch tells the two apart.
+/// A position in a partition's log that is kept in committed state (a checkpoint, a cursor), with the owner epoch of the last record it covers. The
+/// state can outlive the log: a stream keeps its uid when its log is lost, and the new log assigns the same offsets again. The epoch tells the two
+/// apart.
 ///
 /// The position covers every record below `nextOffset`. A [PartitionEpochStart#startOffset] is the FIRST offset of its epoch, so a position whose
 /// next offset equals a later start covers no replaced record and is valid. What a caller stores decides the factory: [#storedPosition] for the

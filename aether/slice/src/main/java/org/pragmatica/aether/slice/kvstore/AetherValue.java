@@ -6166,8 +6166,9 @@ public sealed interface AetherValue {
         }
 
         /// The durable fold checkpoint of one entity partition (spec 3.2, `EntityCheckpointKey`). `throughOffset` is the LAST offset folded into the
-        /// block, `ownerEpoch` the owner epoch the checkpoint was taken under: the log can be lost and begun again under the same uid, and an offset
-        /// alone does not say which of the two logs it counts. It is an [OwnerEpoch], as in [PartitionEpochStart], so the two compare directly.
+        /// block, `ownerEpoch` the epoch of that LAST FOLDED record, which need not be the writing owner's: the log can be lost and begun again under
+        /// the same uid, and an offset alone does not say which of the two logs it counts. It is an [OwnerEpoch], as in [PartitionEpochStart], so the
+        /// two compare directly.
         ///
         /// [ScopedMonotonic] in the order `(ownerEpoch, throughOffset)`: within one epoch the claim never regresses, because the retention floor
         /// reclaims the log below it; a later epoch may claim less, because its log may hold less; an earlier epoch is refused at any offset.
