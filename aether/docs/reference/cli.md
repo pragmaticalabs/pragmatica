@@ -644,13 +644,13 @@ aether blueprints upload <file> -g <groupId> -a <artifactId> -v <version> [--for
 
 Example blueprint file (`order-system.toml`):
 ```toml
-id = "order-system:1.0.0"
+id = "org.example:order-system:1.0.0"
 
-[slices.order_processor]
+[[slices]]
 artifact = "org.example:order-processor:1.0.0"
 instances = 3
 
-[slices.inventory]
+[[slices]]
 artifact = "org.example:inventory:1.0.0"
 instances = 3
 ```
@@ -664,16 +664,16 @@ aether blueprints validate order-system.toml
 aether blueprints apply order-system.toml
 
 # Check deployment status
-aether blueprints status order-system:1.0.0
+aether blueprints status org.example:order-system:1.0.0
 
 # List all blueprints
 aether blueprints list
 
 # Get details for a specific blueprint
-aether blueprints get order-system:1.0.0
+aether blueprints get org.example:order-system:1.0.0
 
 # Delete a blueprint (with force to skip confirmation)
-aether blueprints delete order-system:1.0.0 -f
+aether blueprints delete org.example:order-system:1.0.0 -f
 
 # Deploy from artifact coordinates
 aether blueprints deploy org.example:my-app:1.0.0
@@ -766,6 +766,8 @@ aether deploy complete <deploymentId>
 | `promote <id>` | Advance the recorded routing value; `--traffic` is ignored |
 | `rollback <id>` | Rollback to previous version |
 | `complete <id>` | Finalize, keeping the new version |
+
+A start, `promote`, `rollback` or `complete` that the cluster refuses (for example `409` because the deployment already ended, or because another command changed it first) writes nothing. The CLI sends each of these commands once and does not repeat a refused one; run `aether deploy list` before trying again. See [Refused deployment commands](management-api.md#refused-deployment-commands).
 
 Example canary workflow:
 ```bash
@@ -2431,7 +2433,7 @@ See [`cluster-generation-spec.md`](../specs/cluster-generation-spec.md) §14.
 
 ### `aether cluster upgrade`
 
-Roll the cluster to a new version by replacement (#1543). The command rewrites `[cluster] version` in the committed TOML (the version replacements and scale-ups boot) and stores the same version beside it; the leader then starts a rolling-upgrade run that replaces every node not on the target version, one at a time: cores first, the current leader last among them, then workers. Each node is replaced under a new NodeId through the node-replacement machinery; no node is restarted under its own id. Never two replacements at once. A re-issued command is idempotent. Workers are replaced serially (one live replacement cluster-wide); parallel community batches come in a later release.
+Roll the cluster to a new version by replacement (#1543). The command rewrites `[cluster] version` in the committed TOML (the version replacements and scale-ups boot) and stores the same version beside it; the leader then starts a rolling-upgrade run that replaces every node not on the target version, one at a time: cores first, the current leader last among them, then workers. Each node is replaced under a new NodeId through the node-replacement machinery; no node is restarted under its own id. Never two replacements at once. A re-issued command is idempotent: it attaches to a live run towards the same version (with `--wait` it follows that run), and does not resume a paused one. Workers are replaced serially (one live replacement cluster-wide); parallel community batches come in a later release.
 
 ```bash
 aether cluster upgrade --version <version> [--wait] [--wait-timeout-minutes <N>]
@@ -2444,7 +2446,7 @@ aether cluster upgrade --version <version> [--wait] [--wait-timeout-minutes <N>]
 | Option | Description |
 |--------|-------------|
 | `--version` | Target version in X.Y.Z format |
-| `--wait` | Block until the run ends. Exit code `0` completed, `1` aborted or paused (the reason is printed), `2` timed out (the run continues on the cluster) |
+| `--wait` | Block until the run ends. Exit code `0` completed (with a warning on stderr when the run did not see every node upgraded), `1` aborted or paused (the reason is printed), `2` timed out (the run continues on the cluster) |
 | `--wait-timeout-minutes` | Timeout for `--wait`, in minutes (default 180) |
 | `-o json` | Output raw JSON (`-o=<format>`; `--json` never existed — corrected 2026-08-09) |
 
@@ -2473,7 +2475,7 @@ Show the rolling-upgrade run started by `aether cluster upgrade` (`GET /api/v1/u
 aether cluster upgrade-status
 ```
 
-Reports the target version, the run state (`RUNNING`, `PAUSED`, `COMPLETED`, `ABORTED`), the pending stop request (`NONE`, `PAUSE`, `ABORT`), the number of nodes done out of the total, the node being replaced now, the replacement order, and the reason a run is paused or ended. When there never was a run, `present` is false and the other fields are empty.
+Reports the target version, the run state (`RUNNING`, `PAUSED`, `COMPLETED`, `ABORTED`), the pending stop request (`NONE`, `PAUSE`, `ABORT`), the number of nodes done out of the total, the node being replaced now, the replacement order, and the reason a run is paused or ended. A `COMPLETED` run with a non-empty reason did not see every node upgraded: the reason names them, and the command prints a warning on stderr. When there never was a run, `present` is false and the other fields are empty.
 
 ### `aether cluster upgrade-pause`
 

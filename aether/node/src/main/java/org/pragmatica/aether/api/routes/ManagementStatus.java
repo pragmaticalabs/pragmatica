@@ -168,7 +168,15 @@ public final class ManagementStatus {
                                                                                      HttpStatus.BAD_GATEWAY),
                                                                      Listing.listing(API
                                                                                     + "AlertForwarder$AlertForwarderError$Stopped",
-                                                                                     UNAVAILABLE))
+                                                                                     UNAVAILABLE),
+                                                                     Listing.listing("org.pragmatica.aether.deployment.cluster.UpgradeRunService$Refusal$MembershipUnknown",
+                                                                                     UNAVAILABLE),
+                                                                     Listing.listing("org.pragmatica.aether.deployment.cluster.UpgradeRunService$Refusal$AlreadyRunning",
+                                                                                     CONFLICT),
+                                                                     Listing.listing("org.pragmatica.aether.deployment.cluster.UpgradeRunService$Refusal$NotLeader",
+                                                                                     CONFLICT),
+                                                                     Listing.listing("org.pragmatica.aether.deployment.cluster.UpgradeRunService$Refusal$Conflict",
+                                                                                     CONFLICT))
                                                                  .flatMap(Listing::entries)
                                                                  .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey,
                                                                                                        Map.Entry::getValue));
