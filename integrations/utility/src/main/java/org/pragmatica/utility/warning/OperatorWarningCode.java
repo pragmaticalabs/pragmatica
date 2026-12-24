@@ -121,8 +121,13 @@ public enum OperatorWarningCode {
     SLICE_FLOOR_DRAIN_REFUSED("slice-floor-drain-refused", "deployment", WarningLevel.WARNING),
     /// The recovery of a [#SLICE_FLOOR_DRAIN_REFUSED], same subject (#1720): a drain or shutdown for a target that was
     /// earlier refused by the slice floor has now been admitted (the floor cleared, or the operator forced it). INFO,
-    /// published only after a published refusal for that target, and it clears the refusal's throttle window (#752).
-    SLICE_FLOOR_DRAIN_ADMITTED("slice-floor-drain-admitted", "deployment", WarningLevel.INFO, SLICE_FLOOR_DRAIN_REFUSED),
+    /// raised only after a refusal for that target, and it clears the refusal's throttle window (#752). It closes across nodes: a new
+    /// leader reads the open refusal from the retained cluster event log and closes what an earlier leader published (#2015).
+    SLICE_FLOOR_DRAIN_ADMITTED("slice-floor-drain-admitted",
+                               "deployment",
+                               WarningLevel.INFO,
+                               SLICE_FLOOR_DRAIN_REFUSED,
+                               true),
     /// The cluster retired a node (scale-down, departure, drain, replacement) and could NOT confirm that its instance is terminated at the
     /// compute provider after every bounded retry (#2062): the instance may still be running, and billing. The subject is the node; the
     /// message names the node, the last cause and what to do. Its recovery is [#INSTANCE_TERMINATION_CONFIRMED].
