@@ -260,6 +260,37 @@ class BackupRemoteRegistrarTest {
         assertThat(warnings).hasSize(2);
     }
 
+    /// The loss of a leader and the election of the next are two changes; only the second starts a leadership.
+    @Test
+    void lossOfTheLeader_doesNotWarn_andTheNextLeadershipWarnsOnce() {
+        var registrar = registrar(false);
+
+        commitSetting(REMOTE);
+        follow(registrar);
+        assertThat(warnings).hasSize(1);
+
+        loseLeader(registrar);
+        assertThat(warnings).as("no leadership started").hasSize(1);
+
+        follow(registrar);
+        registrar.onValuePut(put(REMOTE));
+        assertThat(warnings).hasSize(2);
+    }
+
+    /// A leader with a remote does not warn about "no remote" while it replaces it, and neither does the end of its leadership.
+    @Test
+    void lossOfTheOwnLeadership_stopsTheRetries_withoutAWarning() {
+        commitSetting(NO_REMOTE);
+        var registrar = registrar(true, this::countedFailure);
+
+        lead(registrar);
+        loseLeader(registrar);
+        scheduled.removeFirst().run();
+
+        assertThat(submitted).as("the retry fired after leadership was lost").hasSize(1);
+        assertThat(warnings).isEmpty();
+    }
+
     @Test
     void follower_withTheCommittedSetting_doesNotWarn() {
         commitSetting(REMOTE);
@@ -300,6 +331,10 @@ class BackupRemoteRegistrarTest {
 
     private static void follow(BackupRemoteRegistrar registrar) {
         registrar.onLeaderChange(LeaderNotification.leaderChange(Option.some(OTHER), false));
+    }
+
+    private static void loseLeader(BackupRemoteRegistrar registrar) {
+        registrar.onLeaderChange(LeaderNotification.leaderChange(Option.none(), false));
     }
 
     private Promise<List<Object>> applyToStore(List<KVCommand<AetherKey>> commands) {

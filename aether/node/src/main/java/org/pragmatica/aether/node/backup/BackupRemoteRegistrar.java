@@ -104,14 +104,16 @@ public final class BackupRemoteRegistrar {
         return new BackupRemoteRegistrar(self, kvStore, applier, hasRemote, warnings, scheduler);
     }
 
-    /// `LeaderChange` route hook: a gained leadership runs a pass at once, a lost one stops the retries. Either starts a new period of warnings.
+    /// `LeaderChange` route hook: a gained leadership runs a pass at once, a lost one stops the retries. A change that names a leader starts a new
+    /// period of warnings; one that names none only ends a leadership, and the change to the next leader follows it.
     @Contract
     public void onLeaderChange(LeaderNotification.LeaderChange change) {
-        warned.set(RemoteBackup.ABSENT);
+        change.leaderId().onPresent(_ -> warned.set(RemoteBackup.ABSENT));
         if (change.localNodeIsLeader()) {
             activate();
         } else {
             deactivate();
+            change.leaderId().onPresent(_ -> warnIfDifferent());
         }
     }
 
@@ -137,7 +139,6 @@ public final class BackupRemoteRegistrar {
     private void deactivate() {
         leader.set(false);
         cancelPendingRetry();
-        warnIfDifferent();
     }
 
     @Contract
