@@ -43,6 +43,7 @@ import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
+import static org.pragmatica.testing.PollUntil.pollUntil;
 
 /// The way back into a cluster that holds no valid stored ADMIN key: a key with role ADMIN in the configuration file of
 /// every node, put there by replacing node after node or by restarting the whole cluster. A stored key that was revoked
@@ -66,7 +67,7 @@ class EmberConfigAdminKeyRecoveryTest {
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
     private static final long AWAIT_BUDGET_MS = 120_000L;
     private static final long REPLACEMENT_BUDGET_MS = 300_000L;
-    private static final long POLL_INTERVAL_MS = 250L;
+    private static final Duration POLL_INTERVAL = Duration.ofMillis(250);
 
     private static final String CLUSTER_SECRET = "ember-config-admin-key-recovery-secret";
     private static final String STORED_KEY = ClusterSecretDerivation.bootstrapAdminKey(CLUSTER_SECRET).unwrap();
@@ -337,22 +338,9 @@ class EmberConfigAdminKeyRecoveryTest {
     }
 
     private static void awaitTrue(String what, long budgetMs, BooleanSupplier condition) {
-        var deadline = System.currentTimeMillis() + budgetMs;
+        var report = pollUntil(condition::getAsBoolean, met -> met, Duration.ofMillis(budgetMs), POLL_INTERVAL);
 
-        while (!condition.getAsBoolean()) {
-            assertThat(System.currentTimeMillis()).as("%s, within %d ms", what, budgetMs).isLessThan(deadline);
-            pause();
-        }
-    }
-
-    private static void pause() {
-        try {
-            Thread.sleep(POLL_INTERVAL_MS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-
-            throw new AssertionError(e);
-        }
+        assertThat(report.met()).as("%s: %s", what, report).isTrue();
     }
 
     private static String git(String... args) {
