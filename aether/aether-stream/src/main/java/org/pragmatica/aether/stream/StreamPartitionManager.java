@@ -83,6 +83,7 @@ import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.utility.warning.OperatorWarnings;
 import org.pragmatica.cluster.node.ClusterNode;
+import org.pragmatica.cluster.state.kvstore.EnsureWrite;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
@@ -2263,12 +2264,38 @@ public final class StreamPartitionManager implements AutoCloseable {
                                          StreamConfig config,
                                          StreamEntry entry) {
         return inLane(config.name(),
-                      () -> node.<Object> apply(putCommand(config))).await(COMMIT_TIMEOUT)
+                      () -> ensureLife(node, config).submit()).await(COMMIT_TIMEOUT)
                      .onFailure(cause -> log.debug("Failed to publish stream config for {}: {}",
                                                    config.name(),
                                                    cause.message()))
                      .mapError(_ -> StreamError.General.STREAM_CONFIG_COMMIT_FAILED)
-                     .flatMap(results -> proposalOutcome(config, entry, results));
+                     .flatMap(outcome -> createOutcome(config, entry, outcome));
+    }
+
+    /// #4334: another node's newer write of the config can commit first, and the applier then refuses this proposal as older before
+    /// the life fence judges it. The committed config is read instead: the wanted value is this proposal's own life.
+    private static EnsureWrite<AetherKey, StreamConfigValue> ensureLife(ClusterNode<KVCommand<AetherKey>> node,
+                                                                        StreamConfig config) {
+        return EnsureWrite.ensureWrite(commands -> node.<Object> apply(commands),
+                                       StreamConfigKey.streamConfigKey(config.name()),
+                                       () -> putCommand(config).getFirst(),
+                                       StreamConfigValue.class,
+                                       held -> held.config()
+                                                   .incarnation() == config.incarnation());
+    }
+
+    /// Another life committed first is a duplicate create, as when the life fence refuses this one. After a newer removal nothing is
+    /// there, so [EnsureWrite] submits the life again.
+    private Result<Unit> createOutcome(StreamConfig config,
+                                       StreamEntry entry,
+                                       EnsureWrite.Outcome<StreamConfigValue> outcome) {
+        return switch (outcome) {
+            case EnsureWrite.Outcome.Applied<StreamConfigValue> applied -> proposalOutcome(config,
+                                                                                           entry,
+                                                                                           applied.results());
+            case EnsureWrite.Outcome.AlreadyHeld<StreamConfigValue>_ -> appliedLifeOutcome(config, entry);
+            case EnsureWrite.Outcome.Superseded<StreamConfigValue>_ -> StreamError.General.STREAM_ALREADY_EXISTS.result();
+        };
     }
 
     /// #1278 (ruling B) and #2627: the consensus round resolving does not mean THIS proposal's life committed — the KV
