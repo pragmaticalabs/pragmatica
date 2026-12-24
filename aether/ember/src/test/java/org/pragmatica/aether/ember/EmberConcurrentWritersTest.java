@@ -4,11 +4,13 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.ember;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.Callable;
@@ -24,9 +26,11 @@ import java.util.stream.Stream;
 
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.StreamConfigKey;
 import org.pragmatica.aether.stream.StreamCreateOutcome;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.StaleSubmission;
+import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage;
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.NewBatch;
@@ -35,6 +39,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.messaging.Message;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -49,8 +54,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// store refuses the submissions that commit after a higher stamp ([StaleSubmission]).
 ///
 /// Nodes of one JVM share the system clock and a loopback link delivers in microseconds, so a submission almost never commits after a higher
-/// stamp. A skewed round therefore gives one node a submission clock [#SKEW_MS] ahead and another one ([#SLOW]) as far behind, and every
-/// consensus message the slow node sends arrives [#LINK_DELAY_MS] late, in order: the others decide their writes before they see its write.
+/// stamp. A skewed cluster therefore has one node ([#AHEAD]) with a submission clock [#SKEW_MS] ahead and one ([#BEHIND]) as far behind, and
+/// the first other node that writes a contended key loses its outgoing links at that moment: for [#STALL_MS] its consensus messages are held,
+/// then delivered in order. The remaining nodes are a quorum and decide their writes of the key, with higher stamps, before they see its write.
 /// Both tests count the refusals in the committed ledgers of the engines and fail without one: such a run proves nothing.
 @PortBudget
 class EmberConcurrentWritersTest {
@@ -59,9 +65,10 @@ class EmberConcurrentWritersTest {
     private static final int CREATORS = 3;
     private static final int ROUNDS = 20;
     private static final long SKEW_MS = 5_000L;
-    private static final long LINK_DELAY_MS = 50L;
+    private static final long STALL_MS = 100L;
     private static final String PREFIX = "cw";
-    private static final String SLOW = PREFIX + "-2";
+    private static final String AHEAD = PREFIX + "-1";
+    private static final String BEHIND = PREFIX + "-2";
 
     private static final Set<String> ALL_IDS = IntStream.rangeClosed(1, NODES)
                                                         .mapToObj(i -> PREFIX + "-" + i)
@@ -86,14 +93,15 @@ class EmberConcurrentWritersTest {
     private final List<AetherNode> created = new CopyOnWriteArrayList<>();
     /// The marker entry each submission of the current round wrote, by submission id, read from the batches the nodes send each other.
     private final Map<Object, Object> markerWrites = new ConcurrentHashMap<>();
-    /// Carries the slow node's messages. One thread, so messages with the same delay keep their order.
-    private final ScheduledExecutorService slowLink = Executors.newSingleThreadScheduledExecutor();
+    /// The first writer of each contended key, or of the markers of one start together, whose links stall. One per start, so a quorum remains.
+    private final Map<String, NodeId> firstWriters = new ConcurrentHashMap<>();
+    private final ScheduledExecutorService stallTimer = Executors.newSingleThreadScheduledExecutor();
     private EmberCluster cluster;
 
     @AfterEach
     void tearDown() {
         stopCluster();
-        slowLink.shutdownNow();
+        stallTimer.shutdownNow();
     }
 
     /// What the committed ledgers of one round hold: all submissions, the refused ones by key, and the refused marker writes that carried
@@ -193,45 +201,95 @@ class EmberConcurrentWritersTest {
 
         created.clear();
         markerWrites.clear();
+        firstWriters.clear();
         fresh.nodeFactoryForTest((config, exit) -> AetherNode.aetherNode(config, exit)
                                                              .onSuccess(created::add)
                                                              .onSuccess(node -> interceptInbound(node, skewed)));
         if (skewed) {
-            fresh.withSubmissionClock(PREFIX + "-1", () -> System.currentTimeMillis() + SKEW_MS);
-            fresh.withSubmissionClock(SLOW, () -> System.currentTimeMillis() - SKEW_MS);
+            fresh.withSubmissionClock(AHEAD, () -> System.currentTimeMillis() + SKEW_MS);
+            fresh.withSubmissionClock(BEHIND, () -> System.currentTimeMillis() - SKEW_MS);
         }
 
         return fresh;
     }
 
-    /// The filter answers false for a message it takes over: `receiver` then gets the message from [#slowLink].
+    /// The filter answers false for a message a stalled link holds.
     private void interceptInbound(AetherNode receiver, boolean skewed) {
+        var links = new ConcurrentHashMap<NodeId, Link>();
+
         receiver.setInboundFaultFilter((sender, message) -> {
+            var link = links.computeIfAbsent(sender, _ -> new Link(receiver));
+
             if (message instanceof NewBatch<?> batch) {
-                recordMarkerWrite(batch.batch());
+                recordMarkerWrites(batch.batch());
+                if (skewed && writesFirst(sender, batch.batch())) {
+                    link.stall();
+                }
             }
 
-            if (!skewed || !sender.id()
-                                  .equals(SLOW) || !(message instanceof RabiaProtocolMessage)) {
-                return true;
-            }
-
-            slowLink.schedule(() -> receiver.route(message), LINK_DELAY_MS, TimeUnit.MILLISECONDS);
-
-            return false;
+            return ! (message instanceof RabiaProtocolMessage) || !link.holds(message);
         });
     }
 
-    private void recordMarkerWrite(Batch<?> batch) {
-        for (var command : batch.commands()) {
-            if (command instanceof KVCommand.FencedWrite<?, ?> write) {
-                write.puts()
-                     .stream()
-                     .filter(put -> put.key() instanceof EncryptionMarkerKey)
-                     .forEach(put -> batch.correlationIds()
-                                          .forEach(id -> markerWrites.put(id,
-                                                                          Map.entry(put.key(),
-                                                                                    put.value()))));
+    /// The node whose clock is ahead never stalls: its stamp is the high one the stalled write loses to.
+    private boolean writesFirst(NodeId sender, Batch<?> batch) {
+        return ! sender.id()
+                       .equals(AHEAD) && puts(batch).flatMap(put -> contendedKey(put.key()))
+                                             .anyMatch(key -> firstWriters.computeIfAbsent(key, _ -> sender)
+                                                                          .equals(sender));
+    }
+
+    private static Stream<String> contendedKey(Object key) {
+        return switch (key) {
+            case EncryptionMarkerKey _ -> Stream.of("marker");
+            case StreamConfigKey stream -> Stream.of(stream.asString());
+            default -> Stream.empty();
+        };
+    }
+
+    private void recordMarkerWrites(Batch<?> batch) {
+        puts(batch).filter(put -> put.key() instanceof EncryptionMarkerKey)
+            .forEach(put -> batch.correlationIds()
+                                 .forEach(id -> markerWrites.put(id,
+                                                                 Map.entry(put.key(),
+                                                                           put.value()))));
+    }
+
+    private static Stream<KVCommand.Put<?, ?>> puts(Batch<?> batch) {
+        return batch.commands()
+                    .stream()
+                    .flatMap(command -> switch (command) {
+                                 case KVCommand.Put<?, ?> put -> Stream.of(put);
+                                 case KVCommand.FencedWrite<?, ?> write -> write.puts().stream();
+                                 default -> Stream.empty();
+                             });
+    }
+
+    /// The consensus messages of one sender to `receiver`: passed on, or held while the link stalls and then delivered in order.
+    private final class Link {
+        private final AetherNode receiver;
+        private final Queue<Message.Wired> held = new ArrayDeque<>();
+        private boolean stalled;
+
+        private Link(AetherNode receiver) {
+            this.receiver = receiver;
+        }
+
+        private synchronized void stall() {
+            if (!stalled) {
+                stalled = true;
+                stallTimer.schedule(this::release, STALL_MS, TimeUnit.MILLISECONDS);
+            }
+        }
+
+        private synchronized boolean holds(Message.Wired message) {
+            return stalled && held.add(message);
+        }
+
+        private synchronized void release() {
+            stalled = false;
+            for (var message = held.poll(); message != null; message = held.poll()) {
+                receiver.route(message);
             }
         }
     }
