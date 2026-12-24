@@ -204,7 +204,8 @@ public sealed interface Blueprints {
     }
 
     /// The order in which a rebuild admits the blueprints: by the time their apply opened, then by id, never the order they are read in. A
-    /// blueprint without an apply record finished its deployment, so it comes first.
+    /// blueprint without an apply record comes last: the targets it committed name it, and a slice without a target belongs to the blueprint
+    /// that is deploying it.
     static Comparator<BlueprintId> admissionOrder(ClusterModel m) {
         return Comparator.comparingLong((BlueprintId id) -> openedAt(m, id)).thenComparing(BlueprintId::asString);
     }
@@ -212,7 +213,7 @@ public sealed interface Blueprints {
     private static long openedAt(ClusterModel m, BlueprintId id) {
         return m.applies.get(id)
                         .map(DeploymentApplyValue::openedAt)
-                        .or(Long.MIN_VALUE);
+                        .or(Long.MAX_VALUE);
     }
 
     /// The rebuild tells the operator of a refusal that is still to be closed; [#redrive] closes it.
