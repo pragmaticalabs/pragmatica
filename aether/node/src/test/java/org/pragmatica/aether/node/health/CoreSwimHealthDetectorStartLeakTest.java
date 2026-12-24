@@ -26,6 +26,7 @@ import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 import org.pragmatica.swim.GossipEncryptor;
+import org.pragmatica.swim.SwimError;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -66,6 +67,54 @@ class CoreSwimHealthDetectorStartLeakTest {
             assertThat(shared.port().hasReceiver())
                 .as("the shared port must hold no SWIM receiver when stop() arrived during Starting")
                 .isFalse();
+        }
+    }
+
+    /// #4329 on the shared port (#3899): a node stop stops the detector first and closes the QUIC server's socket later, without
+    /// waiting for a start still in flight. The late start then owns a protocol on a closed socket; it must still leave no receiver.
+    @Test
+    void stop_whileStarting_andTheSharedSocketClosedMeanwhile_leavesNoReceiver() throws Exception {
+        var clusterPort = ClusterTestPorts.freeClusterPort();
+        var detector = detectorFor(clusterPort);
+        var reachedBind = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+
+        try (var shared = SharedPortFixture.boundOn(clusterPort)) {
+            detector.afterBindForTest(() -> holdUntilReleased(reachedBind, release));
+
+            var start = CompletableFuture.supplyAsync(() -> detector.start(Option.some(shared.port()), GossipEncryptor.none())
+                                                                    .await());
+
+            assertThat(reachedBind.await(10, TimeUnit.SECONDS)).as("start() must reach the attached-transport gate").isTrue();
+            assertThat(shared.port().hasReceiver()).as("control: the start is attached while it is held").isTrue();
+
+            detector.stop();
+            shared.close();
+            release.countDown();
+            start.get(10, TimeUnit.SECONDS);
+
+            assertThat(detector.lifecycleState()).isInstanceOf(SwimHealthState.Stopped.class);
+            assertThat(shared.port().hasReceiver()).as("a closed shared port holds no SWIM receiver").isFalse();
+            assertThat(shared.port().boundPort().isEmpty()).as("and publishes no channel").isTrue();
+        }
+    }
+
+    /// The other side of the same window: the stop closed the socket BEFORE the start attached, so the start fails because of the
+    /// stop. A failed start runs `failNode` (production: `Runtime.halt(2)`), which must not cut a graceful stop short.
+    @Test
+    void start_failingAfterStopWasRequested_isANoOpSuccess_soTheStoppingNodeIsNotFailed() throws Exception {
+        var clusterPort = ClusterTestPorts.freeClusterPort();
+        var detector = detectorFor(clusterPort);
+
+        try (var shared = SharedPortFixture.boundOn(clusterPort)) {
+            detector.afterBindForTest(() -> stopThenFail(detector));
+
+            var started = detector.start(Option.some(shared.port()), GossipEncryptor.none())
+                                  .await();
+
+            assertThat(started.isSuccess()).as("a start that fails under a stop is a no-op success, got %s", started).isTrue();
+            assertThat(detector.lifecycleState()).isInstanceOf(SwimHealthState.Stopped.class);
+            assertThat(shared.port().hasReceiver()).as("and it leaves no receiver").isFalse();
         }
     }
 
@@ -127,6 +176,12 @@ class CoreSwimHealthDetectorStartLeakTest {
 
         assertThat(detector.isClosed()).isTrue();
         assertThat(detector.transportCreationsForTest()).as("a refused start must not even build a transport").isZero();
+    }
+
+    private static Result<Unit> stopThenFail(CoreSwimHealthDetector detector) {
+        detector.stop();
+
+        return SwimError.General.TRANSPORT_NOT_STARTED.result();
     }
 
     private static Result<Unit> holdUntilReleased(CountDownLatch reached, CountDownLatch release) {
