@@ -11,8 +11,10 @@ import java.util.TreeMap;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
+import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
+import org.pragmatica.aether.slice.dependency.VersionPattern;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
@@ -87,6 +89,15 @@ public sealed interface SliceOwnership {
             return new ReadWitness<>(key, Option.some(value));
         }
 
+        private boolean deploys() {
+            return ! value.registerOnly();
+        }
+
+        private Version version() {
+            return id().artifact()
+                     .version();
+        }
+
         private boolean declares(ArtifactBase base) {
             return value.blueprint()
                         .loadOrder()
@@ -123,7 +134,9 @@ public sealed interface SliceOwnership {
     /// The blueprint a new target of `artifact` names. None when no blueprint declares the slice, or when several do: versions of one blueprint
     /// are the same owner, different blueprints are not, and nothing here says which of them it is.
     ///
-    /// Among versions of one blueprint: the one that declares exactly `artifact`, then the last id.
+    /// Among versions of one blueprint, the first of these that tells them apart: one that deploys over one that is only registered, one that
+    /// declares exactly `artifact`, the highest version (a release above its pre-releases), the last id as text. The answer is the same whatever
+    /// order the records are read in.
     static Option<BlueprintId> declaringOwner(List<Declarer> declarers, Artifact artifact) {
         return ofOneBlueprint(declarers)
                ? Option.from(declarers.stream().max(ownerOrder(artifact))).map(Declarer::id)
@@ -139,8 +152,11 @@ public sealed interface SliceOwnership {
     }
 
     private static Comparator<Declarer> ownerOrder(Artifact artifact) {
-        return Comparator.<Declarer, Boolean> comparing(declarer -> declarer.declares(artifact)).thenComparing(declarer -> declarer.id()
-                                                                                                                                   .asString());
+        return Comparator.comparing(Declarer::deploys)
+                         .thenComparing(declarer -> declarer.declares(artifact))
+                         .thenComparing(Declarer::version, VersionPattern::compareVersions)
+                         .thenComparing(declarer -> declarer.id()
+                                                            .asString());
     }
 
     private static Option<BlueprintId> committedOwner(KVStore<AetherKey, AetherValue> store, ArtifactBase base) {
