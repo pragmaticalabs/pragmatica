@@ -552,7 +552,8 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     }
 
     /// The one judging place of the submission stamp (#4334), for committed and uncommitted batches alike. The submission is judged as a
-    /// whole, before its first mutation: one late write refuses all of it. A batch without commands writes nothing and needs no stamp.
+    /// whole, before its first mutation: one late command that would write refuses all of it. A late command its own fence refuses does not
+    /// ([#isJudged]): it returns its ordinary refusal and the rest of the batch applies. A batch without commands writes nothing and needs no stamp.
     /// `revision` is what a refusal carries: the one after the batch's own slot, because `committedRevision` is still one batch behind here.
     private <R> Result<List<R>> processCommands(Batch<KVCommand<K>> batch, long revision) {
         return batch.commands()
@@ -568,11 +569,80 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     }
 
     private Option<StaleSubmission> staleSubmission(Batch<KVCommand<K>> batch, ULID own, long revision) {
-        return Option.from(batch.commands()
-                                .stream()
-                                .flatMap(this::judgedKeys)
-                                .flatMap(key -> staleKey(key, own, revision).stream())
-                                .reduce(StaleSubmission::joined));
+        var commands = batch.commands();
+
+        return Option.from(IntStream.range(0,
+                                           commands.size())
+                                    .boxed()
+                                    .flatMap(index -> staleCommand(commands, index, own, revision).stream())
+                                    .reduce(StaleSubmission::joined));
+    }
+
+    /// The stamps are compared first, so the fences of a command that is not late are asked once, by its handler.
+    private Option<StaleSubmission> staleCommand(List<KVCommand<K>> commands, int index, ULID own, long revision) {
+        return Option.from(judgedKeys(commands.get(index)).flatMap(key -> staleKey(key, own, revision).stream())
+                                     .reduce(StaleSubmission::joined)).filter(_ -> isJudged(commands, index));
+    }
+
+    /// Whether the stamp judges the command at `index`: it would write, or its answer can change before its turn, because an earlier command of
+    /// the batch names a key it depends on. The fences are read before the first mutation, so only such a command can write although they
+    /// refuse it here.
+    private boolean isJudged(List<KVCommand<K>> commands, int index) {
+        var command = commands.get(index);
+
+        return wouldWrite(command) || dependsOnAny(command,
+                                                   commands.subList(0, index).stream().flatMap(KVStore::writtenKeys));
+    }
+
+    /// Whether the fences of `command` admit it on the storage as it is now. Asks the checks and never the handlers, which count and report a
+    /// refusal. A `Remove` is always judged; a `Get` and a `Noop` name no judged key.
+    @SuppressWarnings("unchecked")
+    private boolean wouldWrite(KVCommand<K> command) {
+        return switch (command) {
+            case Put<K, ?> put -> !(put.key() instanceof FencedWriteOnly) && putRefusal(put.key(), put.value()).isEmpty();
+            case KVCommand.FencedWrite<K, ?> write -> fencedRefusal((KVCommand.FencedWrite<K, V>) write).isEmpty();
+            case KVCommand.LeaderTransaction<K, ?> transaction -> refusalOf((KVCommand.LeaderTransaction<K, V>) transaction).isEmpty();
+            default -> true;
+        };
+    }
+
+    private static <K extends StructuredKey> boolean dependsOnAny(KVCommand<K> command, Stream<K> written) {
+        var read = Stream.concat(writtenKeys(command).flatMap(KVStore::keyAndItsGuards),
+                                 transactionReads(command))
+                         .collect(Collectors.toSet());
+
+        return written.anyMatch(read::contains);
+    }
+
+    /// A key and the other keys its fences read: the guard key of an [AssignmentGuarded] key, the holder key of a [HolderGuarded] one.
+    private static Stream<Object> keyAndItsGuards(StructuredKey key) {
+        var guard = key instanceof AssignmentGuarded guarded
+                    ? Stream.of(guarded.guardKey())
+                    : Stream.empty();
+        var holder = key instanceof HolderGuarded guarded
+                     ? guarded.holderKey().stream()
+                     : Stream.empty();
+
+        return Stream.concat(Stream.of(key), Stream.concat(guard, holder));
+    }
+
+    /// What a leader transaction reads besides its mutations: the committed leader and its witnesses.
+    private static Stream<Object> transactionReads(KVCommand<?> command) {
+        return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
+               ? Stream.concat(Stream.of(LeaderKey.INSTANCE),
+                               transaction.guards().stream().map(KVCommand.ReadWitness::key))
+               : Stream.empty();
+    }
+
+    private static <K extends StructuredKey> Stream<K> writtenKeys(KVCommand<K> command) {
+        return switch (command) {
+            case Put<K, ?> put -> Stream.of(put.key());
+            case KVCommand.FencedWrite<K, ?> write -> write.puts().stream().map(Put::key);
+            case KVCommand.LeaderTransaction<K, ?> transaction -> transaction.mutations().stream().map(KVCommand.Mutation::key);
+            case Remove<K> remove -> Stream.of(remove.key());
+            case Get<K> ignored -> Stream.empty();
+            case Noop<K> ignored -> Stream.empty();
+        };
     }
 
     private Option<StaleSubmission> staleKey(K key, ULID own, long revision) {
@@ -582,23 +652,27 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                      .map(stamp -> StaleSubmission.staleSubmission(key, stamp, revision));
     }
 
-    /// The keys whose stamp judges `command`: every key it writes, except a `Put` that merges into the present value ([#mergesInto]). A leader
-    /// transaction stores its replacement as written, so it has no exception.
+    /// The keys whose stamp judges `command`: every key it writes, except a `Put` that merges into the present value ([#mergesInto]) or repeats
+    /// a write-once one ([#repeatsWriteOnce]). A leader transaction stores its replacement as written, so it has no exception.
     private Stream<K> judgedKeys(KVCommand<K> command) {
         return switch (command) {
             case Put<K, ?> put -> judgedPutKeys(Stream.of(put));
             case KVCommand.FencedWrite<K, ?> write -> judgedPutKeys(write.puts().stream());
-            case KVCommand.LeaderTransaction<K, ?> transaction -> transaction.mutations().stream().map(KVCommand.Mutation::key);
-            case Remove<K> remove -> Stream.of(remove.key());
-            case Get<K> ignored -> Stream.empty();
-            case Noop<K> ignored -> Stream.empty();
+            default -> writtenKeys(command);
         };
     }
 
     private Stream<K> judgedPutKeys(Stream<? extends Put<K, ?>> puts) {
         return puts.filter(put -> !mergesInto(option(storage.get(put.key())),
                                               put.value()))
+                   .filter(put -> !repeatsWriteOnce(put))
                    .map(Put::key);
+    }
+
+    /// A `Put` of the committed value of a [WriteOnceKey]: it changes no value, and the recorded stamp never goes down.
+    private boolean repeatsWriteOnce(Put<K, ?> put) {
+        return put.key() instanceof WriteOnceKey && put.value()
+                                                       .equals(storage.get(put.key()));
     }
 
     @SuppressWarnings("unchecked")
@@ -1011,8 +1085,8 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                : incoming;
     }
 
-    /// Whether a `Put` of `incoming` merges into `committed` instead of replacing it. The stamp rule exempts exactly these puts (#4334): a
-    /// late merge loses nothing, and a present value of the same class is what makes it a merge.
+    /// Whether a `Put` of `incoming` merges into `committed` instead of replacing it. The stamp rule exempts these puts (#4334), beside the
+    /// ones of [#repeatsWriteOnce]: a late merge loses nothing, and a present value of the same class is what makes it a merge.
     private static boolean mergesInto(Option<?> committed, Object incoming) {
         return incoming instanceof GrowOnlyMergeable<?> && committed.filter(present -> present.getClass() == incoming.getClass())
                                                                     .isPresent();

@@ -30,7 +30,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.serialization.FrameworkCodecs.frameworkCodecs;
 
 /// The applier's submission-stamp rule (#4334): a Put or Remove whose stamp is below the key's stamp, its marker, or (for a key with
-/// neither) the floor of the evicted markers is refused, and one refusal refuses the whole submission. Each submission here has the number
+/// neither) the floor of the evicted markers is refused, and one refusal refuses the whole submission. A command its own fence refuses is
+/// not judged: it returns its ordinary refusal. Each submission here has the number
 /// of its stamp, so a LOWER number applied LATER is a late submission. T-numbers are the rows of the ticket's test table.
 class KVStoreSubmissionStampTest {
     private static final int MARKER_LIMIT = 65_536;
