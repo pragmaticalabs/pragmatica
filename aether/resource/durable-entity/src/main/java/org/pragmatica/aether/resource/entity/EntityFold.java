@@ -644,7 +644,8 @@ final class EntityFold {
     ///
     /// The floor is checked BEFORE the contents are copied and encoded (#1269). Checked after, as the
     /// driver's advancement guard alone did, every tick paid a full copy and encode of every folded
-    /// partition — owner and replica alike — only to discard it whenever the partition was idle.
+    /// partition — owner and replica alike — only to discard it whenever the partition was idle. A fold of a log since created again or
+    /// cut is refused there too (#1657): no floor bounds it, and it would be encoded on every tick until a read rebuilds it.
     ///
     /// The offset and the contents come from the SAME [FoldedPartition], and that is the entire reason this
     /// exists beside [#checkpointableThrough] and [#snapshot]. Read as two calls, a rebuild publishing
@@ -675,7 +676,7 @@ final class EntityFold {
         forgetCommittedImages(partition, data);
         var claim = committedClaim(partition, data);
 
-        return claim < 0L || claim <= notAbove
+        return claim < 0L || claim <= notAbove || !isCurrent(partition, data)
                ? Option.none()
                : candidate(partition, data, claim);
     }

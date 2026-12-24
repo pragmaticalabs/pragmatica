@@ -228,6 +228,27 @@ class EntityCheckpointDriverCoalescingTest {
         assertThat(substrate.saves.get()).as("an idle new log is not saved again").isEqualTo(2);
     }
 
+    /// The log is created again (or cut) and nothing reads the entity, so its fold is not rebuilt: a tick finds that out before copying it.
+    @Test
+    void tick_allocatesAlmostNothing_whenTheFoldIsOfAnEndedLog() {
+        var substrate = new CountingSubstrate(true);
+        var fold = populatedFold(substrate);
+        var driver = EntityCheckpointDriver.entityCheckpointDriver();
+
+        driver.register(KEYSPACE, 1, fold, substrate, OWNS_EVERY_PARTITION);
+        driver.tick();
+        substrate.cutGeneration += 2;
+
+        var before = allocatedBytes();
+
+        driver.tick();
+
+        var allocated = allocatedBytes() - before;
+
+        assertThat(substrate.saves.get()).as("the ended log is not saved again").isEqualTo(1);
+        assertThat(allocated).as("bytes a tick allocated for the fold of an ended log").isLessThan(IDLE_TICK_BUDGET);
+    }
+
     /// The log under the fold is replaced by an empty one, the fold is rebuilt from it and applies `records` new records.
     private static void startNewLog(CountingSubstrate substrate, EntityFold fold, int records) {
         substrate.cutGeneration += 2;

@@ -782,7 +782,7 @@ public final class StreamEntityLogSubstrate implements EntityLogSubstrate {
 
     /// BER: the block just written is deleted, since no pointer will name it (a delete the store keeps refusing leaks it, logged at WARN).
     /// The save answers success: the state it carried belongs to a log that is gone or cut, so there is nothing to retry. The driver
-    /// records the offset as written and saves the partition again once a claim passes it.
+    /// records the offset under the generation of that log, where it bounds no save of the log as it is now.
     private Promise<Unit> abandonSave(EntityCheckpointKey key, ClaimedBlock written) {
         LOG.info("Checkpoint of '{}' partition {} through {} is not published: the log was destroyed, created again or cut since its state was read",
                  key.keyspace(),
