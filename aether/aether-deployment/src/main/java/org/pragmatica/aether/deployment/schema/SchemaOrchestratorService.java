@@ -40,8 +40,6 @@ import org.pragmatica.aether.slice.repository.Location;
 import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
-import org.pragmatica.cluster.state.kvstore.KVCommand.LeaderTransaction;
-import org.pragmatica.cluster.state.kvstore.KVCommand.Mutation;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Put;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.WitnessedRemoval;
@@ -49,8 +47,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.db.migration.MigrationError;
 import org.pragmatica.db.migration.MigrationFence;
 import org.pragmatica.lang.Cause;
-import org.pragmatica.lang.Functions.Fn0;
-import org.pragmatica.lang.Functions.Fn2;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Functions.Fn3;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -154,6 +151,7 @@ public interface SchemaOrchestratorService {
 
 @SuppressWarnings({"JBCT-SEQ-01", "JBCT-UTIL-02"})
 class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
+    private static final String BEFORE_THE_DATABASE = "under the fence, before the database is touched";
     private static final Logger log = LoggerFactory.getLogger(SchemaOrchestratorServiceInstance.class);
     /// The audit logger `AetherNode`'s `AuditLog` writes to; a fence-level forced baseline is recorded there too.
     private static final Logger AUDIT = LoggerFactory.getLogger("org.pragmatica.aether.audit");
@@ -292,7 +290,7 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
         return executeUndoOrBaseline(datasourceName,
                                      version,
                                      "baseline",
-                                     (_, stage) -> baselineFenceCheck(datasourceName, version, force, stage),
+                                     _ -> baselineFenceCheck(datasourceName, version, force),
                                      (connector, scripts, owner) -> schemaManager.baseline(datasourceName,
                                                                                            version,
                                                                                            scripts,
@@ -320,7 +318,7 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
     private Promise<Unit> executeUndoOrBaseline(String datasourceName,
                                                 int requestedVersion,
                                                 String operation,
-                                                Fn2<Result<SchemaVersionValue>, SchemaVersionValue, String> fenceCheck,
+                                                Fn1<Result<SchemaVersionValue>, SchemaVersionValue> fenceCheck,
                                                 Fn3<Promise<AetherSchemaManager.SchemaResult>, SqlConnector, List<MigrationEntry>, BlueprintId> terminalOp) {
         var versionKey = SchemaVersionKey.schemaVersionKey(datasourceName);
 
@@ -348,126 +346,95 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
                            + " dispatch");
     }
 
+    /// #1736: everything after the first check works on the record that check admitted, and only that record is replaced.
     private Promise<Unit> runUndoOrBaseline(String datasourceName,
                                             int requestedVersion,
                                             String operation,
                                             SchemaVersionValue value,
-                                            Fn2<Result<SchemaVersionValue>, SchemaVersionValue, String> fenceCheck,
+                                            Fn1<Result<SchemaVersionValue>, SchemaVersionValue> fenceCheck,
                                             Fn3<Promise<AetherSchemaManager.SchemaResult>, SqlConnector, List<MigrationEntry>, BlueprintId> terminalOp) {
         var attemptToken = new Object();
 
-        return acquireLock(datasourceName, attemptToken).flatMap(_ -> fenceCheck.apply(value,
-                                                                                       "under the fence, before the database is touched")
-                                                                                .async())
-                          .flatMap(_ -> resolveMigrationScripts(datasourceName, value).flatMap(scripts -> provisionAndRun(datasourceName,
-                                                                                                                          scripts,
-                                                                                                                          value.owningBlueprint(),
-                                                                                                                          terminalOp).mapError(cause -> handleUndoOrBaselineTimeout(datasourceName,
-                                                                                                                                                                                    requestedVersion,
-                                                                                                                                                                                    operation,
-                                                                                                                                                                                    value,
-                                                                                                                                                                                    cause)))
-                                                               .flatMap(result -> recordOutcome(datasourceName,
-                                                                                                operation,
-                                                                                                value,
-                                                                                                fenceCheck,
-                                                                                                result))
-                                                               .flatMap(_ -> releaseLock(attemptToken))
-                                                               .replaceResult(result -> finalizeAttempt(datasourceName,
-                                                                                                        attemptToken,
-                                                                                                        result)));
+        return acquireLock(datasourceName, attemptToken).flatMap(_ -> admitUnderFence(datasourceName, value, fenceCheck).flatMap(admitted -> runAdmitted(datasourceName,
+                                                                                                                                                         requestedVersion,
+                                                                                                                                                         operation,
+                                                                                                                                                         admitted,
+                                                                                                                                                         terminalOp))
+                                                                                     .flatMap(_ -> releaseLock(attemptToken))
+                                                                                     .replaceResult(result -> finalizeAttempt(datasourceName,
+                                                                                                                              attemptToken,
+                                                                                                                              result)));
     }
 
-    /// #217 (v1617), #1736: the route checks the record's status BEFORE this fence, so the record is read again under it: before the
-    /// database is touched, and when the COMPLETED write is built. That write expects exactly the record this check returned
-    /// ([#recordOutcome]), so a migration armed after the check refuses it and the check runs again on what is stored.
+    /// A migration armed between the lock and this check had its own dispatch refused by the lock. FER: the refusal dispatches again,
+    /// and that runs only what is stored as PENDING.
+    private Promise<SchemaVersionValue> admitUnderFence(String datasourceName,
+                                                        SchemaVersionValue value,
+                                                        Fn1<Result<SchemaVersionValue>, SchemaVersionValue> fenceCheck) {
+        return fenceCheck.apply(value)
+                         .async()
+                         .onFailure(_ -> scheduleDispatch(datasourceName,
+                                                          calculateBackoff(1)));
+    }
+
+    private Promise<Unit> runAdmitted(String datasourceName,
+                                      int requestedVersion,
+                                      String operation,
+                                      SchemaVersionValue admitted,
+                                      Fn3<Promise<AetherSchemaManager.SchemaResult>, SqlConnector, List<MigrationEntry>, BlueprintId> terminalOp) {
+        return resolveMigrationScripts(datasourceName, admitted).flatMap(scripts -> provisionAndRun(datasourceName,
+                                                                                                    scripts,
+                                                                                                    admitted.owningBlueprint(),
+                                                                                                    terminalOp).mapError(cause -> handleUndoOrBaselineTimeout(datasourceName,
+                                                                                                                                                              requestedVersion,
+                                                                                                                                                              operation,
+                                                                                                                                                              admitted,
+                                                                                                                                                              cause)))
+                                      .flatMap(result -> recordOutcome(datasourceName, operation, admitted, result));
+    }
+
+    /// #217 (v1617), #1736: the route checks the record's status BEFORE this fence, so the record is read again under it, before the
+    /// database is touched. The record this returns is the only one the attempt writes over ([#recordOutcome]), `force` or not: a
+    /// migration armed afterwards stands and is dispatched.
     ///
-    /// `force` proceeds anyway and writes the audit line the route writes for its own override.
-    private Result<SchemaVersionValue> baselineFenceCheck(String datasourceName,
-                                                          int version,
-                                                          boolean force,
-                                                          String stage) {
-        return committedRecord(datasourceName).toResult(schemaRecordVanished(datasourceName, "baseline"))
-                              .flatMap(current -> admitBaseline(current, version, force, stage));
+    /// `force` proceeds over a migration in flight and writes the audit line of that override.
+    private Result<SchemaVersionValue> baselineFenceCheck(String datasourceName, int version, boolean force) {
+        return SchemaRecordWrite.committedRecord(kvStore, datasourceName)
+                                .toResult(schemaRecordVanished(datasourceName, "baseline"))
+                                .flatMap(current -> admitBaseline(current, version, force));
     }
 
-    private static Result<SchemaVersionValue> admitBaseline(SchemaVersionValue current,
-                                                            int version,
-                                                            boolean force,
-                                                            String stage) {
+    private static Result<SchemaVersionValue> admitBaseline(SchemaVersionValue current, int version, boolean force) {
         return switch (current.status()) {
             case COMPLETED, FAILED -> Result.success(current);
             case PENDING, MIGRATING, UNKNOWN -> force
-                                                ? forcedBaseline(current, version, stage)
+                                                ? forcedBaseline(current, version)
                                                 : SchemaError.BaselineOverInFlightMigration.baselineOverInFlightMigration(current.datasourceName(),
                                                                                                                           current.status(),
-                                                                                                                          stage).result();
+                                                                                                                          BEFORE_THE_DATABASE).result();
         };
     }
 
-    private static Result<SchemaVersionValue> forcedBaseline(SchemaVersionValue overridden, int version, String stage) {
-        AUDIT.warn("SCHEMA_BASELINE_FORCED datasource={} version={} overriddenStatus={} stage={}",
+    private static Result<SchemaVersionValue> forcedBaseline(SchemaVersionValue overridden, int version) {
+        AUDIT.warn("SCHEMA_BASELINE_FORCED datasource={} version={} overriddenStatus={}",
                    overridden.datasourceName(),
                    version,
-                   overridden.status(),
-                   stage);
+                   overridden.status());
 
         return Result.success(overridden);
     }
 
     /// #1736: an undo has no override, so it writes only over the record it started from.
-    private Result<SchemaVersionValue> undoFenceCheck(SchemaVersionValue read, String stage) {
-        return stillCommitted(List.of(read), "undo " + stage);
+    private Result<SchemaVersionValue> undoFenceCheck(SchemaVersionValue read) {
+        return SchemaRecordWrite.stillCommitted(kvStore, List.of(read), "undo " + BEFORE_THE_DATABASE);
     }
 
-    private Option<SchemaVersionValue> committedRecord(String datasourceName) {
-        return kvStore.get(SchemaVersionKey.schemaVersionKey(datasourceName))
-                      .filter(SchemaOrchestratorServiceInstance::isSchemaVersionValue)
-                      .map(SchemaVersionValue.class::cast);
-    }
-
-    private Result<SchemaVersionValue> stillCommitted(List<SchemaVersionValue> own, String stage) {
-        var datasourceName = own.getFirst().datasourceName();
-
-        return committedRecord(datasourceName).filter(own::contains)
-                              .toResult(SchemaError.SchemaRecordMoved.schemaRecordMoved(datasourceName, stage));
-    }
-
-    /// #1736: replaces the schema record with `updated` in one leader transaction that expects exactly the stored record, which must be
-    /// one of `own` (the records this operation read or wrote). A refused write reads the store again: under a new leader it is
-    /// submitted again, and over a record that moved it fails with [SchemaError.SchemaRecordMoved] and writes nothing.
     private Promise<Unit> replaceRecord(List<SchemaVersionValue> own, SchemaVersionValue updated) {
-        return submitRecord(updated, () -> stillCommitted(own, "before " + updated.status() + " is written"));
+        return replaceRecord(own, updated, "before " + updated.status() + " is written");
     }
 
-    /// `admitted` reads the record the write replaces; it runs again after every refused submission.
-    private Promise<Unit> submitRecord(SchemaVersionValue updated, Fn0<Result<SchemaVersionValue>> admitted) {
-        return SliceTargetFence.submit(recordWriteName(updated),
-                                       cluster::apply,
-                                       () -> admitted.apply()
-                                                     .flatMap(current -> recordWrite(current, updated)))
-                               .mapError(cause -> recordWriteFailure(updated.datasourceName(),
-                                                                     cause));
-    }
-
-    /// The fence's own refusals name a slice target; an operator of a schema route reads a schema text.
-    private static Cause recordWriteFailure(String datasourceName, Cause cause) {
-        return cause instanceof SliceTargetFence.SliceTargetFenceError
-               ? SchemaError.SchemaRecordNotWritten.schemaRecordNotWritten(datasourceName, cause)
-               : cause;
-    }
-
-    private Result<LeaderTransaction<AetherKey, AetherValue>> recordWrite(SchemaVersionValue expected,
-                                                                          SchemaVersionValue updated) {
-        var mutation = new Mutation<AetherKey, AetherValue>(SchemaVersionKey.schemaVersionKey(updated.datasourceName()),
-                                                            Option.some(expected),
-                                                            Option.some(updated));
-
-        return SliceTargetFence.transaction(kvStore, List.of(), List.of(mutation));
-    }
-
-    private static String recordWriteName(SchemaVersionValue updated) {
-        return "schema record of '" + updated.datasourceName() + "' to " + updated.status();
+    private Promise<Unit> replaceRecord(List<SchemaVersionValue> own, SchemaVersionValue updated, String stage) {
+        return SchemaRecordWrite.replace(kvStore, cluster::apply, own, updated, stage);
     }
 
     /// #543/#832 review round 1 BLOCKING 3: `provisionAndRun`'s manager call had no bound, unlike
@@ -533,12 +500,11 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
     /// history table it is supposed to describe. `attemptCount` resets to 0: a completed undo or
     /// baseline is a fresh terminal state, not a retry of anything.
     ///
-    /// #1736: the write expects the record the final check returned, so check and write are one step for the applier. A refused write
-    /// runs the check again on the stored record.
+    /// #1736: the write expects `admitted`, the record the check before the database returned, so a record that changed since then
+    /// refuses the write and stands.
     private Promise<Unit> recordOutcome(String datasourceName,
                                         String operation,
-                                        SchemaVersionValue value,
-                                        Fn2<Result<SchemaVersionValue>, SchemaVersionValue, String> fenceCheck,
+                                        SchemaVersionValue admitted,
                                         AetherSchemaManager.SchemaResult result) {
         log.info("Schema {} for '{}' complete: {} script(s) applied, now at version {}",
                  operation,
@@ -549,16 +515,15 @@ class SchemaOrchestratorServiceInstance implements SchemaOrchestratorService {
                                                             result.currentVersion(),
                                                             lastMigrationFor(operation, result),
                                                             SchemaStatus.COMPLETED,
-                                                            value.artifactCoords(),
-                                                            value.owningBlueprint(),
+                                                            admitted.artifactCoords(),
+                                                            admitted.owningBlueprint(),
                                                             0,
                                                             reachedBy(operation));
 
-        return submitRecord(updated,
-                            () -> fenceCheck.apply(value,
-                                                   "under the fence, before COMPLETED is written; the database " + operation
-                                                  + " already ran")).mapError(cause -> continueFromStored(datasourceName,
-                                                                                                          cause));
+        return replaceRecord(List.of(admitted),
+                             updated,
+                             "before COMPLETED is written; the database " + operation + " already ran").mapError(cause -> continueFromStored(datasourceName,
+                                                                                                                                             cause));
     }
 
     /// #834: the outcome of an undo or baseline is the version an operator left behind, and a republish declaring a higher one is

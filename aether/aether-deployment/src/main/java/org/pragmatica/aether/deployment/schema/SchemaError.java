@@ -172,15 +172,16 @@ public sealed interface SchemaError extends Cause {
 
     /// #1736: the write of the schema record could not be made: no core leader is committed, or other writes refused every submission. The
     /// stored record stands. HTTP 503: the same request can succeed once a leader is committed.
-    record SchemaRecordNotWritten(String datasource, Cause origin) implements SchemaError, Cause.Wrapped, HttpStatusAware {
-        public static SchemaRecordNotWritten schemaRecordNotWritten(String datasource, Cause origin) {
-            return new SchemaRecordNotWritten(datasource, origin);
+    record SchemaRecordNotWritten(String datasource, String stage, Cause origin) implements SchemaError, Cause.Wrapped, HttpStatusAware {
+        public static SchemaRecordNotWritten schemaRecordNotWritten(String datasource, String stage, Cause origin) {
+            return new SchemaRecordNotWritten(datasource, stage, origin);
         }
 
         @Override
         public String message() {
             return "Schema record for datasource '" + datasource
-                 + "' was not written: no core leader is committed, or concurrent changes refused every attempt; retry shortly";
+                 + "' was not written (" + stage
+                 + "): no core leader is committed, or concurrent changes refused every attempt; retry shortly";
         }
 
         @Override
