@@ -686,7 +686,10 @@ public final class AhsePartitionStorage implements PartitionStorage {
     }
 
     /// The one call that writes an anchor of a partition, for a seal, a reclaim, a restart and an open alike.
-    private static Promise<Unit> writeEncoded(StorageInstance storage, AnchorName anchorName, long version, byte[] anchor) {
+    private static Promise<Unit> writeEncoded(StorageInstance storage,
+                                              AnchorName anchorName,
+                                              long version,
+                                              byte[] anchor) {
         return storage.putReclaimAnchor(anchorName, version, anchor);
     }
 
