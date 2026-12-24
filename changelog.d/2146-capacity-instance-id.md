@@ -5,5 +5,6 @@
 - If a clear cannot list the machines at the provider, the clear now fails and the slot stays taken. Before, the clear gave the slot back. `[verified: CapacityControlledLifecycleTest.java operatorClear_whoseListingFails_isRefusedAndKeepsTheSlot]`
 - An observed reservation without a recorded id gets it from the next listing that shows its instance; until then it is not released by an empty listing. `[verified: CapacityControlledLifecycleTest.java aListingRecordsTheMissingInstance_*]`
 - Nothing changes for a node the operator started: its reservation records no instance and is released as before. `[verified: CapacityControlledLifecycleTest.java *_ofAnExternalNode_*, aListingOf*ExternalNode_*]`
-- Limit: a node's reservation holds one instance id. If the provider's listing shows only another instance for that node, and that instance then loses its label, the slot is given back while that second instance is still running.
+- Limit: a node's reservation holds one instance id. If the provider's listing shows only another instance for that node, and that instance then loses its label, the slot is given back while that second instance is still running. So one machine more than the limit may be running, and it is found again only by looking at the provider's list of machines.
+- Limit: On AWS, a machine that is `shutting-down` already counts as terminated, so its slot can be given back while the machine is still stopping.
 - `CapacityReservationValue` has a fifth field on the wire (`instanceId`); the wire generation is unchanged.
