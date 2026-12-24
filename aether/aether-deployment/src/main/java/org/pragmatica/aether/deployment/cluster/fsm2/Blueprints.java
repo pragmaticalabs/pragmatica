@@ -109,12 +109,13 @@ public sealed interface Blueprints {
         return declare(m, ctx, id, slices, true);
     }
 
-    /// The put is a rollback's restore, also of a blueprint deleted meanwhile: its attempt has ended, and a publish brings a new one.
+    /// The put is a rollback's restore, also of a blueprint deleted meanwhile: its attempt has ended, and a publish brings a new one. A delete
+    /// that took the outcome along leaves the apply that recorded the value as its previous one; the rollback removes that apply after this put.
     private static boolean restored(ClusterModel m, BlueprintId id, AppBlueprintValue value, Routes.Put put) {
-        return put == Routes.Put.RESTORED || m.outcomes.get(id)
-                                                       .filter(outcome -> outcome.describesAttempt(value.attemptId()))
-                                                       .filter(outcome -> outcome.status() != DeploymentOutcomeStatus.IN_PROGRESS)
-                                                       .isPresent();
+        return put == Routes.Put.RESTORED || Outcomes.isPreviousOfAnApply(m, value) || m.outcomes.get(id)
+                                                                                                 .filter(outcome -> outcome.describesAttempt(value.attemptId()))
+                                                                                                 .filter(outcome -> outcome.status() != DeploymentOutcomeStatus.IN_PROGRESS)
+                                                                                                 .isPresent();
     }
 
     /// #4049: the published blueprint that overtook `value` on `base`: the last one published after it that declares the base. The re-drive and

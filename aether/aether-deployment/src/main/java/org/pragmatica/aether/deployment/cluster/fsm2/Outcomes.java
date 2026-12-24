@@ -368,6 +368,14 @@ public sealed interface Outcomes {
         return m;
     }
 
+    /// `value` is what an apply overwrote, so a put of exactly this value is the rollback of that apply: a publish is stamped anew.
+    static boolean isPreviousOfAnApply(ClusterModel m, AppBlueprintValue value) {
+        return m.applies.values()
+                        .stream()
+                        .anyMatch(apply -> apply.previous()
+                                                .equals(Option.some(value)));
+    }
+
     /// R-4.1.2: `previous` is the same-id value the attempt overwrote, or the blueprint of the prior committed version
     /// (a different id), or none, which means delete. A same-id restore carries the rolled-back attempt's id so the
     /// ROLLED_BACK terminal attributes to the committed blueprint and closes it (#972); a different-id restore keeps its own
