@@ -518,13 +518,14 @@ class ScopeTest(unittest.TestCase):
 class LightRunTest(unittest.TestCase):
     """What a light run does to each job: no test step runs, every required name still posts success with a line saying why,
     and the checks that exist only on a pull request keep running."""
-    GUARD = "needs.push-dedupe.outputs.light != 'true'"
+    GUARD = "needs.push-dedupe.outputs.no_tests != 'true'"
+    OWN_GUARD = {"build-and-test": "needs.push-dedupe.outputs.light != 'true'",   # its groups run on a documentation change
+                 "stub-suites": "needs.push-dedupe.outputs.docs_only != 'true'"}  # the steps a light run keeps
     WHY = "Say why nothing is tested here"
     REPORT_WHY = ["build-and-test", "forge-tests", "stub-suites", "ember-shard", "consensus-shard"]
     KEPT = {"stub-suites": {"Checkout code", "Tools the suites use", "Integration test lint", "Flake allow-list does not grow",
                             "No .temper paths in the PR"},
             "build-and-test": {"Static gates and every test group passed"}}
-    PUSH_ONLY = "github.event_name == 'push'"
 
     @classmethod
     def setUpClass(cls):
@@ -539,21 +540,61 @@ class LightRunTest(unittest.TestCase):
         self.assertIn("light: ${{ steps.scope.outputs.light }}", block)
         self.assertIn("PR: ${{ github.event.pull_request.number }}", block)
 
-    def test_every_other_step_of_a_reporting_job_is_skipped_on_a_light_run(self):
+    def test_every_other_step_of_a_reporting_job_is_skipped_by_one_switch(self):
         for job in self.REPORT_WHY:
+            switch = "light" if job == "build-and-test" else "no_tests"
             for name, step in self.steps(job).items():
                 condition = re.search(r"^        if: (.*)$", step, re.M)
                 condition = condition.group(1) if condition else ""
                 with self.subTest(job=job, step=name):
                     if name == self.WHY:
-                        self.assertIn("needs.push-dedupe.outputs.light == 'true'", condition)
+                        self.assertEqual(condition, f"needs.push-dedupe.outputs.{switch} == 'true'")
                         self.assertIn("::notice::", step)
-                    elif name in self.KEPT.get(job, set()) or self.PUSH_ONLY in condition:
+                    elif name in self.KEPT.get(job, set()):
                         self.assertNotIn("outputs.light", condition)
+                        self.assertNotIn("outputs.no_tests", condition)
+                        if job == "stub-suites":
+                            self.assertIn(self.OWN_GUARD[job], condition)
                     else:
-                        self.assertIn(self.GUARD, condition)
+                        self.assertIn(self.OWN_GUARD[job] if job == "build-and-test" else self.GUARD, condition)
             self.assertIn(self.WHY, self.steps(job))
             self.assertLessEqual(self.KEPT.get(job, set()), set(self.steps(job)))
+
+    def test_no_tests_is_true_for_either_reason_and_a_missing_answer_runs_everything(self):
+        expression = re.search(r"^      no_tests: \$\{\{(.*)\}\}$", self.jobs["push-dedupe"], re.M).group(1)
+        for docs, light, expected in (("true", "false", True), ("false", "true", True), ("true", "true", True),
+                                      ("false", "false", False), ("", "", False), (None, None, False)):
+            steps = {"docs": {"outputs": {"docs_only": docs}}, "scope": {"outputs": {"light": light}}}
+            with self.subTest(docs=docs, light=light):
+                self.assertIs(bool(Expression(expression, {"steps": steps}, {}).value()), expected)
+
+    def test_the_line_names_the_reason(self):
+        for job in ("forge-tests", "stub-suites", "ember-shard", "consensus-shard"):
+            step = self.steps(job)[self.WHY]
+            message = re.search(r"\$\{\{(.*?)\}\}", step).group(1)
+            for docs, word in (("true", "documentation only"), ("false", "label full-ci")):
+                context = {"needs": {"push-dedupe": {"outputs": {"docs_only": docs}}}}
+                with self.subTest(job=job, docs=docs):
+                    self.assertIn(word, Expression(message, context, {}).value())
+
+    def test_every_required_name_is_posted_under_every_verdict(self):
+        for docs in ("false", "true"):
+            for light in ("false", "true"):
+                dedupe = {"result": "success", "outputs": {"skip": "false", "skip_tests": "false", "docs_only": docs,
+                                                           "light": light}}
+                outcomes = {i: j.outcome(pull_request(draft=False), dedupe) for i, j in workflow_jobs("ci.yml").items()}
+                skipped = {i for i, (runs, _) in outcomes.items() if not runs}
+                with self.subTest(docs=docs, light=light):
+                    self.assertLessEqual(skipped, {"test-group", "quarantine"})
+                    for name in ("build-and-test", "forge-tests", "stub-suites"):
+                        self.assertEqual(outcomes[name], (True, name))
+
+    def test_a_required_job_is_never_skipped_for_a_light_run(self):
+        for ident, block in self.jobs.items():
+            condition = re.search(r"(?m)^    if: .*$", block)
+            if condition and re.search(r"outputs\.(light|no_tests)", condition.group()):
+                with self.subTest(job=ident):
+                    self.assertEqual(ident, "test-group")
 
     def test_the_test_groups_are_skipped_whole(self):
         dedupe = {"result": "success", "outputs": {"skip": "false", "skip_tests": "false", "light": "true"}}
@@ -564,6 +605,7 @@ class LightRunTest(unittest.TestCase):
         for job in ("static-gates", "quarantine", "deps-prime"):
             with self.subTest(job=job):
                 self.assertNotIn("outputs.light", self.jobs[job])
+                self.assertNotIn("outputs.no_tests", self.jobs[job])
 
     def gate(self, static, groups, light):
         """build-and-test's verdict step, executed with the expressions filled in."""
