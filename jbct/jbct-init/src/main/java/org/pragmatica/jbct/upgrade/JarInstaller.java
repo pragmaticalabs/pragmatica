@@ -258,14 +258,14 @@ public final class JarInstaller {
 
     /// Why a downloaded JAR was refused.
     public sealed interface ChecksumError extends Cause {
-        record SumsUnavailable(String jarName, Cause reason) implements ChecksumError {
-            public static SumsUnavailable sumsUnavailable(String jarName, Cause reason) {
-                return new SumsUnavailable(jarName, reason);
+        record SumsUnavailable(String jarName, Cause origin) implements ChecksumError, Cause.Wrapped {
+            public static SumsUnavailable sumsUnavailable(String jarName, Cause origin) {
+                return new SumsUnavailable(jarName, origin);
             }
 
             @Override
             public String message() {
-                return jarName + " refused: could not download " + SUMS_FILE + " (" + reason.message() + ")";
+                return jarName + " refused: could not download " + SUMS_FILE + " (" + origin.message() + ")";
             }
         }
 
