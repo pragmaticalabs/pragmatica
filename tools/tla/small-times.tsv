@@ -52,6 +52,13 @@ DHTDepartureDrain	report	191	-	CI run 50001094739 / 50004357017 / 50010121689 (r
 DHTDepartureDrain	nodeliverer	1	-	CI run 50001094739 / 50004357017 / 50010121689 (row seconds in the job log)
 DHTDepartureDrain	flapcode	10	-	CI run 50001094739 / 50004357017 / 50010121689 (row seconds in the job log)
 DHTDepartureDrain	flap	1	-	CI run 50001094739 / 50004357017 / 50010121689 (row seconds in the job log)
+DHTDepartureDrain	closed	160	-	estimate, no run yet (#3256): replace with the seconds of the first green run
+DHTDepartureDrain	closereach	10	-	estimate, no run yet (#3256): replace with the seconds of the first green run
+DHTDepartureDrain	closewaves	60	-	estimate, no run yet (#3256): replace with the seconds of the first green run
+DHTDepartureDrain	closenolearn	5	-	estimate, no run yet (#3256): replace with the seconds of the first green run
+DHTDepartureDrain	closelate	5	-	estimate, no run yet (#3256): replace with the seconds of the first green run
+DHTDepartureDrain	noclose	5	-	estimate, no run yet (#3256): replace with the seconds of the first green run
+DHTDepartureDrain	nackasack	5	-	estimate, no run yet (#3256): replace with the seconds of the first green run
 Fsm2Leader	codeA_resume_inv	123	-	CI run 50001094739 / 50004357017 / 50010121689 (row seconds in the job log)
 Fsm2Leader	mut_noruleo_resume	8	-	CI run 50001094739 / 50004357017 / 50010121689 (row seconds in the job log)
 Fsm2Leader	codeA_inv	80	-	CI run 50001094739 / 50004357017 / 50010121689 (row seconds in the job log)

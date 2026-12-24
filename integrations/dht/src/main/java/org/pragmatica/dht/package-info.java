@@ -24,8 +24,8 @@
 /// passing config says no violation exists within its constants.
 ///
 /// What the model leaves out, so a pass says nothing about it: the survivor-side rebalance ([DHTRebalancer#onNodeRemoved]),
-/// anti-entropy, joins, deletes and versions (one key, one value), the page windows except as the `Deadline` switch, the
-/// at-risk events except as the `delivered` report, node crashes, and the failures that halt a page with its keys at risk
+/// anti-entropy, joins, client writes (that the close refuses them, and waits for those in progress, is pinned by Java tests),
+/// deletes and versions (one key, one value), the page windows except as the `Deadline` switch, the at-risk events except as the `delivered` report, node crashes, and the failures that halt a page with its keys at risk
 /// (a page read that fails, an encode failure, an inventory not enumerated in time: in the abstract each is the `Deadline`
 /// arm, which `abandon` shows red). The two left-out copy paths act in opposite directions:
 /// - The survivor-side rebalance only ADDS copies: the primary replica pushes the key to its co-replicas. It needs a copy on a
@@ -130,13 +130,19 @@
 /// \*   lostleaves - a target that refused with a "draining" nack joins the pusher's leaving set (DeparturePushRun.leavingSet), so
 /// \*               the re-plan that follows picks the next node; without it, the refused target stays the key's deliverer, is
 /// \*               never paged again, and the key has no target until the drain set names it (`closenolearn`, red)
+/// \*   closefirst - the close comes before the first inventory, and a write in progress at the close is waited for
+/// \*               (DHTRebalancer.pushOnDeparture), so the inventory holds every key the store will ever hold; without it (with
+/// \*               `close`), a page can still land between the inventory and the close (phase "listed", action Close), and the
+/// \*               exit re-read does not add its key (`closelate`, red). A close that did not wait would look the same here
+/// \*   nackrefuses - a "draining" nack is a refusal; without it (with `close`), it counts as an ack of a page and as a passed
+/// \*               probe (`nackasack`, red)
 /// \* A known-bad models the code its defect lived in, so a fix named after it stays off there: every fail row that drops a
 /// \* fix, and `waves`, omits replan, exit and revoke (#3580: with exit on, emptyset, nocodrain and waves find no violation
-/// \* in 900 s; with replan or revoke alone on, each still fails).
+/// \* in 900 s, measured when the exit re-read could still add a key; with replan or revoke alone on, each still fails).
 /// CONSTANTS N, RF, MaxDrain, MaxStale, Waves, Deadline, HaltFair, Flap, Fixed
 ///
 /// AllFixes == {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
-///              "replan", "exit", "revoke", "close", "lostleaves"}
+///              "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "nackrefuses"}
 /// ASSUME Fixed \subseteq AllFixes /\ Flap \in {"none", "peer", "self", "settle"}
 /// Fix(f) == f \in Fixed
 ///
@@ -153,10 +159,10 @@
 ///     pruned,     \* pruned[n]: nodes removed from n's ring (DEPARTING edge or NodeRemoved); n's ring is Nodes \ pruned[n]
 ///     flapped,    \* flapped[n]: stale nodes n has already seen enter DEPARTING (one flap each)
 ///     store,      \* store[n]: n holds the key
-///     phase,      \* "member" | "draining" (commanded) | "pushing" (the run started) | "halted"
+///     phase,      \* "member" | "draining" (commanded) | "listed" (`closelate`) | "pushing" (the run started) | "halted"
 ///     view,       \* view[d]: DeparturePushRun.view, the ring d observed at its last re-plan (V)
 ///     leaving,    \* leaving[d]: DeparturePushRun.observedLeaving, the leaving set of that observation (L)
-///     inv,        \* inv[d]: the key is in DeparturePushRun.inventory (enumerated at start, re-read at an exit)
+///     inv,        \* inv[d]: the key is in DeparturePushRun.inventory (enumerated at start; an exit re-read only drops keys)
 ///     rfAt,       \* rfAt[d]: the replication factor the push was built with
 ///     pages,      \* registered, unacknowledged, live departure pages [from, to]
 ///     claimed,    \* claimed[d]: the targets planned so far (read only without `replan`: the code before #3576)
@@ -219,6 +225,8 @@
 /// Excl(d) == (IF Fix("codrain") THEN known[d] ELSE {}) \cup (IF Fix("lostleaves") THEN lost[d] ELSE {}) \cup {d}
 /// \* A node whose push has started has closed its store (#3256): it refuses pages and probes with a "draining" nack.
 /// Closed(t) == Fix("close") /\ phase[t] = "pushing"
+/// \* A closed node's answer that d takes as a refusal: the page or probe is not acknowledged.
+/// Refuses(t) == Closed(t) /\ Fix("nackrefuses")
 /// \* A refusal re-plans (holderLost -> reconcile): the last observation does not yet hold a refused target as leaving.
 /// Relearn(d) == Fix("lostleaves") /\ lost[d] \ leaving[d] # {}
 /// \* The holders d counts in the observation of ring R: DeparturePushRun.safe asks V and the tenure, so a holder outside R
@@ -228,7 +236,7 @@
 /// SafeBy(d, R, excl) == {t \in Held(d, R) : ~Fix("deliverer") \/ t \in Deliverers(R, d, excl, rfAt[d])}
 /// \* ... and Safe at a close: such a holder passes a probe sent after its ack (safe(key, target, true), probeTargets,
 /// \* uncoveredHolders); a halted node answers nothing, and a closed one refuses the probe.
-/// SafeAt(d, R, excl) == \E t \in SafeBy(d, R, excl) : phase[t] # "halted" /\ ~Closed(t)
+/// SafeAt(d, R, excl) == \E t \in SafeBy(d, R, excl) : phase[t] # "halted" /\ ~Refuses(t)
 /// \* DeparturePushRun.claimExit: no live page of d, and the key of its inventory Safe in the last observation (owed(false), no
 /// \* probe). Only then does the exit re-read the inventory and re-plan (afterReread).
 /// Claim(d) ==
@@ -238,7 +246,10 @@
 /// ExitL(d) == IF Fix("replan") THEN Excl(d) ELSE leaving[d]
 /// \* The exit closes (probeTargets, probe, closeIfClean) when the key, re-read from the store, is Safe through a probe in the
 /// \* observation its re-plan takes; pages that re-plan registers are dropped by the close.
-/// ExitSafe(d) == store[d] => SafeAt(d, Ring(d), ExitL(d))
+/// \* DeparturePushRun.afterReread: the re-read keeps a key of the first inventory that the store still holds. It adds none: a
+/// \* key that reached the store after that inventory is not seen (the code relies on the close to admit no such key).
+/// Reread(d) == inv[d] /\ store[d]
+/// ExitSafe(d) == Reread(d) => SafeAt(d, Ring(d), ExitL(d))
 ///
 /// \* DHTAntiEntropy.acceptDeparturePush: the sender is departing in t's view, or a current replica of the key in t's ring.
 /// Accepted(t, d) == ~Fix("accept") \/ Departing(t, d) \/ d \in Cur(t)
@@ -309,7 +320,7 @@
 ///           \/ Flap = "settle" /\ \E o \in Nodes, x \in stale : phase[o] # "halted" /\ x \in pruned[o]
 ///
 /// Next ==
-///     \/ \E d \in Nodes : Command(d) \/ Replan(d) \/ Halt(d)
+///     \/ \E d \in Nodes : Command(d) \/ Close(d) \/ Replan(d) \/ Halt(d)
 ///     \/ \E n \in Nodes : LearnDrain(n)
 ///     \/ \E o, x \in Nodes : DepartingEdge(o, x) \/ Recover(o, x) \/ Removed(o, x)
 ///     \/ \E d, t \in Nodes : Deliver(d, t)
@@ -317,7 +328,7 @@
 /// \* A commanded drainer starts, re-plans on each trigger and halts once its push resolves; every live node eventually
 /// \* receives the drain set and sees every drainer enter DEPARTING and, once halted, removed; a page that can be delivered
 /// \* eventually is. A stale entry's flap is not fair: it may never happen, but a flap that happened is recovered (the entry
-/// \* reaches MEMBER again).
+/// \* reaches MEMBER again). Close is not fair: only `closelate` enables it, and that row checks safety only.
 /// Fairness ==
 ///     /\ \A d \in Nodes : WF_vars(Command(d)) /\ WF_vars(Replan(d)) /\ WF_vars(HaltFair /\ Halt(d))
 ///     /\ \A n \in Nodes : WF_vars(LearnDrain(n))
@@ -330,7 +341,7 @@
 /// \* -- Properties --
 /// TypeOK ==
 ///     /\ drainers \subseteq Nodes /\ stale \subseteq Nodes /\ drainSet \subseteq Nodes
-///     /\ phase \in [Nodes -> {"member", "draining", "pushing", "halted"}]
+///     /\ phase \in [Nodes -> {"member", "draining", "listed", "pushing", "halted"}]
 ///     /\ store \in [Nodes -> BOOLEAN]
 ///     /\ lost \in [Nodes -> SUBSET Nodes]
 ///     /\ \A p \in pages : p.from \in Nodes /\ p.to \in Nodes
@@ -529,7 +540,7 @@
 ///           HaltFair = TRUE
 ///           Flap = "peer"
 ///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "primary", "deliverer", "namedself",
-///                    "replan", "exit", "revoke", "close", "lostleaves"}
+///                    "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "nackrefuses"}
 /// INVARIANT NoLastCopyLoss
 /// INVARIANT ReportTruthful
 /// INVARIANT ReceiverAgrees
@@ -711,7 +722,37 @@
 ///           HaltFair = TRUE
 ///           Flap = "peer"
 ///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
-///                    "replan", "exit", "revoke", "close"}
+///                    "replan", "exit", "revoke", "close", "closefirst", "nackrefuses"}
+/// INVARIANT NoLastCopyLoss
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:closelate
+/// CONSTANTS Waves = TRUE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "peer"
+///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
+///                    "replan", "exit", "revoke", "close", "lostleaves", "nackrefuses"}
+/// INVARIANT NoLastCopyLoss
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:noclose
+/// CONSTANTS Waves = TRUE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "peer"
+///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
+///                    "replan", "exit", "revoke", "lostleaves", "closefirst", "nackrefuses"}
+/// INVARIANT NoLastCopyLoss
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:nackasack
+/// CONSTANTS Waves = TRUE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "peer"
+///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
+///                    "replan", "exit", "revoke", "close", "lostleaves", "closefirst"}
 /// INVARIANT NoLastCopyLoss
 /// ```
 package org.pragmatica.dht;

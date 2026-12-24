@@ -508,7 +508,7 @@ final class DeparturePushRun {
     ///     LET R    == Ring(d)
     ///         excl == Excl(d)
     ///         rf   == IF start THEN RFOf(R) ELSE rfAt[d]
-    ///         own  == IF start \/ exit THEN store[d] ELSE inv[d]
+    ///         own  == IF start THEN store[d] ELSE IF exit THEN Reread(d) ELSE inv[d]
     ///         held == Held(d, R)
     ///         tgts == IF own THEN DrainTargets(R, d, excl, rf) ELSE {}
     ///     IN /\ view' = [view EXCEPT ![d] = R]
@@ -548,10 +548,12 @@ final class DeparturePushRun {
     ///     /\ phase[d] \in {"draining", "pushing"}
     ///     /\ LET start == phase[d] = "draining"
     ///            exit  == Fix("exit") /\ ~start /\ Claim(d) /\ ~ExitSafe(d)
-    ///            refused == IF exit THEN {t \in SafeBy(d, Ring(d), ExitL(d)) : Closed(t)} ELSE {}
+    ///            refused == IF exit THEN {t \in SafeBy(d, Ring(d), ExitL(d)) : Refuses(t)} ELSE {}
     ///        IN /\ start \/ exit \/ view[d] # Ring(d) \/ Relearn(d)
     ///           /\ IF start \/ Fix("replan") THEN Replanned(d, start, exit, refused) ELSE Retargeted(d)
-    ///     /\ phase' = [phase EXCEPT ![d] = "pushing"]
+    ///     \* The start is close, wait and first inventory in one step. The known-bad `closelate` lists first and closes in Close.
+    ///     /\ phase' = [phase EXCEPT ![d] = IF phase[d] = "draining" /\ Fix("close") /\ ~Fix("closefirst")
+    ///                                      THEN "listed" ELSE "pushing"]
     ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, known, pruned, flapped, store, strayNack>>
     /// ```
     private Plan replan() {
@@ -1425,7 +1427,8 @@ final class DeparturePushRun {
     /// \*   inventory and re-plans with V and L observed afresh, and the key is Safe through a probe there (probeTargets, probe,
     /// \*   closeIfClean). A page that re-plan registered does not hold the close (closeUnder drops it);
     /// \* - the deadline with nothing it could still send (`stuck`, closeUnder from onDeadline): no live page, the observation
-    /// \*   current, no refusal still to re-plan, and no deliverer in it but refused ones, so the key stays owed until the attempts deadline closes the run with it owed;
+    /// \*   current, no refusal still to re-plan, and no deliverer in it but refused ones, so the key stays owed until the attempts
+    /// \*   deadline closes the run with it owed;
     /// \* - with `Deadline`, the deadline at any point (onDeadline, a halted window, a page failed for good), from the last
     /// \*   observation: no re-read.
     /// \* Without `exit` (the code before #3576): the run halts once no page is pending, and the report is what the acks set
@@ -1439,7 +1442,7 @@ final class DeparturePushRun {
     ///                     /\ Deliverers(view[d], d, leaving[d], rfAt[d]) \ lost[d] = {}
     ///        IN /\ IF Fix("exit") THEN Deadline \/ clean \/ stuck ELSE Deadline \/ \A p \in pages : p.from # d
     ///           /\ delivered' = IF ~Fix("exit") THEN delivered
-    ///                           ELSE [delivered EXCEPT ![d] = IF clean THEN store[d] /\ SafeAt(d, Ring(d), ExitL(d))
+    ///                           ELSE [delivered EXCEPT ![d] = IF clean THEN Reread(d) /\ SafeAt(d, Ring(d), ExitL(d))
     ///                                                          ELSE inv[d] /\ SafeAt(d, view[d], leaving[d])]
     ///     /\ phase' = [phase EXCEPT ![d] = "halted"]
     ///     /\ store' = [store EXCEPT ![d] = FALSE]

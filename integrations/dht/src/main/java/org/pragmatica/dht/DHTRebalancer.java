@@ -105,6 +105,15 @@ public final class DHTRebalancer {
     /// The node's storage is closed to writes first ([org.pragmatica.dht.storage.StorageEngine#closeToWrites], #3256): every write admitted before is in the
     /// first inventory, every later one is refused, so writers cannot keep the push from ending. There is no reopening: a drain
     /// that started its push ends in a halt.
+    /// ```tla DHTDepartureDrain:Close
+    /// \* The wrong order, never enabled in the code's configs: the close as a step of its own, after the first inventory. Here the
+    /// \* close comes first and waits for the writes in progress, so close and inventory are one step (Replan's start).
+    /// Close(d) ==
+    ///     /\ phase[d] = "listed"
+    ///     /\ phase' = [phase EXCEPT ![d] = "pushing"]
+    ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, known, pruned, flapped, store, view, leaving, inv, rfAt, pages, claimed,
+    ///                    strayNack, deliverers, lost, acked, delivered>>
+    /// ```
     /// FULL replication mode pushes nothing (every node already holds everything). The promise ALWAYS succeeds — a departure push must
     /// never gate the halt.
     ///

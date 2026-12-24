@@ -1306,8 +1306,9 @@ public final class DHTAntiEntropy {
     ///     /\ phase[t] # "halted"
     ///     /\ IF Closed(t)
     ///        THEN /\ pages' = pages \ {Page(d, t)}
-    ///             /\ lost' = [lost EXCEPT ![d] = @ \cup {t}]
-    ///             /\ UNCHANGED <<store, acked, delivered, strayNack>>
+    ///             /\ IF Refuses(t) THEN lost' = [lost EXCEPT ![d] = @ \cup {t}] /\ UNCHANGED acked
+    ///                              ELSE acked' = [acked EXCEPT ![d] = @ \cup {t}] /\ UNCHANGED lost
+    ///             /\ UNCHANGED <<store, delivered, strayNack>>
     ///        ELSE IF Accepted(t, d) /\ Placed(t, d)
     ///        THEN /\ store' = [store EXCEPT ![t] = TRUE]
     ///             /\ pages' = pages \ {Page(d, t)}

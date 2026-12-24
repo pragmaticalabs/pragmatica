@@ -165,7 +165,7 @@ public final class DHTTopologyListener {
     /// DepartingEdge(o, x) ==
     ///     /\ phase[o] # "halted"
     ///     /\ x \notin pruned[o]
-    ///     /\ \/ x \in drainers /\ phase[x] \in {"draining", "pushing"}
+    ///     /\ \/ x \in drainers /\ phase[x] \in {"draining", "listed", "pushing"}
     ///        \/ x \in stale /\ x \notin flapped[o] /\ (Flap = "self" \/ (Flap \in {"peer", "settle"} /\ o # x))
     ///     /\ pruned' = [pruned EXCEPT ![o] = @ \cup {x}]
     ///     /\ flapped' = IF x \in stale THEN [flapped EXCEPT ![o] = @ \cup {x}] ELSE flapped
