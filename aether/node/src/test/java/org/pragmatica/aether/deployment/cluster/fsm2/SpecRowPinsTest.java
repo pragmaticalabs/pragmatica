@@ -10,11 +10,13 @@ import java.util.Set;
 import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
@@ -113,6 +115,32 @@ class SpecRowPinsTest {
         }
 
         assertThat(h.submits(SubmitKind.SUCCEEDED)).as("resubmitted, and bounded").hasSizeBetween(2, 6);
+    }
+
+    /// 6.2. Red when: a SUCCEEDED refused after a newer attempt was published is sent again over that attempt's record.
+    @Test
+    void succeeded_overtakenByANewerPublish_isNotRepeated() {
+        var h = deployed(1);
+        var node = node(h, CORE_1, 11);
+        var key = new DeploymentOutcomeKey(blueprintId("org.example:app:1.0.0"));
+
+        node.follows(ORDERS);
+        h.drain();
+        h.policy = FsmHarness.SettlePolicy.HOLD;
+        node.follows(ORDERS);
+        h.drain();
+        var held = List.copyOf(h.held.values());
+
+        assertThat(h.submits(SubmitKind.SUCCEEDED)).as("control: the outcome is in flight").hasSize(1);
+        h.held.clear();
+        h.policy = FsmHarness.SettlePolicy.APPLY;
+        publish(h, blueprint("org.example:app:1.0.0", false, "attempt-2", slice(ORDERS_V2, 1, 1, Set.of())));
+        held.forEach(submit -> h.settleHeld(submit, h.refused(submit)));
+        h.drain();
+
+        assertThat(h.submits(SubmitKind.SUCCEEDED)).hasSize(1);
+        assertThat(h.store.get(key)
+                          .map(value -> ((DeploymentOutcomeValue) value).attemptId())).isEqualTo(Option.some("attempt-2"));
     }
 
     private static MbWorld departedWithDirective() {
