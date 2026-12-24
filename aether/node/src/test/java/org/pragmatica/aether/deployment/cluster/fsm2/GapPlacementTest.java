@@ -6,8 +6,10 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 
 import java.util.Set;
 
+import org.pragmatica.aether.slice.kvstore.AetherKey.CommunityKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.FsmWarningKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.CommunityValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.CommunityState;
@@ -61,6 +63,29 @@ class GapPlacementTest {
 
         w.h.deliver(new ClusterInput.Reconcile());
         assertThat(hosts(w.h, ORDERS)).containsExactlyInAnyOrder(CORE_1, CORE_2, CORE_3, W1, W2);
+    }
+
+    /// Red when: the workers of a DEGRADED community are given a slice.
+    @Test
+    void degradedCommunity_takesNoSlice() {
+        var w = MbWorld.worldWithFloor(3, CORE_1, CORE_2, CORE_3)
+                       .target(ORDERS, 2, "WORKERS_ONLY")
+                       .directive(W1,
+                                  worker("east-w-0"))
+                       .directive(W2,
+                                  worker("east-w-0"))
+                       .community("east-w-0", 3, CommunityState.DEGRADED)
+                       .seams(seams -> seams.withReady(ALL)
+                                            .withLocalAlive(Option.some(Set.of(W1, W2))))
+                       .activate();
+
+        w.announce("east-w-0", W1, W1, W2);
+        w.h.deliver(new ClusterInput.Reconcile());
+
+        assertThat(w.h.store.get(new CommunityKey("east-w-0"))
+                            .map(value -> ((CommunityValue) value).state())).as("control: two of the floor of three leave it degraded")
+                  .isEqualTo(Option.some(CommunityState.DEGRADED));
+        assertThat(hosts(w.h, ORDERS)).isEmpty();
     }
 
     /// Red when: WORKERS_PREFERRED with no placeable worker does not fall back to the cores.

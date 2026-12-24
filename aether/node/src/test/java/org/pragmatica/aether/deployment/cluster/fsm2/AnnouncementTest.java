@@ -37,6 +37,43 @@ class AnnouncementTest {
                 .count();
     }
 
+    /// Red when: a scale up or a scale down is announced with other than the placed and the target count, is not announced, or a
+    /// reconcile that finds the count matching announces one.
+    @Test
+    void ordinaryScale_isAnnouncedWithItsCounts_andAMatchingCountIsNot() {
+        var h = leader(DeploymentAtomicity.ALL_OR_NOTHING, 0.5d, CORE_1, CORE_2, CORE_3);
+
+        SlFixtures.seedTarget(h, ORDERS, 1, 1);
+        h.activate();
+        h.drain();
+        scaleTo(h, 3);
+        assertThat(announced(h)).containsExactly(new RoutedEvent.ReconciliationAdjustment(ORDERS, 1, 3));
+        scaleTo(h, 1);
+        assertThat(announced(h)).containsExactly(new RoutedEvent.ReconciliationAdjustment(ORDERS, 3, 1));
+        h.clearLog();
+        h.deliver(new ClusterInput.Reconcile());
+        h.drain();
+        assertThat(announced(h)).isEmpty();
+    }
+
+    private static void scaleTo(FsmHarness h, int instances) {
+        var key = new SliceTargetKey(ORDERS.base());
+
+        h.clearLog();
+        h.store.get(key)
+               .map(SliceTargetValue.class::cast)
+               .onPresent(target -> h.seed(key, target.withInstances(instances)));
+        h.drain();
+    }
+
+    private static List<RoutedEvent> announced(FsmHarness h) {
+        return h.effects(ClusterEffect.Route.class)
+                .stream()
+                .map(ClusterEffect.Route::event)
+                .filter(event -> event instanceof RoutedEvent.ReconciliationAdjustment)
+                .toList();
+    }
+
     private static long blocked(FsmHarness h) {
         return h.effects(ClusterEffect.Route.class)
                 .stream()
