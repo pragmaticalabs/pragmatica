@@ -111,8 +111,7 @@ class StreamEntityLogSubstrateTest {
 
         String refusal = mismatched.fold(cause -> cause.message(), _ -> "unexpectedly succeeded");
 
-        assertThat(refusal).contains("partitions=8")
-                           .contains("partitions=4");
+        assertThat(refusal).contains("changes partitions from 8 to 4");
     }
 
     @Test
@@ -265,11 +264,12 @@ class StreamEntityLogSubstrateTest {
     /// (Forge, embedded, or the non-durable opt-in) and a budget that admits no growth, because the ring reserves a whole
     /// `max_event_size` region at creation. The SPM-level pin of the ring's `EVENT_DROPPED` was deleted as unreachable for a legal
     /// record (the ring-level drop is pinned in `OffHeapRingBufferTest.FrozenRingDrop`); this stays enabled because it asserts the invariant
-    /// itself. Driven through the real `ensureLog`/`append` path (over a pre-created `entity:` ring with a 256 KiB `max_event_size`, see the test body) so
+    /// itself. Driven through the real `append` path (over a pre-created `entity:` ring with a 256 KiB `max_event_size`, see the test body) so
     /// the `entity:` naming `EntityPartitionArc.arcName` here and `StreamPartitionManager`'s entity prefix there cannot drift apart unnoticed.
     @Test
     void append_acksAnEntityRecordOfFullMaxEventSize_atReplicationFactorOneWithoutWalAndNoGrowthBudget() {
-        // The `entity:` ring is created here BEFORE `ensureLog` (which tolerates an existing stream of the same shape) so that its
+        // The `entity:` ring is created here directly, and `ensureLog` is not called: it refuses a stream whose `max_event_size`
+        // differs from the entity one (#3564). The ring's
         // `max_event_size` is the first segment (256 KiB) instead of the entity 1 MiB: with the ring sized from the hot window the
         // entity ring reserves its whole `max_event_size` up front, so a legal 1 MiB record can no longer outgrow it and the drop
         // is only reachable through a smaller first region. Its window is the entity window (10k entries, 64 MiB; the entity
@@ -301,7 +301,6 @@ class StreamEntityLogSubstrateTest {
                                                  null);
 
         partitionManager.createDeclaredStream(ring).unwrap();
-        substrate.ensureLog("ledger", 1, new org.pragmatica.aether.slice.ReplicationFactors(3, 1)).unwrap();
         substrate.append("ledger", 0, new byte[16]).await().unwrap();
 
         substrate.append("ledger", 0, new byte[(int) RingGeometry.SEGMENT_BYTES])
