@@ -1226,10 +1226,10 @@ class RebuildEquivalenceTest {
         publishNext(h, "1.0.0", "a1", Option.none(), ORDERS);
         publishNext(h, "2.0.0", "a2", Option.none(), ORDERS_V2);
         playWhileOrdersV1DoesNotStart(h);
-        assertThat(outcomeOf(h, "2.0.0").status()).as("control: 2.0.0 is closed").isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
+        assertThat(outcomeOf(h, "2.0.0").status()).as("control: 2.0.0 is closed")
+                  .isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
         assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("control: 1.0.0 is open").isTrue();
         changeLeader(h, Order.SORTED);
-
         assertThat(targetsWhilePlaying(h)).as("the target never moves").hasSize(1);
         assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
     }
@@ -1248,21 +1248,26 @@ class RebuildEquivalenceTest {
     /// The apply of 1.0.0 cannot close without its ORDERS: BILLING is its target until the deadline, and its rollback then removes only BILLING.
     @Test
     void redrive_oneBaseOfTwoOvertaken_drivesTheOtherOnce() {
-        var h = undeclared(SETTLED, held -> {
-            publishNext(held, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
-            publishNext(held, "2.0.0", "a2", Option.none(), ORDERS_V2);
-        });
+        var h = undeclared(SETTLED,
+                           held -> {
+                               publishNext(held, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
+                               publishNext(held, "2.0.0", "a2", Option.none(), ORDERS_V2);
+                           });
 
         assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
         assertThat(versionOf(h, BILLING)).isEqualTo(Option.some(BILLING.version()));
         h.clearLog();
         play(h, SETTLED);
-        assertThat(outcomeOf(h, "1.0.0").status()).as("control: the deadline of 1.0.0 did not pass").isEqualTo(DeploymentOutcomeStatus.IN_PROGRESS);
+        assertThat(outcomeOf(h, "1.0.0").status()).as("control: the deadline of 1.0.0 did not pass")
+                  .isEqualTo(DeploymentOutcomeStatus.IN_PROGRESS);
         assertThat(h.submits()
                     .stream()
-                    .flatMap(submit -> submit.transaction().mutations().stream())
+                    .flatMap(submit -> submit.transaction()
+                                             .mutations()
+                                             .stream())
                     .filter(mutation -> mutation.key() instanceof SliceTargetKey)
-                    .toList()).as("no target is written again").isEmpty();
+                    .toList()).as("no target is written again")
+                  .isEmpty();
         passDeadline(h, SLICES);
         assertOvertakenApplyEnded(h);
         assertThat(versionOf(h, BILLING)).as("the rollback of 1.0.0 removes the target it set").isEqualTo(Option.none());
@@ -1310,10 +1315,10 @@ class RebuildEquivalenceTest {
 
         play(h, SETTLED);
         overtake(h, old, takeover, ORDERS, BILLING);
-
         assertOvertakenApplyEnded(h);
         assertThat(versionOf(h, BILLING)).as("the slice only 1.0.0 had goes with it").isEqualTo(Option.none());
-        assertThat(h.store.get(new AppBlueprintKey(app("0.9.0")))).as("a restore is not a publish").isEqualTo(Option.some((AetherValue) old));
+        assertThat(h.store.get(new AppBlueprintKey(app("0.9.0")))).as("a restore is not a publish")
+                  .isEqualTo(Option.some((AetherValue) old));
     }
 
     /// The restored 0.9.0 does not declare the base 2.0.0 took over: the removal of what 1.0.0 added leaves 2.0.0's target.
@@ -1325,7 +1330,6 @@ class RebuildEquivalenceTest {
 
         play(h, SETTLED);
         overtake(h, old, takeover, ORDERS, BILLING);
-
         assertOvertakenApplyEnded(h);
         assertThat(versionOf(h, BILLING)).as("0.9.0 has its slice back").isEqualTo(Option.some(BILLING.version()));
     }
@@ -1340,7 +1344,6 @@ class RebuildEquivalenceTest {
         play(h, SETTLED);
         h.seedRemove(new AppBlueprintKey(app("0.9.0")));
         overtake(h, old, takeover, ORDERS);
-
         assertOvertakenApplyEnded(h);
     }
 
@@ -1372,7 +1375,9 @@ class RebuildEquivalenceTest {
 
     /// The nodes report nothing for the slice of 1.0.0: one ACTIVE instance of it would close the apply that the scenario needs open.
     private static void playWhileOrdersV1DoesNotStart(FsmHarness h) {
-        play(h, SETTLED, SLICES.stream().filter(slice -> !slice.equals(ORDERS)).toList());
+        play(h,
+             SETTLED,
+             SLICES.stream().filter(slice -> !slice.equals(ORDERS)).toList());
     }
 
     /// 1.0.0 over `old`, then 2.0.0 over 1.0.0; 2.0.0 is deployed and the deadline of 1.0.0 passes.
@@ -1381,8 +1386,10 @@ class RebuildEquivalenceTest {
 
         publishNext(h, "2.0.0", "a2", Option.some(first), ORDERS_V2);
         playWhileOrdersV1DoesNotStart(h);
-        assertThat(outcomeOf(h, "1.0.0").status()).as("control: 1.0.0 is open").isEqualTo(DeploymentOutcomeStatus.IN_PROGRESS);
-        assertThat(outcomeOf(h, "2.0.0").status()).as("control: 2.0.0 is deployed").isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
+        assertThat(outcomeOf(h, "1.0.0").status()).as("control: 1.0.0 is open")
+                  .isEqualTo(DeploymentOutcomeStatus.IN_PROGRESS);
+        assertThat(outcomeOf(h, "2.0.0").status()).as("control: 2.0.0 is deployed")
+                  .isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
         if (takeover) {
             changeLeader(h, Order.SORTED);
         }
@@ -1400,7 +1407,8 @@ class RebuildEquivalenceTest {
 
     private static void assertOvertakenApplyEnded(FsmHarness h) {
         assertThat(versionOf(h, ORDERS)).as("2.0.0 still runs").isEqualTo(Option.some(ORDERS_V2.version()));
-        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("the apply of 1.0.0 is open").isFalse();
+        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("the apply of 1.0.0 is open")
+                  .isFalse();
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
         assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo("apply-deadline-exceeded: overtaken by org.example:app:2.0.0");
     }
@@ -1410,7 +1418,12 @@ class RebuildEquivalenceTest {
                                                  String attempt,
                                                  Option<AppBlueprintValue> previous,
                                                  Artifact... artifacts) {
-        var slices = Stream.of(artifacts).map(artifact -> slice(artifact, 1, 1, Set.of())).toArray(ResolvedSlice[]::new);
+        var slices = Stream.of(artifacts)
+                           .map(artifact -> slice(artifact,
+                                                  1,
+                                                  1,
+                                                  Set.of()))
+                           .toArray(ResolvedSlice[]::new);
         var value = publishedNow(h, blueprint("org.example:app:" + version, false, attempt, slices));
 
         publish(h, value, previous);
@@ -1428,10 +1441,12 @@ class RebuildEquivalenceTest {
     }
 
     private static DeploymentOutcomeValue outcomeOf(FsmHarness h, String version) {
-        return (DeploymentOutcomeValue) h.store.get(new DeploymentOutcomeKey(app(version))).unwrap();
+        return (DeploymentOutcomeValue) h.store.get(new DeploymentOutcomeKey(app(version)))
+                                               .unwrap();
     }
 
     private static Option<Version> versionOf(FsmHarness h, Artifact artifact) {
-        return h.store.get(new SliceTargetKey(artifact.base())).map(value -> ((SliceTargetValue) value).currentVersion());
+        return h.store.get(new SliceTargetKey(artifact.base()))
+                      .map(value -> ((SliceTargetValue) value).currentVersion());
     }
 }

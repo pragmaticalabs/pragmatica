@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
@@ -34,10 +35,11 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.TopicTier;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
+
 import org.junit.jupiter.api.Test;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
+import static org.assertj.core.api.Assertions.assertThat;
 
 
 /// #4049: the leader's model does not grow under deployment churn. One application is published, scaled and deleted many times on three
@@ -52,14 +54,15 @@ class ChurnGrowthTest {
     private static final long QUIET_MS = 3_600_000L;
     private static final List<NodeId> CORES = List.of(CORE_1, CORE_2, CORE_3);
     private static final SchemaVersionKey SCHEMA = new SchemaVersionKey("ds");
+
     private static final ResourceAddress TOPIC = ResourceAddress.resourceAddress("org.example", "orders", "1.0.0").unwrap();
+
     private static final MethodName ON_ORDER = MethodName.methodName("onOrder").unwrap();
 
     private enum Fault {
         NONE,
         LOAD,
         ACTIVATION;
-
         static Fault of(int round) {
             return switch (round % 10) {
                 case 3 -> LOAD;
@@ -70,51 +73,160 @@ class ChurnGrowthTest {
     }
 
     /// The weight (elements, nested ones included) a collection may hold once the churn is over. One not named here is empty.
-    private static final Map<String, Integer> HELD = Map.ofEntries(Map.entry("admissions", 3), // one per core admitted
-                                                                   Map.entry("departed", 1), // the core that left
-                                                                   Map.entry("records", 1), // its departure record
-                                                                   Map.entry("seams.countedCores", 2), // the cores that stay
+    private static final Map<String, Integer> HELD = Map.ofEntries(
+    // one per core admitted
+    Map.entry("admissions", 3),
+    // the core that left
+                                                                   Map.entry("departed", 1),
+    // its departure record
+                                                                   Map.entry("records", 1),
+    // the cores that stay
+                                                                   Map.entry("seams.countedCores", 2),
                                                                    Map.entry("seams.ready", 2),
-                                                                   Map.entry("schemas", 1), // the one datasource
+    // the one datasource
+                                                                   Map.entry("schemas", 1),
                                                                    Map.entry("schemaDispatchedAt", 1),
-                                                                   Map.entry("timers", 2), // tick and heartbeat
-                                                                   Map.entry("unjudgeableWarned", 1), // one open warning
+    // tick and heartbeat
+                                                                   Map.entry("timers", 2),
+    // one open warning
+                                                                   Map.entry("unjudgeableWarned", 1),
                                                                    Map.entry("openText", 1),
-                                                                   Map.entry("warningRows", 3), // one per warning ever raised
-                                                                   Map.entry("fresh", 20)); // one per warning and slice, node or blueprint judged
+    // one per warning ever raised
+                                                                   Map.entry("warningRows", 3),
+    // one per warning and slice, node or blueprint judged
+                                                                   Map.entry("fresh", 20));
+
     /// The collections of the model that are empty once the churn is over, or absent: a part this world never sets (an [Option] left empty).
-    private static final Set<String> EMPTY = Set.of("absentSince", "activationDeadline", "admittedAt", "announcementSeenAt", "applies",
-                                                      "applyClocks", "applyDeadlineWarned", "artifactIntents", "assignedByCommunity",
-                                                      "assignmentRefusals", "awaitedTargets", "blockingSchemasByOwner", "blueprints",
-                                                      "blueprintsByArtifact", "closeText", "clusterConfig.desiredTopology", "communities", "communityPlacements",
-                                                      "declaredByArtifact", "declaredByOwner", "declaredRoutes", "departing", "dependencies",
-                                                      "dependents", "desired", "desiredByArtifact", "desiredByNode", "directives",
-                                                      "divergent", "drainLoops", "drainReplacements", "emptyAudienceWarned", "exclusionEndReasons", "failedPairs",
-                                                      "goalIntents", "growthBlocked", "heldByArtifact", "holdSignatures", "imbalancedTicks",
-                                                      "inherited", "invalidPlacementWarned", "joined", "judgments", "livenessSince",
-                                                      "livenessVetoed", "membership.committed", "membership.committedHeartbeat.ballots",
-                                                      "membership.committedHeartbeat.voters", "membership.committedRings",
-                                                      "membership.state.commanded", "membership.state.deadLives",
-                                                      "membership.state.nextDrainSeq", "membership.state.records",
-                                                      "membership.state.replicaReported", "membership.state.ringEpoch",
-                                                      "membership.state.ringFenceHolder", "noPolicyWarned", "nodePlacements", "observed",
-                                                      "observedByArtifact", "observedByNode", "orphanTargets", "outbox", "outcomes",
-                                                      "ownerByBase", "parked", "parkedOps", "pendingByArtifact", "pendingByNode",
-                                                      "pendingGoals", "pendingJoins", "pendingTargetPuts", "placementOps", "receipts",
-                                                      "redriveAt", "reissues", "retryAt", "retryExhaustedWarned", "rosterCount", "rosters",
-                                                      "routes", "routesByArtifact", "routesByNode", "routings", "schemaLocks",
-                                                      "schemaStalledWarned", "schemaUnknownWarned", "seams.coreRoleMembers", "seams.coreView",
-                                                      "seams.draining", "seams.localAlive", "seams.memberSource", "seams.rabiaVoters.roster.members",
-                                                      "seams.superseded",
-                                                      "seenAt", "stray", "strayWarned", "submitted", "suppressedWarned", "targets",
-                                                      "topicRows", "topicRowsByNode", "transitionedAt", "unforeseenJoins", "unloadedDesired",
-                                                      "unmatchedWarned", "unnotifiedAttempts", "unplacedWarned", "unresponsiveByNode",
-                                                      "versionsByBase", "withheldBlocked");
+    private static final Set<String> EMPTY = Set.of("absentSince",
+                                                    "activationDeadline",
+                                                    "admittedAt",
+                                                    "announcementSeenAt",
+                                                    "applies",
+                                                    "applyClocks",
+                                                    "applyDeadlineWarned",
+                                                    "artifactIntents",
+                                                    "assignedByCommunity",
+                                                    "assignmentRefusals",
+                                                    "awaitedTargets",
+                                                    "blockingSchemasByOwner",
+                                                    "blueprints",
+                                                    "blueprintsByArtifact",
+                                                    "closeText",
+                                                    "clusterConfig.desiredTopology",
+                                                    "communities",
+                                                    "communityPlacements",
+                                                    "declaredByArtifact",
+                                                    "declaredByOwner",
+                                                    "declaredRoutes",
+                                                    "departing",
+                                                    "dependencies",
+                                                    "dependents",
+                                                    "desired",
+                                                    "desiredByArtifact",
+                                                    "desiredByNode",
+                                                    "directives",
+                                                    "divergent",
+                                                    "drainLoops",
+                                                    "drainReplacements",
+                                                    "emptyAudienceWarned",
+                                                    "exclusionEndReasons",
+                                                    "failedPairs",
+                                                    "goalIntents",
+                                                    "growthBlocked",
+                                                    "heldByArtifact",
+                                                    "holdSignatures",
+                                                    "imbalancedTicks",
+                                                    "inherited",
+                                                    "invalidPlacementWarned",
+                                                    "joined",
+                                                    "judgments",
+                                                    "livenessSince",
+                                                    "livenessVetoed",
+                                                    "membership.committed",
+                                                    "membership.committedHeartbeat.ballots",
+                                                    "membership.committedHeartbeat.voters",
+                                                    "membership.committedRings",
+                                                    "membership.state.commanded",
+                                                    "membership.state.deadLives",
+                                                    "membership.state.nextDrainSeq",
+                                                    "membership.state.records",
+                                                    "membership.state.replicaReported",
+                                                    "membership.state.ringEpoch",
+                                                    "membership.state.ringFenceHolder",
+                                                    "noPolicyWarned",
+                                                    "nodePlacements",
+                                                    "observed",
+                                                    "observedByArtifact",
+                                                    "observedByNode",
+                                                    "orphanTargets",
+                                                    "outbox",
+                                                    "outcomes",
+                                                    "ownerByBase",
+                                                    "parked",
+                                                    "parkedOps",
+                                                    "pendingByArtifact",
+                                                    "pendingByNode",
+                                                    "pendingGoals",
+                                                    "pendingJoins",
+                                                    "pendingTargetPuts",
+                                                    "placementOps",
+                                                    "receipts",
+                                                    "redriveAt",
+                                                    "reissues",
+                                                    "retryAt",
+                                                    "retryExhaustedWarned",
+                                                    "rosterCount",
+                                                    "rosters",
+                                                    "routes",
+                                                    "routesByArtifact",
+                                                    "routesByNode",
+                                                    "routings",
+                                                    "schemaLocks",
+                                                    "schemaStalledWarned",
+                                                    "schemaUnknownWarned",
+                                                    "seams.coreRoleMembers",
+                                                    "seams.coreView",
+                                                    "seams.draining",
+                                                    "seams.localAlive",
+                                                    "seams.memberSource",
+                                                    "seams.rabiaVoters.roster.members",
+                                                    "seams.superseded",
+                                                    "seenAt",
+                                                    "stray",
+                                                    "strayWarned",
+                                                    "submitted",
+                                                    "suppressedWarned",
+                                                    "targets",
+                                                    "topicRows",
+                                                    "topicRowsByNode",
+                                                    "transitionedAt",
+                                                    "unforeseenJoins",
+                                                    "unloadedDesired",
+                                                    "unmatchedWarned",
+                                                    "unnotifiedAttempts",
+                                                    "unplacedWarned",
+                                                    "unresponsiveByNode",
+                                                    "versionsByBase",
+                                                    "withheldBlocked");
+
     /// What #3274 keeps per warning subject, and a versioned artifact is a subject: the growth allowed per 100 rounds, each with a new version
     /// of the application (two artifacts), as measured. #3281 is to bound it. `fresh` holds one entry per code, artifact version and node.
-    private static final Map<String, Integer> PER_HUNDRED_VERSIONS = Map.of("fresh", 700, "warningRows", 200, "closeText", 10);
+    private static final Map<String, Integer> PER_HUNDRED_VERSIONS = Map.of("fresh",
+                                                                            700,
+                                                                            "warningRows",
+                                                                            200,
+                                                                            "closeText",
+                                                                            10);
+
     /// What the run must have filled, or the bounds say nothing.
-    private static final Set<String> EXERCISED = Set.of("routes", "topicRows", "judgments", "holdSignatures", "retryAt", "seenAt", "observed", "applies");
+    private static final Set<String> EXERCISED = Set.of("routes",
+                                                        "topicRows",
+                                                        "judgments",
+                                                        "holdSignatures",
+                                                        "retryAt",
+                                                        "seenAt",
+                                                        "observed",
+                                                        "applies");
 
     private final MbWorld world = MbWorld.world(CORE_1, CORE_2, CORE_3);
     private final FsmHarness h = world.h;
@@ -164,7 +276,8 @@ class ChurnGrowthTest {
             churn(round, round == rounds / 2);
         }
 
-        assertThat(EXERCISED).allSatisfy(path -> assertThat(peak.getOrDefault(path, 0)).as(path).isPositive());
+        assertThat(EXERCISED).allSatisfy(path -> assertThat(peak.getOrDefault(path, 0)).as(path)
+                                                           .isPositive());
         assertThat(served).as("the rounds with no fault served, the others did not").isEqualTo(rounds - rounds / 5);
 
         return quiet();
@@ -194,8 +307,10 @@ class ChurnGrowthTest {
         if (leaving) {
             leave(CORE_3);
         }
+
         converge(2, fault);
-        served += world.cores.stream().anyMatch(core -> SlFixtures.stateOf(h, core, orders) == SliceObservedState.ACTIVE)
+        served += world.cores.stream()
+                             .anyMatch(core -> SlFixtures.stateOf(h, core, orders) == SliceObservedState.ACTIVE)
                   ? 1
                   : 0;
         delete();
@@ -207,7 +322,8 @@ class ChurnGrowthTest {
         var expanded = ExpandedBlueprint.expandedBlueprint(app,
                                                            List.of(slice(billing, 1, 1, Set.of()),
                                                                    slice(orders, 1, 1, Set.of(billing))));
-        var routes = Map.of(orders, List.of(DeclaredRoute.declaredRoute("GET", "/orders")));
+        var routes = Map.of(orders,
+                            List.of(DeclaredRoute.declaredRoute("GET", "/orders")));
 
         SlFixtures.publish(h, AppBlueprintValue.appBlueprintValue(expanded, false, attempt, routes, 1L), Option.none());
     }
@@ -220,9 +336,7 @@ class ChurnGrowthTest {
     private void scale() {
         var key = new SliceTargetKey(orders.base());
 
-        h.store.get(key)
-               .map(SliceTargetValue.class::cast)
-               .onPresent(target -> h.seed(key, target.withInstances(3)));
+        h.store.get(key).map(SliceTargetValue.class::cast).onPresent(target -> h.seed(key, target.withInstances(3)));
         h.drain();
     }
 
@@ -237,7 +351,8 @@ class ChurnGrowthTest {
         world.cores.remove(node);
         h.admissions.remove(node);
         h.deliver(new ClusterInput.NodeRemoved(node));
-        world.refreshSeams(seams -> seams.withCountedCores(world.cores).withReady(world.cores));
+        world.refreshSeams(seams -> seams.withCountedCores(world.cores)
+                                         .withReady(world.cores));
     }
 
     // -- the nodes -------------------------------------------------------------------------------------------------
@@ -264,6 +379,7 @@ class ChurnGrowthTest {
     private void follow(NodeSim sim, NodeId node, Artifact slice, Fault fault) {
         if (fault != Fault.NONE && slice.equals(orders) && hosting(node, slice)) {
             fail(sim, slice, fault);
+
             return;
         }
 
@@ -318,8 +434,7 @@ class ChurnGrowthTest {
 
     // -- the measurement -------------------------------------------------------------------------------------------
     private void observe() {
-        ModelWeights.weights(h.model())
-                    .forEach((path, weight) -> peak.merge(path, weight, Math::max));
+        ModelWeights.weights(h.model()).forEach((path, weight) -> peak.merge(path, weight, Math::max));
     }
 
     private TreeMap<String, Integer> quiet() {
@@ -327,6 +442,7 @@ class ChurnGrowthTest {
         for (var left = QUIET_MS; left > 0; left -= TICK_MS) {
             h.advance(TICK_MS);
         }
+
         h.clearLog();
 
         return ModelWeights.weights(h.model());

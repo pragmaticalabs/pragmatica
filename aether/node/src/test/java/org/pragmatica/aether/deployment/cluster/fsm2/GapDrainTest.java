@@ -685,7 +685,8 @@ class GapDrainTest {
         var h = threeOldInACanary();
 
         drain(h, CORE_1);
-        assertThat(hosts(h, ORDERS)).as("control: one replacement is on its way").containsExactly(CORE_1, CORE_2, CORE_3, CORE_5);
+        assertThat(hosts(h, ORDERS)).as("control: one replacement is on its way")
+                  .containsExactly(CORE_1, CORE_2, CORE_3, CORE_5);
         takeOver(h);
         assertThat(hosts(h, ORDERS)).as("the new leader places a second replacement")
                   .containsExactly(CORE_1, CORE_2, CORE_3, CORE_4, CORE_5);
@@ -696,7 +697,8 @@ class GapDrainTest {
         steps(h);
         assertGoal(h, CORE_1, SliceGoal.UNLOADED, "four ACTIVE elsewhere: the original goes");
         leaves(h, CORE_1, 11L);
-        assertThat(hosts(h, ORDERS)).as("one more than the three the rollout had").containsExactly(CORE_2, CORE_3, CORE_4, CORE_5);
+        assertThat(hosts(h, ORDERS)).as("one more than the three the rollout had")
+                  .containsExactly(CORE_2, CORE_3, CORE_4, CORE_5);
         h.seedRemove(new VersionRoutingKey(ORDERS.base()));
         h.drain();
         steps(h);
