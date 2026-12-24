@@ -111,9 +111,10 @@ public final class EncryptingStorageTier implements StorageTier {
     /// SEVERAL tiers under one boot decision arms each first and commits only once every guard has
     /// passed, so a refused boot stamps no directory. `pendingKeyId` is empty when the marker is
     /// already there (nothing to commit).
-    public record ArmedLocalDisk(StorageTier tier, Path markerPath, Option<String> pendingKeyId) {
+    public record ArmedLocalDisk(StorageTier tier, LocalDiskTier disk, Path markerPath, Option<String> pendingKeyId) {
         public Result<Unit> commitMarker() {
-            return pendingKeyId.map(keyId -> writeMarker(markerPath, keyId))
+            return pendingKeyId.map(keyId -> disk.whilePermitted("encryption marker write",
+                                                                 () -> writeMarker(markerPath, keyId)))
                                .or(Result.success(unit()));
         }
 
@@ -128,7 +129,8 @@ public final class EncryptingStorageTier implements StorageTier {
         /// concurrent block write; the boot being rolled back is already failing, so the window is
         /// the interval before its node is stopped.
         public Result<Unit> rollbackMarker() {
-            return pendingKeyId.map(_ -> removeMarkerIfDirectoryEmpty(markerPath))
+            return pendingKeyId.map(_ -> disk.whilePermitted("encryption marker delete",
+                                                             () -> removeMarkerIfDirectoryEmpty(markerPath)))
                                .or(Result.success(unit()));
         }
     }
@@ -154,11 +156,12 @@ public final class EncryptingStorageTier implements StorageTier {
         var tier = wrap(delegate, keyring);
 
         if (FileOps.exists(markerPath)) {
-            return Result.success(new ArmedLocalDisk(tier, markerPath, Option.none()));
+            return Result.success(new ArmedLocalDisk(tier, delegate, markerPath, Option.none()));
         }
 
         return FileOps.walk(basePath, EncryptingStorageTier::isBlockFile).flatMap(existing -> existing.isEmpty()
                                                                                               ? Result.success(new ArmedLocalDisk(tier,
+                                                                                                                                  delegate,
                                                                                                                                   markerPath,
                                                                                                                                   Option.some(keyring.activeKeyId())))
                                                                                               : new EncryptionError.EnablingOverExistingPlaintext(basePath.toString(),
