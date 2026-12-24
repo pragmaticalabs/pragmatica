@@ -58,6 +58,37 @@ class NodeLifecycleSourceRoutingTest {
         assertThat(west.terminated).hasSize(1);
     }
 
+    /// #2146: "not found" from another account is no answer about this one's machine, so a read bound to an account the source no longer has must fail.
+    @Test
+    void theBoundReadOfAnInstance_asksTheBoundAccountOnly() {
+        var bindings = new ArrayList<String>();
+        var east = new RecordingProvider("east");
+        SourceComputeRegistry registry = new SourceComputeRegistry() {
+            @Override
+            public Result<ComputeProvider> resolve(SourceName source) {
+                return Result.success(east);
+            }
+
+            @Override
+            public Result<ComputeProvider> resolve(SourceName source, String expectedBinding) {
+                bindings.add(source.value() + "/" + expectedBinding);
+
+                return expectedBinding.equals("current")
+                       ? Result.success(east)
+                       : EnvironmentError.operationNotSupported("rebound").result();
+            }
+        };
+        var manager = NodeLifecycleManager.nodeLifecycleManager(registry, _ -> Result.success(EAST), Option.none(), Option.none());
+        var instance = new InstanceId("i-1");
+
+        assertThat(manager.instanceStatus(instance, EAST, "current").await().isSuccess()).isTrue();
+        manager.instanceStatus(instance, EAST, "old")
+               .await()
+               .onSuccess(_ -> org.junit.jupiter.api.Assertions.fail("the source has another account now"))
+               .onFailure(cause -> assertThat(cause).isNotInstanceOf(EnvironmentError.InstanceNotFound.class));
+        assertThat(bindings).containsExactly("east/current", "east/old");
+    }
+
     @Test
     void unknownSourceOrNodeCannotFallbackToAnotherAccount() {
         var east = new RecordingProvider();

@@ -1,0 +1,6 @@
+### Fixed (2026-12-24 — #2146: capacity was released while the machine still ran)
+- **A node whose provider label was lost gave its capacity slot back while its machine kept running, so the leader could create one more machine than the limit allows.** An empty label listing alone counted as absence.
+- A capacity reservation now records the provider's instance id. An observed reservation is released only when the label listing is empty and the provider's read of that id, in the account the reservation was made in, answers not found or terminated. Any other status and any failed read keep the slot, and the next inventory pass reads again. `[verified: aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/cluster/CapacityControlledLifecycleTest.java emptyListing_*, AbsenceProofTest.java]`
+- The capacity return of an operator's clear needs the same two answers. `[verified: CapacityControlledLifecycleTest.java operatorClear_*]`
+- An observed reservation without a recorded id gets it from the next listing that shows its instance; until then it is not released by an empty listing. `[verified: CapacityControlledLifecycleTest.java aListingRecordsTheMissingInstance_*]`
+- `CapacityReservationValue` has a fifth field on the wire (`instanceId`); the wire generation is unchanged.

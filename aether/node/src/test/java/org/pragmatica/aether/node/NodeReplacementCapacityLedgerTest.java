@@ -128,6 +128,19 @@ class NodeReplacementCapacityLedgerTest {
         assertThat(store.getTyped(key, CapacityReservationValue.class).unwrap().intendedRole()).isEqualTo("worker");
     }
 
+    /// #2146: the settlement changes the phase only; the recorded instance is what a later release is proven on.
+    @Test
+    void aSettledReservation_keepsItsRecordedInstance() {
+        var held = new CapacityReservationValue("pool", "", "core", CapacityReservationPhase.DISPATCHED).withInstanceId("i-1");
+
+        for (var phase : List.of(NodeReplacementPhase.DONE, NodeReplacementPhase.ROLLED_BACK)) {
+            var ended = new NodeReplacementValue(FRESH, "core", phase, 0L, "pool", "", NodeReplacementValue.MODE_EXTERNAL, 0, "", 5L);
+            var settled = NodeReplacementWiring.settleReservation(ended, Option.some(held)).getFirst().replacement();
+
+            assertThat(settled.map(value -> ((CapacityReservationValue) value).instanceId())).as("%s", phase).isEqualTo(Option.some(Option.some("i-1")));
+        }
+    }
+
     /// v-2042 M1(a): a replacement that reaches DONE hands its reservation to the lifecycle as OBSERVED (what it writes when it sees
     /// the instance), so retiring the node later returns the counted slot and drops the reservation: the id stops being admissible.
     @Test

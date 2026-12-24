@@ -17,30 +17,35 @@ import org.pragmatica.serialization.SliceCodec;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// #2062: a rolling upgrade runs a mixed-version cluster, and the generated codecs are positional: a field added to `CapacityReservationValue` would make an older
-/// writer's bytes unreadable. The admission marker therefore lives in its own value (`CapacityAdmissionValue`), and this record keeps the wire shape it has on rc4
-/// (`abca7ec9e`: tag 1691, four fields). This pins the bytes of that shape, both ways.
+/// Pins the bytes of a capacity reservation, both ways. The generated codecs are positional, so a change here is a change of what every node decodes: the
+/// provider's instance id (#2146) is the last field. The wire generation did not move for it (O-1216-WIRE: until GA nodes of different versions never share a
+/// cluster). The admission marker is a value of its own (`CapacityAdmissionValue`) and nests this one.
 class CapacityReservationWireCompatibilityTest {
     private static final SliceCodec CODEC = NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs());
     private static final CapacityReservationValue VALUE = new CapacityReservationValue("west", "", "core", CapacityReservationPhase.OBSERVED);
-    /// The encoding of [#VALUE] under the rc4 shape: tag 1691, "west", "", "core", then the phase (tag 1692, ordinal 1 = OBSERVED). The shape and the tag are
-    /// the rc4 baseline's (`WireAssignmentTripwireTest` pins them), and the codec is generated from the shape.
-    private static final String RC4_BYTES = "9b0d11047765737411001104636f72659c0d01";
+    private static final CapacityReservationValue CONFIRMED = VALUE.withInstanceId("i-1");
+    /// The encoding of the four fields both values share: tag 1691, "west", "", "core", then the phase (tag 1692, ordinal 1 = OBSERVED).
+    private static final String SHARED_BYTES = "9b0d11047765737411001104636f72659c0d01";
 
     @Test
-    void theRc4EncodingOfAReservation_stillDecodes() {
-        var decoded = (CapacityReservationValue) CODEC.decode(HexFormat.of().parseHex(RC4_BYTES));
-
-        assertThat(decoded).isEqualTo(VALUE);
+    void aReservation_encodesItsFieldsInOrder_theInstanceIdLast() {
+        assertThat(encoded(VALUE)).startsWith(SHARED_BYTES);
+        assertThat(encoded(CONFIRMED)).startsWith(SHARED_BYTES).endsWith("1103692d31");
+        assertThat(encoded(CONFIRMED)).isNotEqualTo(encoded(VALUE));
     }
 
     @Test
-    void aReservation_encodesToTheRc4Bytes() {
-        assertThat(HexFormat.of().formatHex(CODEC.encode(VALUE))).isEqualTo(RC4_BYTES);
+    void aReservation_decodesWithTheInstanceIdItWasWrittenWith() {
+        assertThat((CapacityReservationValue) CODEC.decode(CODEC.encode(VALUE))).isEqualTo(VALUE);
+        assertThat((CapacityReservationValue) CODEC.decode(CODEC.encode(CONFIRMED))).isEqualTo(CONFIRMED);
+    }
+
+    private static String encoded(CapacityReservationValue value) {
+        return HexFormat.of().formatHex(CODEC.encode(value));
     }
 
     /// The tags of the admission marker are pinned in `SystemTags`: 2134..2137 belong to the rolling-upgrade run state (#1543 F1/F2, open PRs), so the pair is
-    /// 2138/2139; the reservation keeps its rc4 tag.
+    /// 2138/2139; the reservation keeps its tag.
     @Test
     void theAdmissionMarkerAndTheReservationCarryTheirPinnedTags() {
         assertThat(AetherKey_CapacityAdmissionKeyCodec.TAG).isEqualTo(2138);

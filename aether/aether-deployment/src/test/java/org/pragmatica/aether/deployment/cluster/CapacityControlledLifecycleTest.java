@@ -46,6 +46,8 @@ class CapacityControlledLifecycleTest {
     /// What the provider answers when it is asked for one instance by its id; an id absent here is not found.
     private final Map<String, Promise<InstanceInfo>> byId = new java.util.concurrent.ConcurrentHashMap<>();
     private final List<String> byIdReads = new java.util.concurrent.CopyOnWriteArrayList<>();
+    /// The source and the account binding of each by-id read.
+    private final List<String> byIdAccounts = new java.util.concurrent.CopyOnWriteArrayList<>();
     private Option<Promise<InstanceInfo>> createOutcome = Option.none();
     private java.util.function.Function<SourceName, String> bindingOf = _ -> "binding";
     /// What the provider's listing answers while a fleet inventory is being initialized; a test holds it pending to keep the initialization in flight.
@@ -75,6 +77,10 @@ class CapacityControlledLifecycleTest {
         @Override public Promise<InstanceInfo> instanceStatus(InstanceId instance, SourceName source) {
             byIdReads.add(instance.value());
             return Option.option(byId.get(instance.value())).or(() -> EnvironmentError.instanceNotFound(instance).promise());
+        }
+        @Override public Promise<InstanceInfo> instanceStatus(InstanceId instance, SourceName source, String binding) {
+            byIdAccounts.add(source.value() + "/" + binding);
+            return instanceStatus(instance, source);
         }
         @Override public Promise<List<InstanceInfo>> listInstances(Map<String, String> tagFilter) {
             listings.incrementAndGet();
@@ -171,8 +177,7 @@ class CapacityControlledLifecycleTest {
     void confirmedAbsenceOfPreviouslyObservedNode_releasesExactlyOneSlot() {
         initialize(1);
         var key = new AetherKey.CapacityReservationKey(new NodeId("first"));
-        seed(new KVCommand.LeaderTransaction<>(key, java.util.UUID.randomUUID().toString(), LEADER, List.of(), java.util.List.of(new KVCommand.Mutation<>(key, Option.none(), org.pragmatica.lang.Option.some(new AetherValue.CapacityReservationValue("east", "binding", "worker",
-            AetherValue.CapacityReservationPhase.OBSERVED))))));
+        observeReservation("first", "worker", AetherValue.CapacityReservationPhase.OBSERVED);
         lifecycle.instancesForNode(new NodeId("first"), SourceName.sourceName("east").unwrap()).await().unwrap();
         lifecycle.instancesForNode(new NodeId("first"), SourceName.sourceName("east").unwrap()).await().unwrap();
         assertThat(ledger().allocated()).isZero();
@@ -242,11 +247,16 @@ class CapacityControlledLifecycleTest {
         assertThat(ledger().allocated()).isEqualTo(1);
     }
 
+    /// A reservation as production leaves it: an observed one names the instance it was observed on.
     private void observeReservation(String node, String role, AetherValue.CapacityReservationPhase phase) {
+        var reservation = new AetherValue.CapacityReservationValue("east", "binding", role, phase);
+        seedReservation(node, phase == AetherValue.CapacityReservationPhase.OBSERVED ? reservation.withInstanceId("instance-" + node) : reservation);
+    }
+
+    private void seedReservation(String node, AetherValue.CapacityReservationValue reservation) {
         var key = new AetherKey.CapacityReservationKey(new NodeId(node));
         seed(new KVCommand.LeaderTransaction<>(key, node, LEADER, List.of(), List.of(
-            new KVCommand.Mutation<AetherKey, AetherValue>(key, Option.none(), Option.some(
-                new AetherValue.CapacityReservationValue("east", "binding", role, phase))))));
+            new KVCommand.Mutation<AetherKey, AetherValue>(key, Option.none(), Option.some(reservation)))));
     }
 
     /// #1404 / D1: what the leader reconciler counts as capacity. An uncertain create is DISPATCHED, a provider-listed one OBSERVED,
@@ -352,7 +362,7 @@ class CapacityControlledLifecycleTest {
         var gone = new AetherKey.CapacityReservationKey(new NodeId("gone"));
         seed(new KVCommand.LeaderTransaction<>(gone, "gone", LEADER, List.of(), List.of(
             new KVCommand.Mutation<AetherKey, AetherValue>(gone, Option.none(), Option.some(
-                new AetherValue.CapacityReservationValue("west", "binding", "worker", AetherValue.CapacityReservationPhase.OBSERVED))))));
+                new AetherValue.CapacityReservationValue("west", "binding", "worker", AetherValue.CapacityReservationPhase.OBSERVED).withInstanceId("instance-gone"))))));
         failingSources.add("east");
         listing.set(Promise.success(List.of()));
 
@@ -1398,6 +1408,102 @@ class CapacityControlledLifecycleTest {
         }
     }
 
+    /// The first observation records the instance, and the read goes to the account the reservation was made in, not to the source's current one.
+    @Test
+    void emptyListing_readsTheRecordedInstanceInTheAccountOfTheReservation() {
+        observedThenUnlisted("first");
+        bindingOf = _ -> "rebound";
+
+        lifecycle.instancesForNode(new NodeId("first"), EAST).await().unwrap();
+
+        assertThat(byIdReads).containsExactly("instance-first");
+        assertThat(byIdAccounts).containsExactly("east/binding");
+    }
+
+    /// Nothing can prove the machine of a reservation without a recorded instance gone, so it is kept and nothing is asked.
+    @Test
+    void emptyListing_ofAReservationWithoutARecordedInstance_releasesNothing() {
+        initialize(1);
+        seedReservation("first", UNRECORDED);
+
+        lifecycle.instancesForNode(new NodeId("first"), EAST).await().unwrap();
+
+        assertThat(byIdReads).isEmpty();
+        assertThat(ledger().allocated()).isEqualTo(1);
+        assertThat(phaseOf("first")).isEqualTo(AetherValue.CapacityReservationPhase.OBSERVED);
+    }
+
+    @Test
+    void aListingRecordsTheMissingInstance_withoutCountingTheNodeAgain_andTheSlotIsReleasableAfterIt() {
+        initialize(1);
+        seedReservation("first", UNRECORDED);
+        inventory.set(List.of(observedCore("first")));
+
+        lifecycle.instancesForNode(new NodeId("first"), EAST).await().unwrap();
+        assertThat(recordedInstance("first")).isEqualTo(Option.some("instance-first"));
+        assertThat(ledger().allocated()).as("already counted").isEqualTo(1);
+
+        inventory.set(List.of());
+        lifecycle.instancesForNode(new NodeId("first"), EAST).await().unwrap();
+        assertThat(ledger().allocated()).isZero();
+    }
+
+    /// Two instances listed for one node must not make the transaction write one key twice: it would conflict with itself on every pass.
+    @Test
+    void aListingOfTwoInstancesOfOneNode_recordsOneOfThem() {
+        initialize(1);
+        seedReservation("first", UNRECORDED);
+        inventory.set(List.of(observedCore("first"), instanceOf("first", "instance-second")));
+
+        lifecycle.instancesForNode(new NodeId("first"), EAST).await().unwrap();
+
+        assertThat(recordedInstance("first")).isEqualTo(Option.some("instance-first"));
+        assertThat(ledger().allocated()).isEqualTo(1);
+    }
+
+    @Test
+    void aRecordedInstance_isNotReplacedByAnotherListedOne() {
+        observedThenUnlisted("first");
+        inventory.set(List.of(instanceOf("first", "instance-second")));
+
+        lifecycle.instancesForNode(new NodeId("first"), EAST).await().unwrap();
+
+        assertThat(recordedInstance("first")).isEqualTo(Option.some("instance-first"));
+    }
+
+    /// The operator's clear returns capacity on the same evidence as an inventory pass.
+    @Test
+    void operatorClear_whileTheRecordedInstanceRuns_releasesNothing() {
+        observedThenUnlisted("first");
+        byId.put("instance-first", Promise.success(observedCore("first")));
+
+        lifecycle.releaseAfterOperatorClear(new NodeId("first"), EAST).await().unwrap();
+        assertThat(ledger().allocated()).as("the machine runs").isEqualTo(1);
+
+        byId.clear();
+        lifecycle.releaseAfterOperatorClear(new NodeId("first"), EAST).await().unwrap();
+        assertThat(ledger().allocated()).as("the machine is gone").isZero();
+    }
+
+    @Test
+    void operatorClear_whileTheNodeIsListed_releasesNothing() {
+        observedThenUnlisted("first");
+        inventory.set(List.of(observedCore("first")));
+
+        lifecycle.releaseAfterOperatorClear(new NodeId("first"), EAST).await().unwrap();
+
+        assertThat(byIdReads).isEmpty();
+        assertThat(ledger().allocated()).isEqualTo(1);
+    }
+
+    private static final AetherValue.CapacityReservationValue UNRECORDED =
+        new AetherValue.CapacityReservationValue("east", "binding", "worker", AetherValue.CapacityReservationPhase.OBSERVED);
+
+    private Option<String> recordedInstance(String node) {
+        return store.getTyped(new AetherKey.CapacityReservationKey(new NodeId(node)), AetherValue.CapacityReservationValue.class)
+                    .flatMap(AetherValue.CapacityReservationValue::instanceId);
+    }
+
     /// The node was listed once (so its instance is known) and its label listing is empty now.
     private void observedThenUnlisted(String node) {
         initialize(0);
@@ -1408,7 +1514,11 @@ class CapacityControlledLifecycleTest {
     }
 
     private static InstanceInfo observedCore(String node) {
-        return new InstanceInfo(new org.pragmatica.aether.environment.InstanceId("instance-" + node),
+        return instanceOf(node, "instance-" + node);
+    }
+
+    private static InstanceInfo instanceOf(String node, String id) {
+        return new InstanceInfo(new org.pragmatica.aether.environment.InstanceId(id),
             org.pragmatica.aether.environment.InstanceStatus.RUNNING, List.of(), InstanceType.ON_DEMAND,
             java.util.Map.of("aether-role", "core"), Option.some(node), Option.none());
     }
