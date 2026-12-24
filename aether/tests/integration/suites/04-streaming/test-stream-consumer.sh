@@ -81,7 +81,7 @@ test_publish_and_verify_count() {
             break
         fi
         [ "$SECONDS" -ge "$poll_deadline" ] && break
-        sleep 1
+        sleep 1  # sleep-ok: poll interval of a loop with a deadline, waiting for the event count
     done
     if [ -z "$msg_count" ] || ! [ "$msg_count" -ge "$publish_count" ] 2>/dev/null; then
         log_fail "totalEvents (${msg_count:-<absent>}) did not reach published (${publish_count}) within ${STREAM_COUNT_POLL_BUDGET_S:-30}s. Last /info body: $(printf '%s' "$info" | head -c 2000)"
