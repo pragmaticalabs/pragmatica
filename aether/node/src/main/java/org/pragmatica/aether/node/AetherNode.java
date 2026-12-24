@@ -142,6 +142,7 @@ import org.pragmatica.storage.StorageInstance;
 import org.pragmatica.aether.slice.stream.StreamNamespacesService;
 import org.pragmatica.aether.stream.CommittedStreamOwnerSource;
 import org.pragmatica.aether.node.projection.ProjectionNodeSupport;
+import org.pragmatica.aether.node.storage.StorageIdentityLock;
 import org.pragmatica.aether.node.stream.ConsensusBatchCounters;
 import org.pragmatica.aether.node.stream.StreamConsumerManager;
 import org.pragmatica.aether.node.stream.StreamConsumerRegistry;
@@ -272,6 +273,7 @@ import org.pragmatica.cluster.state.kvstore.KVNotificationRouter;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.utility.react.ReactExecutor;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import io.micrometer.core.instrument.composite.CompositeMeterRegistry;
 import org.slf4j.Logger;
@@ -472,18 +474,27 @@ public interface AetherNode extends ManageableNode {
     int EXIT_KV_DISPATCHER_FAILED = 70;
 
     /// A production boot whose dispatcher failure halts after a FATAL line, without a log flush of its own: [Main] boots
-    /// through [#aetherNode(AetherNodeConfig, DispatcherFailureSink)] with the sink that flushes first.
+    /// through [#aetherNode(AetherNodeConfig, DispatcherFailureSink, StorageIdentityLock.Mode)] with the sink that flushes first.
     static Result<AetherNode> aetherNode(AetherNodeConfig config) {
         return aetherNode(config, haltingDispatcherSink(Runtime.getRuntime()::halt));
     }
 
-    /// The production boot: `dispatcherSink` stops the process when the KV notification dispatcher fails (design §3.2
-    /// step 3); [Main] passes the FATAL-then-bounded-flush-then-halt sink.
+    /// A boot with the production exits: `dispatcherSink` stops the process when the KV notification dispatcher fails (design §3.2
+    /// step 3). The storage identity is best effort, as for every caller but [Main].
     static Result<AetherNode> aetherNode(AetherNodeConfig config, DispatcherFailureSink dispatcherSink) {
-        return aetherNode(config,
-                          MessageRouter.DelegateRouter.delegate(),
-                          NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()),
-                          dispatcherSink);
+        return aetherNode(config, dispatcherSink, StorageIdentityLock.Mode.BEST_EFFORT);
+    }
+
+    /// The production boot: [Main] passes the FATAL-then-bounded-flush-then-halt sink and `REQUIRED`, so a node whose stream volume
+    /// gives it no storage id does not boot unless non-durable streams are explicitly allowed (#3923).
+    static Result<AetherNode> aetherNode(AetherNodeConfig config,
+                                         DispatcherFailureSink dispatcherSink,
+                                         StorageIdentityLock.Mode storageMode) {
+        return bootWithProductionExits(config,
+                                       MessageRouter.DelegateRouter.delegate(),
+                                       NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()),
+                                       dispatcherSink,
+                                       storageMode);
     }
 
     /// `processExit` receives the node's exit code — [#EXIT_DRAINED] after a completed drain,
@@ -503,7 +514,8 @@ public interface AetherNode extends ManageableNode {
                     () -> processExit.accept(EXIT_GOSSIP_KEY_DIVERGED),
                     variable -> Option.option(System.getenv(variable)),
                     BackupPreflight::requireGit,
-                    inJvmDispatcherSink(() -> processExit.accept(EXIT_KV_DISPATCHER_FAILED)));
+                    inJvmDispatcherSink(() -> processExit.accept(EXIT_KV_DISPATCHER_FAILED)),
+                    StorageIdentityLock.Mode.BEST_EFFORT);
     }
 
     /// Overload for single-JVM hosting (Forge / Ember). The `jvmExit` hook is invoked by
@@ -530,6 +542,18 @@ public interface AetherNode extends ManageableNode {
                                          MessageRouter.DelegateRouter delegateRouter,
                                          SliceCodec nodeCodec,
                                          DispatcherFailureSink dispatcherSink) {
+        return bootWithProductionExits(config,
+                                       delegateRouter,
+                                       nodeCodec,
+                                       dispatcherSink,
+                                       StorageIdentityLock.Mode.BEST_EFFORT);
+    }
+
+    private static Result<AetherNode> bootWithProductionExits(AetherNodeConfig config,
+                                                              MessageRouter.DelegateRouter delegateRouter,
+                                                              SliceCodec nodeCodec,
+                                                              DispatcherFailureSink dispatcherSink,
+                                                              StorageIdentityLock.Mode storageMode) {
         return boot(config,
                     delegateRouter,
                     nodeCodec,
@@ -538,7 +562,8 @@ public interface AetherNode extends ManageableNode {
                     () -> System.exit(EXIT_GOSSIP_KEY_DIVERGED),
                     variable -> Option.option(System.getenv(variable)),
                     BackupPreflight::requireGit,
-                    dispatcherSink);
+                    dispatcherSink,
+                    storageMode);
     }
 
     /// A production sink with no log flush of its own: the FATAL line, then `halt` in a `finally`.
@@ -640,7 +665,8 @@ public interface AetherNode extends ManageableNode {
                     gossipKeyDivergedExit,
                     environment,
                     gitProbe,
-                    inJvmDispatcherSink(jvmExit));
+                    inJvmDispatcherSink(jvmExit),
+                    StorageIdentityLock.Mode.BEST_EFFORT);
     }
 
     /// Every boot ends here. `dispatcherSink` stops the node when its KV notification dispatcher fails; the overloads
@@ -653,7 +679,8 @@ public interface AetherNode extends ManageableNode {
                                            Runnable gossipKeyDivergedExit,
                                            Fn1<Option<String>, String> environment,
                                            Supplier<Result<Unit>> gitProbe,
-                                           DispatcherFailureSink dispatcherSink) {
+                                           DispatcherFailureSink dispatcherSink,
+                                           StorageIdentityLock.Mode storageMode) {
         return config.validate()
                      .flatMap(_ -> createNode(config,
                                               delegateRouter,
@@ -663,7 +690,8 @@ public interface AetherNode extends ManageableNode {
                                               gossipKeyDivergedExit,
                                               environment,
                                               gitProbe,
-                                              dispatcherSink));
+                                              dispatcherSink,
+                                              storageMode));
     }
 
     /// #1549: the `CLUSTER_EVENTS_MAX_*` overrides are checked before anything is built — an out-of-range
@@ -678,7 +706,8 @@ public interface AetherNode extends ManageableNode {
                                                  Runnable gossipKeyDivergedExit,
                                                  Fn1<Option<String>, String> environment,
                                                  Supplier<Result<Unit>> gitProbe,
-                                                 DispatcherFailureSink dispatcherSink) {
+                                                 DispatcherFailureSink dispatcherSink,
+                                                 StorageIdentityLock.Mode storageMode) {
         return requireBackupGit(config, gitProbe).flatMap(_ -> createNodeWithinBounds(config,
                                                                                       delegateRouter,
                                                                                       nodeCodec,
@@ -686,7 +715,8 @@ public interface AetherNode extends ManageableNode {
                                                                                       identityRefusedExit,
                                                                                       gossipKeyDivergedExit,
                                                                                       environment,
-                                                                                      dispatcherSink));
+                                                                                      dispatcherSink,
+                                                                                      storageMode));
     }
 
     /// The environment-driven bounds, both checked before anything is built; each refusal names its variable.
@@ -697,7 +727,8 @@ public interface AetherNode extends ManageableNode {
                                                              Runnable identityRefusedExit,
                                                              Runnable gossipKeyDivergedExit,
                                                              Fn1<Option<String>, String> environment,
-                                                             DispatcherFailureSink dispatcherSink) {
+                                                             DispatcherFailureSink dispatcherSink,
+                                                             StorageIdentityLock.Mode storageMode) {
         return Result.all(ClusterEventsLimits.clusterEventsLimits(environment),
                           StreamMemoryBudget.streamMemoryBudget(environment,
                                                                 config.streaming(),
@@ -711,7 +742,8 @@ public interface AetherNode extends ManageableNode {
                                                                           BootToken.bootToken(),
                                                                           limits,
                                                                           budget,
-                                                                          dispatcherSink));
+                                                                          dispatcherSink,
+                                                                          storageMode));
     }
 
     /// The node store's delivery: dispatched, named after the node, replaying in [#replayRank] order, stopping the node
@@ -757,19 +789,99 @@ public interface AetherNode extends ManageableNode {
                                                               long bootToken,
                                                               ClusterEventsLimits clusterEventsLimits,
                                                               StreamMemoryBudget streamMemoryBudget,
-                                                              DispatcherFailureSink dispatcherSink) {
-        return resolveStorageEncryptionKeyring(config).flatMap(keyring -> createNodeWithStorage(config,
-                                                                                                delegateRouter,
-                                                                                                nodeCodec,
-                                                                                                jvmExit,
-                                                                                                identityRefusedExit,
-                                                                                                gossipKeyDivergedExit,
-                                                                                                keyring,
-                                                                                                resolvePersistence(config),
-                                                                                                bootToken,
-                                                                                                clusterEventsLimits,
-                                                                                                streamMemoryBudget,
-                                                                                                dispatcherSink));
+                                                              DispatcherFailureSink dispatcherSink,
+                                                              StorageIdentityLock.Mode storageMode) {
+        return resolveStorageEncryptionKeyring(config).flatMap(keyring -> createNodeWithStorageIdentity(config,
+                                                                                                        delegateRouter,
+                                                                                                        nodeCodec,
+                                                                                                        jvmExit,
+                                                                                                        identityRefusedExit,
+                                                                                                        gossipKeyDivergedExit,
+                                                                                                        keyring,
+                                                                                                        bootToken,
+                                                                                                        clusterEventsLimits,
+                                                                                                        streamMemoryBudget,
+                                                                                                        dispatcherSink,
+                                                                                                        storageMode));
+    }
+
+    /// The volume is taken after the keyring resolved and before anything of the node is built, so a node that may not have the volume
+    /// builds nothing over it (#3923).
+    private static Result<AetherNode> createNodeWithStorageIdentity(AetherNodeConfig config,
+                                                                    MessageRouter.DelegateRouter delegateRouter,
+                                                                    SliceCodec nodeCodec,
+                                                                    Runnable jvmExit,
+                                                                    Runnable identityRefusedExit,
+                                                                    Runnable gossipKeyDivergedExit,
+                                                                    Option<EncryptionKeyring> storageKeyring,
+                                                                    long bootToken,
+                                                                    ClusterEventsLimits clusterEventsLimits,
+                                                                    StreamMemoryBudget streamMemoryBudget,
+                                                                    DispatcherFailureSink dispatcherSink,
+                                                                    StorageIdentityLock.Mode storageMode) {
+        return takeStorageIdentity(config, storageMode).flatMap(identity -> OpenedStorage.releasedUnlessBuilt(identity.lock(),
+                                                                                                              () -> verifyStreamDirectories(config,
+                                                                                                                                            identity.lock(),
+                                                                                                                                            storageMode),
+                                                                                                              opened -> createNodeWithStorage(config,
+                                                                                                                                              delegateRouter,
+                                                                                                                                              nodeCodec,
+                                                                                                                                              jvmExit,
+                                                                                                                                              identityRefusedExit,
+                                                                                                                                              gossipKeyDivergedExit,
+                                                                                                                                              storageKeyring,
+                                                                                                                                              identity,
+                                                                                                                                              opened,
+                                                                                                                                              resolvePersistence(config),
+                                                                                                                                              bootToken,
+                                                                                                                                              clusterEventsLimits,
+                                                                                                                                              streamMemoryBudget,
+                                                                                                                                              dispatcherSink)));
+    }
+
+    /// The one place a node takes its stream volume (#3923): no node writes stream data to disk unless it holds the volume's claim and
+    /// knows its id. The directory gates of a production boot run after it, because they create directories inside the volume, and inside
+    /// [OpenedStorage#releasedUnlessBuilt], because their refusal must give the volume up.
+    /// A storage section whose paths were never derived is refused first: its blank `disk_path` would put the volume under the process's
+    /// working directory.
+    private static Result<StorageIdentityLock.Outcome> takeStorageIdentity(AetherNodeConfig config,
+                                                                           StorageIdentityLock.Mode storageMode) {
+        return StorageFactory.requireDerivedPaths(config.storageConfig()).flatMap(_ -> StorageIdentityLock.acquire(storageIdentityRequest(config,
+                                                                                                                                          storageMode)));
+    }
+
+    private static Result<Unit> verifyStreamDirectories(AetherNodeConfig config,
+                                                        Option<StorageIdentityLock> identity,
+                                                        StorageIdentityLock.Mode storageMode) {
+        return switch (storageMode) {
+            case REQUIRED -> verifyWalBootable(config, identity).flatMap(_ -> verifyStreamSegmentsBootable(config,
+                                                                                                           identity));
+            case BEST_EFFORT -> Result.unitResult();
+        };
+    }
+
+    /// The volume is the directory the per-node stream directories are in. `disk_path` and `wal_path` are passed only when an operator
+    /// wrote them: those must exist already, a derived one is created.
+    private static StorageIdentityLock.Request storageIdentityRequest(AetherNodeConfig config,
+                                                                      StorageIdentityLock.Mode storageMode) {
+        var streamDir = streamDataDir(config);
+
+        return StorageIdentityLock.Request.request(streamDir.getParent(),
+                                                   config.self().id(),
+                                                   storageSection(config, "artifacts").filter(StorageConfig::diskPathExplicit)
+                                                                 .map(StorageConfig::diskPath)
+                                                                 .map(Path::of),
+                                                   storageSection(config, "streams").filter(StorageConfig::hasExplicitWalPath)
+                                                                 .map(StorageConfig::walPath)
+                                                                 .map(Path::of),
+                                                   StorageFactory.sentinelFor(streamDir.resolve("snapshots")).option(),
+                                                   storageMode,
+                                                   nonDurableStreamsAllowed(),
+                                                   STOP_BUDGET);
+    }
+
+    private static Option<StorageConfig> storageSection(AetherNodeConfig config, String name) {
+        return Option.option(config.storageConfig().get(name));
     }
 
     private static Result<AetherNode> createNodeWithStorage(AetherNodeConfig config,
@@ -779,6 +891,8 @@ public interface AetherNode extends ManageableNode {
                                                             Runnable identityRefusedExit,
                                                             Runnable gossipKeyDivergedExit,
                                                             Option<EncryptionKeyring> storageKeyring,
+                                                            StorageIdentityLock.Outcome storageIdentity,
+                                                            OpenedStorage opened,
                                                             RabiaPersistence<KVCommand<AetherKey>> persistence,
                                                             long bootToken,
                                                             ClusterEventsLimits clusterEventsLimits,
@@ -988,6 +1102,8 @@ public interface AetherNode extends ManageableNode {
                                                              identityRefusedExit,
                                                              gossipKeyDivergedExit,
                                                              storageKeyring,
+                                                             storageIdentity,
+                                                             opened,
                                                              bootToken,
                                                              clusterEventsLimits,
                                                              streamMemoryBudget,
@@ -1355,32 +1471,61 @@ public interface AetherNode extends ManageableNode {
                : derivedWalDir;
     }
 
-    /// #634 item 2 — the boot gate, exposed for [org.pragmatica.aether.Main]'s verification chain (the
-    /// same `verify* -> abortBoot` idiom as the cluster-name and dev-mode gates). An unwritable WAL dir
+    /// #634 item 2 — the WAL boot gate of a production boot. An unwritable WAL dir
     /// without the explicit non-durable opt-in REFUSES BOOT: the old behaviour — one WARN, then every
     /// publish acks with no fsync — silently converted "durable entity" into "in-memory entity".
     ///
-    /// Enforced at the PRODUCTION entrypoint only, deliberately: a node constructed directly
-    /// (Forge, tests, embedded harnesses) never passes through Main and keeps the degrade-with-WARN in
-    /// [#resolveStreamWalDir] — those are exactly the explicitly-best-effort deployments the opt-in
+    /// It runs in [#takeStorageIdentity], after the volume is taken, because it creates the directory. Without an id the node keeps no
+    /// WAL, so there is nothing to check and nothing is created (#3923).
+    ///
+    /// Enforced for a production boot only, deliberately: a node constructed directly
+    /// (Forge, tests, embedded harnesses) keeps the degrade-with-WARN in
+    /// [StorageAssembly#createStorageSetups] — those are exactly the explicitly-best-effort deployments the opt-in
     /// exists for.
-    public static Result<Unit> verifyWalBootable(AetherNodeConfig config) {
-        var walDir = streamWalBaseDir(config);
+    static Result<Unit> verifyWalBootable(AetherNodeConfig config, Option<StorageIdentityLock> identity) {
+        return identity.fold(Result::unitResult, _ -> requireWalDirectory(streamWalBaseDir(config)));
+    }
 
+    private static Result<Unit> requireWalDirectory(Path walDir) {
         return decideWalAvailability(walDir, createStreamDirectory(walDir), nonDurableStreamsAllowed()).mapToUnit();
     }
 
-    /// #1567 F12/N2 — the durable-block counterpart of [#verifyWalBootable], at the same production entry
-    /// point. The `streams` instance's local-disk tier lives in `<streamDataDir>/segments`; when it cannot be
+    /// #1567 F12/N2 — the durable-block counterpart of [#verifyWalBootable], at the same point of a production boot, and likewise
+    /// skipped without an id. The `streams` instance's local-disk tier lives in `<streamDataDir>/segments`; when it cannot be
     /// created the instance is built from memory and the in-memory DHT tier alone, where every seal refuses
     /// (`StorageError.NoDurableTier`) -- so nothing is ever "sealed" into RAM and the WAL is never truncated
     /// past it, but sealing stops and the WAL grows without bound. A node must not boot silently into that
     /// state: without the same explicit non-durable opt-in, boot is refused. Directly constructed nodes
-    /// (Forge, Ember, tests) never pass through Main and keep the loud degrade, exactly as the WAL gate does.
-    public static Result<Unit> verifyStreamSegmentsBootable(AetherNodeConfig config) {
-        var segmentsDir = streamDataDir(config).resolve("segments");
+    /// (Forge, Ember, tests) keep the loud degrade, exactly as the WAL gate does.
+    static Result<Unit> verifyStreamSegmentsBootable(AetherNodeConfig config, Option<StorageIdentityLock> identity) {
+        return identity.fold(Result::unitResult,
+                             _ -> requireSegmentsDirectory(streamDataDir(config).resolve("segments")));
+    }
 
+    private static Result<Unit> requireSegmentsDirectory(Path segmentsDir) {
         return decideSegmentsAvailability(segmentsDir, createStreamDirectory(segmentsDir), nonDurableStreamsAllowed());
+    }
+
+    /// A node without a storage id writes nothing to the volume, so its scan leaves no marker there (#3923).
+    @Contract
+    private static void reportAbandonedStreamData(OperatorWarningSink sink,
+                                                  AetherNodeConfig config,
+                                                  StorageIdentityLock.Outcome storageIdentity) {
+        var streamDir = streamDataDir(config);
+        var walDir = streamWalBaseDir(config);
+        var self = config.self().id();
+
+        switch (storageIdentity) {
+            case StorageIdentityLock.Outcome.Identified(var lock) -> AbandonedStreamData.check(sink,
+                                                                                               streamDir,
+                                                                                               walDir,
+                                                                                               self,
+                                                                                               lock.writerGate());
+            case StorageIdentityLock.Outcome.WithoutId _ -> AbandonedStreamData.checkWithoutStorageId(sink,
+                                                                                                      streamDir,
+                                                                                                      walDir,
+                                                                                                      self);
+        }
     }
 
     /// Every stream directory a node creates -- the WAL base and `segments/` -- is created with its entry
@@ -1712,6 +1857,8 @@ public interface AetherNode extends ManageableNode {
                                                    Runnable identityRefusedExit,
                                                    Runnable gossipKeyDivergedExit,
                                                    Option<EncryptionKeyring> storageKeyring,
+                                                   StorageIdentityLock.Outcome storageIdentity,
+                                                   OpenedStorage opened,
                                                    long bootToken,
                                                    ClusterEventsLimits clusterEventsLimits,
                                                    StreamMemoryBudget streamMemoryBudget,
@@ -1754,13 +1901,16 @@ public interface AetherNode extends ManageableNode {
         var dhtClientOption = dhtClientsOut.dhtClientOption();
         var storageSetupsResult = StorageAssembly.createStorageSetups(new StorageAssembly.CreateStorageSetupsInputs(config,
                                                                                                                     storageKeyring,
-                                                                                                                    dhtClientOption));
+                                                                                                                    dhtClientOption,
+                                                                                                                    storageIdentity));
 
         if (storageSetupsResult.isFailure()) {
             return storageSetupsResult.map(ignored -> null);
         }
 
         var storageSetups = storageSetupsResult.fold(_ -> null, setups -> setups);
+
+        storageSetups.values().forEach(setup -> opened.storage(setup.instance()::shutdown));
         var artifactStorageOut = StorageAssembly.artifactStorage(new StorageAssembly.ArtifactStorageInputs(config,
                                                                                                            kvStore,
                                                                                                            clusterNode,
@@ -1869,6 +2019,7 @@ public interface AetherNode extends ManageableNode {
                           Option<ProjectionNodeSupport> projectionNodeSupport,
                           StreamNamespacesService streamNamespacesService,
                           Map<String, StorageFactory.StorageSetup> storageSetups,
+                          Option<StorageIdentityLock> storageLock,
                           StorageMaintenanceDriver storageMaintenanceDriver,
                           ClusterTopologyManager clusterTopologyManagerInstance,
                           EventLoopMetricsCollector eventLoopMetricsCollector,
@@ -2181,47 +2332,21 @@ public interface AetherNode extends ManageableNode {
                        : stopCompletion;
             }
 
+            /// #3565, #3923: one invariant, kept by NodeStopSequence. Once the stop begins, every step below runs exactly once, whatever any
+            /// earlier step returned or threw, the prologue included: a throw in it used to escape stop(), whose promise then never completed.
+            /// The promise stop() returns waits for all of them, so "stopped" means those components are inactive. Every failure is logged there
+            /// and carried by the StopReport the stop succeeds with; #1612: that includes a failed HTTP listener stop (a timed-out close or
+            /// termination).
             private Promise<StopReport> runStop() {
                 log.info("Stopping Aether node {}", self());
-                // D1-react (KVStore dispatcher design §3.5.1 "Gate predicate"): the stopping flag is set FIRST, so a reaction
-                // still queued on a react executor cannot restart what the steps below cancel (#642).
-                reactors.markStopping();
-                // #499 zombie fix: cancel this node's periodic SharedScheduler tasks FIRST — the
-                // scheduler is JVM-global, so anything left armed keeps firing against torn-down
-                // state after stop (the killed-node zombie backfill loop). cancel(false) inside:
-                // an in-flight tick finishes benignly; no new tick starts. Also discards any
-                // still-unarmed thunks and refuses a late arm() (#644): a cluster-formation promise
-                // resolving after this line must not schedule work for a torn-down node.
-                periodicTasks.cancel();
-                // #1968: first, while the cluster-event layer can still carry the recovery of a backup-config-missing alert.
-                backupCoordinatorStop.run();
-                // Know 3b01e624f1: a GRACEFUL stop flushes the KV backup first (bounded); the stop below waits for it. Know 6ee3dc3f0d: every
-                // full-state node flushes, leader or not; a worker (partial replica) only stops.
-                var backupFlushed = kvBackupService.map(this::backupStopped).or(Promise.unitPromise());
-                // B13 (design 7, 2a/2b): PASSIVE, then the FSM2 node's SUSPEND drain (a no-op under LEGACY), then the quiesce.
-                // #2688: the passive notification ends in LeaderChange(none), which the FSM routes onto the LeaderManager react
-                // executor (D1-react), so the leader-toggled components deactivate on that thread, after route() has returned.
-                // The quiesce (a quiesced router drops that reaction) waits, bounded, for that deactivation to have been delivered
-                // (LeaderDeactivation), and everything below runs after the quiesce, in rc5's order: the FSM2 close, the components'
-                // stops (stopNodeComponents), the backup and sealer flushes, then NodeStopSequence. The promise stop() returns
-                // waits for all of it, so "stopped" means those components are inactive.
-                var quorumLeft = deploymentWiring.leaveQuorum(() -> router.route(ClusterStateNotification.passive()),
-                                                              () -> leaderDeactivation.delivered(reactors.executor("LeaderManager"),
-                                                                                                 LEADER_DEACTIVATION_BOUND),
-                                                              router::quiesce);
-                // #642: the cluster-deployment FSM's fixed-rate reconcile timer is cancelled only by
-                // Active.onExit, which nothing reached at shutdown — a stopped node kept running full
-                // deployment reconciles. deactivate() is the same designed path a leader loss takes.
-                //
-                // #3565: one invariant, kept by NodeStopSequence — once the stop begins, every step below runs exactly once,
-                // whatever any earlier step returned (a failed leaveQuorum no longer skips the FSM2 close, the components' stops,
-                // the listeners and the cluster node, which a flatMap chain did). The promise stop() returns carries the FIRST
-                // failure; all of them are logged there and carried by the StopReport the stop succeeds with.
-                //
-                // #1612: that includes a failed HTTP listener stop (a timed-out close or termination).
-                return NodeStopSequence.run(NodeStopSequence.Steps.steps(() -> quorumLeft,
+                // Until the prologue has started the flush there is none to wait for, and none when it threw before that.
+                var backupFlushed = new AtomicReference<>(Promise.unitPromise());
+
+                return NodeStopSequence.run(NodeStopSequence.Steps.steps(() -> stopPrologue(backupFlushed),
+                                                                         this::leaveQuorum,
                                                                          this::stopDeploymentWiring,
-                                                                         () -> stopNodeComponents(backupFlushed),
+                                                                         () -> stopNodeComponents(backupFlushed.get()),
+                                                                         this::stopStreamStorage,
                                                                          this::releaseWatchesThenDeactivate,
                                                                          () -> listenerStopped(components.managementServer()
                                                                                                          .stopped(this::stopManagementServer),
@@ -2237,6 +2362,44 @@ public interface AetherNode extends ManageableNode {
                                        .onSuccess(report -> log.info("Aether node {} stopped{}",
                                                                      self(),
                                                                      report.logSuffix()));
+            }
+
+            /// What ends before the node leaves the quorum, in this order; a throw in one does not skip the next.
+            private Promise<Unit> stopPrologue(AtomicReference<Promise<Unit>> backupFlushed) {
+                // D1-react (KVStore dispatcher design §3.5.1 "Gate predicate"): the stopping flag is set FIRST, so a reaction
+                // still queued on a react executor cannot restart what the steps below cancel (#642).
+                // #499 zombie fix: cancel this node's periodic SharedScheduler tasks next: the
+                // scheduler is JVM-global, so anything left armed keeps firing against torn-down
+                // state after stop (the killed-node zombie backfill loop). cancel(false) inside:
+                // an in-flight tick finishes benignly; no new tick starts. Also discards any
+                // still-unarmed thunks and refuses a late arm() (#644): a cluster-formation promise
+                // resolving after this line must not schedule work for a torn-down node.
+                // #1968: the coordinator's stop comes while the cluster-event layer can still carry the recovery of a backup-config-missing alert.
+                return NodeStopSequence.inOrder("Stop prologue",
+                                                List.of(reactors::markStopping,
+                                                        periodicTasks::cancel,
+                                                        backupCoordinatorStop,
+                                                        () -> startBackupFlush(backupFlushed)))
+                                       .async();
+            }
+
+            /// Know 3b01e624f1: a GRACEFUL stop flushes the KV backup first (bounded); the components' step waits for it. Know 6ee3dc3f0d: every
+            /// full-state node flushes, leader or not; a worker (partial replica) only stops.
+            @Contract
+            private void startBackupFlush(AtomicReference<Promise<Unit>> backupFlushed) {
+                backupFlushed.set(kvBackupService.map(this::backupStopped).or(Promise.unitPromise()));
+            }
+
+            /// B13 (design 7, 2a/2b): PASSIVE, then the FSM2 node's SUSPEND drain (a no-op under LEGACY), then the quiesce.
+            /// #2688: the passive notification ends in LeaderChange(none), which the FSM routes onto the LeaderManager react
+            /// executor (D1-react), so the leader-toggled components deactivate on that thread, after route() has returned.
+            /// The quiesce (a quiesced router drops that reaction) waits, bounded, for that deactivation to have been delivered
+            /// (LeaderDeactivation), and every later step runs after the quiesce, in rc5's order.
+            private Promise<Unit> leaveQuorum() {
+                return deploymentWiring.leaveQuorum(() -> router.route(ClusterStateNotification.passive()),
+                                                    () -> leaderDeactivation.delivered(reactors.executor("LeaderManager"),
+                                                                                       LEADER_DEACTIVATION_BOUND),
+                                                    router::quiesce);
             }
 
             /// B13: the FSM2 interpreters close, after the quiesce that follows the delivery of the passive notification's `LeaderChange` reaction (#2688).
@@ -2285,10 +2448,9 @@ public interface AetherNode extends ManageableNode {
                 // #2201 C-02 / #1875, know 73fd8d9759: a GRACEFUL stop seals what the sealer holds (each partition's seal
                 // in flight and the backlog behind it), bounded by SEALER_STOP_FLUSH_BOUND, which reports what is left
                 // unsealed; then it closes the sealer so no age timer or retry outlives the node. The seals read the WALs,
-                // so the partition manager closes them only after (inline here when nothing is pending); the stop below
-                // waits for it, as for the backup.
-                var streamsStopped = streamSegmentSealer.stopSealed(SEALER_STOP_FLUSH_BOUND)
-                                                        .map(this::closeStreamPartitions);
+                // so the partition manager closes them only in the next step (stopStreamStorage), which waits for this
+                // flush, as for the backup's.
+                var streamsStopped = streamSegmentSealer.stopSealed(SEALER_STOP_FLUSH_BOUND);
                 var renewalStopped = componentStopped("certificate renewal scheduler",
                                                       components.certRenewalScheduler()
                                                                 .stoppedNow(this::stopCertRenewal));
@@ -2371,14 +2533,18 @@ public interface AetherNode extends ManageableNode {
                 reactors.close();
             }
 
-            /// After the stop seal: the partition manager closes the WALs, then (#932) the replication shutdown runs, after the
-            /// partition manager, whose close can still be answered by a backfill already in flight, and before the cluster
-            /// node, which the controller's reconcile reads.
-            private Unit closeStreamPartitions(Unit sealed) {
-                streamPartitionManager.close();
-                streamReplicationShutdown.run();
-
-                return Unit.unit();
+            /// #3923: the stream storage closes as a step of its own, so a component stop that throws does not keep the volume. The sealer is closed
+            /// again for a stop whose components threw before its flush (nothing new after a flush), then the partition manager closes the WALs,
+            /// then (#932) the replication shutdown runs, after the partition manager, whose close can still be answered by a backfill already in
+            /// flight, and before the cluster node, which the controller's reconcile reads. The volume is given up last, whatever those did:
+            /// no new writer is admitted, and the claim is released when the last one admitted is done, which this step does not wait for.
+            private Promise<Unit> stopStreamStorage() {
+                return NodeStopSequence.closeThenRelease("Stream storage",
+                                                         List.of(streamSegmentSealer::close,
+                                                                 streamPartitionManager::close,
+                                                                 streamReplicationShutdown),
+                                                         () -> storageLock.onPresent(StorageIdentityLock::release))
+                                       .async();
             }
 
             /// #4232: an HTTP listener's stop, cut at [#HTTP_LISTENER_STOP_BOUND]. The cut is reported as that listener's failure and the stop
@@ -3207,10 +3373,7 @@ public interface AetherNode extends ManageableNode {
         var eventAggregator = eventAggregatorOut.eventAggregator();
         var operatorWarningSink = eventAggregatorOut.operatorWarningSink();
         // #2825: stream data of an earlier NodeId under the data root is reported, never touched
-        AbandonedStreamData.check(operatorWarningSink,
-                                  streamDataDir(config),
-                                  streamWalBaseDir(config),
-                                  config.self().id());
+        reportAbandonedStreamData(operatorWarningSink, config, storageIdentity);
         // A0b: the storage instances were built before this sink existed; hand it to them now.
         StorageFactory.bindOperatorWarnings(storageSetups, operatorWarningSink);
         // D1 (KVStore dispatcher design §3.6): so was the node's store; its dispatcher events reach this node's sink from here on.
@@ -3834,7 +3997,8 @@ public interface AetherNode extends ManageableNode {
                                                                                                                clusterEventsStreamName,
                                                                                                                eventAggregator,
                                                                                                                operatorWarningSink,
-                                                                                                               allEntries));
+                                                                                                               allEntries,
+                                                                                                               opened));
         var streamReplicaRegistry = streamReplicationOut.streamReplicaRegistry();
         var streamReplicationTransport = streamReplicationOut.streamReplicationTransport();
         var streamReplicationManager = streamReplicationOut.streamReplicationManager();
@@ -3903,6 +4067,7 @@ public interface AetherNode extends ManageableNode {
         var streamReplicaSetController = streamOwnershipOut.streamReplicaSetController();
         var streamReplicationShutdown = streamOwnershipOut.streamReplicationShutdown();
 
+        opened.streamWriter(streamReplicationShutdown);
         StreamAssembly.streamBackfillTick(new StreamAssembly.StreamBackfillTickInputs(streamPartitionBackfill,
                                                                                       streamBackfillExecutor,
                                                                                       periodicTasks::defer));
@@ -4089,6 +4254,7 @@ public interface AetherNode extends ManageableNode {
                                   Option.some(projectionNodeSupport),
                                   streamNamespacesService,
                                   storageSetups,
+                                  storageIdentity.lock(),
                                   storageMaintenanceDriver,
                                   clusterTopologyManager,
                                   eventLoopMetricsCollector,
