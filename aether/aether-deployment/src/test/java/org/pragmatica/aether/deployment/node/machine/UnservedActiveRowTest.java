@@ -207,7 +207,7 @@ class UnservedActiveRowTest {
             rederive(h);
         }
 
-        assertThat(h.localSteps()).as("no local step at all").isEmpty();
+        assertThat(h.localSteps()).as("only the notices of the config changes").hasSize(300).containsOnly(LocalStep.NOTIFY_CONFIG);
         assertThat(h.record(ARTIFACT).serving()).isTrue();
         assertThat(state(h)).isEqualTo(SliceObservedState.ACTIVE);
     }

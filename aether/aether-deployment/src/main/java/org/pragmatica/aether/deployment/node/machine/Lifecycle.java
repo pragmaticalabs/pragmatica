@@ -60,8 +60,8 @@ sealed interface Lifecycle {
         return reconcileAll(fsm, swept);
     }
 
-    /// The records of the new incarnation: desired and observed from the snapshot; what survives a quorum cycle (a park, a
-    /// suspension, the serving flag) from the old records.
+    /// The records of the new incarnation: desired and observed from the snapshot; what survives a quorum cycle (a park, an
+    /// owed failure, a suspension, the serving flag) from the old records.
     private static Map<Artifact, InstanceRecord> seed(NodeFsmModel model, RebuildSnapshot snapshot) {
         var keys = new HashSet<Artifact>(snapshot.desired().keySet());
 
@@ -77,14 +77,36 @@ sealed interface Lifecycle {
 
     private static InstanceRecord seeded(InstanceRecord old, RebuildSnapshot snapshot, Artifact artifact) {
         var observed = option(snapshot.observed().get(artifact));
+        var owed = owedFailure(old, snapshot, artifact);
 
         return InstanceRecord.instanceRecord()
                              .withDesired(option(snapshot.desired().get(artifact)))
                              .withObserved(observed)
                              .withLastVersion(observed.map(SliceObservedValue::version).or(0L))
                              .withParked(old.parked())
-                             .withSuspended(old.suspended())
-                             .withServing(old.serving());
+                             .withChainGeneration(owed.map(FailureNote::generation))
+                             .withDeferredFailure(owed)
+                             .withSuspended(old.suspended() && owed.isEmpty())
+                             .withServing(old.serving() && !isReactivating(old));
+    }
+
+    /// A failure whose FAILED row the snapshot does not show, for the goal that still stands: it is written again (#4049), and its
+    /// generation counts as executed, so a repeated goal redrives that row.
+    private static Option<FailureNote> owedFailure(InstanceRecord old, RebuildSnapshot snapshot, Artifact artifact) {
+        var goal = option(snapshot.desired().get(artifact)).map(SliceDesiredValue::generation);
+        var recorded = option(snapshot.observed().get(artifact)).filter(row -> row.state() == SliceObservedState.FAILED)
+                             .map(SliceObservedValue::forGeneration);
+
+        return old.deferredFailure()
+                  .orElse(old.unconfirmed().flatMap(Unconfirmed::failure))
+                  .filter(note -> goal.equals(some(note.generation())) && !recorded.equals(goal));
+    }
+
+    /// The dropped chain had registered only a part, so the instance does not count as serving.
+    private static boolean isReactivating(InstanceRecord old) {
+        return old.chain()
+                  .filter(chain -> chain.kind() == Chain.ChainKind.REACTIVATE)
+                  .isPresent();
     }
 
     private static List<Artifact> sorted(Transition t) {
@@ -259,6 +281,10 @@ sealed interface Lifecycle {
             return t;
         }
 
+        if (rec.deferredFailure().isPresent()) {
+            return Writes.settle(fsm, t, artifact);
+        }
+
         return rec.desired()
                   .isEmpty()
                ? Observations.desiredRemove(fsm, t, artifact)
@@ -364,7 +390,7 @@ sealed interface Lifecycle {
                    .isPresent();
     }
 
-    /// Only what survives the outage is kept: a park, the serving flag, a suspension. Chains, writes and owed failures are not
+    /// Only what survives the outage is kept: a park, the serving flag, a suspension, an owed failure. Chains and writes are not
     /// carried; the next Rebuild seeds every key from the snapshot and reconciles it (spec 3.4: in-flight keys are reconciled).
     private static InstanceRecord dropped(InstanceRecord rec, boolean serves) {
         return rec.withSuspended(serves)
