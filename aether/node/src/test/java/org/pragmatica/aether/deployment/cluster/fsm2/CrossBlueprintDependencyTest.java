@@ -905,6 +905,53 @@ class CrossBlueprintDependencyTest {
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS.version()));
     }
 
+    /// The next version of the shop declares the orders slice at the version that runs, with another minimum. A publish that leaves the slice alone
+    /// writes its target again while that put is in flight, so the store refuses the put. Red when: the refused put is forgotten, which leaves
+    /// the slice with the owner and the bounds it had, or the slice is loaded again.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void targetWrittenAgain_besideAPutOfTheSameVersion_thePutLandsAndNothingIsLoadedAgain(boolean registerOnly) {
+        nodesFollowTheirGoals();
+        var loaded = goals(ORDERS);
+
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
+        h.clearLog();
+        LcSupport.publish(h, blueprint(SHOP_V2, false, "attempt-v2", slice(ORDERS, 3, 1, Set.of())));
+        var put = h.submits(ClusterModel.SubmitKind.TARGETS).getFirst();
+        var published = registerOnly
+                        ? publishArtifact(SHOP_V3, true)
+                        : publishText(SHOP_V3, STOCK);
+
+        published.onFailure(cause -> Assertions.fail(cause.message()));
+        h.drain();
+        h.holdKinds = Set.of();
+        var settlement = h.applyHeld(put.correlationId());
+
+        assertThat(settlement).as("control: the store refuses the put").isInstanceOf(Settlement.Refused.class);
+        h.settleHeld(put, settlement);
+        nodesFollowTheirGoals();
+        h.advanceBySeconds(120);
+
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
+        assertThat(target(ORDERS).map(SliceTargetValue::minInstances)).as("declared minimum").isEqualTo(Option.some(1));
+        assertThat(goals(ORDERS)).as("goals").isEqualTo(loaded);
+        assertThat(running(ORDERS)).containsExactlyInAnyOrderElementsOf(CORES);
+    }
+
+    /// Red when: a publish of the content that runs unloads a slice or loads it again.
+    @Test
+    void runningBlueprint_publishedAgain_restartsNothing() {
+        nodesFollowTheirGoals();
+        var loaded = goals(ORDERS);
+
+        assertThat(loaded).as("control: the slice is loaded").hasSize(3);
+        publish(SHOP, ORDERS);
+        nodesFollowTheirGoals();
+
+        assertThat(goals(ORDERS)).isEqualTo(loaded);
+        assertThat(running(ORDERS)).containsExactlyInAnyOrderElementsOf(CORES);
+    }
+
     /// The payments blueprint deploys BILLING after the start of the shop's rollout checked its slices and before it writes. Red when: the start
     /// takes the slice anyway.
     @Test
