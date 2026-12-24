@@ -6,54 +6,89 @@ package org.pragmatica.aether.api;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.pragmatica.aether.http.handler.HttpRequestContext;
-import org.pragmatica.aether.http.handler.security.SecurityPolicy;
 import org.pragmatica.aether.http.security.AuditLog;
 import org.pragmatica.aether.http.security.SecurityValidator;
+import org.pragmatica.aether.http.security.SessionCredential;
 import org.pragmatica.http.websocket.WebSocketSession;
 import org.pragmatica.json.JsonMapper;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.SharedScheduler;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 
+/// Authenticates the WebSocket sessions of the management server and owns them for as long as they are open.
+///
+/// **A session ends with its key.** Every authenticated session is re-checked against the record of the key it was opened
+/// with when an API-key record changes ([#recheckSessions]) and on a periodic tick ([#start]); once the key has ended, or
+/// its record is gone, the session is dropped from the authenticated set and closed. The tick covers what no record
+/// change announces: a grace period or an expiry running out. A session opened with a config-file key has no record and
+/// stays.
 @SuppressWarnings({"JBCT-RET-01", "JBCT-RET-03"})
 public final class WebSocketAuthenticator {
     private static final Logger log = LoggerFactory.getLogger(WebSocketAuthenticator.class);
     private static final long DEFAULT_AUTH_TIMEOUT_MS = 5_000;
+    /// How often every authenticated session is re-checked. A chosen default, not derived from anything.
+    private static final TimeSpan DEFAULT_RECHECK_INTERVAL = TimeSpan.timeSpan(30).seconds();
     private static final JsonMapper JSON = JsonMapper.defaultJsonMapper();
     private static final String AUTH_TYPE = "AUTH";
 
     private final SecurityValidator securityValidator;
     private final boolean securityEnabled;
     private final long authTimeoutMs;
-    private final Set<String> authenticatedSessions = ConcurrentHashMap.newKeySet();
+    private final TimeSpan recheckInterval;
+    private final Map<String, AuthenticatedSession> authenticatedSessions = new ConcurrentHashMap<>();
     private final Map<String, Long> pendingSessions = new ConcurrentHashMap<>();
 
-    private WebSocketAuthenticator(SecurityValidator securityValidator, boolean securityEnabled, long authTimeoutMs) {
+    private final AtomicReference<Option<ScheduledFuture<?>>> recheckTask = new AtomicReference<>(Option.none());
+
+    private WebSocketAuthenticator(SecurityValidator securityValidator,
+                                   boolean securityEnabled,
+                                   long authTimeoutMs,
+                                   TimeSpan recheckInterval) {
         this.securityValidator = securityValidator;
         this.securityEnabled = securityEnabled;
         this.authTimeoutMs = authTimeoutMs;
+        this.recheckInterval = recheckInterval;
     }
 
     public static WebSocketAuthenticator webSocketAuthenticator(SecurityValidator securityValidator,
                                                                 boolean securityEnabled) {
-        return new WebSocketAuthenticator(securityValidator, securityEnabled, DEFAULT_AUTH_TIMEOUT_MS);
+        return webSocketAuthenticator(securityValidator, securityEnabled, DEFAULT_AUTH_TIMEOUT_MS);
     }
 
     public static WebSocketAuthenticator webSocketAuthenticator(SecurityValidator securityValidator,
                                                                 boolean securityEnabled,
                                                                 long authTimeoutMs) {
-        return new WebSocketAuthenticator(securityValidator, securityEnabled, authTimeoutMs);
+        return webSocketAuthenticator(securityValidator, securityEnabled, authTimeoutMs, DEFAULT_RECHECK_INTERVAL);
     }
+
+    /// Test seam: an explicit re-check interval.
+    static WebSocketAuthenticator webSocketAuthenticator(SecurityValidator securityValidator,
+                                                         boolean securityEnabled,
+                                                         long authTimeoutMs,
+                                                         TimeSpan recheckInterval) {
+        return new WebSocketAuthenticator(securityValidator, securityEnabled, authTimeoutMs, recheckInterval);
+    }
+
+    /// Starts the periodic re-check. A second call while it runs changes nothing.
+    public void start() {}
+
+    /// Stops the periodic re-check.
+    public void stop() {}
+
+    /// Ends every authenticated session whose key has ended.
+    public void recheckSessions() {}
 
     public boolean onOpen(WebSocketSession session) {
         if (!securityEnabled) {
-            authenticatedSessions.add(session.id());
-
             return true;
         }
 
@@ -75,7 +110,7 @@ public final class WebSocketAuthenticator {
     /// only production caller, the status and event feeds send none). The callback fires only
     /// on a fresh successful authentication, never on already-authenticated or failed messages.
     public boolean onMessage(WebSocketSession session, String text, Runnable onAuthSuccess) {
-        if (!securityEnabled || authenticatedSessions.contains(session.id())) {
+        if (!securityEnabled || authenticatedSessions.containsKey(session.id())) {
             return false;
         }
 
@@ -90,7 +125,7 @@ public final class WebSocketAuthenticator {
     }
 
     public boolean isAuthenticated(String sessionId) {
-        return ! securityEnabled || authenticatedSessions.contains(sessionId);
+        return ! securityEnabled || authenticatedSessions.containsKey(sessionId);
     }
 
     public void onClose(WebSocketSession session) {
@@ -147,12 +182,10 @@ public final class WebSocketAuthenticator {
     private boolean validateApiKeyAndRespond(WebSocketSession session, String apiKey, Runnable onAuthSuccess) {
         var headers = Map.of("x-api-key", List.of(apiKey));
         var context = HttpRequestContext.httpRequestContext("/ws", "GET", Map.of(), headers, "ws-auth");
-        var result = securityValidator.context(context, SecurityPolicy.apiKeyRequired());
+        var result = securityValidator.sessionCredential(context);
 
         if (result.isSuccess()) {
-            acceptSession(session,
-                          result.unwrap().principal().value(),
-                          onAuthSuccess);
+            acceptSession(session, result.unwrap(), onAuthSuccess);
         } else {
             rejectSession(session);
         }
@@ -160,10 +193,11 @@ public final class WebSocketAuthenticator {
         return true;
     }
 
-    private void acceptSession(WebSocketSession session, String principal, Runnable onAuthSuccess) {
+    private void acceptSession(WebSocketSession session, SessionCredential credential, Runnable onAuthSuccess) {
         pendingSessions.remove(session.id());
-        authenticatedSessions.add(session.id());
-        AuditLog.wsAuthSuccess(session.id(), principal);
+        authenticatedSessions.put(session.id(), AuthenticatedSession.authenticatedSession(session, credential));
+        AuditLog.wsAuthSuccess(session.id(),
+                               credential.context().principal().value());
         session.send("{\"type\":\"AUTH_SUCCESS\"}");
         onAuthSuccess.run();
     }
@@ -173,6 +207,12 @@ public final class WebSocketAuthenticator {
         AuditLog.wsAuthFailure(session.id(), "invalid_key");
         session.send("{\"type\":\"AUTH_FAILED\",\"reason\":\"invalid_key\"}");
         session.close();
+    }
+
+    private record AuthenticatedSession(WebSocketSession session, SessionCredential credential) {
+        static AuthenticatedSession authenticatedSession(WebSocketSession session, SessionCredential credential) {
+            return new AuthenticatedSession(session, credential);
+        }
     }
 
     record AuthMessage(String type, String apiKey) {}

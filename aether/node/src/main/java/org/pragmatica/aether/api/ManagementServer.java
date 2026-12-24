@@ -196,6 +196,10 @@ public interface ManagementServer {
     @SuppressWarnings("JBCT-RET-01")
     void onHttpForwardResponse(HttpForwardResponse response);
 
+    /// An API-key record was written or removed: the WebSocket sessions of an ended key are closed.
+    @SuppressWarnings("JBCT-RET-01")
+    void onApiKeyChange();
+
     static ManagementServer managementServer(int port,
                                              Supplier<ManageableNode> nodeSupplier,
                                              EntityCheckpointDriver entityCheckpointDriver,
@@ -693,6 +697,7 @@ class ManagementServerImpl implements ManagementServer {
         // #3754: ends the lifetime of the reply re-sends, so none armed before this runs after it.
         replySender.stop();
         thresholdEvaluator.stop();
+        wsAuthenticator.stop();
         statusWsPublisher.stop();
         eventWsPublisher.stop();
         Option.option(apiKeyRoutesRef.get()).onPresent(ApiKeyRoutes::stop);
@@ -809,6 +814,7 @@ class ManagementServerImpl implements ManagementServer {
 
     private void onServerStarted(HttpServer server) {
         thresholdEvaluator.start();
+        wsAuthenticator.start();
         statusWsPublisher.start();
         eventWsPublisher.start();
         observability.registerTransportMetrics(() -> nodeSupplier.get()
@@ -1988,6 +1994,12 @@ class ManagementServerImpl implements ManagementServer {
         var durationNanos = System.nanoTime() - startTime;
 
         requestObserver.recordRequest(method, path, writer.statusCategory(), durationNanos);
+    }
+
+    @SuppressWarnings("JBCT-RET-01")
+    @Override
+    public void onApiKeyChange() {
+        wsAuthenticator.recheckSessions();
     }
 
     @SuppressWarnings("JBCT-RET-01")

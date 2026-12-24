@@ -6026,6 +6026,7 @@ public interface AetherNode extends ManageableNode {
         entries.add(MessageRouter.Entry.route(InvocationMessage.InvokeRequest.class, invocationHandler::onInvokeRequest));
         entries.add(MessageRouter.Entry.route(InvocationMessage.InvokeResponse.class, sliceInvoker::onInvokeResponse));
         entries.addAll(httpForwardRouteEntries(appHttpServer, managementServerRef));
+        entries.addAll(apiKeyChangeEntries(managementServerRef));
         entries.add(MessageRouter.Entry.route(KVStoreLocalIO.Request.Find.class, kvStore::find));
         // #1671: and, with no ownership record, the committed leader.
         entries.add(MessageRouter.Entry.route(KVStoreNotification.ValuePut.class, eventAggregator::onLeaderCommitted));
@@ -6074,6 +6075,20 @@ public interface AetherNode extends ManageableNode {
                                                                                       managementServerRef.get())),
                        MessageRouter.Entry.route(HttpForwardMessage.HttpForwardNotApplied.class,
                                                  notApplied -> demuxHttpForwardNotApplied(notApplied, appHttpServer)));
+    }
+
+    /// Every write and removal of an API-key record, handed to the management server that holds this node's WebSocket
+    /// sessions. Package-private so a test can pin this wiring without booting a node.
+    static List<MessageRouter.Entry<?>> apiKeyChangeEntries(AtomicReference<Option<ManagementServer>> managementServerRef) {
+        return KVNotificationRouter.<AetherKey, AetherValue> builder(AetherKey.class)
+                                   .onPut(AetherKey.ApiKeyKey.class,
+                                          _ -> managementServerRef.get()
+                                                                  .onPresent(ManagementServer::onApiKeyChange))
+                                   .onRemove(AetherKey.ApiKeyKey.class,
+                                             _ -> managementServerRef.get()
+                                                                     .onPresent(ManagementServer::onApiKeyChange))
+                                   .build()
+                                   .asRouteEntries();
     }
 
     @SuppressWarnings("JBCT-PAT-01")

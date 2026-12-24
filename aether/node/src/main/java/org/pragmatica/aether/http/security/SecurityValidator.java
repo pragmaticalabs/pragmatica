@@ -34,6 +34,12 @@ public interface SecurityValidator {
         return validate(request, policy).map(Authenticated::context);
     }
 
+    /// The credential of a session opened with the presented API key (the WebSocket plane). A validator that matches keys
+    /// against stored records overrides this, so that the session can be re-checked against its record.
+    default Result<SessionCredential> sessionCredential(HttpRequestContext request) {
+        return context(request, SecurityPolicy.apiKeyRequired()).map(SessionCredential::unrecorded);
+    }
+
     static SecurityValidator apiKeyValidator(Set<String> validKeys) {
         return HttpAuthenticator.apiKeyValidator(validKeys)::authenticate;
     }

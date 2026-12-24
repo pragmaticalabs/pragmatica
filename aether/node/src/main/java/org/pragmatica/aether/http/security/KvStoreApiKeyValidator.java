@@ -95,6 +95,40 @@ class KvStoreApiKeyValidator implements SecurityValidator {
             return configResult;
         }
 
+        return storedRecord(request).flatMap(KvStoreApiKeyValidator::buildContext);
+    }
+
+    /// A configured key has no record and holds as its own validator says; a stored key holds for as long as its record does.
+    @Override
+    public Result<SessionCredential> sessionCredential(HttpRequestContext request) {
+        var configured = configValidator.sessionCredential(request);
+
+        return configured.isSuccess()
+               ? configured
+               : storedRecord(request).flatMap(this::storedCredential);
+    }
+
+    private Result<SessionCredential> storedCredential(ApiKeyValue keyValue) {
+        var keyId = keyValue.keyId();
+        var keyHash = keyValue.keyHash();
+
+        return buildContext(keyValue).map(Authenticated::context)
+                           .map(context -> SessionCredential.sessionCredential(context,
+                                                                               () -> recordHolds(keyId, keyHash)));
+    }
+
+    /// The record is still there, still carries the same key, and is still valid for authentication.
+    private boolean recordHolds(String keyId, String keyHash) {
+        return Option.option(kvStoreSupplier.get())
+                     .flatMap(kvStore -> kvStore.get(ApiKeyKey.apiKeyKey(keyId)))
+                     .filter(ApiKeyValue.class::isInstance)
+                     .map(ApiKeyValue.class::cast)
+                     .filter(keyValue -> keyHash.equals(keyValue.keyHash()))
+                     .filter(ApiKeyValue::isValidForAuth)
+                     .isPresent();
+    }
+
+    private Result<ApiKeyValue> storedRecord(HttpRequestContext request) {
         return extractApiKey(request.headers()).toResult(SecurityError.MISSING_API_KEY)
                             .flatMap(this::checkKvStoreKey);
     }
@@ -105,7 +139,7 @@ class KvStoreApiKeyValidator implements SecurityValidator {
                             .or(() -> Result.success(Authenticated.authenticated(SecurityContext.securityContext())));
     }
 
-    private Result<Authenticated> checkKvStoreKey(String apiKey) {
+    private Result<ApiKeyValue> checkKvStoreKey(String apiKey) {
         var candidateHash = hashKey(apiKey);
         var kvStore = kvStoreSupplier.get();
 
@@ -136,7 +170,7 @@ class KvStoreApiKeyValidator implements SecurityValidator {
 
         return matched == null
                ? SecurityError.INVALID_API_KEY.result()
-               : buildContext(matched);
+               : Result.success(matched);
     }
 
     /// #1024 — the stored `keyId` is passed BARE. The `securityContext(String, Set, AuthorizationRole)`
