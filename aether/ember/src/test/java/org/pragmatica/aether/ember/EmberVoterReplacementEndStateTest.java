@@ -46,8 +46,9 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 /// replacement's create holds the refusal window open. No reconciler is faked; the provider decorator delays the create, records
 /// the terminates, and keeps a machine listed until it is terminated, as a cloud does.
 ///   - The verdict was true: the voter stays silent, the replacement takes its seat, and the dead node is reaped.
-///   - The verdict was false: the voter answers again while its replacement is still being created, and the replacement then
-///     boots into a cluster that no longer needs it.
+///   - The verdict was false: the voter answers again while its replacement is still being created. Its departure is recorded
+///     by then, so it is not taken back: it reads its own departed record and exits (`own-record-departed`), and the
+///     replacement takes its seat.
 @PortBudget
 class EmberVoterReplacementEndStateTest {
     private static final int SIZE = 3;
@@ -66,7 +67,7 @@ class EmberVoterReplacementEndStateTest {
     private static final Duration VERDICT_BOUND = Duration.ofSeconds(120);
     /// Long enough for the reap of the dead voter to be attempted, and refused, more than once.
     private static final Duration REFUSAL_WINDOW = Duration.ofSeconds(20);
-    private static final Duration RETURN_BOUND = Duration.ofSeconds(60);
+    private static final Duration EXIT_BOUND = Duration.ofSeconds(60);
     private static final Duration SETTLE_BOUND = Duration.ofSeconds(240);
     /// Nine reconcile rounds at [#RECONCILE_INTERVAL].
     private static final Duration STABLE_WINDOW = Duration.ofSeconds(45);
@@ -97,23 +98,23 @@ class EmberVoterReplacementEndStateTest {
         releaseTheReplacement();
 
         assertSettlesAtTarget();
-        assertThat(nodeIds()).as("the dead voter is gone").doesNotContain(victim.self());
-        assertThat(nodeIds().stream().map(NodeId::id)).as("the replacement %s holds its place", created).containsAnyElementsOf(created);
+        assertVoterReplaced(victim);
     }
 
     @Test
     @Timeout(900)
-    void voterThatReturnsWhileItsReplacementIsProvisioned_endsAtTargetVotersAndNodes() {
+    void voterThatReturnsAfterItWasDeclaredDead_isRefusedAndExits_endsAtTargetVotersAndNodes() {
         start("vrb");
         var victim = declareAVoterDead();
 
         victim.blackhole(false);
-        PollUntil.pollUntil(() -> stateOn(leaderOtherThan(victim), victim), "Member"::equals, RETURN_BOUND, POLL)
-                 .assertMet("the leader counts the falsely declared voter as a member again");
-        assertThat(nodeIds()).as("the voter came back before its replacement was created").hasSize(SIZE).contains(victim.self());
+        // The create is still held, so no replacement pushes the voter out: it leaves on its own departed record.
+        PollUntil.pollUntil(() -> nodeIds().contains(victim.self()), running -> !running, EXIT_BOUND, POLL)
+                 .assertMet("the returned voter is refused and exits; " + picture());
         releaseTheReplacement();
 
         assertSettlesAtTarget();
+        assertVoterReplaced(victim);
     }
 
     private void start(String prefix) {
@@ -176,6 +177,14 @@ class EmberVoterReplacementEndStateTest {
         assertThat(left.met()).as("the end state holds over further reconcile rounds; %s; %s", left.describe("a departure from it"), picture())
                               .isFalse();
         assertThat(reapedWhileVoter).as("a node was terminated while it was an installed voter").isEmpty();
+    }
+
+    private void assertVoterReplaced(AetherNode victim) {
+        var voters = votersOn(leaderOtherThan(victim));
+
+        assertThat(nodeIds()).as("the replaced voter's node is gone").doesNotContain(victim.self());
+        assertThat(voters).as("the replaced voter holds no seat").doesNotContain(victim.self());
+        assertThat(voters.stream().map(NodeId::id)).as("the replacement %s holds a seat", created).containsAnyElementsOf(created);
     }
 
     /// The provider's nodes, the voters every node installs and the core members the leader counts are one and the same set of [#SIZE].
