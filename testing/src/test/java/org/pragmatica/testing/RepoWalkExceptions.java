@@ -61,6 +61,7 @@ final class RepoWalkExceptions {
         "aether/aether-stream/src/test/java/org/pragmatica/aether/stream/segment/RetentionFloorCrashWindowTest.java",
         "aether/aether-stream/src/test/java/org/pragmatica/aether/stream/segment/V1866R2ProbeTest.java",
         "aether/aether-stream/src/test/java/org/pragmatica/aether/stream/storage/AhsePartitionStorageRestartTest.java",
+        "aether/aether-stream/src/test/java/org/pragmatica/aether/stream/storage/AhsePartitionStorageRestartTest.java",
         "aether/aether-stream/src/test/java/org/pragmatica/aether/stream/storage/AhsePartitionStorageRestartTiersTest.java",
         "aether/aether-stream/src/test/java/org/pragmatica/aether/stream/storage/AhsePartitionStorageRestartTiersTest.java",
         "aether/cli/src/test/java/org/pragmatica/aether/cli/cluster/BootstrapExistingClusterGuardTest.java",
