@@ -235,6 +235,8 @@ sequenceDiagram
 | Incarnation counter | Refutes false suspicions (higher = more recent) |
 | Member states | ALIVE -> SUSPECT -> FAULTY |
 
+**Recovery after a partition.** A node does not probe peers it holds FAULTY in its normal rounds. It pings such a peer once when the connection to that peer is up again, and pings every peer still FAULTY once when its own isolation ends (isolation: every known peer was FAULTY). The peer is re-admitted only by its own answer at a higher incarnation. If that ping is lost, the fallback is the removal of FAULTY entries after three suspect timeouts, after which the peer is no longer held FAULTY and can be learned again.
+
 ### Piggybacked Dissemination
 
 Membership changes (join, leave, suspect, confirm) are piggybacked on existing ping/ack messages rather than broadcast separately. This provides O(log N) dissemination with zero additional network messages.
