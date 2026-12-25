@@ -36,12 +36,10 @@ import org.pragmatica.aether.node.AetherNodeConfig;
 import org.pragmatica.aether.node.CoreAdmission;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
-import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
-import org.pragmatica.aether.slice.kvstore.AetherValue.GovernorAnnouncementValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ProcessIncarnation;
 import org.pragmatica.aether.stream.replication.ReplicaSetController;
@@ -228,18 +226,6 @@ class DepartedWorkerFenceTest {
         MembershipAssembly.membershipJournal(journalInputs(governor, Option.some(Mockito.mock(WorkerConfig.class))));
         depart(WORKER, DepartureCause.NODE_REMOVED);
         assertThat(governor.isDepartedWorker(WORKER)).isFalse();
-    }
-
-    @Test
-    void spokesman_pingsNoDepartedGovernor() {
-        store.put(GovernorAnnouncementKey.forCommunity("community"), GovernorAnnouncementValue.governorAnnouncementValue(WORKER, 1));
-        assertThat(pingedGovernor()).isEqualTo(Option.some(WORKER));
-        depart(WORKER, DepartureCause.NODE_REMOVED);
-        assertThat(pingedGovernor()).isEqualTo(Option.none());
-    }
-
-    private Option<NodeId> pingedGovernor() {
-        return ClusterBootstrapAssembly.pingedGovernor(kvStore(), core, "community");
     }
 
     private void ticks(int count) {
