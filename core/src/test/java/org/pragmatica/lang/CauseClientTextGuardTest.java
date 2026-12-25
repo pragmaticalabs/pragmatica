@@ -4,6 +4,7 @@
 package org.pragmatica.lang;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -61,6 +62,23 @@ class CauseClientTextGuardTest {
     private static final String REASON_PREFIX = "^(OPERATOR-LOCAL|FOLLOW-UP #4081|FROZEN|NOT_A_CAUSE)\\b.*";
 
     private static final String HEADER = "package demo;\nimport org.pragmatica.lang.Cause;\nimport org.pragmatica.lang.utils.Causes;\n";
+
+    /// The repository is read and scanned once per JVM: it does not change while its tests run, and five tests judge it (#4507).
+    private static final class Repository {
+        private static final CauseClientTextScanner.Result SCAN = scanned();
+
+        private static CauseClientTextScanner.Result scanned() {
+            try {
+                return CauseClientTextScanner.scan(CauseClientTextScanner.readMainSources(REPOSITORY_ROOT));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+    }
+
+    private static CauseClientTextScanner.Result repositoryScan() {
+        return Repository.SCAN;
+    }
 
     private static Set<String> flagged(String... sources) {
         var files = new TreeMap<String, String>();
@@ -848,8 +866,8 @@ class CauseClientTextGuardTest {
     // ---- the real scan
 
     @Test
-    void realScan_reachesTheRepository() throws IOException {
-        var result = CauseClientTextScanner.scan(CauseClientTextScanner.readMainSources(REPOSITORY_ROOT));
+    void realScan_reachesTheRepository() {
+        var result = repositoryScan();
 
         assertThat(result.typeCount()).as("types parsed: an empty scan proves nothing").isGreaterThan(5_000);
         assertThat(result.causeTypeCount()).as("Cause types among them").isGreaterThan(1_000);
@@ -861,8 +879,8 @@ class CauseClientTextGuardTest {
     }
 
     @Test
-    void everyCauseThatEmbedsAnotherCausesText_hasAClientText() throws IOException {
-        var result = CauseClientTextScanner.scan(CauseClientTextScanner.readMainSources(REPOSITORY_ROOT));
+    void everyCauseThatEmbedsAnotherCausesText_hasAClientText() {
+        var result = repositoryScan();
         var offending = result.hits()
                               .stream()
                               .filter(hit -> !ALLOWED.containsKey(hit.qualifiedName()))
@@ -877,8 +895,8 @@ class CauseClientTextGuardTest {
     }
 
     @Test
-    void everyAllowlistEntry_isStillAHit() throws IOException {
-        var result = CauseClientTextScanner.scan(CauseClientTextScanner.readMainSources(REPOSITORY_ROOT));
+    void everyAllowlistEntry_isStillAHit() {
+        var result = repositoryScan();
         var hitNames = new TreeSet<String>();
 
         result.hits().forEach(hit -> hitNames.add(hit.qualifiedName()));
@@ -952,8 +970,8 @@ class CauseClientTextGuardTest {
     }
 
     @Test
-    void noThrowableTextReachesAClient_withoutAClientTextOrAReason() throws IOException {
-        var result = CauseClientTextScanner.scan(CauseClientTextScanner.readMainSources(REPOSITORY_ROOT));
+    void noThrowableTextReachesAClient_withoutAClientTextOrAReason() {
+        var result = repositoryScan();
         var offending = result.hits()
                               .stream()
                               .filter(hit -> Set.of("T", "C", "S", "W").contains(hit.form()))
@@ -969,8 +987,8 @@ class CauseClientTextGuardTest {
     }
 
     @Test
-    void everySiteRow_isStillAHitAndStatesAReason() throws IOException {
-        var result = CauseClientTextScanner.scan(CauseClientTextScanner.readMainSources(REPOSITORY_ROOT));
+    void everySiteRow_isStillAHitAndStatesAReason() {
+        var result = repositoryScan();
 
         SITE_ROWS.forEach((row, reason) -> assertThat(reason).as(row).hasSizeGreaterThan(40).matches(REASON_PREFIX));
 

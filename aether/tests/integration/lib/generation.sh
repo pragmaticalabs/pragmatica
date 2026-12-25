@@ -225,7 +225,7 @@ _resolve_with_retry() {
     local now
     for _ in 1 2 3 4 5 6 7 8 9 10; do
         now=$(generation_current "$endpoint") && { printf '%s' "$now"; return 0; }
-        sleep 1
+        sleep 1  # sleep-ok: retry pause, generation read; ten attempts
     done
     return 1
 }

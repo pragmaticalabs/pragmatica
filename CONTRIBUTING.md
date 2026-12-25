@@ -57,6 +57,8 @@ gate (auto-fixing formatting, failing on lint errors), then installs every modul
 e2e/Forge test sources, builds the test blueprints, and lints the integration-test infra. Run it
 before opening a PR.
 
+To only compile the whole reactor from a clean tree, run `mvn -DskipTests compile` at the repo root.
+
 **Why run `build.sh` and not just wait for CI:** CI's JBCT step runs the *non-mutating* `check`
 goal — it fails on formatting drift but does not fix it for you [mechanism:
 `.github/workflows/ci.yml`, "JBCT format + lint gate" step]. `build.sh` runs the mutating
