@@ -163,6 +163,7 @@ class ApiKeyWriteConflictTest {
               .onSuccess(response -> fail("the first answer was to be lost: " + response));
         var first = committed();
 
+        awaitClockPast(first.createdAt());
         routes.handleCreateKey(createRequest("new-hash"))
               .await()
               .onFailure(cause -> fail("the resent create failed: " + cause.message()))
@@ -210,6 +211,7 @@ class ApiKeyWriteConflictTest {
         routes.handleCreateKey(createRequest("new-hash"))
               .await()
               .onFailure(cause -> fail("creating a new key failed: " + cause.message()));
+        awaitClockPast(committed().createdAt());
         routes.handleCreateKey(createRequest("new-hash"))
               .await()
               .onFailure(cause -> fail("the resent create failed: " + cause.message()));
@@ -266,6 +268,14 @@ class ApiKeyWriteConflictTest {
         }
 
         return Promise.success(results);
+    }
+
+    /// A record takes its creation time from the clock in milliseconds: a create repeated within the same one builds the
+    /// stored record again and counts as a write, not as a resend (#4633).
+    private static void awaitClockPast(long millis) {
+        while (System.currentTimeMillis() <= millis) {
+            Thread.onSpinWait();
+        }
     }
 
     private static void assertConflict(Promise<Object> answer) {

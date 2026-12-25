@@ -62,9 +62,8 @@ import static org.awaitility.Awaitility.await;
 class StreamConfirmationFactorOwnerKillTest {
     private static final System.Logger LOG = System.getLogger(StreamConfirmationFactorOwnerKillTest.class.getName());
 
-    private static final int BASE_PORT = 14500;
-    private static final int BASE_MGMT_PORT = 14600;
-    private static final int BASE_APP_HTTP_PORT = 14700;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final int NODES = 5;
     private static final int INSTANCES = 5;
     private static final int N_EVENTS = 20;
@@ -98,7 +97,12 @@ class StreamConfirmationFactorOwnerKillTest {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
-        cluster = emberCluster(NODES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "stre", Option.some(configProvider));
+        cluster = emberCluster(NODES,
+                               portBlock.cluster(),
+                               portBlock.mgmt(),
+                               portBlock.appHttp(),
+                               "stre",
+                               Option.some(configProvider));
         startAndAwaitReady();
     }
 

@@ -57,9 +57,8 @@ import static org.awaitility.Awaitility.await;
 @Execution(ExecutionMode.SAME_THREAD)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class GeneratedSliceForgeE2ETest {
-    private static final int BASE_PORT = 6500;
-    private static final int BASE_MGMT_PORT = 6600;
-    private static final int BASE_APP_HTTP_PORT = 6400;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final String PLATFORM_VERSION = System.getProperty("project.version", "UNKNOWN");
     private static final String BLUEPRINT_COORDS = "org.example:hello:1.0.0-SNAPSHOT:blueprint";
     private static final String SLICE_ARTIFACT = "org.example:hello-hello-world:1.0.0-SNAPSHOT";
@@ -76,7 +75,7 @@ class GeneratedSliceForgeE2ETest {
         Assumptions.assumeTrue(mavenAvailable(), "Maven not on PATH — skipping scaffold e2e");
         var scaffold = generateAndBuildScaffold();
 
-        cluster = emberCluster(3, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "ge");
+        cluster = emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "ge");
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(WAIT_TIMEOUT).pollInterval(POLL_INTERVAL).until(() -> cluster.currentLeader()
                                                                                     .isPresent());

@@ -55,9 +55,8 @@ import static org.awaitility.Awaitility.await;
 class SurvivorLivenessAfterGracefulKillTest {
     private static final Logger log = LoggerFactory.getLogger(SurvivorLivenessAfterGracefulKillTest.class);
     private static final int SIZE = 5;
-    private static final int BASE_PORT = 24500;
-    private static final int BASE_MGMT_PORT = 24600;
-    private static final int BASE_APP_HTTP_PORT = 24700;
+
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
 
     private static final String PIN_REASON = "#498 probe: auto-heal off so a false removal cannot be masked by a replacement";
 
@@ -79,7 +78,7 @@ class SurvivorLivenessAfterGracefulKillTest {
 
     @BeforeAll
     void setUp() {
-        cluster = emberCluster(SIZE, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "sgk");
+        cluster = emberCluster(SIZE, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "sgk");
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(FORM_TIMEOUT).pollInterval(POLL).until(() -> cluster.currentLeader()
                                                                            .isPresent());

@@ -15,6 +15,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterEffect;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterFsm;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
+import org.pragmatica.aether.deployment.cluster.fsm2.Liveness;
 import org.pragmatica.aether.deployment.cluster.fsm2.Seams;
 import org.pragmatica.aether.deployment.cluster.fsm2.TimerId;
 import org.pragmatica.consensus.NodeId;
@@ -75,6 +76,14 @@ public final class ClusterFsmInterpreter extends FsmRuntime<ClusterInput, TimerI
     /// The state after the last step: read-only, for observers.
     public ClusterState state() {
         return state;
+    }
+
+    /// The incarnation that is Active after the last step, 0 while none is (incarnations start at 1): the seam poller delivers a sample to each.
+    public long activeIncarnation() {
+        return state instanceof ClusterState.Active active
+               ? active.model()
+                       .incarnation()
+               : 0L;
     }
 
     // -- the consumer ------------------------------------------------------------------------------------------------
@@ -256,6 +265,19 @@ public final class ClusterFsmInterpreter extends FsmRuntime<ClusterInput, TimerI
     /// CI-15b: the seam reports a token for `node` that it reported as unknown before.
     public boolean processKnown(NodeId node, long token) {
         return deliver(new ClusterInput.ProcessKnown(node, token));
+    }
+
+    /// CI-15d (#4509): core `node` answered this node's ping with its own boot `token`. While Active, every answer of a core whose join is still
+    /// open ([Liveness#isPending]) is fed, and that predicate alone ends the feeding: a core that is removed and listed again is fed again. An
+    /// answer that repeats while an earlier one is still queued is fed too; the handler ignores it once the core is joined ([Liveness#onAnswer]).
+    /// `seams` is the sample taken at the answer; the FSM applies it in the same step, ahead of the answer.
+    public boolean coreAnswered(NodeId node, long token, Seams seams) {
+        return state instanceof ClusterState.Active active
+               && Liveness.isPending(active.model(), node)
+               && deliver(new ClusterInput.CoreAnswered(node,
+                                                        token,
+                                                        active.model().incarnation(),
+                                                        seams));
     }
 
     // -- activation ----------------------------------------------------------------------------------------------------
