@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
+import org.awaitility.core.ConditionFactory;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.deployment.node.machine.NodeFsm;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmConfig;
@@ -219,13 +220,23 @@ final class NodeRig implements AutoCloseable {
         return settle();
     }
 
+    /// settle() waits for the mailbox only, the outcome of an answered submission arrives from another thread (#4655), so the waits
+    /// of this rig first look after this pause and then every such pause.
+    private static final Duration LATE_LOOK = Duration.ofMillis(100);
+
+    private ConditionFactory waiting() {
+        return await().atMost(Duration.ofSeconds(10))
+                      .pollDelay(LATE_LOOK)
+                      .pollInterval(LATE_LOOK);
+    }
+
     /// Waits until the consumer has handled everything enqueued before this call.
     NodeRig settle() {
         var mark = barrier.incrementAndGet();
         var before = countOf("ConfigChanged");
 
         interpreter.deliver(new NodeFsmInput.ConfigChanged("barrier-" + mark));
-        await().atMost(Duration.ofSeconds(10)).until(() -> countOf("ConfigChanged") > before);
+        waiting().until(() -> countOf("ConfigChanged") > before);
 
         return this;
     }
@@ -269,11 +280,11 @@ final class NodeRig implements AutoCloseable {
     }
 
     void awaitState(Artifact artifact, SliceObservedState state) {
-        await().atMost(Duration.ofSeconds(10)).until(() -> stateOf(artifact).map(state::equals).or(false));
+        waiting().until(() -> stateOf(artifact).map(state::equals).or(false));
     }
 
     void awaitThat(BooleanSupplier condition) {
-        await().atMost(Duration.ofSeconds(10)).until(condition::getAsBoolean);
+        waiting().until(condition::getAsBoolean);
     }
 
     @Override
