@@ -202,6 +202,25 @@ class AhsePartitionStorageRestartTest {
         assertUsableFrom(START, some(LAST));
     }
 
+    /// The restart stops with the sealed block still referenced; the open that finishes it drops the reference. The second storage is
+    /// opened on the same instance, so that it sees the same references.
+    @Test
+    void anOpenAfterARestartThatCouldNotDeleteABlock_leavesNoReferenceToIt() {
+        var fixture = StreamsFixture.over(root);
+        var storage = filled(fixture);
+        var refName = StreamNames.blockRefName(UID, PARTITION, 0L, 2L);
+
+        Stop.BLOCK_DELETE_FAILED.arrange(fixture);
+        assertThat(storage.restartAt(START, some(LAST), ORDERED_BY).await().isFailure()).isTrue();
+        storage.close();
+        assertThat(fixture.instance().resolveRef(refName).isPresent()).as("referenced after the stop").isTrue();
+
+        fixture.deleteOverride = null;
+        fixture.open().close();
+
+        assertThat(fixture.instance().resolveRef(refName).isPresent()).as("referenced after the next open").isFalse();
+    }
+
     @Test
     void aFirstAnchorNeverWritten_leavesTheOldLog() {
         var fixture = StreamsFixture.over(root);
@@ -650,6 +669,41 @@ class AhsePartitionStorageRestartTest {
 
             assertAll(() -> assertThat(answeredOffsets(storage, 40L, 2)).as("stale entry").containsExactly(40L, 41L),
                       () -> assertThat(answeredOffsets(storage, 50L, 2)).as("damaged entry").containsExactly(50L, 51L));
+        }
+    }
+
+    /// The seal's records include the damaged one: it fails with the log's own error before anything is stored.
+    @Test
+    void aSealAcrossTheDamage_failsAsLogDamaged_andChangesNothing() throws IOException {
+        try (var storage = damaged()) {
+            var file = largestFile(root.resolve("logs"));
+            var bytes = Files.readAllBytes(file);
+            var bounds = storage.bounds();
+
+            var sealed = storage.seal(10L, 10L).await();
+
+            assertAll(() -> assertThat(failureOf(sealed)).isInstanceOf(WalError.LogDamaged.class),
+                      () -> assertThat(storage.bounds()).isEqualTo(bounds),
+                      () -> assertThat(Arrays.equals(Files.readAllBytes(file), bytes)).as("the log's bytes").isTrue(),
+                      () -> assertThat(answeredOffsets(storage, 2L, 2)).containsExactly(2L, 3L));
+        }
+    }
+
+    /// The seal ends below the damage: the block and its anchor are written, then the compaction of the log meets the damage. The seal
+    /// answers with that error although the block is published; the log is not rewritten.
+    @Test
+    void aSealBelowTheDamage_publishesTheBlock_failsAsLogDamaged_andKeepsTheLog() throws IOException {
+        try (var storage = damaged()) {
+            var file = largestFile(root.resolve("logs"));
+            var bytes = Files.readAllBytes(file);
+
+            var sealed = storage.seal(0L, 0L).await();
+
+            assertAll(() -> assertThat(failureOf(sealed)).isInstanceOf(WalError.LogDamaged.class),
+                      () -> assertThat(storage.bounds().sealedOffset()).isEqualTo(0L),
+                      () -> assertThat(Arrays.equals(Files.readAllBytes(file), bytes)).as("the log's bytes").isTrue(),
+                      () -> assertThat(answeredOffsets(storage, 0L, 1)).containsExactly(0L),
+                      () -> assertThat(answeredOffsets(storage, 2L, 2)).containsExactly(2L, 3L));
         }
     }
 
