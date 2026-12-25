@@ -12,6 +12,8 @@ import java.time.ZonedDateTime;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 import io.netty.buffer.ByteBuf;
@@ -166,5 +168,26 @@ class JdkValueCodecsRefusalTest {
         valid.setInt(offsetAt,
                      ZoneOffset.ofHours(10).getTotalSeconds());
         assertReadRefused(valid, DateTimeException.class, "not valid for");
+    }
+
+    /// The two strings are distinct where they are sent and both arrive as `a?`, so the reader would hold one element.
+    @Test
+    void read_setWhoseElementsArriveAsOne_isRefusedWithBothCounts() {
+        var buffer = Unpooled.buffer();
+
+        codec.write(buffer, Set.of("a\uD800", "a\uDC00"));
+        assertReadRefused(buffer,
+                          IllegalArgumentException.class,
+                          "Set announced 2 elements, 1 distinct arrived");
+    }
+
+    @Test
+    void read_mapWhoseKeysArriveAsOne_isRefusedWithBothCounts() {
+        var buffer = Unpooled.buffer();
+
+        codec.write(buffer, Map.of("a\uD800", 1, "a\uDC00", 2));
+        assertReadRefused(buffer,
+                          IllegalArgumentException.class,
+                          "Map announced 2 keys, 1 distinct arrived");
     }
 }
