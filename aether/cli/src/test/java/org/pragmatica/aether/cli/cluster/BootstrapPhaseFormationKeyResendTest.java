@@ -94,7 +94,7 @@ class BootstrapPhaseFormationKeyResendTest {
             if (request.uri().getPath().endsWith("/api/v1/cluster/keys")) {
                 keyBodies.add(bodyOf(request));
                 if (keyBodies.size() == 1) {
-                    return Causes.cause("answer lost").promise();
+                    return cause("answer lost").promise();
                 }
             }
 
