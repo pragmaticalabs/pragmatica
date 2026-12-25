@@ -1,0 +1,2 @@
+### Fixed (2026-12-25 — #4673: a test of the repeated core answer failed now and then)
+- **The test read the applied writes before the admission had left.** `ClusterRig.settle()` waits for its own barrier input, which could be queued ahead of the flush that submits the admission. The test now waits for the write, then settles and asserts that no second one follows. No product code changes. [verified: `aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/wiring/ClusterFsmInterpreterTest.java`]
