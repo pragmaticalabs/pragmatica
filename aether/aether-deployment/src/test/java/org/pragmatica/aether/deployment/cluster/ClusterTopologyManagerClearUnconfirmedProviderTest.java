@@ -22,6 +22,7 @@ import org.pragmatica.aether.environment.InstanceInfo;
 import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.aether.environment.InstanceType;
 import org.pragmatica.aether.environment.ProvisionRequest;
+import org.pragmatica.aether.environment.ProvisionSpec;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.CapacityReservationKey;
@@ -241,6 +242,18 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
                       new UnconfirmedClearRefusal.InstanceStillListed(RETIRED, ATTESTED, "RUNNING"));
     }
 
+    /// The source is bound to another account now, whose "not found" says nothing about the recorded machine: the account of the reservation is asked.
+    /// Red when: the recorded instance is read without the reservation's binding.
+    @Test
+    void clearUnconfirmed_unknown_readsTheRecordedInstanceInTheAccountOfItsReservation() {
+        reserve(observed(BINDING, Option.some(RECORDED)));
+
+        var ctm = newCtm(capacityOver(new ReboundLifecycle()), MembershipLiveness.UNWIRED);
+
+        assertRefused(ctm.clearUnconfirmed(RETIRED, "alice", "unknown", false),
+                      new UnconfirmedClearRefusal.InstanceStillListed(RETIRED, RECORDED, "RUNNING"));
+    }
+
     /// The tenure is replaced while the recorded instance is read: the clear answers that, and the attested instance is never asked about.
     @Test
     void clearUnconfirmed_whenTheTenureIsReplacedBetweenTheTwoReads_asksNothingMore_andKeepsTheMark() {
@@ -324,7 +337,11 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
 
     /// The production capacity boundary over the real lifecycle manager of `provider`.
     private NodeLifecycleManager capacityOver(ComputeProvider provider) {
-        return CapacityControlledLifecycle.capacityControlledLifecycle(NodeLifecycleManager.nodeLifecycleManager(Option.some(provider)),
+        return capacityOver(NodeLifecycleManager.nodeLifecycleManager(Option.some(provider)));
+    }
+
+    private NodeLifecycleManager capacityOver(NodeLifecycleManager delegate) {
+        return CapacityControlledLifecycle.capacityControlledLifecycle(delegate,
                                                                        SELF,
                                                                        kvStore,
                                                                        commandApplier,
@@ -463,6 +480,41 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
         @Override
         public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
             return byIdFailure.promise();
+        }
+    }
+
+    /// A source rebound to another account: the account of [#BINDING] runs the recorded instance (its label is lost), the current one never had it.
+    private static final class ReboundLifecycle implements NodeLifecycleManager {
+        @Override
+        public Promise<ActionResult> executeAction(NodeAction action) {
+            return EnvironmentError.operationNotSupported("executeAction").promise();
+        }
+
+        @Override
+        public Promise<InstanceInfo> provisionNode(ProvisionSpec spec) {
+            return EnvironmentError.operationNotSupported("provisionNode").promise();
+        }
+
+        @Override
+        public Promise<Unit> terminateNode(NodeId nodeId) {
+            return EnvironmentError.operationNotSupported("terminateNode").promise();
+        }
+
+        @Override
+        public Promise<List<InstanceInfo>> instancesForNode(NodeId nodeId, SourceName source, String expectedBinding) {
+            return Promise.success(List.of());
+        }
+
+        @Override
+        public Promise<InstanceInfo> instanceStatus(InstanceId instanceId, SourceName source) {
+            return EnvironmentError.instanceNotFound(instanceId).promise();
+        }
+
+        @Override
+        public Promise<InstanceInfo> instanceStatus(InstanceId instanceId, SourceName source, String expectedBinding) {
+            return expectedBinding.equals(BINDING)
+                   ? Promise.success(instance(instanceId.value(), InstanceStatus.RUNNING))
+                   : instanceStatus(instanceId, source);
         }
     }
 
