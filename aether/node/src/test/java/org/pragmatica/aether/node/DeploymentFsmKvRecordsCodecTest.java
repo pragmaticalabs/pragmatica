@@ -202,23 +202,19 @@ class DeploymentFsmKvRecordsCodecTest {
                                              0L));
         }
 
+        /// #4534: the abort mark is part of the encoded shape, so a rebuilt leader still ends the attempt.
         @Test
-        void deploymentApply_roundTripsWithAndWithoutPrevious() {
+        void deploymentApply_roundTripsWithAndWithoutPreviousAndAbortMark() {
             var key = DeploymentApplyKey.deploymentApplyKey(BLUEPRINT);
             var previous = AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(BLUEPRINT, List.of()), 1L);
 
             roundTrip(key, DeploymentApplyValue.deploymentApplyValue(BLUEPRINT, "attempt-17", Option.some(previous), 1_760_000_333_000L));
-            roundTrip(key, DeploymentApplyValue.deploymentApplyValue(BLUEPRINT, "attempt-18", Option.none(), 1_760_000_444_000L));
-        }
 
-        /// #4534: the mark is part of the encoded shape, so a rebuilt leader still ends the attempt.
-        @Test
-        void deploymentApply_roundTripsTheAbortMark() {
-            var key = DeploymentApplyKey.deploymentApplyKey(BLUEPRINT);
-            var open = DeploymentApplyValue.deploymentApplyValue(BLUEPRINT, "attempt-19", Option.none(), 1_760_000_555_000L);
+            var open = DeploymentApplyValue.deploymentApplyValue(BLUEPRINT, "attempt-18", Option.none(), 1_760_000_444_000L);
 
             assertThat(open.abortRequested()).as("a published apply is not marked").isFalse();
             assertThat(open.withAbortRequested().abortRequested()).isTrue();
+            roundTrip(key, open);
             roundTrip(key, open.withAbortRequested());
         }
 

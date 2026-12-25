@@ -123,13 +123,13 @@ class SecondPublishTest {
                           blueprintJar(SHOP_V3, ORDERS_V3),
                           artifact(PAYMENTS),
                           blueprintJar(PAYMENTS, BILLING, STOCK));
-        repository = artifact -> Result.lift(Causes::fromThrowable,
-                                                        () -> jars.get(artifact)
-                                                                  .toUri()
-                                                                  .toURL())
-                                                  .flatMap(url -> Location.location(artifact, url))
-                                                  .async();
 
+        repository = artifact -> Result.lift(Causes::fromThrowable,
+                                             () -> jars.get(artifact)
+                                                       .toUri()
+                                                       .toURL())
+                                       .flatMap(url -> Location.location(artifact, url))
+                                       .async();
         serve(LcSupport.active());
     }
 
@@ -571,12 +571,12 @@ class SecondPublishTest {
         serve(atomicity);
         publish(SHOP, ORDERS);
         assertOpen(SHOP);
-        assertThat(targetOf(ORDERS)).as("control: target of the open deployment").isEqualTo(Option.some(ORDERS.version()));
+        assertThat(targetOf(ORDERS).unwrap()).as("control: target of the open deployment").isEqualTo(ORDERS.version());
         abort(SHOP);
         nodesFollowTheirGoals();
         assertAborted(SHOP);
-        assertThat(storedBlueprint(SHOP)).as("blueprint of the aborted version").isEqualTo(Option.none());
-        assertThat(targetOf(ORDERS)).as("target of its slice").isEqualTo(Option.none());
+        assertThat(storedBlueprint(SHOP).isEmpty()).as("the blueprint of the aborted version is gone").isTrue();
+        assertThat(targetOf(ORDERS).isEmpty()).as("the target of its slice is gone").isTrue();
         assertThat(running(ORDERS)).as("nodes that run its slice").isEmpty();
     }
 
@@ -637,7 +637,7 @@ class SecondPublishTest {
         h.drain();
         h.advanceBySeconds(16 * 60);
         assertThat(recordsOfTheShop()).as("records of the application during the rolling update").isEqualTo(before);
-        assertThat(targetOf(ORDERS)).as("target during the rolling update").isEqualTo(Option.some(ORDERS_V2.version()));
+        assertThat(targetOf(ORDERS).unwrap()).as("target during the rolling update").isEqualTo(ORDERS_V2.version());
         assertThat(warnings()).doesNotContain(Deadlines.EXCEEDED);
         h.seedRemove(new VersionRoutingKey(ORDERS.base()));
         nodesFollowTheirGoals();
@@ -707,18 +707,16 @@ class SecondPublishTest {
         var key = DeploymentApplyKey.deploymentApplyKey(blueprintId(id));
 
         h.seed(key,
-               h.store.getTyped(key, DeploymentApplyValue.class)
-                      .unwrap()
-                      .withAbortRequested());
+               h.store.getTyped(key, DeploymentApplyValue.class).unwrap().withAbortRequested());
     }
 
     private void assertAborted(String id) {
         assertThat(statusOf(id)).as("end of the aborted deployment").isEqualTo("ROLLED_BACK");
-        assertThat(outcomeOf(id).map(DeploymentOutcomeValue::cause)).as("its cause")
-                  .isEqualTo(Option.some("aborted by operator"));
-        assertThat(outcomeOf(id).map(Outcomes::isAborted)).as("recognised as ended by an abort").isEqualTo(Option.some(true));
-        assertThat(outcomeOf(id).map(DeploymentOutcomeValue::failingSlices)).as("its failing slices")
-                  .isEqualTo(Option.some(List.of()));
+        var outcome = outcomeOf(id).unwrap();
+
+        assertThat(outcome.cause()).as("its cause").isEqualTo("aborted by operator");
+        assertThat(Outcomes.isAborted(outcome)).as("recognised as ended by an abort").isTrue();
+        assertThat(outcome.failingSlices()).as("its failing slices").isEmpty();
     }
 
     private void rollingUpdateOfOrders() {
