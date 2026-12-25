@@ -524,6 +524,86 @@ class DefaultConfigChangeFeedTest {
         assertThat(seen).containsExactly(new Pair("-", "-"));
     }
 
+    @Test
+    void shutdownDuringTheRegistrationPause_deliversNothing() throws Exception {
+        var gaveUp = new AtomicInteger();
+        var seen = new CopyOnWriteArrayList<Pair>();
+        var result = new AtomicReference<Result<Watched.Subscription>>();
+        var counting = feedCountingGiveUps(gaveUp);
+        overlay.put(KEY_A, "1");
+        Thread registration;
+
+        try (var _ = heldOverlayWrite(overlay)) {
+            registration = Thread.ofPlatform()
+                                 .start(() -> result.set(counting.subscribe(OWNER, SECTION, this::bindPair, recordingTo(seen))));
+            // By the seventh give-up the pause is over half a second: the shutdown below lands inside one.
+            await().atMost(Duration.ofSeconds(5)).until(() -> gaveUp.get() >= 7);
+            sleep(50);
+            counting.shutdown().await();
+        }
+
+        join(registration);
+        assertThat(seen).as("delivered after the shutdown returned").isEmpty();
+        assertThat(result.get().isFailure()).isTrue();
+    }
+
+    @Test
+    void shutdownWhileTheOverlayStaysHeld_endsSubscribe() throws Exception {
+        var gaveUp = new AtomicInteger();
+        var seen = new CopyOnWriteArrayList<Pair>();
+        var counting = feedCountingGiveUps(gaveUp);
+
+        try (var _ = heldOverlayWrite(overlay)) {
+            var registration = Thread.ofPlatform()
+                                     .daemon()
+                                     .start(() -> counting.subscribe(OWNER, SECTION, this::bindPair, recordingTo(seen)));
+            await().atMost(Duration.ofSeconds(5)).until(() -> gaveUp.get() >= 2);
+            counting.shutdown().await();
+            join(registration);
+            assertThat(registration.isAlive()).as("subscribe still waiting").isFalse();
+        }
+
+        assertThat(seen).isEmpty();
+    }
+
+    @Test
+    void shutdownDuringTheRegistrationRead_deliversNothing() {
+        var seen = new CopyOnWriteArrayList<Pair>();
+
+        var result = feed.subscribe(OWNER, SECTION, () -> {
+            feed.shutdown().await();
+            return bindPair();
+        }, recordingTo(seen));
+
+        assertThat(result.isFailure()).isTrue();
+        assertThat(seen).isEmpty();
+    }
+
+    @Test
+    void subscribe_fails_andRegistersNothing_whenReadsKeepGivingUp() throws Exception {
+        var seen = new CopyOnWriteArrayList<Pair>();
+        var result = new AtomicReference<Result<Watched.Subscription>>();
+        var impatient = DefaultConfigChangeFeed.defaultConfigChangeFeed(revision::get,
+                                                                        overlay::atomically,
+                                                                        TimeSpan.timeSpan(2).seconds(),
+                                                                        TimeSpan.timeSpan(200).millis());
+        impatient.setOperatorWarningSink(OperatorWarningSink.handingOffTo(events::add));
+
+        try (var _ = heldOverlayWrite(overlay)) {
+            var registration = Thread.ofPlatform()
+                                     .daemon()
+                                     .start(() -> result.set(impatient.subscribe(OWNER, SECTION, this::bindPair, recordingTo(seen))));
+            join(registration);
+            assertThat(registration.isAlive()).as("subscribe still waiting").isFalse();
+        }
+
+        assertThat(result.get().isFailure()).isTrue();
+        result.get().onFailure(cause -> assertThat(cause.message()).contains(SECTION, "kept overlapping"));
+        assertThat(impatient.subscriberCount(OWNER)).isZero();
+        assertThat(seen).isEmpty();
+        assertThat(events).as("the slice's load failure is the report").isEmpty();
+    }
+
     private DefaultConfigChangeFeed feedCountingGiveUps(AtomicInteger gaveUp) {
         var created = DefaultConfigChangeFeed.defaultConfigChangeFeed(revision::get,
                                                                       countingGiveUps(gaveUp),
