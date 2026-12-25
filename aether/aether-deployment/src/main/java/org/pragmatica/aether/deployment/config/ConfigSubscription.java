@@ -41,8 +41,11 @@ import static org.pragmatica.lang.Unit.unit;
 /// **C-CONFIG-REDELIVER.** A read the overlay gave up on ([DynamicConfigurationProvider#OVERLAY_KEPT_CHANGING]) delivers
 /// nothing and settles nothing: it is tried again, after pauses that grow up to one second, until a state has been read
 /// or the subscription is released. The writes that defeated the read need not cover this section, so no later trigger
-/// can be counted on. An operator event is raised only once the reads have been failing for [WatchEnvironment#slowRead].
-/// Registration waits the same way on the caller's thread.
+/// can be counted on. An operator event is raised only once the reads have been failing for
+/// [WatchEnvironment#readPatience].
+///
+/// **C-4712-WAIT.** Registration waits the same way on the caller's thread, but for at most
+/// [WatchEnvironment#readPatience] in total; then it fails with [ConfigWatchError.WritesKeptOverlapping].
 ///
 /// Life: REGISTERING (the registration bind and callback run on the caller's thread; triggers are only
 /// recorded) -> ACTIVE -> RELEASED. `release()` returns only after no new delivery can start; a delivery already
@@ -94,27 +97,43 @@ final class ConfigSubscription<T> implements Watched.Subscription {
     // ---------------------------------------------------------------- registration
     /// r3-r5: bind, run the registration delivery, then go ACTIVE and catch up on anything that arrived meanwhile.
     Result<ConfigSubscription<T>> register(long baseline) {
-        return bindForRegistration(baseline).flatMap(value -> registrationDelivery(value, baseline))
+        return bindForRegistration().flatMap(value -> registrationDelivery(value, baseline))
                                   .map(_ -> activate());
     }
 
-    private Result<T> bindForRegistration(long baseline) {
+    private Result<T> bindForRegistration() {
         var run = new GiveUpRun();
         var bound = bindNow();
 
-        while (gaveUp(bound) && !isReleased()) {
-            pauseAfterGiveUp(run, baseline);
+        while (gaveUp(bound) && !isReleased() && !run.lasted(env.readPatience())) {
+            LockSupport.parkNanos(run.nextPauseWithin(env.readPatience()));
             bound = bindNow();
         }
 
-        return bound.onSuccess(_ -> recovered());
+        return gaveUp(bound)
+               ? registrationGaveUp()
+               : bound;
     }
 
+    private Result<T> registrationGaveUp() {
+        return isReleased()
+               ? ConfigWatchError.releasedWhileRegistering(section).result()
+               : ConfigWatchError.writesKeptOverlapping(section).result();
+    }
+
+    /// The same gate as a drained delivery: nothing starts once released, and a `release` waits for the callback.
     private Result<Unit> registrationDelivery(T value, long baseline) {
+        if (!beginDelivery(State.REGISTERING)) {
+            return ConfigWatchError.releasedWhileRegistering(section).result();
+        }
+
         lastAttempted = some(value);
         deliveredRev = baseline;
-
-        return invoke(value);
+        try {
+            return invoke(value);
+        } finally {
+            endDelivery();
+        }
     }
 
     private ConfigSubscription<T> activate() {
@@ -203,7 +222,7 @@ final class ConfigSubscription<T> implements Watched.Subscription {
         var target = pending.get();
         var run = new GiveUpRun();
 
-        while (target > deliveredRev && beginDelivery()) {
+        while (target > deliveredRev && beginDelivery(State.ACTIVE)) {
             if (deliverThenSettle(target)) {
                 run = new GiveUpRun();
             } else {
@@ -228,7 +247,7 @@ final class ConfigSubscription<T> implements Watched.Subscription {
     }
 
     private Unit pauseAfterGiveUp(GiveUpRun run, long target) {
-        if (run.becameSlow(env.slowRead())) {
+        if (run.becameSlow(env.readPatience())) {
             bindFailed(DynamicConfigurationProvider.OVERLAY_KEPT_CHANGING, target);
         }
 
@@ -245,13 +264,23 @@ final class ConfigSubscription<T> implements Watched.Subscription {
 
         /// True once, when the run has lasted `limit`.
         boolean becameSlow(TimeSpan limit) {
-            if (reported || System.nanoTime() - started < limit.nanos()) {
+            if (reported || !lasted(limit)) {
                 return false;
             }
 
             reported = true;
 
             return true;
+        }
+
+        boolean lasted(TimeSpan limit) {
+            return System.nanoTime() - started >= limit.nanos();
+        }
+
+        /// [#nextPause], cut short so that the run is looked at again when `limit` is reached.
+        long nextPauseWithin(TimeSpan limit) {
+            return Math.min(nextPause(),
+                            limit.nanos() - (System.nanoTime() - started));
         }
 
         long nextPause() {
@@ -263,9 +292,9 @@ final class ConfigSubscription<T> implements Watched.Subscription {
         }
     }
 
-    private boolean beginDelivery() {
+    private boolean beginDelivery(State required) {
         synchronized (gate) {
-            if (state != State.ACTIVE) {
+            if (state != required) {
                 return false;
             }
 

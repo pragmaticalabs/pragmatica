@@ -54,7 +54,7 @@ import static org.pragmatica.lang.Unit.unit;
 public final class DefaultConfigChangeFeed implements ConfigChangeFeed {
     private static final String CALLBACK_TIMEOUT_KEY = "config.watch.callback.timeout";
     private static final TimeSpan DEFAULT_CALLBACK_TIMEOUT = TimeSpan.timeSpan(30).seconds();
-    private static final TimeSpan SLOW_READ = TimeSpan.timeSpan(5).seconds();
+    private static final TimeSpan READ_PATIENCE = TimeSpan.timeSpan(5).seconds();
     private static final Cause FEED_CLOSED = Causes.cause("Config change feed is shut down");
 
     private final ReentrantLock feedLock = new ReentrantLock();
@@ -71,9 +71,9 @@ public final class DefaultConfigChangeFeed implements ConfigChangeFeed {
     private DefaultConfigChangeFeed(LongSupplier committedRevision,
                                     ConfigReadProtocol readProtocol,
                                     TimeSpan callbackTimeout,
-                                    TimeSpan slowRead) {
+                                    TimeSpan readPatience) {
         this.committedRevision = committedRevision;
-        this.env = WatchEnvironment.watchEnvironment(readProtocol, callbackTimeout, slowRead, sink::get);
+        this.env = WatchEnvironment.watchEnvironment(readProtocol, callbackTimeout, readPatience, sink::get);
     }
 
     /// @param committedRevision the KV store's committed revision, sampled per published change (label only)
@@ -82,15 +82,15 @@ public final class DefaultConfigChangeFeed implements ConfigChangeFeed {
     public static DefaultConfigChangeFeed defaultConfigChangeFeed(LongSupplier committedRevision,
                                                                   ConfigReadProtocol readProtocol,
                                                                   TimeSpan callbackTimeout) {
-        return new DefaultConfigChangeFeed(committedRevision, readProtocol, callbackTimeout, SLOW_READ);
+        return new DefaultConfigChangeFeed(committedRevision, readProtocol, callbackTimeout, READ_PATIENCE);
     }
 
-    /// Test seam: how long reads may keep giving up before the operator event.
+    /// Test seam: how long reads may keep giving up (see [WatchEnvironment]).
     static DefaultConfigChangeFeed defaultConfigChangeFeed(LongSupplier committedRevision,
                                                            ConfigReadProtocol readProtocol,
                                                            TimeSpan callbackTimeout,
-                                                           TimeSpan slowRead) {
-        return new DefaultConfigChangeFeed(committedRevision, readProtocol, callbackTimeout, slowRead);
+                                                           TimeSpan readPatience) {
+        return new DefaultConfigChangeFeed(committedRevision, readProtocol, callbackTimeout, readPatience);
     }
 
     /// `config.watch.callback.timeout` (whole seconds) from the node configuration, default 30 s [taste]. Read once
