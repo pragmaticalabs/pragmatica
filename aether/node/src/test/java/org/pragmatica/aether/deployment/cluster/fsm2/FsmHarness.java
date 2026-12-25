@@ -81,6 +81,8 @@ final class FsmHarness {
     final List<List<ClusterEffect>> steps = new ArrayList<>();
     final Map<String, ClusterEffect.Submit> held = new LinkedHashMap<>();
     final Map<NodeId, Admission> admissions = new HashMap<>();
+    /// Called after every transaction the applier accepted, before its notifications are delivered.
+    Runnable onCommitted = () -> {};
     long wallMs = START_WALL;
     long monoNs = START_MONO;
     long order;
@@ -397,6 +399,10 @@ final class FsmHarness {
     /// Apply the transaction with the real applier; the verdict is the applier's.
     Settlement applyTransaction(ClusterEffect.Submit submit) {
         var result = (KVCommand.TransactionResult) applyCommand(submit.transaction());
+
+        if (result.accepted()) {
+            onCommitted.run();
+        }
 
         return result.accepted()
                ? new Settlement.Accepted()

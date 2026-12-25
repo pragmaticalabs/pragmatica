@@ -7,10 +7,14 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 import java.util.List;
 import java.util.Set;
 
+import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
@@ -98,6 +102,77 @@ class TargetRedriveTest {
         h.advance(31_000L);
 
         assertThat(h.submits(SubmitKind.TARGETS)).as("re-sent once the bound has passed").hasSize(2);
+    }
+
+    /// #2141. Red when: the re-sent put does not expect the value it was built against (none here), so a target that commits between the build of
+    /// the re-send and its commit, here the same version at the count of the autoscaler, is overwritten with the older count.
+    @Test
+    void aTargetCommittedBetweenTheResendAndItsCommit_isKept() {
+        var h = active();
+
+        refuseTheFirstBatch(h, blueprint(APP, false, ATTEMPT, slice(ORDERS, 3, 1, Set.of())));
+        h.policy = FsmHarness.SettlePolicy.HOLD;
+        h.advance(h.settings.timing().awaitedTarget() + 30_000L);
+        var resent = h.submits(SubmitKind.TARGETS).getLast();
+
+        assertThat(h.submits(SubmitKind.TARGETS)).as("control: re-sent once").hasSize(2);
+        h.seedQuietly(new SliceTargetKey(ORDERS.base()), scaled(ORDERS, APP, 7));
+        assertThat(h.applyHeld(resent.correlationId())).as("the re-send").isInstanceOf(Settlement.Refused.class);
+        assertThat(h.store.get(new SliceTargetKey(ORDERS.base()))).as("the committed target")
+                  .isEqualTo(Option.some(scaled(ORDERS, APP, 7)));
+    }
+
+    /// #2141. Red when: the re-send repeats the put as it was first built, so the count the autoscaler committed on the running version while
+    /// the put of the next version was lost is written back.
+    @Test
+    void aCountCommittedOnTheRunningVersionWhileThePutWaits_survivesTheResend() {
+        var h = active();
+        var next = "org.example:app:2.0.0";
+
+        publish(h, blueprint(APP, false, ATTEMPT, slice(ORDERS, 1, 1, Set.of())));
+        h.clearLog();
+        refuseTheFirstBatch(h, blueprint(next, false, "attempt-2", slice(ORDERS_V2, 1, 1, Set.of())));
+        h.seed(new SliceTargetKey(ORDERS.base()), scaled(ORDERS, APP, 5));
+        h.drain();
+        h.advance(h.settings.timing().awaitedTarget() + 30_000L);
+        var target = (SliceTargetValue) h.store.get(new SliceTargetKey(ORDERS.base())).unwrap();
+
+        assertThat(target.currentVersion()).as("control: the re-send committed").isEqualTo(ORDERS_V2.version());
+        assertThat(target.targetInstances()).as("the count of the autoscaler").isEqualTo(5);
+    }
+
+    /// #2141. Red when: the re-send sends the put of a blueprint that is only registered by now, so a slice nobody deploys gets a target.
+    @Test
+    void aPutWhoseOwnerIsOnlyRegisteredByNow_isNotSentAgain() {
+        var h = active();
+
+        refuseTheFirstBatch(h, blueprint(APP, false, ATTEMPT, slice(ORDERS, 3, 1, Set.of())));
+        publish(h, blueprint(APP, true, "attempt-2", slice(ORDERS, 3, 1, Set.of())));
+        h.advance(h.settings.timing().awaitedTarget() + 30_000L);
+        assertThat(h.submits(SubmitKind.TARGETS)).as("the refused batch only").hasSize(1);
+        assertThat(h.store.get(new SliceTargetKey(ORDERS.base())).isPresent()).as("the target of ORDERS").isFalse();
+    }
+
+    private static void refuseTheFirstBatch(FsmHarness h, AppBlueprintValue value) {
+        h.policy = FsmHarness.SettlePolicy.HOLD;
+        publish(h, value);
+        var first = h.submits(SubmitKind.TARGETS).getFirst();
+
+        h.held.clear();
+        h.policy = FsmHarness.SettlePolicy.APPLY;
+        h.settleHeld(first, h.refused(first));
+    }
+
+    private static SliceTargetValue scaled(Artifact artifact, String owner, int instances) {
+        return new SliceTargetValue(artifact.version(),
+                                    instances,
+                                    1,
+                                    Option.some(blueprintId(owner)),
+                                    "CORE_ONLY",
+                                    FsmHarness.START_WALL,
+                                    Option.none(),
+                                    Option.none(),
+                                    Option.none());
     }
 
     /// Red when: a failed target batch keeps its put in flight, so the `retryBase` reconcile does not re-drive it (it would wait for the

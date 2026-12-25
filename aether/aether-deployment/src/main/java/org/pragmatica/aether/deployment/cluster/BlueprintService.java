@@ -7,10 +7,12 @@ package org.pragmatica.aether.deployment.cluster;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.stream.Stream;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -22,6 +24,7 @@ import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.utility.warning.OperatorWarnings;
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.slice.SliceStore;
 import org.pragmatica.aether.slice.blueprint.Blueprint;
 import org.pragmatica.aether.slice.blueprint.BlueprintArtifact;
@@ -737,29 +740,101 @@ class BlueprintServiceInstance implements BlueprintService {
                                                               System.currentTimeMillis()));
     }
 
-    /// R-4.1.2: what a rollback restores: the same-id overwritten value; otherwise the blueprint of the committed target's prior version;
-    /// otherwise none (delete).
+    /// R-4.1.2: what a rollback restores: the same-id overwritten value; otherwise the version of the application that runs
+    /// ([#lastPublishedRunning]); otherwise none (delete). A version whose apply is still open has not completed, so what that apply would go
+    /// back to is recorded instead (#4534): by induction an apply names only a version that completed before it, a registration under its own
+    /// id, or none. The rows are read from one snapshot: a rollback committed between two reads would make the version it removes look closed.
     private Option<AppBlueprintValue> previousBlueprint(ExpandedBlueprint expanded) {
-        return committedBlueprint(expanded.id()).orElse(() -> priorActiveBlueprint(expanded));
+        var rows = store.snapshotWithRevision(BlueprintServiceInstance::decidesPrevious).entries();
+
+        return committedRow(rows,
+                            AppBlueprintKey.appBlueprintKey(expanded.id()),
+                            AppBlueprintValue.class).orElse(() -> lastPublishedRunning(rows, expanded))
+                           .flatMap(found -> lastCompleted(rows, found));
     }
 
-    private Option<AppBlueprintValue> committedBlueprint(BlueprintId id) {
-        return store.get(AetherKey.AppBlueprintKey.appBlueprintKey(id))
-                    .filter(AppBlueprintValue.class::isInstance)
-                    .map(AppBlueprintValue.class::cast);
+    private static boolean decidesPrevious(Object key) {
+        return key instanceof AppBlueprintKey || key instanceof AetherKey.SliceTargetKey || key instanceof AetherKey.DeploymentApplyKey || key instanceof DeploymentOutcomeKey;
     }
 
-    private Option<AppBlueprintValue> priorActiveBlueprint(ExpandedBlueprint expanded) {
-        return Option.from(expanded.loadOrder().stream().findFirst())
-                     .map(slice -> slice.artifact()
-                                        .base())
-                     .flatMap(base -> store.get(AetherKey.SliceTargetKey.sliceTargetKey(base)))
-                     .filter(AetherValue.SliceTargetValue.class::isInstance)
-                     .map(AetherValue.SliceTargetValue.class::cast)
-                     .map(AetherValue.SliceTargetValue::currentVersion)
-                     .flatMap(prior -> committedBlueprint(BlueprintId.blueprintId(expanded.id()
-                                                                                          .base()
-                                                                                          .withVersion(prior))));
+    /// A registration under the published id deploys nothing and its apply never closes, so it is recorded itself.
+    private static Option<AppBlueprintValue> lastCompleted(Map<AetherKey, AetherValue> rows, AppBlueprintValue found) {
+        return found.registerOnly()
+               ? Option.some(found)
+               : openApply(rows,
+                           found.blueprint().id()).fold(() -> Option.some(found),
+                                                        AetherValue.DeploymentApplyValue::previous);
+    }
+
+    private static Option<AetherValue.DeploymentApplyValue> openApply(Map<AetherKey, AetherValue> rows,
+                                                                      BlueprintId id) {
+        return committedRow(rows,
+                            AetherKey.DeploymentApplyKey.deploymentApplyKey(id),
+                            AetherValue.DeploymentApplyValue.class).filter(apply -> !closed(rows, id, apply));
+    }
+
+    /// R-2.7: closed by a terminal outcome of that attempt.
+    private static boolean closed(Map<AetherKey, AetherValue> rows,
+                                  BlueprintId id,
+                                  AetherValue.DeploymentApplyValue apply) {
+        return committedRow(rows,
+                            DeploymentOutcomeKey.deploymentOutcomeKey(id),
+                            AetherValue.DeploymentOutcomeValue.class).filter(outcome -> outcome.describesAttempt(apply.attemptId()))
+                           .filter(outcome -> outcome.status() != AetherValue.DeploymentOutcomeStatus.IN_PROGRESS)
+                           .isPresent();
+    }
+
+    /// #4534: the blueprint of the same application, published last, that declares a slice of the new version at the version its target runs. A
+    /// registration deploys nothing, so it is no candidate. A blueprint under the new version's own id is found before this one is asked.
+    private static Option<AppBlueprintValue> lastPublishedRunning(Map<AetherKey, AetherValue> rows,
+                                                                  ExpandedBlueprint expanded) {
+        var running = runningSlices(rows, expanded);
+
+        return Option.from(rows.values()
+                               .stream()
+                               .filter(AppBlueprintValue.class::isInstance)
+                               .map(AppBlueprintValue.class::cast)
+                               .filter(candidate -> !candidate.registerOnly())
+                               .filter(candidate -> sameApplication(candidate, expanded))
+                               .filter(candidate -> declaresAny(candidate, running))
+                               .max(Comparator.comparingLong(AppBlueprintValue::publishedAt)));
+    }
+
+    /// The slices of the new version, each at the version its committed target runs.
+    private static Set<Artifact> runningSlices(Map<AetherKey, AetherValue> rows, ExpandedBlueprint expanded) {
+        return expanded.loadOrder()
+                       .stream()
+                       .map(slice -> slice.artifact()
+                                          .base())
+                       .flatMap(base -> runningVersion(rows, base).stream())
+                       .collect(Collectors.toSet());
+    }
+
+    private static Option<Artifact> runningVersion(Map<AetherKey, AetherValue> rows, ArtifactBase base) {
+        return committedRow(rows, AetherKey.SliceTargetKey.sliceTargetKey(base), AetherValue.SliceTargetValue.class).map(target -> base.withVersion(target.currentVersion()));
+    }
+
+    private static boolean sameApplication(AppBlueprintValue candidate, ExpandedBlueprint expanded) {
+        return candidate.blueprint()
+                        .id()
+                        .base()
+                        .equals(expanded.id().base());
+    }
+
+    private static boolean declaresAny(AppBlueprintValue candidate, Set<Artifact> running) {
+        return candidate.blueprint()
+                        .loadOrder()
+                        .stream()
+                        .map(ResolvedSlice::artifact)
+                        .anyMatch(running::contains);
+    }
+
+    private static <V extends AetherValue> Option<V> committedRow(Map<AetherKey, AetherValue> rows,
+                                                                  AetherKey key,
+                                                                  Class<V> type) {
+        return Option.option(rows.get(key))
+                     .filter(type::isInstance)
+                     .map(type::cast);
     }
 
     /// The existing re-read, extended to the apply record: it landed (this attempt's record is committed), or it already did its job (the apply
