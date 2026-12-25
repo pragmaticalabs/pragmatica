@@ -32,7 +32,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// [#REJOIN_MS] is far below the FAULTY residency (three suspect timeouts), so the sweep of FAULTY members takes no part.
 class SwimHealWithoutRelayTest {
     private static final int SIZE = 5;
-    private static final int FIRST_PORT = 9101;
     private static final long INCARNATION = 100;
     private static final long SUSPECT_MS = 5_000;
     /// Fifteen probe rounds: each node probes each of its four peers at least three times.
@@ -116,8 +115,9 @@ class SwimHealWithoutRelayTest {
         return new NodeId("node-" + (node + 1));
     }
 
-    private static int portOf(int node) {
-        return FIRST_PORT + node;
+    /// The node's address on the in-memory wire; no socket is opened.
+    private static int wireOf(int node) {
+        return node + 1;
     }
 
     private record Cluster(SwimManualNetwork network, List<SwimProtocol> nodes) {
@@ -138,13 +138,13 @@ class SwimHealWithoutRelayTest {
             var peers = IntStream.range(0, SIZE)
                                  .filter(peer -> peer != node)
                                  .boxed()
-                                 .collect(Collectors.toMap(SwimHealWithoutRelayTest::idOf, SwimHealWithoutRelayTest::portOf));
+                                 .collect(Collectors.toMap(SwimHealWithoutRelayTest::idOf, SwimHealWithoutRelayTest::wireOf));
 
-            return network.node(idOf(node), portOf(node), INCARNATION, SUSPECT_MS, node * 20L, peers);
+            return network.node(idOf(node), wireOf(node), INCARNATION, SUSPECT_MS, node * 20L, peers);
         }
 
         void cutUntilFaulty(IntPredicate isCut) {
-            pairs().filter(isCut).forEach(pair -> network.cut(portOf(observerOf(pair)), portOf(peerOf(pair))));
+            pairs().filter(isCut).forEach(pair -> network.cut(wireOf(observerOf(pair)), wireOf(peerOf(pair))));
             pairs().filter(isCut)
                    .forEach(pair -> SwimManualNetwork.reportLinkLost(nodes.get(observerOf(pair)), idOf(peerOf(pair))));
 
@@ -167,7 +167,7 @@ class SwimHealWithoutRelayTest {
             pairs().filter(isUp)
                    .forEach(pair -> SwimManualNetwork.reportReconnected(nodes.get(observerOf(pair)),
                                                                         idOf(peerOf(pair)),
-                                                                        portOf(peerOf(pair))));
+                                                                        wireOf(peerOf(pair))));
         }
 
         List<String> pairsNotAlive() {
