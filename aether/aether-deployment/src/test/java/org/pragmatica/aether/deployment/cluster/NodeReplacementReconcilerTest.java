@@ -68,7 +68,8 @@ class NodeReplacementReconcilerTest {
         int commitAttempts;
         /// Flips the drain block on every observation, this many times: a planner that never comes to rest.
         int drainBlockFlips;
-        boolean leadershipLostByCommitting;
+        /// The leader is deposed by the commit that reaches this phase.
+        NodeReplacementPhase leaderLostOn;
         Promise<EffectResult> drainPending;
         boolean provisionedSoNewJoins = true;
         Result<String> resolution = Result.success("docker");
@@ -88,8 +89,6 @@ class NodeReplacementReconcilerTest {
         @Override
         public Promise<Boolean> commit(NodeId original, NodeReplacementValue expected, NodeReplacementValue next) {
             commitAttempts++;
-            leader = leader && !leadershipLostByCommitting;
-
             if (commitRefused) {
                 return Promise.success(false);
             }
@@ -103,6 +102,7 @@ class NodeReplacementReconcilerTest {
             }
 
             records.put(original, next);
+            leader = leader && next.phase() != leaderLostOn;
             phases.add(next.phase());
             announcements.add(next.phase() + (next.reason().isEmpty() ? "" : "(" + next.reason() + ")"));
 
@@ -524,6 +524,8 @@ class NodeReplacementReconcilerTest {
             var first = driver(model);
 
             model.begin(NodeReplacementPhase.PROVISIONING);
+            // One tick can walk several phases, so the drop is tied to the commit that reaches the phase.
+            model.leaderLostOn = crashAt;
             for (int tick = 0; tick < 60 && model.records.get(OLD).phase() != crashAt; tick++) {
                 first.reconcile().await();
                 model.clusterProgresses();
@@ -534,6 +536,7 @@ class NodeReplacementReconcilerTest {
             model.leader = false;
             first.reconcile().await();
             assertThat(model.records.get(OLD).phase()).as("a non-leader changes nothing at %s", crashAt).isEqualTo(crashAt);
+            model.leaderLostOn = null;
             model.leader = true;
             runToTerminal(model, driver(model));
 
@@ -842,8 +845,9 @@ class NodeReplacementReconcilerTest {
         model.provisionPending.succeed(new EffectResult.Done());
         first.await();
 
-        assertThat(model.records.get(OLD).phase()).isEqualTo(NodeReplacementPhase.JOINING);
-        assertThat(model.effects).containsExactly("PROVISION");
+        // The same run goes on from JOINING, whose deadline has passed by then, as the next tick did before.
+        assertThat(model.phases).startsWith(NodeReplacementPhase.JOINING);
+        assertThat(model.effects).startsWith("PROVISION").containsOnlyOnce("PROVISION");
     }
 
     @Test
@@ -946,7 +950,7 @@ class NodeReplacementReconcilerTest {
     void leadershipLostWithTheCommit_endsTheRun() {
         var model = caughtUpAndSwapped();
 
-        model.leadershipLostByCommitting = true;
+        model.leaderLostOn = NodeReplacementPhase.SWAPPING;
         driver(model).reconcile().await();
 
         assertThat(model.phases).containsExactly(NodeReplacementPhase.SWAPPING);
@@ -1139,7 +1143,7 @@ class NodeReplacementReconcilerTest {
         model.oldVoter = false;
         driver(model).reconcile().await();
 
-        assertThat(model.records.get(OLD).phase()).as("the applied removal ends the swap").isEqualTo(NodeReplacementPhase.CANARY);
+        assertThat(model.phases).as("the applied removal ends the swap").startsWith(NodeReplacementPhase.CANARY);
     }
 
     /// Rulings :401: the add installed and the replacement died before the removal. The swap is not kept both: the voter
