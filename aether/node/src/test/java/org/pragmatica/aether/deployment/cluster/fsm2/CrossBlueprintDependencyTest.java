@@ -88,6 +88,7 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
 import static org.pragmatica.aether.update.DeploymentError.BlueprintApplyOpen.blueprintApplyOpen;
 import static org.pragmatica.aether.update.DeploymentError.BlueprintInRollout.blueprintInRollout;
+import static org.pragmatica.aether.update.DeploymentError.BlueprintNotFound.blueprintNotFound;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -168,26 +169,34 @@ class CrossBlueprintDependencyTest {
         assertRefusedAndNotStored(service.publishFromArtifact(PAYMENTS).await());
     }
 
-    /// Both publishes read the store before either target exists, so both are stored. Red when: the slice ends up with no owner, or the
-    /// second blueprint deploys.
+    /// Both publishes read the store before either target exists, so both are stored. Red when: the slice ends up with no owner, the second
+    /// blueprint deploys, or its refusal is not reported.
     @Test
     void twoPublishesAtOnce_leaveTheSliceWithOneOwner() throws IOException {
         emptyCluster();
         publishWithoutDraining(SHOP, ORDERS);
         publishWithoutDraining(PAYMENTS, BILLING);
+        assertThat(storedSlices(SHOP)).as("control: the shop passed the check").containsExactly(ORDERS);
+        assertThat(storedSlices(PAYMENTS)).as("control: payments passed the check").containsExactly(ORDERS, BILLING);
         h.drain();
 
-        assertThat(storedSlices(PAYMENTS)).as("control: both publishes passed the check").containsExactly(ORDERS, BILLING);
         assertThat(h.warns("blueprint-rejected")).hasSize(1);
+        assertPaymentsIsRolledBackAsRefused();
         assertNothingOfPaymentsRuns();
     }
 
-    /// Red when: a rollout starts the slices of the blueprint the cluster refused at publish.
+    /// The refused blueprint is stored until its rollback lands, and gone after it. Red when: a rollout starts the slices of the blueprint the
+    /// cluster refused at publish, before the rollback or after it.
     @Test
     void rolloutStart_ofTheRefusedBlueprint_isRefused() {
-        storePaymentsAsBeforeTheRule();
+        publishPaymentsRefusedByTheEngine();
 
         assertConflict(start(PAYMENTS));
+        assertNothingOfPaymentsRuns();
+
+        theRollbackOfPaymentsLands();
+        start(PAYMENTS).onSuccess(rollout -> Assertions.fail("started: " + rollout))
+                       .onFailure(cause -> assertThat(cause).isEqualTo(blueprintNotFound(PAYMENTS)));
         assertNothingOfPaymentsRuns();
     }
 
@@ -195,7 +204,7 @@ class CrossBlueprintDependencyTest {
     /// blueprint owns.
     @Test
     void rolloutStart_ofABlueprintOnlyRegistered_isRefused() {
-        storePaymentsAsBeforeTheRule(true);
+        registerPaymentsBesideTheShop();
 
         assertConflict(start(PAYMENTS));
         assertNothingOfPaymentsRuns();
@@ -214,12 +223,20 @@ class CrossBlueprintDependencyTest {
         assertThat(ownerOf(BILLING)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
     }
 
-    /// The ticket's failure, end to end. Red when: completing the shop's rollout unloads ORDERS 1.0.0 while BILLING still runs against it.
+    /// The ticket's failure, end to end. Payments was registered before the shop deployed, so the rollback of its refused publish puts a row
+    /// back that a rollout can name. Red when: completing the shop's rollout unloads ORDERS 1.0.0 while BILLING still runs against it.
     @Test
-    void rolloutCompletion_neverUnloadsAVersionARunningSliceIsCompiledAgainst() {
-        storePaymentsAsBeforeTheRule();
+    void rolloutCompletion_neverUnloadsAVersionARunningSliceIsCompiledAgainst() throws IOException {
+        emptyCluster();
+        register(PAYMENTS);
+        var registered = h.store.getTyped(new AppBlueprintKey(blueprintId(PAYMENTS)), AppBlueprintValue.class);
+
+        publish(SHOP, ORDERS);
         nodesFollowTheirGoals();
         assertThat(running(ORDERS)).as("control: the shop runs").containsExactlyInAnyOrderElementsOf(CORES);
+        LcSupport.publish(h, payments("attempt-p"), registered);
+        assertThat(causeOfPayments()).as("control: the publish is refused").isEqualTo("ROLLED_BACK/blueprint-rejected");
+        assertThat(storedSlices(PAYMENTS)).as("control: the registered row is back").containsExactly(ORDERS, BILLING);
         start(PAYMENTS).onSuccess(this::finish);
         h.seed(new AppBlueprintKey(blueprintId(SHOP_V2)),
                blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of())));
@@ -231,16 +248,14 @@ class CrossBlueprintDependencyTest {
         assertThat(running(ORDERS_V2)).as("control: the shop's rollout finished").containsExactlyInAnyOrderElementsOf(CORES);
     }
 
-    /// Red when: a new leader deploys the blueprint the previous leader refused.
+    /// The leader changes before the rollback of the refused publish lands, so the new leader reads its blueprint and its open apply. Red when:
+    /// the new leader deploys the blueprint the previous leader refused, or leaves it stored.
     @Test
     void leaderChange_doesNotDeployTheRefusedBlueprint() {
-        storePaymentsAsBeforeTheRule();
-        h.deliver(new ClusterInput.Deactivate());
-        h.commitLeader(FsmHarness.SELF, 2L);
-        h.drain();
-        h.activate();
-        h.advanceBySeconds(120);
+        publishPaymentsRefusedByTheEngine();
+        changeLeader(() -> h.loseKinds = Set.of());
 
+        assertPaymentsIsRolledBackAsRefused();
         assertNothingOfPaymentsRuns();
     }
 
@@ -251,9 +266,7 @@ class CrossBlueprintDependencyTest {
         changeLeader(() -> storeOpen(payments("attempt-p"), h.wallMs));
 
         assertNothingOfPaymentsRuns();
-        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(blueprintId(PAYMENTS)))).as("apply record").isEqualTo(Option.none());
-        assertThat(outcomeOf(PAYMENTS).map(DeploymentOutcomeValue::status)).isEqualTo(Option.some(DeploymentOutcomeStatus.FAILED));
-        assertThat(outcomeOf(PAYMENTS).map(DeploymentOutcomeValue::cause)).isEqualTo(Option.some("blueprint-rejected"));
+        assertPaymentsIsRolledBackAsRefused();
         assertThat(h.warns("blueprint-rejected")).hasSize(1);
     }
 
@@ -276,21 +289,6 @@ class CrossBlueprintDependencyTest {
         });
         assertThat(ownerOf(ORDERS)).as("payments published first").isEqualTo(Option.some(blueprintId(PAYMENTS)));
         assertThat(targetOf(BILLING)).isEqualTo(Option.some(BILLING.version()));
-    }
-
-    /// The refusal closed the apply, and the owner's target is not committed yet. Red when: a new leader forgets the refusal, so the refused
-    /// blueprint takes the slice from its owner.
-    @Test
-    void newLeader_keepsARefusalThatIsAlreadyClosed() throws IOException {
-        emptyCluster();
-        changeLeader(() -> {
-            h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
-            h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)),
-                   DeploymentOutcomeValue.failed(List.of(ORDERS.asString()), "blueprint-rejected", h.wallMs, 2L, "attempt-p"));
-            storeOpen(shop("attempt-s", Set.of()), h.wallMs);
-        });
-
-        assertNothingOfPaymentsRuns();
     }
 
     /// Red when: a blueprint that was only registered, so deploys nothing, keeps the slice from the blueprint that deploys it.
@@ -351,7 +349,8 @@ class CrossBlueprintDependencyTest {
     /// new attempt with the refusal of the old one.
     @Test
     void ownerDeleted_thenTheOtherBlueprintPublishes_deploys() {
-        storePaymentsAsBeforeTheRule();
+        publishPaymentsRefusedByTheEngine();
+        theRollbackOfPaymentsLands();
         deleteShop();
         var version = Outcomes.successorVersion(outcomeOf(PAYMENTS));
 
@@ -367,20 +366,25 @@ class CrossBlueprintDependencyTest {
         assertThat(outcomeOf(PAYMENTS).map(DeploymentOutcomeValue::cause)).isNotEqualTo(Option.some("blueprint-rejected"));
     }
 
-    /// The refused blueprint stays stored; once the owner is gone a rollout may start it. A rollout needs its first slice to run already, so an
-    /// earlier payments version runs BILLING and the refused one adds ORDERS. Red when: the cluster goes on treating it as refused (its slices
-    /// lose their dependency order), before or after a leader change.
+    /// The refused publish goes back to the earlier payments version; once the owner is gone the refused version is registered again, and a
+    /// rollout may start it. A rollout needs its first slice to run already, so the earlier version runs BILLING and the refused one adds
+    /// ORDERS. Red when: the cluster goes on treating it as refused (its slices lose their dependency order), before or after a leader change.
     @Test
     void ownerDeleted_thenTheRefusedBlueprintIsRolledOut_itsSlicesKeepTheirDependencies() {
-        LcSupport.publish(h, blueprint(PAYMENTS_BEFORE, false, "attempt-p0", slice(BILLING, 3, 2, Set.of())));
+        LcSupport.publish(h, paymentsBefore());
         nodesFollowTheirGoals();
         LcSupport.publish(h,
-                          blueprint(PAYMENTS, false, "attempt-p", slice(BILLING, 3, 2, Set.of()), slice(ORDERS, 3, 2, Set.of(BILLING))));
+                          blueprint(PAYMENTS, false, "attempt-p", slice(BILLING, 3, 2, Set.of()), slice(ORDERS, 3, 2, Set.of(BILLING))),
+                          Option.some(paymentsBefore()));
         h.advanceBySeconds(120);
-        assertThat(ownerOf(ORDERS)).as("control: the shop keeps its slice").isEqualTo(Option.some(blueprintId(SHOP)));
-        assertThat(dependenciesOf(ORDERS)).as("control: the payments blueprint is refused").isEmpty();
+        assertPaymentsIsRolledBackAsRefused();
+        assertPaymentsBeforeStays();
+        assertThat(dependenciesOf(ORDERS)).as("control: the refused blueprint left no dependency").isEmpty();
 
         deleteShop();
+        h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)),
+               blueprint(PAYMENTS, true, "attempt-r", slice(BILLING, 3, 2, Set.of()), slice(ORDERS, 3, 2, Set.of(BILLING))));
+        h.drain();
         start(PAYMENTS).onFailure(cause -> Assertions.fail(cause.message()));
         h.advanceBySeconds(120);
 
@@ -435,14 +439,13 @@ class CrossBlueprintDependencyTest {
         assertThat(ownerOf(BILLING)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
     }
 
-    /// Red when: removing a refused blueprint erases what the cluster knows about the slice of its owner.
+    /// The rollback of the refused publish removes its blueprint. Red when: that erases what the cluster knows about the slice of its owner.
     @Test
     void removalOfTheRefusedBlueprint_changesNothingOfTheOwners() throws IOException {
         emptyCluster();
         LcSupport.publish(h, shop("attempt-s", Set.of(BILLING)));
-        storePaymentsAsBeforeTheRule();
-        h.seedRemove(new AppBlueprintKey(blueprintId(PAYMENTS)));
-        h.advanceBySeconds(120);
+        publishPaymentsRefusedByTheEngine();
+        theRollbackOfPaymentsLands();
 
         assertThat(dependenciesOf(ORDERS)).containsExactly(BILLING);
         assertThat(Idx.members(h.model().dependents, BILLING).toList()).containsExactly(ORDERS);
@@ -457,7 +460,8 @@ class CrossBlueprintDependencyTest {
         LcSupport.publish(h, blueprint(PAYMENTS, false, "attempt-p", slice(ORDERS, 3, 2, Set.of())));
         h.advanceBySeconds(120);
 
-        assertThat(outcomeOf(PAYMENTS).map(DeploymentOutcomeValue::status)).isEqualTo(Option.some(DeploymentOutcomeStatus.FAILED));
+        assertPaymentsIsRolledBackAsRefused();
+        assertThat(running(ORDERS)).as("the shop still runs").containsExactlyInAnyOrderElementsOf(CORES);
         assertThat(h.submits(ClusterModel.SubmitKind.SUCCEEDED)
                     .stream()
                     .flatMap(submit -> submit.transaction().mutations().stream())
@@ -568,7 +572,8 @@ class CrossBlueprintDependencyTest {
         return blueprint(PAYMENTS_BEFORE, false, "attempt-b", slice(BILLING, 3, 2, Set.of()));
     }
 
-    /// The shop deployed (no apply record), its target names it; payments declares the shop's slice with an open apply over an older version.
+    /// The shop deployed (no apply record), its target names it; payments declares the shop's slice, with an open apply over the older version
+    /// that runs BILLING when `paymentsApply`.
     private void refusedOpenApply(boolean shopTarget, boolean paymentsApply) {
         h.seed(new AppBlueprintKey(blueprintId(SHOP)), shop("attempt-s", Set.of()));
         h.seed(new DeploymentOutcomeKey(blueprintId(SHOP)), DeploymentOutcomeValue.succeeded(h.wallMs, 2L, "attempt-s"));
@@ -579,6 +584,10 @@ class CrossBlueprintDependencyTest {
         }
 
         if (paymentsApply) {
+            h.seed(new AppBlueprintKey(blueprintId(PAYMENTS_BEFORE)), paymentsBefore());
+            h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS_BEFORE)), DeploymentOutcomeValue.succeeded(h.wallMs, 2L, "attempt-b"));
+            h.seed(new SliceTargetKey(BILLING.base()),
+                   SliceTargetValue.sliceTargetValue(BILLING.version(), 3, blueprintId(PAYMENTS_BEFORE)));
             h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)), DeploymentOutcomeValue.inProgress(h.wallMs, 1L, "attempt-p"));
             h.seed(DeploymentApplyKey.deploymentApplyKey(blueprintId(PAYMENTS)),
                    DeploymentApplyValue.deploymentApplyValue(blueprintId(PAYMENTS), "attempt-p", Option.some(paymentsBefore()), h.wallMs));
@@ -602,24 +611,39 @@ class CrossBlueprintDependencyTest {
         return outcomeOf(PAYMENTS).map(value -> value.status() + "/" + value.cause()).or("none");
     }
 
-    private void assertClosedAsRejected() {
-        assertThat(causeOfPayments()).as("outcome of payments").isEqualTo("FAILED/blueprint-rejected");
+    /// The refused publish is over: reported as refused, its blueprint gone, the slice still the shop's.
+    private void assertPaymentsIsRolledBackAsRefused() {
+        assertThat(causeOfPayments()).as("outcome of payments").isEqualTo("ROLLED_BACK/blueprint-rejected");
         assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(blueprintId(PAYMENTS)))).as("apply record").isEqualTo(Option.none());
-        assertNothingOfPaymentsRuns();
+        assertThat(h.store.get(new AppBlueprintKey(blueprintId(PAYMENTS)))).as("refused blueprint").isEqualTo(Option.none());
+        assertThat(target(ORDERS).map(value -> value.currentVersion() + " of " + value.owningBlueprint().asString())).as("target of the shop")
+                  .isEqualTo(Option.some(ORDERS.version() + " of " + SHOP));
+    }
+
+    private void assertPaymentsBeforeStays() {
+        assertThat(h.store.get(new AppBlueprintKey(blueprintId(PAYMENTS_BEFORE)))).as("predecessor of payments")
+                  .isEqualTo(Option.some(paymentsBefore()));
+        assertThat(ownerOf(BILLING)).as("owner of the predecessor's slice").isEqualTo(Option.some(blueprintId(PAYMENTS_BEFORE)));
+        assertThat(targetOf(BILLING)).as("target of the predecessor's slice").isEqualTo(Option.some(BILLING.version()));
+    }
+
+    private void assertClosedAsRejected() {
+        assertPaymentsIsRolledBackAsRefused();
+        assertPaymentsBeforeStays();
     }
 
     private void assertStillOpen() {
-        assertThat(causeOfPayments()).as("control: the outcome did not land").startsWith("IN_PROGRESS");
+        assertThat(causeOfPayments()).as("control: the rollback did not land").startsWith("IN_PROGRESS");
         assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(blueprintId(PAYMENTS))).isPresent()).as("control: apply open").isTrue();
     }
 
     @Test
-    void probeA1_lostOutcomeWrite_isRepeatedAndCounted() throws IOException {
+    void probeA1_lostRollback_isRepeatedAndCounted() throws IOException {
         emptyCluster();
         h.clearLog();
-        leaderWithout(Set.of(ClusterModel.SubmitKind.OUTCOME), Set.of(), () -> refusedOpenApply(true, true), 120);
+        leaderWithout(Set.of(ClusterModel.SubmitKind.ROLLBACK), Set.of(), () -> refusedOpenApply(true, true), 120);
         assertStillOpen();
-        assertThat(h.submits(ClusterModel.SubmitKind.OUTCOME).size()).as("outcome submissions while lost").isGreaterThan(1);
+        assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK).size()).as("rollbacks sent while lost").isGreaterThan(1);
         assertThat(h.metricTotal("aether_deployment_fsm_submissions_total", tags -> tags.containsValue("lost"))).as("lost metric")
                                                                                                                .isPositive();
         h.loseKinds = Set.of();
@@ -628,31 +652,31 @@ class CrossBlueprintDependencyTest {
     }
 
     @Test
-    void probeA2_failedOutcomeWrite_isRepeated() throws IOException {
+    void probeA2_failedRollback_isRepeated() throws IOException {
         settledOnce(submit -> new Settlement.Failed("injected"));
     }
 
     @Test
-    void probeA3_refusedOutcomeWrite_isRepeated() throws IOException {
+    void probeA3_refusedRollback_isRepeated() throws IOException {
         settledOnce(submit -> h.refused(submit));
     }
 
     private void settledOnce(java.util.function.Function<ClusterEffect.Submit, Settlement> settlement) throws IOException {
         emptyCluster();
         h.clearLog();
-        leaderWithout(Set.of(), Set.of(ClusterModel.SubmitKind.OUTCOME), () -> refusedOpenApply(true, true), 5);
+        leaderWithout(Set.of(), Set.of(ClusterModel.SubmitKind.ROLLBACK), () -> refusedOpenApply(true, true), 5);
         assertStillOpen();
-        assertThat(h.submits(ClusterModel.SubmitKind.OUTCOME)).as("control: one held outcome write").hasSize(1);
+        assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK)).as("control: one held rollback").hasSize(1);
         h.holdKinds = Set.of();
-        h.settleHeld(h.submits(ClusterModel.SubmitKind.OUTCOME).getFirst(), settlement.apply(h.submits(ClusterModel.SubmitKind.OUTCOME).getFirst()));
+        h.settleHeld(h.submits(ClusterModel.SubmitKind.ROLLBACK).getFirst(), settlement.apply(h.submits(ClusterModel.SubmitKind.ROLLBACK).getFirst()));
         h.advanceBySeconds(33);
         assertClosedAsRejected();
     }
 
     @Test
-    void probeB_lostOutcomeWrite_thenLeaderChange_isRefusedAgain() throws IOException {
+    void probeB_lostRollback_thenLeaderChange_isRefusedAgain() throws IOException {
         emptyCluster();
-        leaderWithout(Set.of(ClusterModel.SubmitKind.OUTCOME), Set.of(), () -> refusedOpenApply(true, true), 60);
+        leaderWithout(Set.of(ClusterModel.SubmitKind.ROLLBACK), Set.of(), () -> refusedOpenApply(true, true), 60);
         assertStillOpen();
         h.clearLog();
         leaderWithout(Set.of(), Set.of(), () -> {}, 120);
@@ -733,20 +757,23 @@ class CrossBlueprintDependencyTest {
     }
 
     @Test
-    void probeE0_control_outcomeLands_pastTheApplyDeadline_ownersTargetStays() throws IOException {
+    void probeE0_control_rollbackLands_pastTheApplyDeadline_ownersTargetStays() throws IOException {
         emptyCluster();
         leaderWithout(Set.of(), Set.of(), () -> refusedOpenApply(true, true), 1_000);
         assertThat(targetOf(ORDERS)).as("the shop's target").isEqualTo(Option.some(ORDERS.version()));
         assertClosedAsRejected();
     }
 
-    /// Every outcome write is lost until the apply deadline (15 min) passes.
+    /// Every rollback is lost until the apply deadline (15 min) passes, then one lands.
     @Test
-    void probeE1_outcomeLostUntilTheApplyDeadline_ownersTargetStays() throws IOException {
+    void probeE1_rollbackLostUntilTheApplyDeadline_ownersTargetStays() throws IOException {
         emptyCluster();
-        leaderWithout(Set.of(ClusterModel.SubmitKind.OUTCOME), Set.of(), () -> refusedOpenApply(true, true), 1_000);
-        assertThat(targetOf(ORDERS)).as("the shop's target; payments closed as " + causeOfPayments())
-                                    .isEqualTo(Option.some(ORDERS.version()));
+        leaderWithout(Set.of(ClusterModel.SubmitKind.ROLLBACK), Set.of(), () -> refusedOpenApply(true, true), 1_000);
+        assertStillOpen();
+        assertThat(ownerOf(ORDERS)).as("the shop's target past the deadline").isEqualTo(Option.some(blueprintId(SHOP)));
+        h.loseKinds = Set.of();
+        h.advanceBySeconds(120);
+        assertClosedAsRejected();
     }
 
     /// The removal of the shop is in flight while the payments blueprint takes the slice, so the store refuses it. Red when: the removal is sent
@@ -972,30 +999,38 @@ class CrossBlueprintDependencyTest {
     private void assertTheShopIsClosedAsRejected(Artifact slice) {
         var outcome = outcomeOf(SHOP).unwrap();
 
-        assertThat(outcome.status() + "/" + outcome.cause()).as("outcome of the shop").isEqualTo("FAILED/blueprint-rejected");
+        assertThat(outcome.status() + "/" + outcome.cause()).as("outcome of the shop").isEqualTo("ROLLED_BACK/blueprint-rejected");
         assertThat(outcome.failingSlices()).as("refused slices").containsExactly(slice.base().asString());
         assertThat(applyOf(SHOP)).as("apply record").isEqualTo(Option.none());
         assertThat(OpenApply.openApply(CommittedReads.committedReads(h.store), blueprintId(SHOP).base())).as("open apply").isEqualTo(Option.none());
     }
 
-    /// Red when: the apply of a publish the engine refuses stays open because the engine keeps the registered blueprint.
+    /// The registered blueprint comes back under the attempt of the refused publish. Red when: the apply of a publish the engine refuses stays
+    /// open because the engine keeps the registered blueprint, or the registered blueprint is lost.
     @Test
-    void registeredBlueprint_publishRefusedByTheEngine_itsApplyEndsFailed() throws IOException {
+    void registeredBlueprint_publishRefusedByTheEngine_itsApplyEndsRolledBack() throws IOException {
         emptyCluster();
         register(SHOP);
-        var registered = h.model().blueprints.get(blueprintId(SHOP));
+        var registered = h.model().blueprints.get(blueprintId(SHOP)).unwrap();
 
         publishTheShopRefusedByTheEngine(ORDERS);
         h.advanceBySeconds(5);
 
         assertTheShopIsClosedAsRejected(ORDERS);
-        assertThat(h.model().blueprints.get(blueprintId(SHOP))).as("registered blueprint").isEqualTo(registered);
+        var restored = h.model().blueprints.get(blueprintId(SHOP));
+
+        assertThat(restored.unwrap()).as("registered blueprint")
+                                     .usingRecursiveComparison()
+                                     .ignoringFields("attemptId")
+                                     .isEqualTo(registered);
+        assertThat(h.store.getTyped(new AppBlueprintKey(blueprintId(SHOP)), AppBlueprintValue.class)).as("committed blueprint").isEqualTo(restored);
         assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(PAYMENTS)));
     }
 
-    private List<AetherKey> keysTheEngineWrote() {
+    private List<AetherKey> keysTheEngineWroteBesideTheRollback() {
         return h.submits()
                 .stream()
+                .filter(submit -> submit.kind() != ClusterModel.SubmitKind.ROLLBACK)
                 .flatMap(submit -> submit.transaction().mutations().stream())
                 .map(mutation -> (AetherKey) mutation.key())
                 .toList();
@@ -1003,7 +1038,7 @@ class CrossBlueprintDependencyTest {
 
     /// Red when: the refusal changes a target of the blueprint that runs, or a rollout of its next version stays refused. The publish itself
     /// writes the targets its blueprint owns again with a new time (`BlueprintPublish`), before the engine refuses it, so the time is not
-    /// compared; the engine writes none of them.
+    /// compared; the engine writes none of them but in the rollback, which puts back what ran.
     @Test
     void runningBlueprint_publishRefusedByTheEngine_keepsRunningAndItsRolloutStarts() {
         nodesFollowTheirGoals();
@@ -1018,21 +1053,23 @@ class CrossBlueprintDependencyTest {
                                            .usingRecursiveComparison()
                                            .ignoringFields("updatedAt")
                                            .isEqualTo(before);
-        assertThat(keysTheEngineWrote()).as("engine writes").doesNotContain(new SliceTargetKey(ORDERS.base()));
+        assertThat(storedSlices(SHOP)).as("slices of the blueprint that runs").containsExactly(ORDERS);
+        assertThat(ownerOf(STOCK)).as("owner of the refused slice").isEqualTo(Option.some(blueprintId(PAYMENTS)));
+        assertThat(keysTheEngineWroteBesideTheRollback()).as("engine writes").doesNotContain(new SliceTargetKey(ORDERS.base()));
         assertThat(running(ORDERS)).containsExactlyInAnyOrderElementsOf(CORES);
         assertThat(rolloutActive(startAccepted(SHOP_V2))).as("rollout").isTrue();
     }
 
     /// Red when: the write that ends the apply is sent once only.
     @Test
-    void registeredBlueprint_publishRefusedByTheEngine_theLostOutcomeWriteIsRepeated() throws IOException {
+    void registeredBlueprint_publishRefusedByTheEngine_theLostRollbackIsRepeated() throws IOException {
         emptyCluster();
         register(SHOP);
-        h.loseKinds = Set.of(ClusterModel.SubmitKind.OUTCOME);
+        h.loseKinds = Set.of(ClusterModel.SubmitKind.ROLLBACK);
         publishTheShopRefusedByTheEngine(ORDERS);
         h.advanceBySeconds(120);
-        assertThat(applyOf(SHOP).isPresent()).as("control: apply open while the write is lost").isTrue();
-        assertThat(h.submits(ClusterModel.SubmitKind.OUTCOME).size()).as("outcome writes").isGreaterThan(1);
+        assertThat(applyOf(SHOP).isPresent()).as("control: apply open while the rollback is lost").isTrue();
+        assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK).size()).as("rollbacks sent").isGreaterThan(1);
 
         h.loseKinds = Set.of();
         h.advanceBySeconds(120);
@@ -1117,25 +1154,6 @@ class CrossBlueprintDependencyTest {
                                                                                                                                        blueprintId(PAYMENTS)))));
         assertThat(target(BILLING).map(SliceTargetValue::targetInstances)).as("the payments blueprint's target").isEqualTo(Option.some(2));
         assertThat(targetOf(ORDERS)).as("nothing of the rollout is written").isEqualTo(Option.some(ORDERS.version()));
-    }
-
-    /// A new leader reads a refusal that is closed, while the target names another version of the refused blueprint. Red when: the refused
-    /// version takes its slices back.
-    @Test
-    void newLeader_keepsAClosedRefusal_whenTheTargetNamesAnotherVersionOfTheBlueprint() throws IOException {
-        var next = "org.example:payments:1.1.0";
-
-        emptyCluster();
-        changeLeader(() -> {
-            h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, blueprintId(next)));
-            h.seed(new AppBlueprintKey(blueprintId(next)), blueprint(next, false, "attempt-n", slice(ORDERS, 3, 2, Set.of())));
-            h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
-            h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)),
-                   DeploymentOutcomeValue.failed(List.of(BILLING.asString()), "blueprint-rejected", h.wallMs, 2L, "attempt-p"));
-        });
-
-        assertThat(Blueprints.isRefused(h.model(), blueprintId(next))).as("control: the version the target names").isFalse();
-        assertThat(Blueprints.isRefused(h.model(), blueprintId(PAYMENTS))).isTrue();
     }
 
     private Deployment startOfTheNextShop() {
@@ -2139,14 +2157,26 @@ class CrossBlueprintDependencyTest {
         assertThat(conflict.message()).contains(PAYMENTS, ORDERS.base().asString(), SHOP);
     }
 
-    /// The payments records as a publish wrote them before publishes were refused: a cluster can hold them after an upgrade.
-    private void storePaymentsAsBeforeTheRule() {
-        storePaymentsAsBeforeTheRule(false);
+    /// Payments passed the check of the service beside the publish of the shop, so only the engine refuses it. The rollback that ends the publish
+    /// is lost until [#theRollbackOfPaymentsLands]: until then the refused blueprint is stored and its apply open.
+    private void publishPaymentsRefusedByTheEngine() {
+        h.loseKinds = Set.of(ClusterModel.SubmitKind.ROLLBACK);
+        LcSupport.publish(h, payments("attempt-p"));
+        assertThat(storedSlices(PAYMENTS)).as("control: the payments blueprint is stored").containsExactly(ORDERS, BILLING);
+        assertThat(Blueprints.isRefused(h.model(), blueprintId(PAYMENTS))).as("control: payments is refused").isTrue();
+        assertStillOpen();
     }
 
-    private void storePaymentsAsBeforeTheRule(boolean registerOnly) {
+    private void theRollbackOfPaymentsLands() {
+        h.loseKinds = Set.of();
+        h.advanceBySeconds(120);
+        assertPaymentsIsRolledBackAsRefused();
+    }
+
+    /// Payments is stored without deploying while the shop runs.
+    private void registerPaymentsBesideTheShop() {
         LcSupport.publish(h,
-                          blueprint(PAYMENTS, registerOnly, "attempt-p", slice(ORDERS, 3, 2, Set.of()), slice(BILLING, 3, 2, Set.of(ORDERS))));
+                          blueprint(PAYMENTS, true, "attempt-p", slice(ORDERS, 3, 2, Set.of()), slice(BILLING, 3, 2, Set.of(ORDERS))));
         assertThat(storedSlices(PAYMENTS)).as("control: the payments blueprint is stored").containsExactly(ORDERS, BILLING);
     }
 
