@@ -66,6 +66,9 @@ import org.pragmatica.swim.SwimTestProtocols;
 import org.pragmatica.swim.SwimTransport;
 import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.utility.ULID;
+import org.pragmatica.utility.warning.OperatorWarning;
+import org.pragmatica.utility.warning.OperatorWarningCode;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
@@ -5404,6 +5407,235 @@ class LeaderReconcilerTest {
             scheduler.tasksByDelay(EXPECTED_ACTIVATION_DELAY).getFirst().runIfLive();
 
             assertThat(ctm.drainNodeCalls()).hasSize(1);
+        }
+
+        /// The block lifts with the replacement: it joins under its minted id, and the surplus it was blocking is drained.
+        @Test
+        void surplusDrain_replacementJoined_isStarted() {
+            configuredCoreCount.set(5);
+            seedClusterWithPeers(PEER_A, PEER_B, PEER_C, PEER_D);
+            reconciler.activate();
+            scheduler.tasksByDelay(EXPECTED_ACTIVATION_DELAY).getFirst().runIfLive();
+            removePeers(PEER_D);
+            triggerAndFireReconcile();
+            advancePastProvisioningGates();
+            triggerAndFireReconcile();
+            configuredCoreCount.set(3);
+            triggerAndFireReconcile();
+            assertThat(ctm.drainNodeCalls()).as("control: blocked while the replacement is in flight").isEmpty();
+
+            var minted = ctm.provisionReplacementCalls().getFirst();
+
+            seedClusterWithPeers(minted);
+            reconciler.onSwimMemberHealthy(minted, 1L);
+            fireDebouncedReconcile();
+
+            assertThat(reconciler.inFlightProvisioningCount()).as("the replacement has joined").isZero();
+            assertThat(ctm.drainNodeCalls()).as("5 members against 3: both surplus members are drained").hasSize(2);
+        }
+
+        /// NOT gated: replacing a dead node restores capacity, so a doubt about another member does not delay it.
+        @Test
+        void deadNodeReplacement_anotherMemberSuspected_isStillProvisioned() {
+            configuredCoreCount.set(5);
+            seedClusterWithPeers(PEER_A, PEER_B, PEER_C, PEER_D);
+            reconciler.activate();
+            scheduler.tasksByDelay(EXPECTED_ACTIVATION_DELAY).getFirst().runIfLive();
+            membershipFsm.onSwimSuspect(PEER_C, fsmIncarnation.getAndIncrement());
+            removePeers(PEER_D);
+            triggerAndFireReconcile();
+            advancePastProvisioningGates();
+            triggerAndFireReconcile();
+
+            assertThat(membershipFsm.healthHints()).as("control: the other member is suspected").containsKey(PEER_C);
+            assertThat(ctm.provisionReplacementCalls()).as("the dead node is replaced").hasSize(1);
+        }
+    }
+
+    /// #1055: how long a surplus drain stays blocked, and what the operator is told. The suspicion expires here after 15 s, as in
+    /// production; the shared fixture's never does.
+    @Nested
+    class SurplusDrainBlockedEpisode {
+        private static final long HINT_TTL_MS = 15_000L;
+        private static final long FLAP_MS = 10_000L;
+        private static final long PASSES_TO_THE_WARNING = 12L;
+        private static final String FLUSH = "flush";
+        private static final TimeSpan FOLLOW_UP_DELAY =
+            timeSpan(EXPECTED_DEBOUNCE_WINDOW.nanos() + DEBOUNCE_DELAY.nanos()).nanos();
+
+        private final List<OperatorWarning> warnings = new CopyOnWriteArrayList<>();
+
+        /// Three configured cores, four members, PEER_C suspected: one surplus member whose drain is blocked by the first pass, at time 0.
+        @BeforeEach
+        void blockedByASuspicionThatExpires() {
+            membershipFsm = MembershipFsm.membershipFsm(FsmObserver.noop(), fsmWallClockMs::get, HINT_TTL_MS, TEST_EVICTION_BACKSTOP);
+            observeCoreHealthy(SELF);
+            reconciler = leaderReconciler(membershipConfig(),
+                                          sampler,
+                                          fsmCoreMembership(membershipFsm),
+                                          configuredCoreCount,
+                                          leaderTerm,
+                                          ctm,
+                                          () -> maybeClusterName("test-cluster"),
+                                          timeSource,
+                                          scheduler);
+            ctm.setOperatorWarningSink(OperatorWarningSink.handingOffTo(warnings::add));
+            configuredCoreCount.set(3);
+            seedClusterWithPeers(PEER_A, PEER_B, PEER_C);
+            suspect();
+            activateAndPass();
+            assertThat(ctm.drainNodeCalls()).as("control: the first pass is blocked").isEmpty();
+        }
+
+        @Test
+        void suspicionExpired_theSurplusFollowUpDrains_withNoMembershipEvent() {
+            advanceClocks(HINT_TTL_MS + 1);
+            scheduler.tasksByDelay(FOLLOW_UP_DELAY).getLast().runIfLive();
+            fireDebouncedReconcile();
+
+            assertThat(membershipFsm.memberStates()).as("still SUSPECT: only the hint expired").containsEntry(PEER_C, "Suspect");
+            assertThat(ctm.drainNodeCalls()).as("the blocked surplus is drained by its own follow-up").hasSize(1);
+            assertThat(raised()).as("a short episode tells the operator nothing").isEmpty();
+        }
+
+        @Test
+        void flappingMember_blocksWithNoCap_warnsOnceAtTwoMinutes_andTheDrainFollowsWhenItSettles() {
+            flapFor(PASSES_TO_THE_WARNING - 1);
+            assertThat(raised()).as("110 s: not yet").isEmpty();
+
+            flapFor(1);
+            assertThat(raised()).as("120 s").containsExactly(OperatorWarningCode.SURPLUS_DRAIN_BLOCKED);
+            assertThat(warnings.getFirst().subject()).isEqualTo(ClusterTopologyManager.coreSubject());
+            assertThat(warnings.getFirst().message()).as("names what blocks, and the suspect")
+                                                      .contains("suspected core member(s) " + PEER_C.id())
+                                                      .doesNotContain("replacement(s) in flight");
+
+            flapFor(PASSES_TO_THE_WARNING * 3);
+            assertThat(raised()).as("not repeated, on a pass or after another two minutes").hasSize(1);
+            assertThat(ctm.drainNodeCalls()).as("blocked for as long as it flaps").isEmpty();
+
+            observeCoreHealthy(PEER_C);
+            triggerAndFireReconcile();
+            triggerAndFireReconcile();
+
+            assertThat(ctm.drainNodeCalls()).as("settled: the drain follows").isNotEmpty();
+            assertThat(raised()).as("closed once").containsExactly(OperatorWarningCode.SURPLUS_DRAIN_BLOCKED,
+                                                                   OperatorWarningCode.SURPLUS_DRAIN_UNBLOCKED);
+        }
+
+        @Test
+        void surplusGoneWhileBlocked_closesTheWarnedEpisode() {
+            flapFor(PASSES_TO_THE_WARNING);
+            configuredCoreCount.set(4);
+            triggerAndFireReconcile();
+
+            assertThat(ctm.drainNodeCalls()).as("nothing is left to drain").isEmpty();
+            assertThat(raised()).containsExactly(OperatorWarningCode.SURPLUS_DRAIN_BLOCKED, OperatorWarningCode.SURPLUS_DRAIN_UNBLOCKED);
+        }
+
+        /// The gate is judged after the hold: a blocked surplus is still pending there, so the hold's warning stays open.
+        @Test
+        void autoHealDisabledWhileBlocked_theHoldIsAskedWithTheSurplusPending_andTakesTheEpisodeOver() {
+            flapFor(PASSES_TO_THE_WARNING);
+            assertThat(ctm.scalingHeldPending().getLast()).as("blocked, not held: the surplus is pending").isTrue();
+
+            ctm.setAutoHealEnabled(false, "test: operator disabled auto-heal");
+            flapFor(1);
+
+            assertThat(ctm.scalingHeldPending().getLast()).as("held and suspected: still pending").isTrue();
+            assertThat(ctm.heldNow()).as("the hold is open").containsExactly(ClusterTopologyManager.coreSubject());
+            assertThat(raised()).as("the hold has its own warning, so this one closes").containsExactly(OperatorWarningCode.SURPLUS_DRAIN_BLOCKED,
+                                                                                                        OperatorWarningCode.SURPLUS_DRAIN_UNBLOCKED);
+        }
+
+        /// One episode across both drain sites: the second blocked site adds no warning, and the episode closes with the last of them.
+        @Test
+        void bothSitesBlocked_oneWarning_closedWhenBothClear() {
+            retirementAnswers(SurplusDrainBlock.surplusDrainBlock(1, Set.of()));
+            flapFor(PASSES_TO_THE_WARNING);
+            retirementAnswers(SurplusDrainBlock.surplusDrainBlock(1, Set.of()));
+            assertThat(raised()).as("one warning for both sites").containsExactly(OperatorWarningCode.SURPLUS_DRAIN_BLOCKED);
+
+            observeCoreHealthy(PEER_C);
+            triggerAndFireReconcile();
+            assertThat(ctm.drainNodeCalls()).as("control: the reconciler's own drain goes on").isNotEmpty();
+            assertThat(raised()).as("the retirement is still blocked").hasSize(1);
+
+            retirementAnswers(Option.none());
+            assertThat(raised()).containsExactly(OperatorWarningCode.SURPLUS_DRAIN_BLOCKED, OperatorWarningCode.SURPLUS_DRAIN_UNBLOCKED);
+        }
+
+        @Test
+        void retirementBlockedAlone_isTimedAndNamed() {
+            observeCoreHealthy(PEER_C);
+            triggerAndFireReconcile();
+            retirementAnswers(SurplusDrainBlock.surplusDrainBlock(1, Set.of()));
+            timeSource.advanceTimeMillis(FLAP_MS * PASSES_TO_THE_WARNING - 1);
+            retirementAnswers(SurplusDrainBlock.surplusDrainBlock(1, Set.of()));
+            assertThat(raised()).as("1 ms short of two minutes").isEmpty();
+
+            timeSource.advanceTimeMillis(1);
+            retirementAnswers(SurplusDrainBlock.surplusDrainBlock(1, Set.of()));
+            assertThat(raised()).containsExactly(OperatorWarningCode.SURPLUS_DRAIN_BLOCKED);
+            assertThat(warnings.getFirst().message()).contains("1 replacement(s) in flight").doesNotContain("suspected core member(s)");
+        }
+
+        /// The episode belongs to the term: a new term counts its own two minutes, and an answer given between terms is dropped.
+        @Test
+        void leadershipLost_theNextTermCountsItsOwnTwoMinutes() {
+            flapFor(PASSES_TO_THE_WARNING - 1);
+            reconciler.deactivate();
+            retirementAnswers(SurplusDrainBlock.surplusDrainBlock(1, Set.of()));
+            flap();
+            activateAndPass();
+            assertThat(raised()).as("120 s after the first term's block").isEmpty();
+
+            flapFor(PASSES_TO_THE_WARNING - 1);
+            assertThat(raised()).as("110 s into the new term").isEmpty();
+
+            flapFor(1);
+            assertThat(raised()).as("120 s into the new term").containsExactly(OperatorWarningCode.SURPLUS_DRAIN_BLOCKED);
+        }
+
+        private void retirementAnswers(Option<SurplusDrainBlock> block) {
+            reconciler.noteSurplusDrainBlock(ClusterTopologyManager.ScalingAsker.RETIREMENT, block);
+        }
+
+        private void activateAndPass() {
+            reconciler.activate();
+            scheduler.tasksByDelay(EXPECTED_ACTIVATION_DELAY).getLast().runIfLive();
+        }
+
+        private void suspect() {
+            membershipFsm.onSwimSuspect(PEER_C, fsmIncarnation.getAndIncrement());
+        }
+
+        /// 10 s pass, then the member recovers and is suspected again, all inside the 15 s expiry of the last doubt.
+        private void flap() {
+            advanceClocks(FLAP_MS);
+            observeCoreHealthy(PEER_C);
+            suspect();
+        }
+
+        private void flapFor(long passes) {
+            for (var i = 0L; i < passes; i++) {
+                flap();
+                triggerAndFireReconcile();
+            }
+        }
+
+        private void advanceClocks(long millis) {
+            timeSource.advanceTimeMillis(millis);
+            fsmWallClockMs.addAndGet(millis);
+        }
+
+        /// The codes raised so far. The sink hands off in order on its own thread, so a marker that has arrived proves everything
+        /// raised before it has: an empty answer means nothing was raised, not that nothing arrived yet.
+        private List<OperatorWarningCode> raised() {
+            ctm.operatorWarningSink().accept(OperatorWarning.operatorWarning(OperatorWarningCode.SURPLUS_DRAIN_BLOCKED, FLUSH, FLUSH));
+            await().atMost(5, TimeUnit.SECONDS).until(() -> warnings.removeIf(warning -> FLUSH.equals(warning.subject())));
+
+            return warnings.stream().map(OperatorWarning::code).toList();
         }
     }
 

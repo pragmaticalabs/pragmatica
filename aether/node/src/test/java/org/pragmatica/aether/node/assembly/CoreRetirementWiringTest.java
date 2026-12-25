@@ -19,6 +19,7 @@ import org.pragmatica.aether.deployment.cluster.DrainReason;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementIndex;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.deployment.membership.ntt.LeaderReconciler;
+import org.pragmatica.aether.deployment.membership.ntt.SurplusDrainBlock;
 import org.pragmatica.aether.slice.generation.HealthHint;
 import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -41,7 +42,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -185,6 +188,77 @@ class CoreRetirementWiringTest {
                Map.of(VOTER_B, HealthHint.SUSPECTED)).await();
 
         verify(topology, never()).drainNode(any(), any());
+    }
+
+    /// #1055: the block lifts with its reason: the next evaluated pass drains the same victim, and each pass told the shared episode its
+    /// answer, the block first and then none.
+    @Test
+    void retireExcludedCores_replacementNoLongerInFlight_drainsTheVictim() {
+        var topology = topology();
+        var reconciler = reconcilerWhereYoungIsInsideTheGrace();
+
+        when(reconciler.inFlightProvisioningCount()).thenReturn(1, 0);
+        retire(topology, () -> reconciler).await();
+        verify(topology, never()).drainNode(any(), any());
+
+        retire(topology, () -> reconciler).await();
+
+        verify(topology).drainNode(MATURE, DrainReason.OVERPROVISION_SCALE_DOWN);
+        verifyBlockedThenClear(reconciler, SurplusDrainBlock.surplusDrainBlock(1, Set.of()));
+    }
+
+    @Test
+    void retireExcludedCores_memberNoLongerSuspected_drainsTheVictim() {
+        var topology = topology();
+        var reconciler = reconcilerWhereYoungIsInsideTheGrace();
+
+        retireWithHints(topology, reconciler, Map.of(VOTER_B, HealthHint.SUSPECTED));
+        verify(topology, never()).drainNode(any(), any());
+
+        retireWithHints(topology, reconciler, Map.of());
+
+        verify(topology).drainNode(MATURE, DrainReason.OVERPROVISION_SCALE_DOWN);
+        verifyBlockedThenClear(reconciler, SurplusDrainBlock.surplusDrainBlock(0, Set.of(VOTER_B)));
+    }
+
+    /// #1055: a doubt about a node that is not a counted core (a worker) blocks nothing.
+    @Test
+    void retireExcludedCores_onlyAWorkerSuspected_drainsTheVictim() {
+        var topology = topology();
+
+        retireWithHints(topology, reconcilerWhereYoungIsInsideTheGrace(), Map.of(new NodeId("worker"), HealthHint.SUSPECTED));
+
+        verify(topology).drainNode(MATURE, DrainReason.OVERPROVISION_SCALE_DOWN);
+    }
+
+    /// #1055: the gate is asked after the hold, and the hold is asked with the real victims: a blocked victim is still pending there, so
+    /// the block does not close the hold's warning.
+    @Test
+    void retireExcludedCores_blocked_asksTheCoreHoldWithTheVictimPending() {
+        var topology = topology();
+        var reconciler = reconcilerWhereYoungIsInsideTheGrace();
+
+        when(reconciler.inFlightProvisioningCount()).thenReturn(1);
+        retire(topology, () -> reconciler).await();
+
+        verify(topology).scalingHeld(ClusterTopologyManager.coreSubject(), ClusterTopologyManager.ScalingAsker.RETIREMENT, true);
+        verify(topology, never()).scalingHeld(anyString(), any(ClusterTopologyManager.ScalingAsker.class), eq(false));
+    }
+
+    private static void retireWithHints(ClusterTopologyManager topology, LeaderReconciler reconciler, Map<NodeId, HealthHint> hints) {
+        retire(topology,
+               () -> reconciler,
+               true,
+               DeploymentMap.deploymentMap(),
+               SurplusRefusals.surplusRefusals((_, _) -> {}),
+               hints).await();
+    }
+
+    private static void verifyBlockedThenClear(LeaderReconciler reconciler, Option<SurplusDrainBlock> block) {
+        var order = inOrder(reconciler);
+
+        order.verify(reconciler).noteSurplusDrainBlock(ClusterTopologyManager.ScalingAsker.RETIREMENT, block);
+        order.verify(reconciler).noteSurplusDrainBlock(ClusterTopologyManager.ScalingAsker.RETIREMENT, Option.none());
     }
 
     /// #3358: the production path hands the excluded cores it derived to the hold. With auto-heal disabled (the hold answers held) the
