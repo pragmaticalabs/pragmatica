@@ -3,7 +3,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.config.cluster;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -16,6 +15,7 @@ import java.util.stream.IntStream;
 import org.pragmatica.aether.environment.BackupPathRule;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.config.toml.TomlDocument;
+import org.pragmatica.config.toml.TomlError;
 import org.pragmatica.config.toml.TomlParser;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
@@ -52,31 +52,136 @@ public final class ClusterBootstrapConfigParser {
     /// Anything that needs to name a source section MUST derive it from here rather than re-spell it.
     public static final String SOURCE_PREFIX = "source.";
     private static final String RUNTIME_PREFIX = "runtime.";
+    private static final String TEMPLATE_PREFIX = "template.";
     private static final String FIREWALL_SUFFIX = ".firewall";
     private static final String DATABASES_PREFIX = "databases.";
     private static final Set<String> ROLE_NAMES = Set.of("core", "worker", "spot");
 
-    /// The single parse boundary both readers share: the CLI bootstrap AND the KV-persisted re-parse
-    /// a leader/CTM does (`ClusterConfigRoutes`/`ClusterTopologyManagerRecord` call this). #480 — the
+    /// The parse of a text its reader holds: the CLI bootstrap and the text of an apply request. The log text of a refusal
+    /// quotes the value; a text the SERVER holds is read with [#parseStored]. #480 — the
     /// W6 `config_version` gate ([#validateConfigVersion]) runs FIRST, before template inheritance
     /// resolution, so an old/newer-format config surfaces the Q1 named error rather than a
     /// template-resolution error. (A former `parseFile` overload existed but had zero callers, #479 —
-    /// deleted; this is the only entry point.)
+    /// deleted.)
     public static Result<ClusterBootstrapConfig> parse(String content) {
         return TomlParser.parse(content)
-                         .mapError(ClusterBootstrapConfigParser::wrapError)
+                         .mapError(ClusterConfigError.ParseFailed::withoutQuote)
                          .flatMap(ClusterBootstrapConfigParser::validateConfigVersion)
                          .flatMap(resolved -> TemplateInheritanceResolver.resolve(resolved).mapError(ClusterBootstrapConfigParser::wrapError))
                          .flatMap(ClusterBootstrapConfigParser::fromDocument);
+    }
+
+    /// The parse of a text the server holds (the committed configuration): the same verdict as [#parse], with a refusal that names
+    /// `section.key` and the expectation in BOTH texts and never the value, because the server's callers put `message()` into logs,
+    /// operator warnings and records.
+    public static Result<ClusterBootstrapConfig> parseStored(String content) {
+        return parse(content).mapError(ClusterConfigError.ParseFailed::withoutQuote);
     }
 
     /// The parse for a document an operator SUBMITS now: the bootstrap file and `POST /api/v1/cluster/config`. It refuses removed
     /// keys that [#parse] must keep accepting, because clusters already store documents carrying them and re-read them at runtime.
     public static Result<ClusterBootstrapConfig> parseSubmitted(String content) {
         return TomlParser.parse(content)
-                         .mapError(ClusterBootstrapConfigParser::wrapError)
+                         .mapError(ClusterConfigError.ParseFailed::withoutQuote)
                          .flatMap(ClusterBootstrapConfigParser::refuseRemovedCoreKeys)
-                         .flatMap(_ -> parse(content));
+                         .flatMap(submitted -> parseRefusingUnreadFirewalls(submitted, content));
+    }
+
+    /// The parse verdict comes first. A document that passes it can still carry a `firewall` setting [#parseFirewallRules] does
+    /// not read, which [#parse] ignores: clusters may store such a document, so only a SUBMITTED one is refused.
+    private static Result<ClusterBootstrapConfig> parseRefusingUnreadFirewalls(TomlDocument submitted, String content) {
+        return parse(content).flatMap(config -> refuseUnreadFirewalls(submitted, config));
+    }
+
+    private static Result<ClusterBootstrapConfig> refuseUnreadFirewalls(TomlDocument submitted,
+                                                                        ClusterBootstrapConfig config) {
+        return TemplateInheritanceResolver.resolve(submitted).flatMap(resolved -> firewallVerdict(resolved, config));
+    }
+
+    private static Result<ClusterBootstrapConfig> firewallVerdict(TomlDocument resolved,
+                                                                  ClusterBootstrapConfig config) {
+        return unreadFirewall(resolved,
+                              config.sources().keySet()).fold(() -> success(config),
+                                                              ClusterConfigError.ParseFailed::result);
+    }
+
+    private static Option<ClusterConfigError.ParseFailed> unreadFirewall(TomlDocument doc, Set<String> sourceNames) {
+        return unreadSourceFirewall(doc, sourceNames).orElse(() -> unreadTemplateFirewall(doc));
+    }
+
+    private static Option<ClusterConfigError.ParseFailed> unreadSourceFirewall(TomlDocument doc,
+                                                                               Set<String> sourceNames) {
+        var unread = sourceNames.stream()
+                                .map(name -> SOURCE_PREFIX + name)
+                                .filter(section -> hasUnreadFirewall(doc, section))
+                                .findFirst();
+
+        return Option.from(unread).map(section -> sourceFirewallRefused(section + FIREWALL_SUFFIX));
+    }
+
+    private static boolean hasUnreadFirewall(TomlDocument doc, String sourceSection) {
+        var firewallSection = sourceSection + FIREWALL_SUFFIX;
+        var ingressKey = firewallSection + ".allow_ingress";
+
+        return doc.keys(sourceSection)
+                  .contains("firewall") || doc.hasTableArray(firewallSection) || hasIngressSubTable(doc, ingressKey) || hasUnreadIngressValue(doc,
+                                                                                                                                              firewallSection,
+                                                                                                                                              ingressKey);
+    }
+
+    private static boolean hasUnreadIngressValue(TomlDocument doc, String firewallSection, String ingressKey) {
+        var besideTables = doc.hasTableArray(ingressKey);
+
+        return inlineIngress(doc, firewallSection).filter(value -> !isReadIngress(value, besideTables))
+                            .isPresent();
+    }
+
+    /// `[<ingressKey>]` or anything below it makes `allow_ingress` a table; `[[<ingressKey>]]` itself is the list that is read.
+    private static boolean hasIngressSubTable(TomlDocument doc, String ingressKey) {
+        var below = ingressKey + ".";
+
+        return doc.sectionNames()
+                  .stream()
+                  .anyMatch(name -> name.equals(ingressKey) || name.startsWith(below)) || doc.tableArrayNames()
+                                                                                             .stream()
+                                                                                             .anyMatch(name -> name.startsWith(below));
+    }
+
+    /// A list is read, unless it holds rules beside `[[...allow_ingress]]` tables: then only the list is.
+    private static boolean isReadIngress(Object value, boolean besideTables) {
+        return value instanceof List<?> list && (list.isEmpty() || !besideTables);
+    }
+
+    /// Template inheritance carries sections, not arrays of tables, so a `[[template.<name>.firewall...]]` table is never read.
+    private static Option<ClusterConfigError.ParseFailed> unreadTemplateFirewall(TomlDocument doc) {
+        var unread = doc.tableArrayNames()
+                        .stream()
+                        .filter(ClusterBootstrapConfigParser::isTemplateFirewallTable)
+                        .findFirst();
+
+        return Option.from(unread).map(ClusterBootstrapConfigParser::templateFirewallRefused);
+    }
+
+    private static boolean isTemplateFirewallTable(String tableArrayName) {
+        return tableArrayName.startsWith(TEMPLATE_PREFIX) && (tableArrayName + ".").lastIndexOf(FIREWALL_SUFFIX + ".") >= TEMPLATE_PREFIX.length();
+    }
+
+    private static ClusterConfigError.ParseFailed sourceFirewallRefused(String firewallSection) {
+        return parseFailed(unreadFirewallDetail(firewallSection)
+                          + ", or [[" + firewallSection
+                          + ".allow_ingress]] tables");
+    }
+
+    private static ClusterConfigError.ParseFailed templateFirewallRefused(String tableArrayName) {
+        var owner = tableArrayName.substring(0, (tableArrayName + ".").lastIndexOf(FIREWALL_SUFFIX + "."));
+
+        return parseFailed(unreadFirewallDetail(owner + FIREWALL_SUFFIX));
+    }
+
+    private static String unreadFirewallDetail(String firewallSection) {
+        return firewallSection
+             + ".allow_ingress: the firewall section has the wrong form. Write allow_ingress = [{ port = 8070 }] in [" + firewallSection
+             + "]";
     }
 
     /// `[cluster.core] max_unavailable` bounded a rolling restart that no command performs (#3925).
@@ -100,7 +205,7 @@ public final class ClusterBootstrapConfigParser {
                                    .flatMap(_ -> parseConfigVersion(doc))
                                    .flatMap(_ -> parseClusterIdentity(doc).flatMap(cluster -> buildConfig(doc, cluster)))
                                    .flatMap(config -> doc.requireNoTypeMismatches()
-                                                         .mapError(ClusterBootstrapConfigParser::wrapError)
+                                                         .mapError(ClusterBootstrapConfigParser::mismatchRefused)
                                                          .map(_ -> config));
     }
 
@@ -154,13 +259,18 @@ public final class ClusterBootstrapConfigParser {
         }
 
         return isNewerThanRequired(version)
-               ? parseFailed("Persisted config_version '" + version
-                            + "' is NEWER than this build supports (" + REQUIRED_CONFIG_VERSION
-                            + "); restore the pre-upgrade persisted state — this build "
-                            + "cannot read a forward-versioned config.").result()
-               : parseFailed("Persisted config_version '" + version
-                            + "' is not supported by this build (requires " + REQUIRED_CONFIG_VERSION
-                            + ") — re-bootstrap the cluster.").result();
+               ? versionRefused(version,
+                                " is NEWER than this build supports (" + REQUIRED_CONFIG_VERSION
+                               + "); restore the pre-upgrade persisted state — this build "
+                               + "cannot read a forward-versioned config.").result()
+               : versionRefused(version,
+                                " is not supported by this build (requires " + REQUIRED_CONFIG_VERSION
+                               + ") — re-bootstrap the cluster.").result();
+    }
+
+    private static ClusterConfigError.ParseFailed versionRefused(String version, String verdict) {
+        return new ClusterConfigError.ParseFailed("Persisted config_version '" + version + "'" + verdict,
+                                                  "Persisted config_version" + verdict);
     }
 
     private static boolean isNewerThanRequired(String version) {
@@ -276,7 +386,11 @@ public final class ClusterBootstrapConfigParser {
         return doc.getString(section, "type")
                   .toResult(parseFailed("Missing required field: " + section + ".type"))
                   .flatMap(SourceType::sourceType)
-                  .mapError(ClusterBootstrapConfigParser::wrapError);
+                  .mapError(cause -> sourceTypeRefused(section, cause));
+    }
+
+    private static ClusterConfigError.ParseFailed sourceTypeRefused(String section, Cause cause) {
+        return new ClusterConfigError.ParseFailed(cause.message(), section + ".type: " + wrapError(cause).clientDetail());
     }
 
     private static Result<SourceProfile> buildSourceProfile(TomlDocument doc,
@@ -285,14 +399,17 @@ public final class ClusterBootstrapConfigParser {
                                                             SourceType type) {
         return Result.all(parseProvider(doc, section),
                           parseReplacementCeiling(doc, section),
-                          parseCapacityProfile(doc, section))
-                     .map((provider, ceiling, capacity) -> assembleSourceProfile(doc,
-                                                                                 name,
-                                                                                 section,
-                                                                                 type,
-                                                                                 provider,
-                                                                                 ceiling,
-                                                                                 capacity))
+                          parseCapacityProfile(doc, section),
+                          parseFirewallRules(doc,
+                                             name.value()))
+                     .map((provider, ceiling, capacity, firewallRules) -> assembleSourceProfile(doc,
+                                                                                                name,
+                                                                                                section,
+                                                                                                type,
+                                                                                                provider,
+                                                                                                ceiling,
+                                                                                                capacity,
+                                                                                                firewallRules))
                      .flatMap(profile -> validateBackupPath(section, profile));
     }
 
@@ -310,10 +427,20 @@ public final class ClusterBootstrapConfigParser {
     }
 
     private static Result<String> backupPathVerdict(String section, SourceType type, String path) {
-        return BackupPathRule.refusal(path, type == SourceType.DOCKER)
-                             .map(reason -> section + ".node_config.backup.path " + reason)
-                             .fold(() -> Result.success(path),
-                                   reason -> parseFailed(reason).<String> result());
+        return BackupPathRule.refusal(path, type == SourceType.DOCKER).fold(() -> Result.success(path),
+                                                                            reason -> backupPathRefused(section
+                                                                                                       + ".node_config.backup.path",
+                                                                                                        type,
+                                                                                                        reason).<String> result());
+    }
+
+    /// The rule's reason quotes the path, so the client text states the expectation itself.
+    private static ClusterConfigError.ParseFailed backupPathRefused(String key, SourceType type, String reason) {
+        var expectation = type == SourceType.DOCKER
+                          ? " must be an absolute path under /data"
+                          : " must be an absolute path";
+
+        return new ClusterConfigError.ParseFailed(key + " " + reason, key + expectation);
     }
 
     /// #1049 — `replacement_ceiling` is optional (absent → the runtime's ten-minute default), but a
@@ -327,12 +454,10 @@ public final class ClusterBootstrapConfigParser {
     }
 
     private static Result<Option<TimeSpan>> resolveReplacementCeiling(String section, String raw) {
-        return timeSpan(raw).mapError(cause -> framing(cause,
-                                                       text -> section
-                                                              + "." + REPLACEMENT_CEILING_KEY
-                                                              + ": " + text
-                                                              + " (was '" + raw
-                                                              + "')"))
+        return timeSpan(raw).mapError(cause -> ClusterConfigError.ParseFailed.duration(section
+                                                                                      + "." + REPLACEMENT_CEILING_KEY,
+                                                                                       cause,
+                                                                                       raw))
                        .map(parsed -> TimeSpan.fromDuration(parsed.duration()))
                        .flatMap(ceiling -> requirePositiveCeiling(section, raw, ceiling))
                        .flatMap(ceiling -> requireCeilingAboveMinimum(section, raw, ceiling))
@@ -341,10 +466,10 @@ public final class ClusterBootstrapConfigParser {
 
     private static Result<TimeSpan> requirePositiveCeiling(String section, String raw, TimeSpan ceiling) {
         if (ceiling.nanos() <= 0) {
-            return parseFailed(section
-                              + "." + REPLACEMENT_CEILING_KEY
-                              + " must be a positive duration, e.g. \"10m\" (was '" + raw
-                              + "')").result();
+            return ClusterConfigError.ParseFailed.quoting(section
+                                                         + "." + REPLACEMENT_CEILING_KEY
+                                                         + " must be a positive duration, e.g. \"10m\"",
+                                                          raw).result();
         }
 
         return success(ceiling);
@@ -355,13 +480,14 @@ public final class ClusterBootstrapConfigParser {
     /// is in force.
     private static Result<TimeSpan> requireCeilingAboveMinimum(String section, String raw, TimeSpan ceiling) {
         if (ceiling.nanos() <= SourceProfile.MINIMUM_REPLACEMENT_CEILING.nanos()) {
-            return parseFailed(section
-                              + "." + REPLACEMENT_CEILING_KEY
-                              + " must exceed " + SourceProfile.MINIMUM_REPLACEMENT_CEILING.duration().toMinutes()
-                              + "m: the " + SourceProfile.REPLACEMENT_FIRST_LISTING_FLOOR.duration().toMinutes()
-                              + "m an absent replacement is watched for plus a " + SourceProfile.REPLACEMENT_JOIN_ALLOWANCE.duration().toMinutes()
-                              + "m join allowance; a shorter ceiling re-dispatches replacements that are still booting (was '" + raw
-                              + "')").result();
+            return ClusterConfigError.ParseFailed.quoting(section
+                                                         + "." + REPLACEMENT_CEILING_KEY
+                                                         + " must exceed " + SourceProfile.MINIMUM_REPLACEMENT_CEILING.duration().toMinutes()
+                                                         + "m: the " + SourceProfile.REPLACEMENT_FIRST_LISTING_FLOOR.duration().toMinutes()
+                                                         + "m an absent replacement is watched for plus a " + SourceProfile.REPLACEMENT_JOIN_ALLOWANCE.duration().toMinutes()
+                                                         + "m join allowance; a shorter ceiling re-dispatches replacements that are still booting",
+                                                          raw)
+                                                 .result();
         }
 
         return success(ceiling);
@@ -432,8 +558,7 @@ public final class ClusterBootstrapConfigParser {
     }
 
     private static Result<TimeSpan> parseLeadTime(String path, String raw) {
-        return timeSpan(raw).mapError(cause -> framing(cause,
-                                                       text -> path + ": " + text + " (was '" + raw + "')"))
+        return timeSpan(raw).mapError(cause -> ClusterConfigError.ParseFailed.duration(path, cause, raw))
                        .map(parsed -> TimeSpan.fromDuration(parsed.duration()))
                        .flatMap(leadTime -> requirePositiveLeadTime(path, raw, leadTime));
     }
@@ -441,7 +566,7 @@ public final class ClusterBootstrapConfigParser {
     private static Result<TimeSpan> requirePositiveLeadTime(String path, String raw, TimeSpan leadTime) {
         return leadTime.nanos() > 0
                ? success(leadTime)
-               : parseFailed(path + " must be a positive duration, e.g. \"65s\" (was '" + raw + "')").result();
+               : ClusterConfigError.ParseFailed.quoting(path + " must be a positive duration, e.g. \"65s\"", raw).result();
     }
 
     private static Result<Option<Integer>> parseSourceMaxNodes(TomlDocument doc, String section) {
@@ -453,29 +578,24 @@ public final class ClusterBootstrapConfigParser {
     private static Result<Option<Integer>> requirePositiveMaxNodes(String path, int value) {
         return value >= 1
                ? success(Option.some(value))
-               : parseFailed(path + " must be >= 1 (was " + value + ")").result();
+               : new ClusterConfigError.ParseFailed(path + " must be >= 1 (was " + value + ")", path + " must be >= 1").result();
     }
 
     private static Result<CostClass> parseCostClass(TomlDocument doc, String section) {
         return doc.getString(section, COST_CLASS_KEY)
                   .fold(() -> success(CostClass.ONDEMAND),
-                        raw -> CostClass.costClass(raw).mapError(cause -> framing(cause,
-                                                                                  text -> section
-                                                                                         + "." + COST_CLASS_KEY
-                                                                                         + ": " + text
-                                                                                         + " (was '" + raw
-                                                                                         + "')")));
+                        raw -> CostClass.costClass(raw).mapError(cause -> notListed(section + "." + COST_CLASS_KEY,
+                                                                                    cause,
+                                                                                    raw)));
     }
 
     private static Result<SourceFallback> parseSourceFallback(TomlDocument doc, String section) {
         return doc.getString(section, FALLBACK_KEY)
                   .fold(() -> success(SourceFallback.ALLOW),
-                        raw -> SourceFallback.sourceFallback(raw).mapError(cause -> framing(cause,
-                                                                                            text -> section
-                                                                                                   + "." + FALLBACK_KEY
-                                                                                                   + ": " + text
-                                                                                                   + " (was '" + raw
-                                                                                                   + "')")));
+                        raw -> SourceFallback.sourceFallback(raw).mapError(cause -> notListed(section
+                                                                                             + "." + FALLBACK_KEY,
+                                                                                              cause,
+                                                                                              raw)));
     }
 
     private static final String LEAD_TIME_KEY = "lead_time";
@@ -499,11 +619,7 @@ public final class ClusterBootstrapConfigParser {
     private static Result<Option<CloudProviderName>> resolveProvider(String section, String raw) {
         return CloudProviderName.cloudProviderName(raw)
                                 .map(Option::some)
-                                .mapError(cause -> framing(cause,
-                                                           text -> section
-                                                                  + ".provider: " + text
-                                                                  + " (was '" + raw
-                                                                  + "')"));
+                                .mapError(cause -> notListed(section + ".provider", cause, raw));
     }
 
     private static SourceProfile assembleSourceProfile(TomlDocument doc,
@@ -512,7 +628,8 @@ public final class ClusterBootstrapConfigParser {
                                                        SourceType type,
                                                        Option<CloudProviderName> provider,
                                                        Option<TimeSpan> replacementCeiling,
-                                                       CapacityProfile capacity) {
+                                                       CapacityProfile capacity,
+                                                       List<FirewallRule> firewallRules) {
         var credentials = doc.getString(section, "credentials");
         var region = doc.getString(section, "region");
         var zone = doc.getString(section, "zone");
@@ -525,7 +642,6 @@ public final class ClusterBootstrapConfigParser {
         var loadBalancerEndpoint = doc.getString(section, "load_balancer_endpoint");
         var databases = parseDatabases(doc, section);
         var roles = parseRoles(doc, name.value(), type);
-        var firewallRules = parseFirewallRules(doc, name.value());
         var nodeConfig = parseNodeConfig(doc, name.value());
 
         return SourceProfile.sourceProfile(name,
@@ -662,68 +778,69 @@ public final class ClusterBootstrapConfigParser {
     /// so every wizard-generated firewall block parsed to zero rules while the file plainly contained
     /// them. That is a second inertness layer beneath #574: even once the rules were applied, the
     /// ones the wizard produced never reached [SourceProfile].
-    private static List<FirewallRule> parseFirewallRules(TomlDocument doc, String sourceName) {
+    private static Result<List<FirewallRule>> parseFirewallRules(TomlDocument doc, String sourceName) {
         var firewallSection = SOURCE_PREFIX + sourceName + FIREWALL_SUFFIX;
-        var inline = inlineFirewallRules(doc, firewallSection);
+        var ingressKey = firewallSection + ".allow_ingress";
+        var inline = inlineFirewallTables(doc, firewallSection);
 
-        if (!inline.isEmpty()) {
-            return inline;
-        }
-
-        return doc.getTableArray(firewallSection + ".allow_ingress")
-                  .map(ClusterBootstrapConfigParser::parseFirewallList)
-                  .or(List.of());
+        return parseFirewallList(ingressKey,
+                                 inline.isEmpty()
+                                 ? doc.getTableArray(ingressKey).or(List.of())
+                                 : inline);
     }
 
-    @SuppressWarnings("unchecked")
-    private static List<FirewallRule> inlineFirewallRules(TomlDocument doc, String firewallSection) {
-        if (!doc.hasSection(firewallSection)) {
-            return List.of();
-        }
-
-        var sectionData = doc.sections().get(firewallSection);
-        var rawIngress = sectionData.get("allow_ingress");
-
-        if (rawIngress instanceof List<?> list) {
-            return parseFirewallList((List<Map<String, Object>>) list);
-        }
-
-        return List.of();
+    private static List<?> inlineFirewallTables(TomlDocument doc, String firewallSection) {
+        return listOrEmpty(inlineIngress(doc, firewallSection).or(List.of()));
     }
 
-    private static List<FirewallRule> parseFirewallList(List<Map<String, Object>> tables) {
-        var rules = new ArrayList<FirewallRule>();
-
-        for (var table : tables) {
-            rules.add(parseOneFirewallRule(table));
-        }
-
-        return rules;
+    private static Option<Object> inlineIngress(TomlDocument doc, String firewallSection) {
+        return option(doc.sections().get(firewallSection)).flatMap(section -> option(section.get("allow_ingress")));
     }
 
-    private static FirewallRule parseOneFirewallRule(Map<String, Object> table) {
-        var port = toIntValue(table.get("port"));
-        var protocol = String.valueOf(table.getOrDefault("protocol", "tcp"));
-        var sourceCidr = String.valueOf(table.getOrDefault("source_cidr", "0.0.0.0/0"));
-        var description = option(table.get("description")).map(Object::toString);
-
-        return FirewallRule.firewallRule(port, protocol, sourceCidr, description);
+    private static List<?> listOrEmpty(Object value) {
+        return value instanceof List<?> list
+               ? list
+               : List.of();
     }
 
-    private static int toIntValue(Object value) {
-        if (value instanceof Integer i) {
-            return i;
-        }
+    private static Result<List<FirewallRule>> parseFirewallList(String ingressKey, List<?> entries) {
+        return Result.allOf(entries.stream().map(entry -> parseFirewallEntry(ingressKey, entry)).toList());
+    }
 
-        if (value instanceof Long l) {
-            return l.intValue();
-        }
+    private static Result<FirewallRule> parseFirewallEntry(String ingressKey, Object entry) {
+        return entry instanceof Map<?, ?> table
+               ? parseOneFirewallRule(ingressKey, table)
+               : parseFailed(ingressKey + " entries must be tables, e.g. { port = 8070 }").result();
+    }
 
-        if (value instanceof String s) {
-            return Integer.parseInt(s);
-        }
+    private static Result<FirewallRule> parseOneFirewallRule(String ingressKey, Map<?, ?> table) {
+        var protocol = option(table.get("protocol")).map(String::valueOf).or("tcp");
+        var sourceCidr = option(table.get("source_cidr")).map(String::valueOf).or("0.0.0.0/0");
+        var description = option(table.get("description")).map(String::valueOf);
 
-        return 0;
+        return firewallPort(ingressKey + ".port", option(table.get("port"))).map(port -> FirewallRule.firewallRule(port,
+                                                                                                                   protocol,
+                                                                                                                   sourceCidr,
+                                                                                                                   description));
+    }
+
+    private static Result<Integer> firewallPort(String key, Option<?> value) {
+        return value.fold(() -> parseFailed(key + " is required").result(),
+                          present -> firewallPortNumber(key, present));
+    }
+
+    /// The number parser's text quotes the value, so the refusal states the expectation itself. A number outside the `int` range is
+    /// refused here, because narrowing it could give a valid port; [ClusterBootstrapConfigValidator] checks the port range.
+    private static Result<Integer> firewallPortNumber(String key, Object value) {
+        return switch (value) {
+            case Integer i -> success(i);
+            case Long l when l == l.intValue() -> success(l.intValue());
+            case Long _ -> parseFailed(key + " must be between 1 and 65535").result();
+            case String s -> Number.parseInt(s).mapError(_ -> ClusterConfigError.ParseFailed.quoting(key
+                                                                                                    + " must be an integer",
+                                                                                                     s));
+            default -> parseFailed(key + " must be an integer").result();
+        };
     }
 
     private static Map<String, RuntimeProfile> parseRuntimes(TomlDocument doc) {
@@ -922,5 +1039,18 @@ public final class ClusterBootstrapConfigParser {
 
     private static ClusterConfigError.ParseFailed wrapError(Cause cause) {
         return framing(cause, text -> text);
+    }
+
+    /// The operator needs `section.key` to find a wrong-typed value, so the client text keeps the section, never the value.
+    private static ClusterConfigError.ParseFailed mismatchRefused(Cause cause) {
+        return cause instanceof TomlError.TypeMismatches refused
+               ? new ClusterConfigError.ParseFailed(refused.message(),
+                                                    refused.describing(ClusterBootstrapConfigValidator::expectationInSection))
+               : wrapError(cause);
+    }
+
+    /// The refusal of a value outside a fixed list: `cause` states the list and never the value.
+    private static ClusterConfigError.ParseFailed notListed(String key, Cause cause, String raw) {
+        return ClusterConfigError.ParseFailed.quoting(key + ": " + cause.message(), raw);
     }
 }

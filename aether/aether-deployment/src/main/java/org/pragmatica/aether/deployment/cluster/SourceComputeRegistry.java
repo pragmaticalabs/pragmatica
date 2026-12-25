@@ -119,8 +119,8 @@ public interface SourceComputeRegistry {
             @Override
             public synchronized Result<ComputeProvider> resolve(SourceName source) {
                 return committedSources().fold(() -> localProvider.toResult(EnvironmentError.operationNotSupported("Source registry: committed cluster configuration absent")),
-                                               toml -> ClusterBootstrapConfigParser.parse(toml).flatMap(config -> resolveConfigured(config,
-                                                                                                                                    source)));
+                                               toml -> ClusterBootstrapConfigParser.parseStored(toml).flatMap(config -> resolveConfigured(config,
+                                                                                                                                          source)));
             }
 
             @Override
@@ -128,14 +128,14 @@ public interface SourceComputeRegistry {
                 return committedSources().fold(() -> localBinding(source).flatMap(actual -> actual.equals(expectedBinding)
                                                                                             ? localProvider.toResult(EnvironmentError.operationNotSupported("Source registry: committed cluster configuration absent"))
                                                                                             : bindingChanged(source)),
-                                               toml -> ClusterBootstrapConfigParser.parse(toml).flatMap(config -> Option.option(config.sources()
-                                                                                                                                      .get(source.value()))
-                                                                                                                        .toResult(EnvironmentError.operationNotSupported("Unknown compute source: " + source.value()))
-                                                                                                                        .flatMap(profile -> resolveBound(profile,
-                                                                                                                                                         config.cluster()
-                                                                                                                                                               .name()
-                                                                                                                                                               .value(),
-                                                                                                                                                         expectedBinding))));
+                                               toml -> ClusterBootstrapConfigParser.parseStored(toml).flatMap(config -> Option.option(config.sources()
+                                                                                                                                            .get(source.value()))
+                                                                                                                              .toResult(EnvironmentError.operationNotSupported("Unknown compute source: " + source.value()))
+                                                                                                                              .flatMap(profile -> resolveBound(profile,
+                                                                                                                                                               config.cluster()
+                                                                                                                                                                     .name()
+                                                                                                                                                                     .value(),
+                                                                                                                                                               expectedBinding))));
             }
 
             /// With no committed sources only the explicitly local provider is provisionable, and only as
@@ -218,8 +218,8 @@ public interface SourceComputeRegistry {
             @Override
             public Result<String> binding(SourceName source) {
                 return committedSources().fold(() -> localBinding(source),
-                                               toml -> ClusterBootstrapConfigParser.parse(toml).flatMap(config -> bindingFor(config,
-                                                                                                                             source)));
+                                               toml -> ClusterBootstrapConfigParser.parseStored(toml).flatMap(config -> bindingFor(config,
+                                                                                                                                   source)));
             }
 
             private Result<String> bindingFor(ClusterBootstrapConfig config, SourceName source) {
@@ -240,18 +240,18 @@ public interface SourceComputeRegistry {
             @Override
             public Result<String> providerKind(SourceName source) {
                 return committedSources().fold(() -> EnvironmentError.operationNotSupported("Source registry: committed cluster configuration absent; no provider kind for source " + source.value()).result(),
-                                               toml -> ClusterBootstrapConfigParser.parse(toml).flatMap(config -> Option.option(config.sources()
-                                                                                                                                      .get(source.value()))
-                                                                                                                        .toResult(EnvironmentError.operationNotSupported("Unknown compute source: " + source.value()))
-                                                                                                                        .flatMap(SourceComputeRegistry::kindOf)));
+                                               toml -> ClusterBootstrapConfigParser.parseStored(toml).flatMap(config -> Option.option(config.sources()
+                                                                                                                                            .get(source.value()))
+                                                                                                                              .toResult(EnvironmentError.operationNotSupported("Unknown compute source: " + source.value()))
+                                                                                                                              .flatMap(SourceComputeRegistry::kindOf)));
             }
 
             @Override
             public Result<List<SourceName>> sources(Map<String, String> filter) {
                 return committedSources().fold(() -> localProvider.map(_ -> List.of(SourceName.DEFAULT))
                                                                   .toResult(EnvironmentError.operationNotSupported("Source registry: committed cluster configuration absent")),
-                                               toml -> ClusterBootstrapConfigParser.parse(toml).map(config -> matchingSources(config,
-                                                                                                                              filter)));
+                                               toml -> ClusterBootstrapConfigParser.parseStored(toml).map(config -> matchingSources(config,
+                                                                                                                                    filter)));
             }
 
             @Override
