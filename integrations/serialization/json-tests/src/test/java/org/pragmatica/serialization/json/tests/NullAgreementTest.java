@@ -338,8 +338,7 @@ class NullAgreementTest {
 
     @Test
     void generalReader_stillReadsEmptyText_asNoValue() {
-        var general = JsonCodecAdapter.forMapper(JsonMapper.defaultJsonMapper());
-        var read = general.deserialize("{\"maybeInt\":\"\"}".getBytes(StandardCharsets.UTF_8), new TypeToken<Lenient>() {});
+        var read = JsonMapper.defaultJsonMapper().readString("{\"maybeInt\":\"\"}", Lenient.class);
 
         assertEquals(Option.some(null), read.unwrap().maybeInt());
     }
