@@ -82,11 +82,10 @@ class NamingConfigTest {
     }
 
     @Test
-    void wrongTypeOrWord_isRefused_namingKeyAndValue() {
-        refusal("[lint.naming]\nadd = \"Saga\"\n").contains("lint.naming.add", "Saga");
-        refusal("[lint.naming]\nremove = [\"Ok\", \"not a word\"]\n").contains("lint.naming.remove",
-                                                                              "not a word",
-                                                                              "letters and digits");
+    void wrongTypeOrWord_isRefused_namingTheKeyOnly() {
+        refusal("[lint.naming]\nadd = \"Saga\"\n").contains("lint.naming.add", "got a string").doesNotContain("Saga");
+        refusal("[lint.naming]\nremove = [\"Ok\", \"not a word\"]\n").contains("lint.naming.remove", "letters and digits")
+                                                                     .doesNotContain("not a word");
     }
 
     @Test

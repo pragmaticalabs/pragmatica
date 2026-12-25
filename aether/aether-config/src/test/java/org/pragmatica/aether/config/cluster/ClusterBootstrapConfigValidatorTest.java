@@ -706,7 +706,8 @@ class ClusterBootstrapConfigValidatorTest {
             validate(cloudConfigWithOverlay(Map.<String, Object>of("security_mode", "jwt", "enabled", " true ")))
                 .onSuccess(v -> Assertions.fail("Expected PF-35 for a padded enabled"))
                 .onFailure(cause -> assertThat(cause.message()).contains("PF-35")
-                                                               .contains(" true ")
+                                                               .contains("app-http.enabled: expected boolean, got a string")
+                                                               .doesNotContain(" true ")
                                                                .doesNotContain("PF-34"));
             assertThat(org.pragmatica.aether.config.ConfigLoader.loadFromString("[cluster]\nenvironment = \"docker\"\nnodes = 3\n\n[app-http]\nenabled = \" true \"\nsecurity_mode = \"jwt\"\n").isFailure())
                 .as("the node refuses the padded-enabled file").isTrue();
