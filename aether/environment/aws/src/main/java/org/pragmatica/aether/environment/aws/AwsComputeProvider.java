@@ -618,7 +618,7 @@ public record AwsComputeProvider(AwsClient client, AwsEnvironmentConfig config) 
     }
 
     /// `poweredOff` only for EC2's `terminated`: during `shutting-down` the guest OS, and so the JVM,
-    /// may still run, although [#mapStatus] maps both to TERMINATED (#3413).
+    /// may still run, so [#mapStatus] reports it as STOPPING, not TERMINATED (#3413, #4478).
     static boolean isPoweredOff(String ec2Status) {
         return "terminated".equals(ec2Status);
     }
@@ -641,13 +641,14 @@ public record AwsComputeProvider(AwsClient client, AwsEnvironmentConfig config) 
 
     /// EC2's documented `InstanceStateName` values. Any value not listed here maps to
     /// [InstanceStatus#UNKNOWN] (#1049): reading it as terminated drops an auto-heal replacement that may
-    /// still exist.
+    /// still exist. `shutting-down` is STOPPING (#4478): TERMINATED releases the capacity slot of the recorded
+    /// instance, so only EC2's `terminated` may report it.
     static InstanceStatus mapStatus(String ec2Status) {
         return switch (ec2Status) {
             case "pending" -> InstanceStatus.PROVISIONING;
             case "running" -> InstanceStatus.RUNNING;
-            case "stopping", "stopped" -> InstanceStatus.STOPPING;
-            case "shutting-down", "terminated" -> InstanceStatus.TERMINATED;
+            case "shutting-down", "stopping", "stopped" -> InstanceStatus.STOPPING;
+            case "terminated" -> InstanceStatus.TERMINATED;
             default -> InstanceStatus.UNKNOWN;
         };
     }
