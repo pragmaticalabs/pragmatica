@@ -118,6 +118,8 @@ class CrossBlueprintDependencyTest {
     private BlueprintService service;
     /// What another node commits between the read and the write of the next batch.
     private Runnable beforeTheNextWrite = () -> {};
+    /// The slices the nodes load when they follow their goals.
+    private List<Artifact> loaded = SLICES;
     /// What reads the committed state after every batch, before any node is notified of it.
     private Runnable afterEveryWrite = () -> {};
     /// Resolved with the commit of the next batch, which stays in flight until that runs; none commits every batch at once.
@@ -1487,16 +1489,27 @@ class CrossBlueprintDependencyTest {
         assertThat(targetOf(ORDERS)).as("the rollout's target").isEqualTo(Option.some(ORDERS_V2.version()));
     }
 
-    /// Red when: the replaced version, or the version being rolled out, is registered again during the rollout. The registration opens no apply,
-    /// but it replaces the record that the rollout, or its rollback, runs from.
-    @ParameterizedTest
-    @ValueSource(strings = {SHOP, SHOP_V2})
-    void rolloutActive_theRegisterOnlyPublishOfEitherVersion_isRefused(String id) {
+    /// The replaced version still owns the target, so registering the same content again is answered without a write. Red when: it replaces the
+    /// record that the rollback runs from.
+    @Test
+    void rolloutActive_theRegisterOnlyPublishOfTheReplacedVersion_writesNothing() {
         var rollout = startOfTheNextShop();
-        var before = recordsOf(id);
-        var published = publishArtifact(id, true);
+        var before = Map.copyOf(h.store.snapshot());
 
-        assertRefusedAndUnchanged(published, id, before);
+        publishArtifact(SHOP, true).onFailure(cause -> Assertions.fail(cause.message()));
+        assertThat(h.store.snapshot()).isEqualTo(before);
+        assertThat(rolloutActive(rollout)).as("control: the rollout is active").isTrue();
+    }
+
+    /// Red when: the version being rolled out is registered again during the rollout. The registration opens no apply, but it replaces the
+    /// record that the rollout runs from.
+    @Test
+    void rolloutActive_theRegisterOnlyPublishOfTheNewVersion_isRefused() {
+        var rollout = startOfTheNextShop();
+        var before = recordsOf(SHOP_V2);
+        var published = publishArtifact(SHOP_V2, true);
+
+        assertRefusedAndUnchanged(published, SHOP_V2, before);
         published.onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(BlueprintInRollout.class,
                                                                               refusal -> assertThat(refusal.deploymentId()).isEqualTo(rollout.deploymentId())));
         assertThat(rolloutActive(rollout)).as("control: the rollout is active").isTrue();
@@ -1580,13 +1593,18 @@ class CrossBlueprintDependencyTest {
         assertAPermanentFailureAfterTheRolloutRestoresNothing();
     }
 
-    /// Red when: the apply record of a registered version, which nothing closes, blocks every later rollout.
+    /// The apply record is older than the apply limit when the rollout starts, and the rollout makes its version a deployed one. Red when: the
+    /// record blocks every later rollout, or its deadline takes the slice from the version that was rolled out.
     @Test
     void rolloutOfARegisteredVersionWithAnApplyRecord_thenTheNextRollout_isAllowed() {
         nodesFollowTheirGoals();
         registerWithAnApplyRecord();
+        h.advanceBySeconds(16 * 60);
+        assertThat(applyOf(SHOP_V2).isPresent()).as("control: the record is there when the rollout starts").isTrue();
         finish(startAccepted(SHOP_V2));
-        assertThat(applyOf(SHOP_V2).isPresent()).as("control: the record is still there").isTrue();
+        h.advanceBySeconds(16 * 60);
+        assertThat(targetOf(ORDERS)).as("the rolled-out version").isEqualTo(Option.some(ORDERS_V2.version()));
+        assertThat(ownerOf(ORDERS)).isEqualTo(Option.some(blueprintId(SHOP_V2)));
         register(SHOP_V3);
 
         assertThat(rolloutActive(startAccepted(SHOP_V3))).isTrue();
@@ -1612,6 +1630,41 @@ class CrossBlueprintDependencyTest {
     /// the target of a slice that is in a rolling update.
     @Test
     void publishInFlight_whileARolloutOfAnotherVersionStarts_itsDeadlineRemovesNoTargetOfTheRollout() throws IOException {
+        var started = startOfShopWithStockBesideThePublishOfV3();
+
+        h.drain();
+        h.advanceBySeconds(60);
+        assertThat(target(STOCK).isPresent()).as("control: STOCK has a target").isTrue();
+        h.advanceBySeconds(16 * 60);
+
+        assertThat(rolloutActive(started)).as("control: the rollout is active").isTrue();
+        assertThat(target(STOCK)).as("target of STOCK, 3.0.0 is " + outcomeOf(SHOP_V3).map(DeploymentOutcomeValue::status)).isNotEqualTo(Option.none());
+        assertThat(storedSlices(SHOP_WITH_STOCK)).containsExactly(ORDERS_V2, STOCK_V2);
+    }
+
+    /// As above, but the rollout of 2.1.0 completes before 3.0.0, whose slice no node loads, reaches its deadline. Red when: the completed
+    /// version does not own both slices afterwards, or its row still says only registered.
+    @Test
+    void publishInFlight_whileARolloutOfAnotherVersionStarts_failsAfterTheCompletion_theRolledOutVersionKeepsBothSlices() throws IOException {
+        var started = startOfShopWithStockBesideThePublishOfV3();
+
+        h.drain();
+        loaded = List.of(ORDERS, ORDERS_V2, STOCK_V2);
+        finish(started);
+        h.advanceBySeconds(16 * 60);
+        nodesFollowTheirGoals();
+
+        var state = "3.0.0 is " + outcomeOf(SHOP_V3) + ", ORDERS " + target(ORDERS) + ", STOCK " + target(STOCK);
+
+        assertThat(applyOf(SHOP_V3)).as("control: the publish ended, " + state).isEqualTo(Option.none());
+        assertThat(ownerOf(ORDERS)).as(state).isEqualTo(Option.some(blueprintId(SHOP_WITH_STOCK)));
+        assertThat(ownerOf(STOCK)).as(state).isEqualTo(Option.some(blueprintId(SHOP_WITH_STOCK)));
+        assertThat(targetOf(STOCK)).as(state).isEqualTo(Option.some(STOCK_V2.version()));
+        assertThat(h.store.getTyped(new AppBlueprintKey(blueprintId(SHOP_WITH_STOCK)), AppBlueprintValue.class).map(AppBlueprintValue::registerOnly))
+            .as(state).isEqualTo(Option.some(false));
+    }
+
+    private Deployment startOfShopWithStockBesideThePublishOfV3() throws IOException {
         emptyCluster();
         var write = Promise.<Runnable>promise();
 
@@ -1629,14 +1682,8 @@ class CrossBlueprintDependencyTest {
 
         published.await().onFailure(cause -> Assertions.fail("publish: " + cause.message()));
         assertThat(applyOf(SHOP_V3).isPresent()).as("control: the publish was accepted").isTrue();
-        h.drain();
-        h.advanceBySeconds(60);
-        assertThat(target(STOCK).isPresent()).as("control: STOCK has a target").isTrue();
-        h.advanceBySeconds(16 * 60);
 
-        assertThat(rolloutActive(started)).as("control: the rollout is active").isTrue();
-        assertThat(target(STOCK)).as("target of STOCK, 3.0.0 is " + outcomeOf(SHOP_V3).map(DeploymentOutcomeValue::status)).isNotEqualTo(Option.none());
-        assertThat(storedSlices(SHOP_WITH_STOCK)).containsExactly(ORDERS_V2, STOCK_V2);
+        return started;
     }
 
     private void registerWithAnApplyRecord() {
@@ -2240,11 +2287,11 @@ class CrossBlueprintDependencyTest {
     private void followGoals(NodeId core) {
         var node = LcSupport.node(h, core, 11);
 
-        SLICES.forEach(node::follows);
+        loaded.forEach(node::follows);
     }
 
     private void dropUnloaded(NodeId core) {
-        SLICES.stream()
+        loaded.stream()
               .filter(artifact -> observed(core, artifact).equals(Option.some(SliceObservedState.UNLOADED)))
               .forEach(artifact -> h.seedRemove(new SliceObservedKey(core, artifact)));
     }

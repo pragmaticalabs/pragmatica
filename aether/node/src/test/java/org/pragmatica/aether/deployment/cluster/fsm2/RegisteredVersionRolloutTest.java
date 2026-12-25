@@ -219,26 +219,6 @@ class RegisteredVersionRolloutTest {
         assertThat(target(ORDERS).map(SliceTargetValue::owningBlueprint)).isEqualTo(Option.some(blueprintId(SHOP)));
     }
 
-    /// 3.0.0 takes one of the two slices during the rollout of 2.0.0, whose completion then owns the other one; the rollback of 3.0.0 gives
-    /// 2.0.0 the first one back.
-    @Test
-    void publishDuringTheRollout_failsAfterTheCompletion_theRolledOutVersionKeepsBothSlices() throws IOException {
-        publishText(dsl(SHOP, ORDERS, STOCK));
-        blueprintJar(SHOP_V2, ORDERS_V2, STOCK_V2);
-        nodesFollowTheirGoals();
-        register(SHOP_V2);
-
-        var started = startAccepted(SHOP_V2);
-
-        publish(SHOP_V3, ORDERS_V3);
-        finish(started);
-        deadlineOfV3();
-        nodesFollowTheirGoals();
-
-        assertThat(target(STOCK).map(SliceTargetValue::owningBlueprint)).as(state()).isEqualTo(Option.some(blueprintId(SHOP_V2)));
-        assertThat(targetOf(ORDERS)).as(state()).isEqualTo(Option.some(ORDERS_V2.version()));
-    }
-
     /// The replaced version is deleted, so only the setting of the rolled-out one can apply.
     @Test
     void registeredThenRolledOut_aStricterSecuritySettingOfTheVersionApplies() throws IOException {
