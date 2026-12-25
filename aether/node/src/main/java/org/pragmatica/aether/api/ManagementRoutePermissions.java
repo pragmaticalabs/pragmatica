@@ -24,7 +24,8 @@ import static org.pragmatica.aether.http.handler.security.RoutePermission.OPERAT
 ///
 /// Each management operation has its own descriptor: the route is identified by exact method+path
 /// match (via [`ManagementRoute#match`]) and mapped to a minimum authorization role. Reads are
-/// VIEWER, except the few that return configuration values, which are ADMIN; operational mutations are OPERATOR; destructive / identity-affecting mutations are ADMIN.
+/// VIEWER, except the cluster configuration text and a slice's configuration, which are ADMIN;
+/// operational mutations are OPERATOR; destructive / identity-affecting mutations are ADMIN.
 /// Any route not present in the table is denied by default (ADMIN-only) rather than silently granted.
 public sealed interface ManagementRoutePermissions {
     Map<ManagementRoute, RoutePermission> TABLE = buildTable();
@@ -46,7 +47,7 @@ public sealed interface ManagementRoutePermissions {
     }
 
     /// All read (GET) operations require an authenticated VIEWER (or higher); [#adminRoutes] then raises the
-    /// reads that return configuration values. Probes are reachable
+    /// cluster configuration text and a slice's configuration to ADMIN. Probes are reachable
     /// without a route entry (they bypass the security gate in ManagementServer), but listing them as
     /// VIEWER is harmless and keeps the table exhaustive over GET routes.
     private static void assignReads(Map<ManagementRoute, RoutePermission> table) {
@@ -69,8 +70,8 @@ public sealed interface ManagementRoutePermissions {
 
     /// Destructive / identity-affecting mutations — ADMIN only: raw blueprint publish + delete, node
     /// shutdown/promote, log-level and observability depth/config changes, config-node
-    /// delete, cluster-config apply, API-key create/revoke, dev-only inject endpoints. Reads that return
-    /// configuration values are here too: the configuration text needs an ADMIN key.
+    /// delete, cluster-config apply, API-key create/revoke, dev-only inject endpoints. Two reads are
+    /// here too: the cluster configuration text and a slice's configuration.
     private static void assignAdminMutations(Map<ManagementRoute, RoutePermission> table) {
         for (var route : adminRoutes()) {
             table.put(route, ADMIN_ONLY);
