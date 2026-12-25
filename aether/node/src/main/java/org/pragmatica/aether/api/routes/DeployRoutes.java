@@ -230,8 +230,7 @@ public final class DeployRoutes implements RouteSource {
 
     private static Result<HealthThresholds> toHealthThresholds(ThresholdsBody body) {
         return HealthThresholds.healthThresholds(option(body.maxErrorRate()).or(HealthThresholds.DEFAULT.maxErrorRate()),
-                                                 option(body.maxLatencyMs()).or(HealthThresholds.DEFAULT.maxLatency()
-                                                                                                        .millis()),
+                                                 option(body.maxLatencyMs()).or(HealthThresholds.DEFAULT.maxLatency().millis()),
                                                  false);
     }
 
@@ -315,15 +314,13 @@ public final class DeployRoutes implements RouteSource {
     }
 
     private static Result<StrategyConfig> parseBlueGreenConfig(BlueGreenBody raw) {
-        var drainTimeoutMs = option(raw).flatMap(body -> option(body.drainTimeoutMs()))
-                                   .or(30_000L);
+        var drainTimeoutMs = option(raw).flatMap(body -> option(body.drainTimeoutMs())).or(30_000L);
 
         return Result.success(new BlueGreenConfig(timeSpan(drainTimeoutMs).millis()));
     }
 
     private static Result<StrategyConfig> parseRollingConfig(RollingBody raw) {
-        var requireManualApproval = option(raw).flatMap(body -> option(body.requireManualApproval()))
-                                          .or(false);
+        var requireManualApproval = option(raw).flatMap(body -> option(body.requireManualApproval())).or(false);
 
         return Result.success(new RollingConfig(requireManualApproval));
     }

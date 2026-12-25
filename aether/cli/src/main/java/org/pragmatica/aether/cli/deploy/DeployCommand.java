@@ -98,7 +98,7 @@ public class DeployCommand implements Callable<Integer> {
 
         if (canary || blueGreen || rolling) {
             return some("--wait does not apply to --canary, --blue-green or --rolling: every promote is manual,"
-                        + " so the rollout never completes on its own");
+                       + " so the rollout never completes on its own");
         }
 
         return coordinates == null
@@ -244,7 +244,6 @@ public class DeployCommand implements Callable<Integer> {
         public Integer call() {
             // The route reads no body, and the node refuses a member it does not declare (#4578), so none is sent.
             option(trafficPercent).onPresent(_ -> System.err.println("Warning: --traffic is ignored; promote follows the stages set at start."));
-
             var response = deployParent.parent.post(DEPLOY_PROMOTE, List.of(deploymentId), "{}");
 
             return OutputFormatter.printAction(response,
