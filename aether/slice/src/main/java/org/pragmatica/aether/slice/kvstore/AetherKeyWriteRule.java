@@ -25,7 +25,8 @@ import org.pragmatica.lang.Option;
 /// key type does not compile until it has an arm.
 ///
 /// The store enforces the pair on a put: every [AetherKey] is a [ValueTypedKey], so a value of a type this table does
-/// not name for it is refused. Only the incoming value is judged. Removal rules are not described.
+/// not name for it is refused. Only the incoming value is judged. A snapshot installed from another replica and replicated
+/// effects are stored as they come, not checked. Removal rules are not described.
 public record AetherKeyWriteRule(List<Class<? extends AetherValue>> valueTypes,
                                  Set<Fence> fences,
                                  Option<String> lastWriterWinsReason) {

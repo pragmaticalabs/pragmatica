@@ -53,9 +53,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// committed generation, a cursor with no committed group, a cursor beside another group's or another stream's committed group; control: the
 /// matching generation is admitted.
 ///
-/// Invariant 4, "the control plane is written by the leader, by the KEY". Enforcer: `LeaderAuthorizedKey` on the four control-plane keys. The V values
-/// are already `LeaderAuthorized`, so the failing input is a bare `Put` of a value that is NOT, which only the key marker drops; plus a bare
-/// `Remove`, refused.
+/// Invariant 4, "the control plane is written by the leader". The V values of the four control-plane keys are `LeaderAuthorized` and the store takes no
+/// other type under these keys, so the failing input is a bare `Put` of the declared value; plus a bare `Remove`, refused. No put here isolates the
+/// `LeaderAuthorizedKey` marker from the value's; `KVStoreLeaderAuthorizedKeyTest` pins the key marker.
 ///
 /// Holder (C-K-HOLDER). Enforcer: `HolderGuarded` on `StreamHolderKey` (holder key `NodeRecordKey(node)`) with `StreamHolderValue` as `HolderBound`.
 /// Failing input: a `FencedWrite` put bound to a superseded boot token while the committed node record names the new one; controls: the live
@@ -179,7 +179,7 @@ class StreamKeysFenceTest {
     }
 
     @Test
-    void bareNonLeaderAuthorizedPut_underAControlPlaneKey_isDropped_withNoNotification() {
+    void barePutOfTheDeclaredValue_underAControlPlaneKey_isDropped_withNoNotification() {
         var plain = new PlainKey();
 
         apply(new KVCommand.Put<>(plain, "control"));
