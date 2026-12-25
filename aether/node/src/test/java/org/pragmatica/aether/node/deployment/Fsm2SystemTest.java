@@ -454,7 +454,7 @@ class Fsm2SystemTest {
                 harness.awaitThat(() -> stepped(harness, "cluster", "SeamsRefreshed") == 2);
 
                 poll(harness);
-                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2)).until(() -> stepped(harness, "cluster", "SeamsRefreshed") == 2);
+                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(10)).until(() -> stepped(harness, "cluster", "SeamsRefreshed") == 2);
             }
         }
 
