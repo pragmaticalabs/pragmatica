@@ -14,6 +14,7 @@ import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Test;
+import org.pragmatica.testlogging.SourceText;
 import org.pragmatica.testlogging.SourceWalk;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -106,10 +107,7 @@ class NodeSideHolderTripwireTest {
     /// The source without its comment lines, so a javadoc mention is not a holder or a reader.
     private static String code(Path path) {
         try {
-            return Files.readAllLines(path)
-                        .stream()
-                        .filter(line -> !line.stripLeading().startsWith("//"))
-                        .reduce("", (all, line) -> all + line + "\n");
+            return SourceText.withoutCommentLines(path);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

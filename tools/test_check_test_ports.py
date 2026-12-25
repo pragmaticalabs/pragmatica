@@ -18,6 +18,19 @@ def real_table():
         return fh.read()
 
 
+def seeded_real(extra_line):
+    """The repository table with one line added directly under its header separator."""
+    lines = real_table().split("\n")
+    separator = next(i for i, line in enumerate(lines) if line.startswith("|---"))
+    lines.insert(separator + 1, extra_line)
+    return "\n".join(lines)
+
+
+# The port ranges still fixed by hand. forge-tests classes take their blocks from the shared allocator and have no row, so
+# the table is short and a row count says little: naming the rows shows it parsed into them and none was dropped.
+FIXED_RANGE_ROWS = {"Ember shared probed pool", "M1MeasureTest", "M1StreamLoadTest", "ForgePortPreflightTest"}
+
+
 def table(*rows):
     return HEADER + "".join("| %s |\n" % " | ".join(r) for r in rows)
 
@@ -25,14 +38,15 @@ def table(*rows):
 class OverlapTest(unittest.TestCase):
     def test_repository_table_parses_and_has_no_overlap(self):
         rows = ctp.parse_table(real_table())
-        self.assertGreater(len(rows), 30, "the real table must parse into its rows, not into nothing")
+        self.assertLessEqual(FIXED_RANGE_ROWS, {row["name"].split(" (")[0] for row in rows},
+                             "the real table must parse into its rows, not into nothing")
         self.assertEqual([], ctp.overlaps(rows))
 
     def test_real_table_with_one_seeded_duplicate_row_goes_red_through_the_cli(self):
         # instrument check: the gate must be able to fail on the table it actually guards
         text = real_table()
-        seeded = text.replace("| ClusterFormationTest ", "| SeededCopyTest | 5000 | 5100 | 0 | 3 nodes |\n| ClusterFormationTest ", 1)
-        self.assertNotEqual(text, seeded, "the seed row must land")
+        seeded = seeded_real("| SeededCopyTest | 44000 | 45000 | 0 | 3 nodes |")   # M1StreamLoadTest's ports
+        self.assertIn("SeededCopyTest", {a[0] for a, _ in ctp.overlaps(ctp.parse_table(seeded))})
         with tempfile.TemporaryDirectory() as root:
             os.makedirs(os.path.join(root, os.path.dirname(ctp.TABLE)))
             with open(os.path.join(root, ctp.TABLE), "w", encoding="utf-8") as f:
@@ -97,22 +111,19 @@ def write_tree(root, tables):
 class VacuousPassTest(unittest.TestCase):
     """v1677's B1: every row-shaped line must parse, and a table set with no rows examined nothing."""
 
-    def seeded_real(self, extra_line):
-        return real_table().replace("| ClusterFormationTest ", extra_line + "\n| ClusterFormationTest ", 1)
-
     def assert_cli(self, text, rc):
         with tempfile.TemporaryDirectory() as root:
             self.assertEqual(rc, ctp.main(["--root", write_tree(root, {ctp.TABLE: text})]))
 
     def test_four_cell_row_is_fatal_not_skipped(self):
-        # the realistic slip: a row added without its Notes column, duplicating the 14000 row
-        self.assert_cli(self.seeded_real("| DupTest | 14000 | 14100 | 0 |"), 1)
+        # the realistic slip: a row added without its Notes column, duplicating the 44000 row
+        self.assert_cli(seeded_real("| DupTest | 44000 | 45000 | 0 |"), 1)
 
     def test_indented_row_is_fatal_not_skipped(self):
-        self.assert_cli(self.seeded_real("  | DupTest | 14000 | 14100 | 0 | 5 nodes |"), 1)
+        self.assert_cli(seeded_real("  | DupTest | 44000 | 45000 | 0 | 5 nodes |"), 1)
 
     def test_empty_test_class_is_fatal_not_skipped(self):
-        self.assert_cli(self.seeded_real("|  | 14000 | 14100 | 0 | 5 nodes |"), 1)
+        self.assert_cli(seeded_real("|  | 44000 | 45000 | 0 | 5 nodes |"), 1)
 
     def test_header_only_table_examines_nothing(self):
         self.assert_cli(HEADER, 2)

@@ -46,7 +46,7 @@ class BootstrapPhaseDeployLedgerRefusalTest {
     @AfterEach
     @SuppressWarnings("JBCT-EX-01")
     void cleanUp() throws Exception {
-        var dir = BootstrapStatePersistence.AETHER_DIR.resolve(clusterName.value());
+        var dir = BootstrapStatePersistence.aetherDir().resolve(clusterName.value());
 
         Files.deleteIfExists(dir.resolve(BootstrapStatePersistence.STATE_FILE_NAME));
         Files.deleteIfExists(dir);

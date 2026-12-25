@@ -36,11 +36,12 @@ import static org.awaitility.Awaitility.await;
 class HierarchicalWorkerFormationTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(120).seconds();
 
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private EmberCluster cluster;
 
     @BeforeAll
     void start() {
-        cluster = EmberCluster.emberCluster(3, 28400, 28500, 28600, "hierarchy");
+        cluster = EmberCluster.emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "hierarchy");
         LifecycleAwait.settled("start hierarchy cluster", cluster, cluster.start());
         await().atMost(BUDGET.millis(), TimeUnit.MILLISECONDS).until(() -> cluster.currentLeader()
                                                                                   .isPresent());
