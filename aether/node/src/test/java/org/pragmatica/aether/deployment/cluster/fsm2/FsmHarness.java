@@ -487,6 +487,20 @@ final class FsmHarness {
         return state instanceof ClusterState.Active;
     }
 
+    /// A version that is only registered runs nothing, so no blueprint row that owns a slice target is `registerOnly`.
+    void assertNoTargetOwnerIsOnlyRegistered() {
+        var owners = new ArrayList<AetherValue.AppBlueprintValue>();
+
+        store.forEach(AetherKey.SliceTargetKey.class,
+                      AetherValue.SliceTargetValue.class,
+                      (_, target) -> store.getTyped(new AetherKey.AppBlueprintKey(target.owningBlueprint()),
+                                                    AetherValue.AppBlueprintValue.class).onPresent(owners::add));
+
+        assertThat(owners.stream()
+                         .filter(AetherValue.AppBlueprintValue::registerOnly)
+                         .map(owner -> owner.blueprint().id())).as("target owners that are only registered").isEmpty();
+    }
+
     // -- observation ---------------------------------------------------------------------------------------------
     <T extends ClusterEffect> List<T> effects(Class<T> type) {
         return log.stream()

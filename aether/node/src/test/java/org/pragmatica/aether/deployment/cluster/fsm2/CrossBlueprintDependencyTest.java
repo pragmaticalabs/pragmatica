@@ -77,6 +77,7 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -121,6 +122,11 @@ class CrossBlueprintDependencyTest {
     private Runnable afterEveryWrite = () -> {};
     /// Resolved with the commit of the next batch, which stays in flight until that runs; none commits every batch at once.
     private Option<Promise<Runnable>> nextWriteInFlight = Option.none();
+
+    @AfterEach
+    void noTargetOwnerIsOnlyRegistered() {
+        h.assertNoTargetOwnerIsOnlyRegistered();
+    }
 
     @BeforeEach
     void setUp() throws IOException {
