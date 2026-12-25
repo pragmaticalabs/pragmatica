@@ -7,6 +7,7 @@ import org.pragmatica.dht.DHTMessage.Readiness;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.function.Predicate;
 import java.util.stream.IntStream;
@@ -36,7 +37,7 @@ class DHTNonOwnerReadTest {
         var get = getFrom(node, key);
 
         assertThat(get.readiness()).isEqualTo(Readiness.CATCHING_UP);
-        assertThat(get.value().map(String::new)).as("the fallback probe needs the entry").isEqualTo(Option.some("stray"));
+        assertThat(get.value().map(value -> new String(value, StandardCharsets.UTF_8))).as("the fallback probe needs the entry").isEqualTo(Option.some("stray"));
         assertThat(get.version()).isPositive();
 
         var exists = existsFrom(node, key);
