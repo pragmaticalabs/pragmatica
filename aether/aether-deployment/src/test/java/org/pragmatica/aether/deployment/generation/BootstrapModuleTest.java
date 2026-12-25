@@ -583,7 +583,7 @@ class BootstrapModuleTest {
         private Cause coreWriteFailure = Causes.cause("injected core write failure");
         private Promise<?> applied = Promise.success(Unit.unit());
         private int coreWriteFailures;
-        private Option<Promise<Unit>> heldCoreWrite = Option.none();
+        private Option<Promise<List<Object>>> heldCoreWrite = Option.none();
 
         RecordingClusterNode() {
             this(false);
@@ -605,8 +605,8 @@ class BootstrapModuleTest {
         }
 
         /// The next batch that carries a core-partition ownership write stays unanswered until the test resolves the returned promise.
-        Promise<Unit> holdCoreWrite() {
-            var answer = Promise.<Unit> promise();
+        Promise<List<Object>> holdCoreWrite() {
+            var answer = Promise.<List<Object>> promise();
 
             heldCoreWrite = Option.some(answer);
 

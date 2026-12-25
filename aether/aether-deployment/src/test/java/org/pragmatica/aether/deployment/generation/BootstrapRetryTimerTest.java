@@ -149,7 +149,7 @@ class BootstrapRetryTimerTest {
         replacedByAnotherLeader(module);
         cluster.failCoreWrites(1, new ConsensusError.ApplyTimeout(1L));
         module.onLeaderGained();
-        earlier.succeed(Unit.unit());
+        earlier.succeed(List.of());
         scheduler.fireNext();
 
         assertThat(committedCoreOwner()).isEqualTo(Option.some(SELF));
@@ -168,7 +168,7 @@ class BootstrapRetryTimerTest {
         replacedByAnotherLeader(module);
         cluster.failCoreWrites(1, new ConsensusError.ApplyTimeout(1L));
         module.onLeaderGained();
-        earlier.succeed(Unit.unit());
+        earlier.succeed(List.of());
         scheduler.fireNext();
 
         assertThat(committedCoreOwner()).isEqualTo(Option.some(SELF));
