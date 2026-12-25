@@ -18,13 +18,11 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.quic.TransportTripwireFixtures.TripwireTopology;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
-import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.messaging.StreamType;
 
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
-import java.net.SocketException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -41,6 +39,7 @@ import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.holdsF
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.infoOf;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.serverSsl;
 import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.startedNetwork;
+import static org.pragmatica.lang.utils.Causes.cause;
 
 /// Tripwire pairs for D-01 and D-02 (cluster T assessment, rc4 `7c786db0d3`).
 ///
@@ -123,16 +122,16 @@ class CertificateRotationTripwireTest {
         var high = startedNetwork(new TripwireTopology(HIGH, false, FAST_PING), MessageRouter.mutable(), networks);
         var low = startedNetwork(new TripwireTopology(LOW, false, FAST_PING), MessageRouter.mutable(), networks);
         var port = high.boundPort().or(-1);
-        var taken = new AtomicReference<Result<DatagramSocket>>(Causes.cause("the rebuild hook never ran").result());
+        var taken = new AtomicReference<Result<DatagramSocket>>(cause("the rebuild hook never ran").result());
 
         high.beforeRebuildForTests(() -> takePortOnce(high, port, taken));
         var rotation = high.rotateCertificate(serverSsl("rotated-server"), clientSsl("rotated-client")).await(AWAIT);
         var thief = taken.get()
-                         .onFailure(cause -> fail("control: port " + port + " was not taken: " + cause.message()));
+                         .fold(cause -> fail("control: port " + port + " was not taken: " + cause.message()), socket -> socket);
 
         rotation.onSuccess(_ -> fail("control: the first rotation was expected to find its port taken"));
         assertThat(high.boundPort().isEmpty()).as("control: after the failed bind the node has no bound port").isTrue();
-        thief.onSuccess(DatagramSocket::close);
+        thief.close();
         high.rotateCertificate(serverSsl("rotated-again-server"), clientSsl("rotated-again-client"))
             .await(AWAIT)
             .onFailure(cause -> secondRotationFailure.set(cause.message()));
@@ -160,17 +159,12 @@ class CertificateRotationTripwireTest {
     /// Removes itself from the network first, so only the first rebuild finds the port taken; a later one can bind it.
     private static void takePortOnce(QuicClusterNetwork network, int port, AtomicReference<Result<DatagramSocket>> taken) {
         network.beforeRebuildForTests(() -> {});
-        taken.set(Result.lift(() -> takePort(port)));
+        taken.set(takePort(port));
     }
 
-    /// Binds the cluster port exclusively and holds it until the caller closes the socket.
-    private static DatagramSocket takePort(int port) throws SocketException {
-        var socket = new DatagramSocket(null);
-
-        socket.setReuseAddress(false);
-        socket.bind(new InetSocketAddress(port));
-
-        return socket;
+    /// Binds the cluster port exclusively (a plain `DatagramSocket` does not set SO_REUSEADDR); held until the socket is closed.
+    private static Result<DatagramSocket> takePort(int port) {
+        return Result.lift(() -> new DatagramSocket(new InetSocketAddress(port)));
     }
 
     @Test
