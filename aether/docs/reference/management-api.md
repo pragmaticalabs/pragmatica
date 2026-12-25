@@ -1428,15 +1428,21 @@ start of a rollout of a blueprint that declares a slice another one owns are ref
 stores nothing. The `detail` names the refused blueprint, the slices and their owners. Deploy these slices from one blueprint, or
 delete the blueprint that owns them.
 
-A publish that would store something is also refused with **409 Conflict** (`BlueprintInRollout`) while a rolling update of the same
-blueprint is active; complete the rolling update or roll it back, then publish again. While no core leader is committed it is refused
-with **503** (`NoCommittedLeader`); retry shortly. Both store nothing.
-
 The check is part of the transaction that stores the blueprint: if a target it read has changed, nothing is stored and the publish
 is built again. A publish rewrites the targets its blueprint owns and creates none, so two publishes at the same moment that both declare a slice without a target can both
 be stored; the cluster then deploys only one and raises `blueprint-rejected` for the other.
 
 [verified: `aether/node/src/test/java/org/pragmatica/aether/deployment/cluster/fsm2/CrossBlueprintDependencyTest.java`]
+
+#### Publish during a rolling update (409 Conflict)
+
+A publish (`POST /api/v1/blueprints`, `/api/v1/blueprints/deploy`, `/api/v1/blueprints/publish`) that would store something is refused
+with **409 Conflict** (`BlueprintInRollout`) while a rolling update of the same blueprint is active; complete the rolling update or roll
+it back, then publish again. While no core leader is committed it is refused with **503** (`NoCommittedLeader`); retry shortly. Both
+store nothing.
+
+[verified: `aether/node/src/test/java/org/pragmatica/aether/deployment/cluster/fsm2/CrossBlueprintDependencyTest.java`, for the
+rolling update; mechanism: a publish is one leader transaction, which needs a committed leader]
 
 ### POST /api/v1/blueprints/publish
 
