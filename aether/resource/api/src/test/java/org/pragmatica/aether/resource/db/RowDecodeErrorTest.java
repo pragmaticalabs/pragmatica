@@ -82,6 +82,16 @@ class RowDecodeErrorTest {
                                              + "Failed to decode column 'currency': UnknownCode");
     }
 
+    /// A composite part without a `lift` is a plain read: its failures reach the composite's guard unwrapped.
+    @Test
+    void unwrappedFailuresInsideAComposite_areNamedByTypeOnly() {
+        var parts = Result.all(Code.code(STORED), Code.code(STORED))
+                          .map((first, second) -> first);
+
+        assertThat(failureOf(RowDecodeError.guard("price", parts)).message()).isEqualTo("Failed to decode column 'price': "
+                                                                                       + "UnknownCode; UnknownCode");
+    }
+
     @Test
     void partialComposite_clientMessage_isTheFixedText() {
         var cause = RowDecodeError.PartialComposite.partialComposite("price", List.of("amount"));
