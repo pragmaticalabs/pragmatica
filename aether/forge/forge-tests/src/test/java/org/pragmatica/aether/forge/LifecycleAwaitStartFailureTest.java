@@ -30,22 +30,22 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// Kept out of `LifecycleAwaitTest` deliberately: that class states that no cluster is started in it,
 /// and that statement should stay true.
 class LifecycleAwaitStartFailureTest {
-    private static final int BASE_PORT = 27800;
-    private static final int BASE_MGMT_PORT = 27840;
-    private static final int BASE_APP_HTTP_PORT = 27880;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     /// The start is expected to FAIL, not to expire; this only stops a wedge from hanging the class.
     private static final TimeSpan START_BOUND = TimeSpan.timeSpan(120).seconds();
-    /// `toNodeStatus` derives mgmt as `baseMgmtPort + (clusterPort - basePort)`, so holding this port
-    /// is what fails the second node.
-    private static final int HELD_MGMT_PORT = BASE_MGMT_PORT + 1;
 
     @Test
     void aFailedStart_isRenderedByTheOneArgAccessor_fromTheRetainedCapture() throws Exception {
-        try (var heldByAnotherProcess = new ServerSocket(HELD_MGMT_PORT)) {
+        // `toNodeStatus` derives mgmt as `baseMgmtPort + (clusterPort - basePort)`, so holding this port is what fails
+        // the second node.
+        var heldMgmtPort = portBlock.mgmt() + 1;
+
+        try (var heldByAnotherProcess = new ServerSocket(heldMgmtPort)) {
             assertThat(heldByAnotherProcess.isBound()).describedAs("the whole test rests on this port being taken before the "
                                                                   + "cluster asks for it")
                       .isTrue();
-            var cluster = emberCluster(3, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "la-sf");
+            var cluster = emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "la-sf");
 
             try {
                 var outcome = cluster.start().await(START_BOUND);
@@ -63,7 +63,7 @@ class LifecycleAwaitStartFailureTest {
                           .isNotEqualTo(ClusterSnapshot.NO_STATE);
                 assertThat(snapshot).contains("captured when the start failed");
                 assertThat(snapshot).describedAs("the node that could not bind must be identifiable by its port")
-                          .contains("mgmt=" + HELD_MGMT_PORT);
+                          .contains("mgmt=" + heldMgmtPort);
                 assertThat(snapshot).describedAs("and the reason must be named, not left to the reader")
                           .contains("Address already in use");
             } finally {

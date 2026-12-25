@@ -8,7 +8,7 @@
 #   P7 poll_until: TERM to the owner while a predicate hangs leaves nothing
 #   P9 _run_with_timeout (no timeout binary) and P10/P10b _fork_bounded timeout leave nothing; P11 TERM inside _fork_bounded leaves nothing
 #   P8 count what must NOT be there: raw kill/pkill in load.sh, poll_until, reap_bg_job and test-scale-down-victims.sh
-#   Mutations: drop the CONT in proc_reap reddens P5 (state T); drop the trap install reddens P2-P4, P7; poll_until reaping only
+#   Mutations: drop the CONT in proc_reap reddens P5 (state T); drop the trap install reddens P2-P4, P7; drop the subshell's `trap - EXIT` reddens P14 (bash 5); poll_until reaping only
 #   direct children reddens P6.   INTEG_DIR_UNDER_TEST selects another copy.
 set -uo pipefail
 unset TARGET_HOST AETHER_SSH_USER HCLOUD_TOKEN
@@ -72,8 +72,8 @@ own() {
 settle() { { wait "$OWNER"; } 2> /dev/null; OWNER_RC=$?; }
 body_normal() { :; }
 body_fail() { set -e; false; }
-# body_hang: the owner is parked here until the probe signals it. It parks in a builtin, with no child (#4624): on bash 5 the
-# owner has no TERM trap of its own (a subshell reports the parent's), so TERM ends it at once and a foreground child is left.
+# body_hang: the owner is parked here until the probe signals it. It parks in a builtin, with no child (#4624): a TERM trap
+# waits for a foreground child, and without a trap TERM leaves that child behind.
 mkfifo "$WORK/park"
 body_hang() { read -r -t 60 _ <> "$WORK/park"; }
 
@@ -152,7 +152,7 @@ n_sdv=$(grep -v '^[[:space:]]*#' "${INTEG_DIR}/test/test-scale-down-victims.sh" 
 n_poll_len=$(body_of "${INTEG_DIR}/lib/common.sh" poll_until | wc -l | tr -d ' ')
 # Every raw signalling kill in lib/ lives in the reaper (four lines) or is the generation.sh self-abort; kill -0 is a probe, and
 # remote_exec / docker strings run on another host.
-n_lib=$(/usr/bin/grep -nE '(^|[^[:alnum:]_.-])kill( |$)' "${INTEG_DIR}"/lib/*.sh | /usr/bin/grep -vE 'kill -0|^[^:]*:[0-9]+:[[:space:]]*#|remote_exec|docker kill|kill_node|kill not observed|refusing to kill|kill_out|kill_rc' | /usr/bin/grep -vcE 'lib/common.sh:(385|424|425|434):|lib/generation.sh:')
+n_lib=$(/usr/bin/grep -nE '(^|[^[:alnum:]_.-])kill( |$)' "${INTEG_DIR}"/lib/*.sh | /usr/bin/grep -vE 'kill -0|^[^:]*:[0-9]+:[[:space:]]*#|remote_exec|docker kill|kill_node|kill not observed|refusing to kill|kill_out|kill_rc' | /usr/bin/grep -vcE 'lib/common.sh:(387|426|427|436):|lib/generation.sh:')
 [ "$n_lib" = 0 ] && ok "P8b raw signalling kill outside the reaper and the generation.sh self-abort: 0" || fail "P8b $n_lib raw kill line(s) in lib/ outside the reaper"
 if [ "$n_load" = 0 ] && [ "$n_poll" = 0 ] && [ "$n_bg" = 0 ] && [ "$n_sdv" = 0 ] && [ "$n_poll_len" -gt 10 ]; then ok "P8 raw kill/pkill outside the reaper: load.sh $n_load, poll_until $n_poll (body of $n_poll_len lines), reap_bg_job $n_bg, test-scale-down-victims.sh $n_sdv"
 else fail "P8 load.sh=$n_load poll_until=$n_poll (body $n_poll_len lines) reap_bg_job=$n_bg scale-down-victims=$n_sdv"; fi
@@ -209,6 +209,26 @@ EOF
 bash "$T13B" > /dev/null 2>&1
 echo "$(cat "$WORK/t13b.pid") $(cat "$WORK/t13b0.pid")" >> "$WORK/p12.pids"
 [ "$(cat "$OUT13B")" = parent-trap ] && ok "P13b a tracking subshell does not repeat the parent's EXIT trap (ran $(grep -c . "$OUT13B") time)" || fail "P13b out=[$(tr '\n' ' ' < "$OUT13B")]"
+
+# P14: TERM to a subshell, below a shell that already owns the registry traps, while its exit reap waits out a child that
+# survives TERM. bash 5 reports the parent's TERM trap there; a subshell with none of its own dies mid-reap.
+PIDS="$WORK/p14.pids"; : > "$PIDS"; export PIDS
+case "$(trap -p TERM)" in *proc_reap_all*) parent14=yes ;; *) parent14=no ;; esac
+stubborn='trap ": > \"$1\"" TERM; echo $$ >> "$PIDS"; while :; do sleep 31 & echo $! >> "$PIDS"; wait; done'  # sleep-ok: hanging child fixture
+( PROC_REAP_TERM_WAIT_S=5; proc_start bash -c "$stubborn" _ "$WORK/p14.termed"; poll_until 10 has_pids "$PIDS" 2; exit 0 ) > /dev/null 2>&1 &
+OWNER=$!
+poll_until 15 test -f "$WORK/p14.termed"
+kill -TERM "$OWNER"; settle
+left=$(leftovers "$PIDS")
+[ "$parent14" = yes ] && [ -f "$WORK/p14.termed" ] && [ -z "$left" ] && [ "$OWNER_RC" = 143 ] && ok "P14 TERM to a subshell during its exit reap: the tracked tree is gone, exit 143" || fail "P14 parent-trap=$parent14 left=[$left] rc=$OWNER_RC"
+# P14b: a TERM trap the subshell set itself before its first proc_start stays its own.
+PIDS="$WORK/p14b.pids"; : > "$PIDS"; export PIDS
+( trap 'exit 7' TERM; proc_start bash -c 'echo $$ >> "$PIDS"; exec sleep 32'; read -r -t 60 _ <> "$WORK/park" ) > /dev/null 2>&1 &  # sleep-ok: hanging child fixture
+OWNER=$!
+poll_until 15 has_pids "$PIDS" 1
+kill -TERM "$OWNER"; settle
+left=$(leftovers "$PIDS")
+[ -z "$left" ] && [ "$OWNER_RC" = 7 ] && ok "P14b the subshell's own TERM trap ran (rc 7) and the tracked process is gone" || fail "P14b left=[$left] rc=$OWNER_RC"
 
 echo "  passed: $PASS"; echo "  failed: $FAIL"
 [ "$FAIL" -eq 0 ]
