@@ -54,8 +54,9 @@ class SubmittedFirewallFormTest {
             return written(form, VALID + tail);
         }
 
-        static Written fromTemplate(String form, String tail) {
-            return written(form, inSource(form, "inherit = \"base\"").toml() + tail);
+        /// The source inherits `[template.base]`, whose own keys are `body`, which may go on to open sections.
+        static Written fromTemplate(String form, String body) {
+            return written(form, inSource(form, "inherit = \"base\"").toml() + "\n[template.base]\n" + body);
         }
     }
 
@@ -82,10 +83,16 @@ class SubmittedFirewallFormTest {
                                           "\n[[source.local.firewall]]\n" + assigned("allow_ingress", PLANTED) + "\n"),
                          Written.appended("inline list beside tables",
                                           section("source.local.firewall", "allow_ingress = [{ port = 22 }]") + TABLES),
-                         Written.fromTemplate("firewall as a string in a template",
-                                              section("template.base", assigned("firewall", PLANTED))),
-                         Written.fromTemplate("tables in a template",
-                                              "\n[[template.base.firewall.allow_ingress]]\nport = 8070\n"));
+                         Written.fromTemplate("firewall as a string in a template", assigned("firewall", PLANTED) + "\n"));
+    }
+
+    @Test
+    void tablesInATemplate_areRefused_namingTheTemplateKey() {
+        var written = Written.fromTemplate("tables in a template",
+                                           "\n[[template.base.firewall.allow_ingress]]\nport = 8070\n");
+        var cause = refusal(ClusterBootstrapConfigParser.parseSubmitted(written.toml()));
+
+        assertThat(cause.message()).contains("template.base.firewall.allow_ingress");
     }
 
     @ParameterizedTest

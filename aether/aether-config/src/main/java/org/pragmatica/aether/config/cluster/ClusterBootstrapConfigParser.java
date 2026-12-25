@@ -52,6 +52,7 @@ public final class ClusterBootstrapConfigParser {
     /// Anything that needs to name a source section MUST derive it from here rather than re-spell it.
     public static final String SOURCE_PREFIX = "source.";
     private static final String RUNTIME_PREFIX = "runtime.";
+    private static final String TEMPLATE_PREFIX = "template.";
     private static final String FIREWALL_SUFFIX = ".firewall";
     private static final String DATABASES_PREFIX = "databases.";
     private static final Set<String> ROLE_NAMES = Set.of("core", "worker", "spot");
@@ -83,7 +84,105 @@ public final class ClusterBootstrapConfigParser {
         return TomlParser.parse(content)
                          .mapError(ClusterConfigError.ParseFailed::withoutQuote)
                          .flatMap(ClusterBootstrapConfigParser::refuseRemovedCoreKeys)
-                         .flatMap(_ -> parse(content));
+                         .flatMap(submitted -> parseRefusingUnreadFirewalls(submitted, content));
+    }
+
+    /// The parse verdict comes first. A document that passes it can still carry a `firewall` setting [#parseFirewallRules] does
+    /// not read, which [#parse] ignores: clusters may store such a document, so only a SUBMITTED one is refused.
+    private static Result<ClusterBootstrapConfig> parseRefusingUnreadFirewalls(TomlDocument submitted, String content) {
+        return parse(content).flatMap(config -> refuseUnreadFirewalls(submitted, config));
+    }
+
+    private static Result<ClusterBootstrapConfig> refuseUnreadFirewalls(TomlDocument submitted,
+                                                                        ClusterBootstrapConfig config) {
+        return TemplateInheritanceResolver.resolve(submitted).flatMap(resolved -> firewallVerdict(resolved, config));
+    }
+
+    private static Result<ClusterBootstrapConfig> firewallVerdict(TomlDocument resolved,
+                                                                  ClusterBootstrapConfig config) {
+        return unreadFirewall(resolved,
+                              config.sources().keySet()).fold(() -> success(config),
+                                                              ClusterConfigError.ParseFailed::result);
+    }
+
+    private static Option<ClusterConfigError.ParseFailed> unreadFirewall(TomlDocument doc, Set<String> sourceNames) {
+        return unreadSourceFirewall(doc, sourceNames).orElse(() -> unreadTemplateFirewall(doc));
+    }
+
+    private static Option<ClusterConfigError.ParseFailed> unreadSourceFirewall(TomlDocument doc,
+                                                                               Set<String> sourceNames) {
+        var unread = sourceNames.stream()
+                                .map(name -> SOURCE_PREFIX + name)
+                                .filter(section -> hasUnreadFirewall(doc, section))
+                                .findFirst();
+
+        return Option.from(unread).map(section -> sourceFirewallRefused(section + FIREWALL_SUFFIX));
+    }
+
+    private static boolean hasUnreadFirewall(TomlDocument doc, String sourceSection) {
+        var firewallSection = sourceSection + FIREWALL_SUFFIX;
+        var ingressKey = firewallSection + ".allow_ingress";
+
+        return doc.hasKey(sourceSection, "firewall") || doc.hasTableArray(firewallSection) || hasIngressSubTable(doc,
+                                                                                                                 ingressKey) || hasUnreadIngressValue(doc,
+                                                                                                                                                      firewallSection,
+                                                                                                                                                      ingressKey);
+    }
+
+    private static boolean hasUnreadIngressValue(TomlDocument doc, String firewallSection, String ingressKey) {
+        var besideTables = doc.hasTableArray(ingressKey);
+
+        return doc.rawValue(firewallSection, "allow_ingress")
+                  .filter(value -> !isReadIngress(value, besideTables))
+                  .isPresent();
+    }
+
+    /// `[<ingressKey>]` or anything below it makes `allow_ingress` a table; `[[<ingressKey>]]` itself is the list that is read.
+    private static boolean hasIngressSubTable(TomlDocument doc, String ingressKey) {
+        var below = ingressKey + ".";
+
+        return doc.sectionNames()
+                  .stream()
+                  .anyMatch(name -> name.equals(ingressKey) || name.startsWith(below)) || doc.tableArrayNames()
+                                                                                             .stream()
+                                                                                             .anyMatch(name -> name.startsWith(below));
+    }
+
+    /// A list is read, unless it holds rules beside `[[...allow_ingress]]` tables: then only the list is.
+    private static boolean isReadIngress(Object value, boolean besideTables) {
+        return value instanceof List<?> list && (list.isEmpty() || !besideTables);
+    }
+
+    /// Template inheritance carries sections, not arrays of tables, so a `[[template.<name>.firewall...]]` table is never read.
+    private static Option<ClusterConfigError.ParseFailed> unreadTemplateFirewall(TomlDocument doc) {
+        var unread = doc.tableArrayNames()
+                        .stream()
+                        .filter(ClusterBootstrapConfigParser::isTemplateFirewallTable)
+                        .findFirst();
+
+        return Option.from(unread).map(ClusterBootstrapConfigParser::templateFirewallRefused);
+    }
+
+    private static boolean isTemplateFirewallTable(String tableArrayName) {
+        return tableArrayName.startsWith(TEMPLATE_PREFIX) && (tableArrayName + ".").lastIndexOf(FIREWALL_SUFFIX + ".") >= TEMPLATE_PREFIX.length();
+    }
+
+    private static ClusterConfigError.ParseFailed sourceFirewallRefused(String firewallSection) {
+        return parseFailed(unreadFirewallDetail(firewallSection)
+                          + ", or [[" + firewallSection
+                          + ".allow_ingress]] tables");
+    }
+
+    private static ClusterConfigError.ParseFailed templateFirewallRefused(String tableArrayName) {
+        var owner = tableArrayName.substring(0, (tableArrayName + ".").lastIndexOf(FIREWALL_SUFFIX + "."));
+
+        return parseFailed(unreadFirewallDetail(owner + FIREWALL_SUFFIX));
+    }
+
+    private static String unreadFirewallDetail(String firewallSection) {
+        return firewallSection
+             + ".allow_ingress: the firewall section has the wrong form. Write allow_ingress = [{ port = 8070 }] in [" + firewallSection
+             + "]";
     }
 
     /// `[cluster.core] max_unavailable` bounded a rolling restart that no command performs (#3925).
