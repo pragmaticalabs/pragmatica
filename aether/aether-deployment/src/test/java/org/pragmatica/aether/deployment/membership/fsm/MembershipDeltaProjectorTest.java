@@ -224,6 +224,16 @@ class MembershipDeltaProjectorTest {
                 .hasSize(1);
             assertThat(workerLeaves.getFirst().nodeId()).isEqualTo(W);
             assertThat(workerLeaves.getFirst().stampedAt()).isEqualTo(HLC);
+            assertThat(workerLeaves.getFirst().commanded()).as("#3374: declared Dead").isFalse();
+        }
+
+        /// #3374: the decision carries whether the worker ended an acknowledged drain, or its slots would wait for no reason.
+        @Test
+        void workerRemoval_endOfACommandedDrain_decisionSaysSo() {
+            projector.onDelta(joined(W, "worker"));
+            projector.onDelta(new MembershipDeltaEdge(W, MembershipDeltaEdge.Kind.REMOVED, 2L, "worker", true));
+
+            assertThat(workerLeaves).extracting(WorkerLeaveDecision::commanded).containsExactly(true);
         }
 
         /// #588: the prune is NOT core-only, and the earlier assertion here that it "must not run for
