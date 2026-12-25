@@ -22,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// [#CONVERTED]; a module joins the list in the change that converts it.
 class ConvertedModuleClockTest {
     /// Module directories, relative to the repository root.
-    private static final List<String> CONVERTED = List.of();
+    private static final List<String> CONVERTED = List.of("integrations/swim");
 
     private static final Pattern DIRECT = Pattern.compile(String.join("|",
                                                                       "System\\s*(\\.|::)\\s*(nanoTime|currentTimeMillis)",
