@@ -17,7 +17,6 @@ import org.pragmatica.aether.environment.AutoHealConfig;
 import org.pragmatica.aether.metrics.DrainCommandRegistry;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
 import org.pragmatica.consensus.NodeId;
-import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.statemachine.FsmObserver;
@@ -214,7 +213,7 @@ class DrainQueueUntimedHeadTest {
         return built;
     }
 
-    private Option<Cause> neverRefused(NodeId node) {
+    private Option<String> neverRefused(NodeId node) {
         reapAsked.add(node);
 
         return Option.none();
