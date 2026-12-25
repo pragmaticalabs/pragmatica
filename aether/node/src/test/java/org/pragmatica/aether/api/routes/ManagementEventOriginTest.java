@@ -245,6 +245,22 @@ class ManagementEventOriginTest {
         assertThat(events.getFirst().details()).containsEntry("requestedBy", ACTOR).containsEntry("requestId", REQUEST);
     }
 
+    @Test
+    void retentionWatchAlert_isRecordedUnderItsSystemOrigin() {
+        @SuppressWarnings("unchecked")
+        var alerts = AlertManager.alertManager(Mockito.mock(ClusterNode.class),
+                                               (KVStore<AetherKey, AetherValue>) Mockito.mock(KVStore.class));
+        var events = new ArrayList<ClusterEvent>();
+
+        alerts.bindEventSink(events::add,
+                             HlcClock.hlcClock(NodeId.nodeId("node-1").unwrap()));
+        RetentionRoutes.RetentionInvariantWatch.injectingSink(alerts).raise("retention-orders-0", "floor violated");
+        Awaitility.await().until(() -> !events.isEmpty());
+
+        assertThat(events.getFirst().details()).containsEntry("requestedBy", "system:retention-watch");
+        assertThat(events.getFirst().details().get("requestId")).isNotBlank();
+    }
+
     private static PublishedBlueprint published() {
         var id = BlueprintId.blueprintId("org.example:orders-app:1.0.0").unwrap();
 

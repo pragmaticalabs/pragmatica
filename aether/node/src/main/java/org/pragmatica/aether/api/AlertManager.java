@@ -278,8 +278,16 @@ public class AlertManager {
                                                String message,
                                                Option<String> metric,
                                                Option<Double> value) {
-        var origin = RequestOrigin.current();
+        return inject(name, severity, message, metric, value, RequestOrigin.current());
+    }
 
+    /// An injection under a stated origin, for the node's own alerts.
+    public Promise<AlertInjectResponse> inject(String name,
+                                               String severity,
+                                               String message,
+                                               Option<String> metric,
+                                               Option<Double> value,
+                                               RequestOrigin origin) {
         return validateInjectionInput(name, severity, message).async()
                                      .map(_ -> stampAndStoreInjection(name, severity, message, metric, value, origin));
     }

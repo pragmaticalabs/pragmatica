@@ -1733,13 +1733,7 @@ public sealed interface StreamAssembly {
         var retentionInvariantWatch = RetentionRoutes.RetentionInvariantWatch.retentionInvariantWatch(streamPartitionManager,
                                                                                                       streamSegmentIndex,
                                                                                                       kvStore,
-                                                                                                      (name, message) -> alertManager.inject(name,
-                                                                                                                                             RetentionRoutes.ALERT_SEVERITY,
-                                                                                                                                             message,
-                                                                                                                                             Option.none(),
-                                                                                                                                             Option.none())
-                                                                                                                                     .onFailure(cause -> LOG.warn("Retention alert injection failed: {}",
-                                                                                                                                                                  cause.message())));
+                                                                                                      RetentionRoutes.RetentionInvariantWatch.injectingSink(alertManager));
 
         defer.accept(() -> SharedScheduler.scheduleAtFixedRate(retentionInvariantWatch::tick,
                                                                RETENTION_INVARIANT_CHECK_INTERVAL));
