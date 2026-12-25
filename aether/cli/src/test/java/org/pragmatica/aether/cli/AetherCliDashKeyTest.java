@@ -134,10 +134,25 @@ class AetherCliDashKeyTest {
     }
 
     @Test
-    void errorElsewhereOnTheLine_keepsItsOwnMessage() throws IOException {
+    void conversionError_withKeyOnLine_namesOptionAndExpectation_notTheValue() throws IOException {
         var outcome = run(Option.empty(), "", "--api-key", "plain-key", "--request-timeout", "soon", "status");
 
-        assertThat(outcome.output()).contains("--request-timeout", "soon").doesNotContain("plain-key");
+        assertThat(outcome.exit()).as(outcome.output()).isEqualTo(2);
+        assertThat(outcome.output()).contains("'--request-timeout'", "(int)").doesNotContain("soon", "plain-key");
+    }
+
+    @Test
+    void conversionError_withMisspelledOptionOnLine_doesNotRepeatTheValue() throws IOException {
+        var outcome = run(Option.empty(), "", "--api-ky", "word", "--request-timeout", "soon", "status");
+
+        assertThat(outcome.output()).contains("'--request-timeout'").doesNotContain("soon");
+    }
+
+    @Test
+    void conversionError_withoutKeyOnLine_keepsItsOwnMessage() throws IOException {
+        var outcome = run(Option.empty(), "", "--request-timeout", "soon", "status");
+
+        assertThat(outcome.output()).contains("--request-timeout", "soon");
     }
 
     @Test
@@ -163,6 +178,68 @@ class AetherCliDashKeyTest {
 
         assertThat(outcome.exit()).as(outcome.output()).isEqualTo(2);
         assertThat(outcome.output()).contains("surplus-word");
+    }
+
+    private void assertRefusedWithoutValue(String lines, String... args) throws IOException {
+        var outcome = run(Option.empty(), lines, args);
+
+        assertThat(outcome.output()).contains("not repeated").doesNotContain("kfixed");
+        assertThat(sentKeys).isEmpty();
+    }
+
+    private void assertNamedWithoutValue(String name, String... args) throws IOException {
+        var outcome = run(Option.empty(), "", args);
+
+        assertThat(outcome.exit()).as(outcome.output()).isEqualTo(2);
+        assertThat(outcome.output()).contains("'" + name + "'").doesNotContain("kfixed");
+        assertThat(sentKeys).isEmpty();
+    }
+
+    @Test
+    void misspelledAssignment_doesNotRepeatTheValue() throws IOException {
+        assertNamedWithoutValue("--api-kye", "--api-kye=kfixed-plain-key", "status");
+    }
+
+    @Test
+    void misspelledSeparate_doesNotRepeatTheValue() throws IOException {
+        assertNamedWithoutValue("--api-kye", "--api-kye", "kfixed-plain-key", "status");
+    }
+
+    @Test
+    void singleDashAssignment_doesNotRepeatTheValue() throws IOException {
+        assertNamedWithoutValue("-api-key", "-api-key=kfixed-plain-key", "status");
+    }
+
+    @Test
+    void blankAssignment_doesNotRepeatTheFollowingValue() throws IOException {
+        assertNamedWithoutValue("--api-key", "--api-key=", "kfixed-plain-key", "status");
+    }
+
+    @Test
+    void replLine_misspelledAssignment_doesNotRepeatTheValue() throws IOException {
+        var outcome = run(Option.empty(), "--api-kye=kfixed-plain-key status\nexit\n", "--connect", endpoint());
+
+        assertThat(outcome.output()).contains("'--api-kye'").doesNotContain("kfixed");
+    }
+
+    @Test
+    void shortNumberOption_afterSubcommand_doesNotRepeatTheValue() throws IOException {
+        assertRefusedWithoutValue("", "scale", "g:a:1.0.0", "--api-key", "-nkfixed-dash-key");
+    }
+
+    @Test
+    void mistypedCommand_keepsItsOwnMessage() throws IOException {
+        var outcome = run(Option.empty(), "", "staus");
+
+        assertThat(outcome.exit()).as(outcome.output()).isEqualTo(2);
+        assertThat(outcome.output()).contains("'staus'", "status");
+    }
+
+    @Test
+    void keyFromOptionAssignment_beginningWithDash_isSent() throws IOException {
+        var outcome = run(Option.empty(), "", "--connect", endpoint(), "--api-key=-zfixed-dash-key", "status");
+
+        assertThat(sentKeys).as(outcome.output()).isNotEmpty().containsOnly("-zfixed-dash-key");
     }
 
     @Test
