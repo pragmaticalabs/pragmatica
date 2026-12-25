@@ -380,6 +380,32 @@ class DHTCatchUpGateTest {
         assertThat(cluster.holds(newcomer, gained.key())).isTrue();
     }
 
+    /// The operator is told which node holds a catch-up back: the node names the silent holder, and only it, from the first
+    /// expired round until the partition serves.
+    @Test
+    void silentHolder_isNamed_fromTheFirstExpiredRound_untilItsRemoval() {
+        var clock = new ManualClock();
+        var cluster = Cluster.of(5, timeSpan(50).millis(), clock);
+        var leaving = new NodeId("node-0");
+        var gained = cluster.keyGainedOnRemoval(leaving, "h2-named");
+        var newcomer = cluster.member(gained.newcomer());
+        var silent = cluster.replicasOf(gained.key()).stream().filter(id -> !id.equals(leaving)).findFirst().orElseThrow();
+
+        cluster.silence(silent);
+        cluster.removeThroughListeners(leaving, newcomer.id());
+
+        assertThat(newcomer.node().silentCatchUpSources()).as("the first round is still open: nothing is known yet").isEmpty();
+
+        clock.advanceMillis(60);
+        newcomer.antiEntropy().catchUpNow();
+
+        assertThat(newcomer.node().silentCatchUpSources()).containsExactly(silent);
+
+        cluster.removeThroughListeners(silent, newcomer.id());
+
+        assertThat(newcomer.node().silentCatchUpSources()).as("out of the ring: no longer waited for").isEmpty();
+    }
+
     /// A holder that is leaving takes no new reads or writes, yet it is still in the ring and still has its data: here it is
     /// the only one that has the acknowledged write. The catch-up asks it like any other source and its answer ends the wait.
     /// Only the newcomer has acted on the removal, so no holder has pushed the key: the catch-up is its one way there.
@@ -423,6 +449,7 @@ class DHTCatchUpGateTest {
 
         assertThat(cluster.member(newcomer).node().readiness(partition)).as("one of the two remaining holders refuses")
                                                                         .isEqualTo(Readiness.CATCHING_UP);
+        assertThat(cluster.member(newcomer).node().silentCatchUpSources()).as("a refusal is no usable answer").containsExactly(departing);
 
         cluster.removeThroughListeners(departing, newcomer);
         cluster.member(newcomer).antiEntropy().catchUpNow();

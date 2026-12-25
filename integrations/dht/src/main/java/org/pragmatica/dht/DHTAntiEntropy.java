@@ -394,6 +394,7 @@ public final class DHTAntiEntropy {
             return;
         }
 
+        inFlight.onPresent(expired -> node.noteSilentSources(partition, expired.silentSources()));
         var candidates = ringSources(partition, coReplicas);
         var sources = liveOnly(candidates);
 
@@ -436,7 +437,7 @@ public final class DHTAntiEntropy {
 
         log.info("Catch-up of partition {}: deciding on the answers in hand; {} of {} sources stayed silent or refused",
                  round.partition().value(),
-                 round.silentCount(),
+                 round.silentSources().size(),
                  round.sources().size());
         decideCatchUp(round);
 

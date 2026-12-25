@@ -22,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
+import java.util.stream.Collectors;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.DHTMessage.Readiness;
@@ -166,8 +167,10 @@ final class CatchUpRound {
     }
 
     /// The sources with no usable answer: those that never answered and those that refused.
-    int silentCount() {
-        return sources.size() - answers.size();
+    Set<NodeId> silentSources() {
+        return sources.stream()
+                      .filter(source -> !answers.containsKey(source))
+                      .collect(Collectors.toUnmodifiableSet());
     }
 
     /// The sources this round must pull from, fixing whether the round is anchored or anchorless.

@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.zip.CRC32;
 
@@ -764,6 +765,23 @@ public final class DHTNode {
 
     int noteCatchUpRound(Partition partition) {
         return catchUp.noteRound(partition);
+    }
+
+    @Contract
+    void noteSilentSources(Partition partition, Set<NodeId> silent) {
+        catchUp.noteSilentSources(partition, silent);
+    }
+
+    /// The ring members that keep this node's partitions catching up (#4457): each gave no usable answer to the last expired
+    /// catch-up round of a partition that is still pending. Empty before the first round expires. This node's own view: a
+    /// member that shares no pending partition with it is not named.
+    public Set<NodeId> silentCatchUpSources() {
+        var members = ring.nodes();
+
+        return catchUp.silentSources()
+                      .stream()
+                      .filter(members::contains)
+                      .collect(Collectors.toUnmodifiableSet());
     }
 
     /// Partitions still catching up after [DHTAntiEntropy#STUCK_AFTER_ROUNDS] catch-up rounds (#1777) — a
