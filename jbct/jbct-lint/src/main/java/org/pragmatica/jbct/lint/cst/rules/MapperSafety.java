@@ -1,7 +1,6 @@
 package org.pragmatica.jbct.lint.cst.rules;
 
 import java.util.Set;
-import java.util.function.IntUnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -104,8 +103,11 @@ public sealed interface MapperSafety permits MapperSafety.unused {
     /// simple names (`PrimitiveIterator.OfInt::next` reads as `OfInt`) are what the reference match sees.
     Set<String> ITERATOR_RECEIVERS = Set.of("Iterator", "ListIterator", "OfInt", "OfLong", "OfDouble");
     String TEXT_DELIMITER = "\"\"\"";
-    /// The characters a string literal, a text block or a char literal starts with.
-    String LITERAL_OPENERS = "\"'";
+    /// The characters a comment, a string literal, a text block or a char literal starts with.
+    String TOKEN_OPENERS = "\"'/";
+
+    /// The fill that leaves a comment or literal as it is.
+    char KEEP = 0;
     /// Line (`//`) and block (`/* */`) comments — blanked before scanning so a marker or guard
     /// mentioned only in a comment is never mistaken for code.
     Pattern COMMENT = Pattern.compile("//[^\\n]*|/\\*.*?\\*/", Pattern.DOTALL);
@@ -245,16 +247,17 @@ public sealed interface MapperSafety permits MapperSafety.unused {
     // surrogate pair to one char.
     /// String- and comment-blanked view of `code`: every literal and comment character becomes a
     /// space (newlines preserved) so scans see only executable code and offsets/lines still align.
-    /// Strings are blanked first so a `//` or `/* */` inside a literal is not treated as a comment.
+    /// Strings and comments are found in one left-to-right pass, so a `//` or `/* */` inside a literal is not treated as a
+    /// comment and a quote inside a comment opens no literal.
     static String blankNonCode(String code) {
-        return blankComments(blankStrings(code));
+        return mask(code, ' ', ' ');
     }
 
     /// Like [#blankNonCode] but string literals are filled with `#` (a non-space, non-numeric
     /// placeholder) instead of spaces, so op-argument shapes see a string as a present-but-opaque
     /// argument rather than empty parens.
     static String maskForOps(String code) {
-        return blankComments(fillMatches(code, at -> literalMatchEnd(code, at), LITERAL_OPENERS, '#'));
+        return mask(code, '#', ' ');
     }
 
     /// Comment-only view of `code`: everything except comment text becomes a space (newlines preserved). Strings and comments
@@ -284,18 +287,19 @@ public sealed interface MapperSafety permits MapperSafety.unused {
     /// Every literal collapsed to an empty one with the same delimiter, so that a pattern never matches inside it.
     static String collapseLiterals(String code) {
         var sb = new StringBuilder(code.length());
+        var comments = COMMENT.matcher(code);
         var copied = 0;
-        var at = nextOf(LITERAL_OPENERS, code, 0);
+        var at = nextOf(TOKEN_OPENERS, code, 0);
 
         while (at < code.length()) {
-            var end = literalEnd(code, at);
+            var end = tokenEnd(code, comments, at);
 
-            if (end > at) {
+            if (end > at + 1 && code.charAt(at) != '/') {
                 sb.append(code, copied, at).append(emptyLiteral(code, at, end));
                 copied = end;
             }
 
-            at = nextOf(LITERAL_OPENERS, code, Math.max(end, at + 1));
+            at = nextOf(TOKEN_OPENERS, code, end);
         }
 
         return sb.append(code.substring(copied))
@@ -421,34 +425,42 @@ public sealed interface MapperSafety permits MapperSafety.unused {
 
     /// Replaces every character of a string literal, text block or char literal with a space (newlines preserved).
     static String blankStrings(String code) {
-        return fillMatches(code, at -> literalMatchEnd(code, at), LITERAL_OPENERS, ' ');
+        return mask(code, ' ', KEEP);
     }
 
     /// Replaces every comment character with a space (newlines preserved).
     static String blankComments(String code) {
-        var comments = COMMENT.matcher(code);
-
-        return fillMatches(code, at -> commentMatchEnd(comments, at, code.length()), "/", ' ');
+        return mask(code, KEEP, ' ');
     }
 
-    /// Fills every match, trying only where one of `openers` stands: [#LITERAL_OPENERS] or the `/` of a comment (#4336).
-    /// `matchEnd` gives the end of the match at a position; a match is at least two characters long, so one past the
-    /// position means no match.
-    private static String fillMatches(String code, IntUnaryOperator matchEnd, String openers, char fill) {
+    /// The one pass behind every mask: at each opener the comment or literal that starts first owns what follows it, and is
+    /// filled with its own fill or left as it is ([#KEEP]). Tries only where one of [#TOKEN_OPENERS] stands (#4336).
+    private static String mask(String code, char literalFill, char commentFill) {
         var sb = new StringBuilder(code);
-        var at = nextOf(openers, code, 0);
+        var comments = COMMENT.matcher(code);
+        var at = nextOf(TOKEN_OPENERS, code, 0);
 
         while (at < code.length()) {
-            var next = matchEnd.applyAsInt(at);
+            var end = tokenEnd(code, comments, at);
+            var fill = code.charAt(at) == '/'
+                       ? commentFill
+                       : literalFill;
 
-            if (next > at + 1) {
-                fillRange(sb, at, next, fill);
+            if (end > at + 1 && fill != KEEP) {
+                fillRange(sb, at, end, fill);
             }
 
-            at = nextOf(openers, code, next);
+            at = nextOf(TOKEN_OPENERS, code, end);
         }
 
         return sb.toString();
+    }
+
+    /// End of the comment or literal at `at`; one position past `at` when none starts there.
+    private static int tokenEnd(String code, Matcher comments, int at) {
+        return code.charAt(at) == '/'
+               ? commentMatchEnd(comments, at, code.length())
+               : literalMatchEnd(code, at);
     }
 
     @Contract
