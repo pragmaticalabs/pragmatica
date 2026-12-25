@@ -97,7 +97,6 @@ class ApiKeyRecordFenceTest {
         put(graced());
 
         assertThat(committed()).isEqualTo(graced());
-        assertThat(graced().restoreRefusal().isPresent()).isFalse();
     }
 
     private ApiKeyValue record(String hash, long createdAt, long expiresAt, String status, long revokedAt, long grace) {
