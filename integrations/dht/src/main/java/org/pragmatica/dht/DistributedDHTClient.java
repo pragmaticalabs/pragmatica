@@ -1024,11 +1024,7 @@ public final class DistributedDHTClient implements DHTClient {
     private void dispatchReplacement(InFlightRead read, NodeId replacement) {
         Promise<Option<DHTMessage.KeyValue>> answer = Promise.promise();
         var single = QuorumCollector.newestEntryCollector(1, 1, answer);
-        var _ = answer.onSuccess(value -> countReplacementAnswer(read, replacement, value))
-                      .onFailure(cause -> read.collector()
-                                              .onUncounted(keptEntry(single),
-                                                           replacement.id(),
-                                                           cause));
+        var _ = answer.withResult(outcome -> recordReplacement(read, replacement, single, outcome));
 
         if (replacement.equals(node.nodeId())) {
             handleLocalGet(read.key(), single);
@@ -1038,6 +1034,19 @@ public final class DistributedDHTClient implements DHTClient {
             read.expect(replacement, correlationId);
             sendRemoteGet(replacement, read.key(), single, correlationId);
         }
+    }
+
+    /// Runs as a dependent step of the replacement's answer, so the answer is recorded before any that arrives later: an entry
+    /// recorded after the quorum completed would no longer be compared.
+    private static void recordReplacement(InFlightRead read,
+                                          NodeId replacement,
+                                          QuorumCollector<Option<DHTMessage.KeyValue>> single,
+                                          Result<Option<DHTMessage.KeyValue>> outcome) {
+        outcome.onSuccess(value -> countReplacementAnswer(read, replacement, value))
+               .onFailure(cause -> read.collector()
+                                       .onUncounted(keptEntry(single),
+                                                    replacement.id(),
+                                                    cause));
     }
 
     /// Same `@Contract` void-mutator suppression as [#failCollector].
