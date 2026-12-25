@@ -233,7 +233,10 @@ public class DynamicConfigManager {
     }
 
     private Unit reportNodeConfigSet(String key, String value, NodeId nodeId) {
-        log.info("Node config set and persisted: {}={} for node {}", printedKey(key), redactIfSensitive(key, value), nodeId.id());
+        log.info("Node config set and persisted: {}={} for node {}",
+                 printedKey(key),
+                 redactIfSensitive(key, value),
+                 nodeId.id());
 
         return Unit.unit();
     }

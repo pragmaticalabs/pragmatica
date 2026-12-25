@@ -17,7 +17,11 @@ public final class AuditLog {
     private AuditLog() {}
 
     public static void authSuccess(String requestId, String principal, String method, String path) {
-        AUDIT.debug("AUTH_SUCCESS requestId={} principal={} method={} path={}", requestId, principal, method, printedKey(path));
+        AUDIT.debug("AUTH_SUCCESS requestId={} principal={} method={} path={}",
+                    requestId,
+                    principal,
+                    method,
+                    printedKey(path));
     }
 
     public static void authFailure(String requestId, String reason, String method, String path) {
@@ -25,7 +29,11 @@ public final class AuditLog {
     }
 
     public static void managementAccess(String requestId, String principal, String method, String path) {
-        AUDIT.debug("MGMT_ACCESS requestId={} principal={} method={} path={}", requestId, principal, method, printedKey(path));
+        AUDIT.debug("MGMT_ACCESS requestId={} principal={} method={} path={}",
+                    requestId,
+                    principal,
+                    method,
+                    printedKey(path));
     }
 
     public static void wsAuthSuccess(String sessionId, String principal) {
