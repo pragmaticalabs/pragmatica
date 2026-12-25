@@ -331,7 +331,7 @@ public sealed interface Outcomes {
         return m;
     }
 
-    /// B-055: nothing is rolled back while any slice the blueprint declares is in a rolling update, whatever slice failed and whichever caller
+    /// Nothing is rolled back while any slice the blueprint declares is in a rolling update, whatever slice failed and whichever caller
     /// asks: the rollout needs the blueprint record. The apply stays open, so the tick asks again once the rollout has ended.
     private static ClusterModel rollback(ClusterModel m, Ctx ctx, BlueprintId id, List<String> failing, String cause) {
         if (rollbackInFlight(m, id) || inRollingUpdate(m, id)) {

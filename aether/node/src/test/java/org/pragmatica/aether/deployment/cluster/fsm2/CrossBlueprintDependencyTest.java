@@ -102,6 +102,8 @@ class CrossBlueprintDependencyTest {
     private static final String SHOP_V3 = "org.example:shop:3.0.0";
     private static final Artifact ORDERS_V3 = artifact("org.example:orders:3.0.0");
     private static final Artifact STOCK = artifact("org.example:stock:1.0.0");
+    private static final Artifact STOCK_V2 = artifact("org.example:stock:2.0.0");
+    private static final String SHOP_WITH_STOCK = "org.example:shop:2.1.0";
     private static final String PAYMENTS_BEFORE = "org.example:payments:0.9.0";
     private static final String PAYMENTS = "org.example:payments:1.0.0";
     private static final Set<NodeId> CORES = Set.of(CORE_1, CORE_2, CORE_3);
@@ -117,6 +119,8 @@ class CrossBlueprintDependencyTest {
     private Runnable beforeTheNextWrite = () -> {};
     /// What reads the committed state after every batch, before any node is notified of it.
     private Runnable afterEveryWrite = () -> {};
+    /// Resolved with the commit of the next batch, which stays in flight until that runs; none commits every batch at once.
+    private Option<Promise<Runnable>> nextWriteInFlight = Option.none();
 
     @BeforeEach
     void setUp() throws IOException {
@@ -134,11 +138,14 @@ class CrossBlueprintDependencyTest {
                                                       ORDERS_V2, jar(ORDERS_V2, ""),
                                                       ORDERS_V3, jar(ORDERS_V3, ""),
                                                       STOCK, jar(STOCK, ""),
+                                                      STOCK_V2, jar(STOCK_V2, "[slices]\n" + ORDERS_V2.asString() + "\n"),
                                                       BILLING, jar(BILLING, "[slices]\n" + ORDERS.asString() + "\n"),
-                                                      artifact(PAYMENTS), blueprintJar(PAYMENTS, BILLING),
                                                       artifact(SHOP), blueprintJar(SHOP, ORDERS),
                                                       artifact(SHOP_V2), blueprintJar(SHOP_V2, ORDERS_V2),
                                                       artifact(SHOP_V3), blueprintJar(SHOP_V3, ORDERS_V3)));
+
+        jars.put(artifact(PAYMENTS), blueprintJar(PAYMENTS, BILLING));
+        jars.put(artifact(SHOP_WITH_STOCK), blueprintJar(SHOP_WITH_STOCK, ORDERS_V2, STOCK_V2));
         Repository repository = artifact -> Result.lift(Causes::fromThrowable, () -> jars.get(artifact).toUri().toURL())
                                                   .flatMap(url -> Location.location(artifact, url))
                                                   .async();
@@ -1591,6 +1598,40 @@ class CrossBlueprintDependencyTest {
         assertThat(target(ORDERS)).as("target of ORDERS").isEqualTo(Option.none());
     }
 
+    /// The write of 3.0.0 is in flight while 1.0.0 deploys, and commits between the read and the write of the start of 2.1.0, which adds STOCK.
+    /// 3.0.0 was read before its application owned a target, so the two share none. Red when: the deadline of 3.0.0 takes
+    /// the target of a slice that is in a rolling update.
+    @Test
+    void publishInFlight_whileARolloutOfAnotherVersionStarts_itsDeadlineLeavesTheTargetsOfTheRollout() throws IOException {
+        emptyCluster();
+        var write = Promise.<Runnable>promise();
+
+        nextWriteInFlight = Option.some(write);
+        var published = service.publish(dsl(SHOP_V3, STOCK));
+        var commit = write.await(timeSpan(10).seconds()).unwrap();
+
+        publish(SHOP, ORDERS);
+        nodesFollowTheirGoals();
+        register(SHOP_WITH_STOCK);
+        var manager = manager();
+
+        beforeTheNextWrite = commit;
+        var started = startWithoutDraining(manager, SHOP_WITH_STOCK).onFailure(cause -> Assertions.fail("start: " + cause.message())).unwrap();
+
+        published.await().onFailure(cause -> Assertions.fail("publish: " + cause.message()));
+        assertThat(applyOf(SHOP_V3).isPresent()).as("control: the publish was accepted").isTrue();
+        h.drain();
+        h.advanceBySeconds(60);
+        var before = target(STOCK);
+
+        assertThat(before.isPresent()).as("control: STOCK has a target").isTrue();
+        h.advanceBySeconds(16 * 60);
+
+        assertThat(rolloutActive(started)).as("control: the rollout is active").isTrue();
+        assertThat(target(STOCK)).as("target of STOCK, 3.0.0 is " + outcomeOf(SHOP_V3).map(DeploymentOutcomeValue::status)).isEqualTo(before);
+        assertThat(storedSlices(SHOP_WITH_STOCK)).containsExactly(ORDERS_V2, STOCK_V2);
+    }
+
     private void registerWithAnApplyRecord() {
         LcSupport.publish(h, blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of())), Option.some(shop("attempt-1", Set.of())));
     }
@@ -2258,12 +2299,12 @@ class CrossBlueprintDependencyTest {
         return target;
     }
 
-    private Path blueprintJar(String id, Artifact slice) throws IOException {
+    private Path blueprintJar(String id, Artifact... slices) throws IOException {
         var target = tempDir.resolve("blueprint-" + artifact(id).artifactId().id() + "-" + artifact(id).version() + ".jar");
 
         try (var out = new JarOutputStream(Files.newOutputStream(target))) {
             out.putNextEntry(new ZipEntry("META-INF/blueprint.toml"));
-            out.write(dsl(id, slice).getBytes(StandardCharsets.UTF_8));
+            out.write(dsl(id, slices).getBytes(StandardCharsets.UTF_8));
             out.closeEntry();
         }
 
@@ -2299,11 +2340,27 @@ class CrossBlueprintDependencyTest {
             beforeTheNextWrite = () -> {};
             before.run();
 
-            Promise<List<R>> committed = Promise.success(h.store.process(h.store.createBatch(batch)));
+            var inFlight = nextWriteInFlight;
+
+            nextWriteInFlight = Option.none();
+
+            return inFlight.fold(() -> Promise.success(commit(batch)), held -> held(batch, held));
+        }
+
+        private <R> Promise<List<R>> held(List<KVCommand<AetherKey>> batch, Promise<Runnable> held) {
+            var committed = Promise.<List<R>>promise();
+
+            held.succeed(() -> committed.succeed(commit(batch)));
+
+            return committed;
+        }
+
+        private <R> List<R> commit(List<KVCommand<AetherKey>> batch) {
+            List<R> results = h.store.process(h.store.createBatch(batch));
 
             afterEveryWrite.run();
 
-            return committed;
+            return results;
         }
     }
 }
