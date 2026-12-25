@@ -9,6 +9,7 @@ import java.util.stream.Stream;
 
 import org.pragmatica.aether.api.DynamicConfigManager;
 import org.pragmatica.aether.api.OperationalEvent;
+import org.pragmatica.aether.api.RequestOrigin;
 import org.pragmatica.aether.http.security.AuditLog;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
@@ -61,17 +62,20 @@ public final class ConfigRoutes implements RouteSource {
     }
 
     private Promise<ConfigSetResponse> handleSetConfig(SetConfigRequest req) {
+        var origin = RequestOrigin.current();
+
         return validateSetRequest(req).async()
-                                 .flatMap(this::applySetConfig);
+                                 .flatMap(valid -> applySetConfig(valid, origin));
     }
 
-    private Promise<ConfigSetResponse> applySetConfig(SetConfigRequest req) {
+    private Promise<ConfigSetResponse> applySetConfig(SetConfigRequest req, RequestOrigin origin) {
         return req.nodeId()
                   .filter(id -> !id.isEmpty())
                   .fold(() -> configManager.setConfig(req.key(),
                                                       req.value())
                                            .onSuccess(_ -> auditAndEmitConfigSet(req.key(),
-                                                                                 "cluster"))
+                                                                                 "cluster",
+                                                                                 origin))
                                            .map(_ -> new ConfigSetResponse("config_set",
                                                                            req.key(),
                                                                            req.value())),
@@ -81,7 +85,8 @@ public final class ConfigRoutes implements RouteSource {
                                                                                                 req.value(),
                                                                                                 nodeId)
                                                                                  .onSuccess(_ -> auditAndEmitConfigSet(req.key(),
-                                                                                                                       "node:" + nodeIdStr))
+                                                                                                                       "node:" + nodeIdStr,
+                                                                                                                       origin))
                                                                                  .map(_ -> new ConfigSetResponse("config_set",
                                                                                                                  req.key(),
                                                                                                                  req.value()))));
@@ -104,8 +109,10 @@ public final class ConfigRoutes implements RouteSource {
             return ConfigError.KEY_REQUIRED.promise();
         }
 
+        var origin = RequestOrigin.current();
+
         return configManager.removeConfig(key)
-                            .onSuccess(_ -> auditAndEmitConfigRemove(key, "cluster"))
+                            .onSuccess(_ -> auditAndEmitConfigRemove(key, "cluster", origin))
                             .map(_ -> new ConfigRemovedResponse("config_removed", key));
     }
 
@@ -114,22 +121,25 @@ public final class ConfigRoutes implements RouteSource {
             return ConfigError.KEY_REQUIRED.promise();
         }
 
+        var origin = RequestOrigin.current();
+
         return RequestParse.asRequest(NodeId.nodeId(nodeIdStr))
                            .async()
                            .flatMap(nodeId -> configManager.removeNodeConfig(key, nodeId)
                                                            .onSuccess(_ -> auditAndEmitConfigRemove(key,
-                                                                                                    "node:" + nodeIdStr))
+                                                                                                    "node:" + nodeIdStr,
+                                                                                                    origin))
                                                            .map(_ -> new ConfigRemovedResponse("config_removed", key)));
     }
 
-    private void auditAndEmitConfigSet(String key, String scope) {
+    private void auditAndEmitConfigSet(String key, String scope, RequestOrigin origin) {
         AuditLog.configSet(key, scope);
-        nodeSupplier.get().route(OperationalEvent.ConfigChanged.configChanged(key, scope, "set", "api"));
+        nodeSupplier.get().route(OperationalEvent.ConfigChanged.configChanged(key, scope, "set", origin));
     }
 
-    private void auditAndEmitConfigRemove(String key, String scope) {
+    private void auditAndEmitConfigRemove(String key, String scope, RequestOrigin origin) {
         AuditLog.configRemoved(key, scope);
-        nodeSupplier.get().route(OperationalEvent.ConfigChanged.configChanged(key, scope, "remove", "api"));
+        nodeSupplier.get().route(OperationalEvent.ConfigChanged.configChanged(key, scope, "remove", origin));
     }
 
     /// #954: every constant is a request the caller got wrong, so each answers 400 instead of the 500 an untyped
