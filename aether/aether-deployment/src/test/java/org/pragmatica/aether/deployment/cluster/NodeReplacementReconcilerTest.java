@@ -848,8 +848,8 @@ class NodeReplacementReconcilerTest {
         first.await();
 
         // The same run goes on from JOINING, whose deadline has passed by then, as the next tick did before.
-        assertThat(model.phases).startsWith(NodeReplacementPhase.JOINING);
-        assertThat(model.effects).startsWith("PROVISION").containsOnlyOnce("PROVISION");
+        assertThat(model.phases).containsExactly(NodeReplacementPhase.JOINING, NodeReplacementPhase.ROLLED_BACK);
+        assertThat(model.effects).containsExactly("PROVISION", "TERMINATE_REPLACEMENT");
     }
 
     @Test
@@ -1154,7 +1154,8 @@ class NodeReplacementReconcilerTest {
         model.oldVoter = false;
         driver(model).reconcile().await();
 
-        assertThat(model.phases).as("the applied removal ends the swap").startsWith(NodeReplacementPhase.CANARY);
+        assertThat(model.phases).as("the applied removal ends the swap, and the canary is already due to drain")
+                                .containsExactly(NodeReplacementPhase.CANARY, NodeReplacementPhase.DRAINING_OLD);
     }
 
     /// Rulings :401: the add installed and the replacement died before the removal. The swap is not kept both: the voter
