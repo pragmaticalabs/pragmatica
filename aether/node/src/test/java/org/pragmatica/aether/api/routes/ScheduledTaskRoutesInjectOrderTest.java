@@ -21,6 +21,7 @@ import org.pragmatica.aether.invoke.ScheduledTaskRegistry;
 import org.pragmatica.aether.invoke.ScheduledTaskStateRegistry;
 import org.pragmatica.aether.invoke.SliceInvoker;
 import org.pragmatica.aether.node.ManageableNode;
+import org.pragmatica.aether.node.NodeCodecs;
 import org.pragmatica.aether.slice.ExecutionMode;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -59,8 +60,8 @@ class ScheduledTaskRoutesInjectOrderTest {
     private static final ScheduledTaskStateKey ROW = ScheduledTaskStateKey.scheduledTaskStateKey("demo", ARTIFACT, METHOD, SELF);
 
     private final KVStore<AetherKey, AetherValue> store = new KVStore<>(MessageRouter.mutable(),
-                                                                        FrameworkCodecs.frameworkCodecs(),
-                                                                        FrameworkCodecs.frameworkCodecs());
+                                                                        NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()),
+                                                                        NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()));
     private final ScheduledTaskStateRegistry stateRegistry = ScheduledTaskStateRegistry.scheduledTaskStateRegistry();
     private final AtomicInteger fires = new AtomicInteger();
     private final AtomicBoolean holdNext = new AtomicBoolean(true);

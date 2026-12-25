@@ -14,6 +14,7 @@ import org.pragmatica.aether.invoke.ScheduledFireObserver;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry;
 import org.pragmatica.aether.invoke.ScheduledTaskStateRegistry;
 import org.pragmatica.aether.invoke.SliceInvoker;
+import org.pragmatica.aether.node.NodeCodecs;
 import org.pragmatica.aether.slice.ExecutionMode;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -49,8 +50,8 @@ class SchedulerCommittedRowWiringTest {
     private static final ScheduledTaskStateKey ROW = ScheduledTaskStateKey.scheduledTaskStateKey("demo", ARTIFACT, METHOD, SELF);
 
     private final KVStore<AetherKey, AetherValue> store = new KVStore<>(MessageRouter.mutable(),
-                                                                        FrameworkCodecs.frameworkCodecs(),
-                                                                        FrameworkCodecs.frameworkCodecs());
+                                                                        NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()),
+                                                                        NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs()));
 
     @Test
     void fire_keepsACommittedRow_whoseNotificationIsNotDeliveredYet() {
