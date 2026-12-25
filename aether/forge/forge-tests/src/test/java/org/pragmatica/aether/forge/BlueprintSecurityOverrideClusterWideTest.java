@@ -140,9 +140,9 @@ class BlueprintSecurityOverrideClusterWideTest {
     private static final int NODES = 5;
     /// The #1495 floor: the fewest instances a blueprint may declare, leaving `NODES - HOSTS` non-hosting nodes.
     private static final int HOSTS = 3;
-    private static final int BASE_PORT = 23500;
-    private static final int BASE_MGMT_PORT = 23600;
-    private static final int BASE_APP_HTTP_PORT = 23700;
+
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final TimeSpan WAIT_BOUND = TimeSpan.timeSpan(240).seconds();
     private static final Duration WAIT_TIMEOUT = WAIT_BOUND.duration();
     private static final Duration POLL_INTERVAL = Duration.ofMillis(500);
@@ -197,7 +197,7 @@ class BlueprintSecurityOverrideClusterWideTest {
 
     @BeforeAll
     void setUp() {
-        cluster = emberCluster(NODES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "sovr");
+        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "sovr");
         // MUST precede start(): every node reads the mode and key map at construction time.
         cluster.withAppHttpSecurity(SecurityMode.API_KEY,
                                     Map.of(MGMT_API_KEY,
@@ -205,7 +205,7 @@ class BlueprintSecurityOverrideClusterWideTest {
                                            PROBE_API_KEY,
                                            ApiKeyEntry.apiKeyEntry("forge-887-probe", Set.of("service"))));
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
-        await().alias("leader elected across " + NODES + " nodes on ports " + BASE_PORT + "+")
+        await().alias("leader elected across " + NODES + " nodes on ports " + portBlock.cluster() + "+")
              .atMost(WAIT_TIMEOUT)
              .pollInterval(POLL_INTERVAL)
              .until(() -> cluster.currentLeader()
@@ -801,16 +801,12 @@ class BlueprintSecurityOverrideClusterWideTest {
     /// Slot arithmetic mirrors [EmberCluster]'s own: cluster port, management port and app-HTTP port
     /// share one slot, so `appHttpPort = baseAppHttpPort + (clusterPort - basePort)`. Pinned against
     /// the harness by [#assertDerivedPortsMatchHarness] rather than trusted.
-    private static int appHttpPortOf(NodeStatus node) {
-        return BASE_APP_HTTP_PORT + (node.port() - BASE_PORT);
+    private int appHttpPortOf(NodeStatus node) {
+        return portBlock.appHttp() + (node.port() - portBlock.cluster());
     }
 
     private void assertDerivedPortsMatchHarness() {
-        var derived = cluster.status()
-                             .nodes()
-                             .stream()
-                             .map(BlueprintSecurityOverrideClusterWideTest::appHttpPortOf)
-                             .toList();
+        var derived = cluster.status().nodes().stream().map(this::appHttpPortOf).toList();
 
         assertThat(derived).describedAs("derived app-HTTP ports must match the harness's own route-ready list")
                   .containsExactlyInAnyOrderElementsOf(cluster.getAvailableAppHttpPorts());

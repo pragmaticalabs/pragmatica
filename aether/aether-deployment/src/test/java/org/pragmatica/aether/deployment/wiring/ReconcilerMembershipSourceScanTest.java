@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.pragmatica.testlogging.SourceText;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -98,12 +99,7 @@ class ReconcilerMembershipSourceScanTest {
     /// The source without its comment lines, so a javadoc mention is not a reader.
     private static String code(Path path) {
         try {
-            return Files.readAllLines(path)
-                        .stream()
-                        .filter(line -> !line.stripLeading()
-                                             .startsWith("//"))
-                        .reduce("",
-                                (all, line) -> all + line + "\n");
+            return SourceText.withoutCommentLines(path);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

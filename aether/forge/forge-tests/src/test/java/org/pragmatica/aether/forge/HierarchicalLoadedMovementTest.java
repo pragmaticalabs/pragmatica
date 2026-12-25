@@ -42,11 +42,16 @@ import static org.awaitility.Awaitility.await;
 class HierarchicalLoadedMovementTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(300).seconds();
 
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private EmberCluster cluster;
 
     @BeforeAll
     void start() {
-        cluster = EmberCluster.emberCluster(5, 32400, 32500, 32600, "loaded-movement");
+        cluster = EmberCluster.emberCluster(5,
+                                            portBlock.cluster(),
+                                            portBlock.mgmt(),
+                                            portBlock.appHttp(),
+                                            "loaded-movement");
         LifecycleAwait.settled("start movement cluster", cluster, cluster.start());
         await().atMost(BUDGET.millis(),
                        TimeUnit.MILLISECONDS)
@@ -236,7 +241,7 @@ class HierarchicalLoadedMovementTest {
                                                 .equals(core.id()))
                             .findFirst()
                             .orElseThrow();
-        var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://localhost:" + (32600 + status.port() - 32400)
+        var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://localhost:" + (portBlock.appHttp() + status.port() - portBlock.cluster())
                                                                               + "/echo/moved-worker"))
                                                .timeout(TimeSpan.timeSpan(10).seconds().duration())
                                                .GET()
