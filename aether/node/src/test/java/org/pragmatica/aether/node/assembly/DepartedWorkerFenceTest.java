@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -17,7 +18,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.pragmatica.aether.api.AlertManager;
 import org.pragmatica.aether.api.ManagementServer;
 import org.pragmatica.aether.config.WorkerConfig;
+import org.pragmatica.aether.deployment.cluster.DrainReason;
+import org.pragmatica.aether.deployment.drain.InFlightRequestTracker;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
+import org.pragmatica.aether.deployment.membership.ntt.DrainProcedure;
 import org.pragmatica.aether.deployment.membership.ntt.PresenceSampler;
 import org.pragmatica.aether.deployment.membership.ntt.QuorumLossDetector;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
@@ -71,6 +75,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mockito;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -87,6 +92,8 @@ class DepartedWorkerFenceTest {
     private static final int CORE_ABSENCE_TICKS = 10;
     /// `core_absence`, plus the ping that was the last contact, plus the tick that evaluates the window.
     private static final int FENCE_BOUND_TICKS = CORE_ABSENCE_TICKS + 2;
+    /// Real time: `DrainProcedure` runs its timer on the shared scheduler.
+    private static final TimeSpan DRAIN_GRACE = timeSpan(300).millis();
     private static final Epoch EPOCH = Epoch.epoch(0L, 1, 0);
 
     private final AtomicLong nanos = new AtomicLong();
@@ -162,6 +169,30 @@ class DepartedWorkerFenceTest {
         depart(WORKER, DepartureCause.SELF_SHUTDOWN);
         ticks(15);
         assertThat(worker.fences()).hasValue(0);
+    }
+
+    /// The core keeps answering an acknowledged drainer, so only the drain's own timer can end it: work that never finishes does not keep the
+    /// worker alive.
+    @Test
+    void acknowledgedDrain_exitsAtItsOwnEnd_whileTheCoreKeepsAnswering() {
+        var exits = new AtomicInteger();
+        var tracker = InFlightRequestTracker.inFlightRequestTracker();
+
+        tracker.enter();
+        ticks(5);
+        DrainProcedure.drainProcedure(tracker, () -> {}, exits::incrementAndGet, DRAIN_GRACE).initiate(DrainReason.COMMANDED);
+        depart(WORKER, DepartureCause.SELF_SHUTDOWN);
+        ticks(FENCE_BOUND_TICKS);
+        await().atMost(10, TimeUnit.SECONDS)
+               .until(() -> exitedAfterTick(exits));
+        assertThat(worker.fence().isArmed()).as("control: the core was in contact").isTrue();
+        assertThat(worker.fences()).hasValue(0);
+    }
+
+    private boolean exitedAfterTick(AtomicInteger exits) {
+        tick();
+
+        return exits.get() == 1;
     }
 
     @Test
