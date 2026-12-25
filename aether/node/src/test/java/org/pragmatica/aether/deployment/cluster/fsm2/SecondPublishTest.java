@@ -189,6 +189,7 @@ class SecondPublishTest {
         openTheSecondVersion();
         fail(ORDERS_V2);
         assertThat(statusOf(SHOP_V2)).as("control: 2.0.0 ended").isEqualTo("ROLLED_BACK");
+        assertThat(runningOrders()).as("orders after 2.0.0 failed").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
         runs(SHOP_V3, ORDERS_V3);
         runs(SHOP_V3, ORDERS_V3);
         assertThat(runningOrders()).isEqualTo("3.0.0 of " + SHOP_V3 + " on 3 nodes");
@@ -266,18 +267,18 @@ class SecondPublishTest {
         assertThat(runningOrders()).as("orders after the refusal").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
     }
 
-    /// The start of payments 1.0.0 adds STOCK, and 2.0.0 of the shop, which declares it too, is published between the read and the write of that
+    /// Payments 0.9.0 runs STOCK. The start of payments 1.0.0 adds BILLING, and 2.0.0 of the shop, which declares it too, is published between the read and the write of that
     /// start: neither refuses the other. Red when: the shop waits for the rollout of payments before it goes back to 1.0.0, or its rollback
     /// changes a record of that rollout.
     @Test
     void rollbackOfARefusedPublish_whileAnotherApplicationRollsOutASliceItDeclares_doesNotWait() {
         runs(SHOP, ORDERS);
-        runs(PAYMENTS_BEFORE, BILLING);
+        runs(PAYMENTS_BEFORE, STOCK);
         accepted(service.publishFromArtifact(PAYMENTS, true).await());
         h.drain();
         var manager = manager();
 
-        beforeTheNextWrite = () -> accepted(service.publish(dsl(SHOP_V2, ORDERS_V2, STOCK)).await());
+        beforeTheNextWrite = () -> accepted(service.publish(dsl(SHOP_V2, ORDERS_V2, BILLING)).await());
         var rollout = startWithoutDraining(manager, PAYMENTS).onFailure(cause -> Assertions.fail(cause.message()))
                                           .unwrap();
         var before = recordsOfTheRollout(rollout);
@@ -285,7 +286,8 @@ class SecondPublishTest {
         assertOpen(SHOP_V2);
         assertThat(before).as("control: target, routing, blueprint and record of the rollout")
                   .doesNotContain(Option.none());
-        assertThat(ownerOf(STOCK)).as("control: payments holds the slice").isEqualTo(Option.some(blueprintId(PAYMENTS)));
+        assertThat(ownerOf(BILLING)).as("control: payments holds the slice")
+                  .isEqualTo(Option.some(blueprintId(PAYMENTS)));
         h.drain();
         h.advanceBySeconds(16 * 60);
         assertThat(rolloutActive(rollout)).as("control: the rollout still runs").isTrue();
@@ -367,8 +369,8 @@ class SecondPublishTest {
     }
 
     private List<Option<AetherValue>> recordsOfTheRollout(Deployment rollout) {
-        return List.of(h.store.get(new SliceTargetKey(STOCK.base())),
-                       h.store.get(new VersionRoutingKey(STOCK.base())),
+        return List.of(h.store.get(new SliceTargetKey(BILLING.base())),
+                       h.store.get(new VersionRoutingKey(BILLING.base())),
                        h.store.get(new AppBlueprintKey(blueprintId(PAYMENTS))),
                        h.store.get(new DeploymentKey(rollout.deploymentId())));
     }
