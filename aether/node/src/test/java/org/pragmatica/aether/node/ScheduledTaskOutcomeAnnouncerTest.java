@@ -142,7 +142,7 @@ class ScheduledTaskOutcomeAnnouncerTest {
     @Test
     void lateSuccess_ofTheNewestFire_announcesRestored_asExecuted_andLate() {
         var first = unknown(Option.none(), 1_000L);
-        var resolved = ScheduledTaskStateValue.lateSuccessState(first, first.fireSeq());
+        var resolved = ScheduledTaskStateValue.lateSuccessState(first, first);
 
         announcer.onStatePut(put(KEY, Option.some(first), resolved));
 
@@ -158,7 +158,7 @@ class ScheduledTaskOutcomeAnnouncerTest {
     void lateFailure_ofTheNewestFire_announcesRestored_asFailed_andLate() {
         var first = unknown(Option.none(), 1_000L);
 
-        announcer.onStatePut(put(KEY, Option.some(first), ScheduledTaskStateValue.lateFailureState(first, first.fireSeq(), "late")));
+        announcer.onStatePut(put(KEY, Option.some(first), ScheduledTaskStateValue.lateFailureState(first, first, "late")));
 
         assertThat(events).singleElement().isInstanceOfSatisfying(OperationalEvent.ScheduledTaskOutcomeRestored.class, event -> {
             assertThat(event.outcome()).isEqualTo("failed");
@@ -172,7 +172,7 @@ class ScheduledTaskOutcomeAnnouncerTest {
         var first = unknown(Option.none(), 1_000L);
         var second = unknown(Option.some(first), 2_000L);
 
-        announcer.onStatePut(put(KEY, Option.some(second), ScheduledTaskStateValue.lateSuccessState(second, first.fireSeq())));
+        announcer.onStatePut(put(KEY, Option.some(second), ScheduledTaskStateValue.lateSuccessState(second, first)));
 
         assertThat(events).isEmpty();
     }
@@ -185,7 +185,7 @@ class ScheduledTaskOutcomeAnnouncerTest {
 
         announcer.onStatePut(put(KEY,
                                  Option.some(newerSuccess),
-                                 ScheduledTaskStateValue.lateFailureState(newerSuccess, first.fireSeq(), "late")));
+                                 ScheduledTaskStateValue.lateFailureState(newerSuccess, first, "late")));
 
         assertThat(events).isEmpty();
     }
@@ -254,7 +254,7 @@ class ScheduledTaskOutcomeAnnouncerTest {
         var f1 = unknown(Option.none(), 1_000L);
         var f2 = success(Option.some(f1), 2_000L);
         var f3 = unknown(Option.some(f2), 3_000L);
-        var f3Resolved = ScheduledTaskStateValue.lateFailureState(f3, f3.fireSeq(), "late");
+        var f3Resolved = ScheduledTaskStateValue.lateFailureState(f3, f3, "late");
 
         announcer.onStatePut(put(KEY, Option.none(), f1));
         announcer.onStatePut(put(KEY, Option.some(f1), f2));

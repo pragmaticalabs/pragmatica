@@ -1,0 +1,3 @@
+### Fixed (2026-12-25 — #3857: a late scheduled-task answer could erase a newer fire's row)
+- A late answer of a fire recorded UNKNOWN (scheduled or injected) is now a compare-and-set on the committed row: it is built on that row, refused if the row has moved on, and rebuilt on the new one, at most 5 times. A newer fire's outcome, streak and counters are no longer overwritten; after the fifth refusal one warning is logged and only that fire's counters are lost.
+- Accepted limit: a later ordinary write by a new leader, built on the row from before the late answer, may drop that answered fire's counters.

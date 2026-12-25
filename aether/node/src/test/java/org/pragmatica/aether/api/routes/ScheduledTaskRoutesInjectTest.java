@@ -32,6 +32,8 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.NodeArtifactValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskStateValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.consensus.NodeId;
@@ -174,61 +176,86 @@ class ScheduledTaskRoutesInjectTest {
         }
 
         /// #1723 (owner ruling N1): the callee's response arrives after the injected fire was recorded UNKNOWN. It is the
-        /// fire's real outcome and is written over the row: an execution, no longer counted as unknown.
+        /// fire's real outcome and is swapped into the committed row: an execution, no longer counted as unknown.
         @Test
         void inject_lateSuccessResponse_resolvesTheUnknownFire_intoAnExecution() {
-            var lateOutcome = injectWithUnknownOutcome();
+            var store = storeWithLeader();
+            var lateOutcome = injectWithUnknownOutcome(store);
 
             lateOutcome.succeed(Unit.unit());
-            var written = awaitWrittenStates(2);
+            var resolved = awaitLateResolutions(store, 1);
 
-            assertEquals(2, written.size(), "the unknown write, then the resolution");
-            assertEquals(ScheduledTaskStateValue.OUTCOME_SUCCESS, written.getLast().lastOutcome());
-            assertEquals(1, written.getLast().totalExecutions(), "the late answer makes the fire an execution");
-            assertEquals(1, written.getLast().lateResolutions(), "a late answer is counted");
+            assertEquals(ScheduledTaskStateValue.OUTCOME_SUCCESS, resolved.lastOutcome());
+            assertEquals(1, resolved.totalExecutions(), "the late answer makes the fire an execution");
+            assertEquals(1, resolved.lateResolutions(), "a late answer is counted");
         }
 
         @Test
         void inject_lateFailureResponse_resolvesTheUnknownFire_intoAFailure() {
-            var lateOutcome = injectWithUnknownOutcome();
+            var store = storeWithLeader();
+            var lateOutcome = injectWithUnknownOutcome(store);
 
             lateOutcome.fail(org.pragmatica.lang.utils.Causes.cause("callee failed late"));
-            var written = awaitWrittenStates(2);
+            var resolved = awaitLateResolutions(store, 1);
 
-            assertEquals(2, written.size(), "the unknown write, then the resolution");
-            assertEquals(ScheduledTaskStateValue.OUTCOME_FAILURE, written.getLast().lastOutcome());
-            assertEquals(1, written.getLast().consecutiveFailures(), "the late answer makes the fire a failure");
-            assertEquals("callee failed late", written.getLast().lastFailureMessage());
-            assertEquals(1, written.getLast().lateResolutions());
+            assertEquals(ScheduledTaskStateValue.OUTCOME_FAILURE, resolved.lastOutcome());
+            assertEquals(1, resolved.consecutiveFailures(), "the late answer makes the fire a failure");
+            assertEquals("callee failed late", resolved.lastFailureMessage());
+            assertEquals(1, resolved.lateResolutions());
         }
 
-        /// Injects a fire that times out, commits the UNKNOWN row it wrote (as the KV store would), and returns the
-        /// fire's late outcome for the test to settle.
-        private Promise<Unit> injectWithUnknownOutcome() {
+        /// The answer arrives after a newer fire's row was committed, which this node's state registry has not seen: that
+        /// fire's outcome and counters stand, and only the answered fire is counted.
+        @Test
+        void inject_lateAnswer_afterANewerFireWasCommitted_keepsTheNewerFiresOutcomeAndCounters() {
+            var store = storeWithLeader();
+            var lateOutcome = injectWithUnknownOutcome(store);
+            var key = committedStates(store).keySet().iterator().next();
+            var unknown = committedStates(store).get(key);
+            var newer = ScheduledTaskStateValue.failureState(Option.some(unknown), 0, unknown.newestFireAt() + 1, "newer fire failed");
+
+            commit(store, new KVCommand.Put<AetherKey, AetherValue>(key, newer));
+            lateOutcome.succeed(Unit.unit());
+            var resolved = awaitLateResolutions(store, newer.lateResolutions() + 1);
+
+            assertEquals(newer.fireSeq(), resolved.fireSeq());
+            assertEquals(ScheduledTaskStateValue.OUTCOME_FAILURE, resolved.lastOutcome(), "the newer outcome stands");
+            assertEquals(newer.consecutiveFailures(), resolved.consecutiveFailures(), "the newer streak stands");
+            assertEquals("newer fire failed", resolved.lastFailureMessage());
+            assertEquals(newer.completionTimeouts(), resolved.completionTimeouts());
+            assertEquals(newer.totalExecutions() + 1, resolved.totalExecutions(), "only the old fire is counted");
+        }
+
+        /// Injects a fire that times out, over a real store holding the UNKNOWN row it wrote, and returns the fire's late
+        /// outcome for the test to settle.
+        private Promise<Unit> injectWithUnknownOutcome(KVStore<AetherKey, AetherValue> store) {
             registry.addTask(SECTION, ARTIFACT, METHOD);
             var remoteLike = new RecordingInvoker();
             var lateOutcome = Promise.<Unit> promise();
 
             remoteLike.failure = org.pragmatica.aether.invoke.SliceInvokerError.CompletionUnknown.completionUnknown(Artifact.artifact(ARTIFACT).unwrap(), MethodName.methodName(METHOD).unwrap(), org.pragmatica.lang.utils.Causes.cause("timed out"), lateOutcome);
-            invokeInject(routesWith(remoteLike), new ScheduledTaskInjectRequest(SECTION, ARTIFACT, METHOD)).await();
-            var unknown = writtenStates();
+            var routes = ScheduledTaskRoutes.scheduledTaskRoutes(registry,
+                                                                  stubManager(),
+                                                                  () -> nodeOverRealStore(store, SELF_NODE),
+                                                                  remoteLike.asSliceInvoker(),
+                                                                  stateRegistry,
+                                                                  () -> true);
 
-            assertEquals(1, unknown.size(), "premise: one state write");
-            assertEquals(ScheduledTaskStateValue.OUTCOME_UNKNOWN, unknown.getFirst().lastOutcome(), "premise");
-            node.commands.stream()
-                         .flatMap(List::stream)
-                         .filter(command -> command instanceof KVCommand.Put<?, ?> put && put.value() instanceof ScheduledTaskStateValue)
-                         .forEach(command -> stateRegistry.put((ScheduledTaskStateKey) ((KVCommand.Put<?, ?>) command).key(),
-                                                               (ScheduledTaskStateValue) ((KVCommand.Put<?, ?>) command).value()));
+            invokeInject(routes, new ScheduledTaskInjectRequest(SECTION, ARTIFACT, METHOD)).await();
+            var unknown = committedStates(store).values();
+
+            assertEquals(1, unknown.size(), "premise: one state row");
+            assertEquals(ScheduledTaskStateValue.OUTCOME_UNKNOWN, unknown.iterator().next().lastOutcome(), "premise");
 
             return lateOutcome;
         }
 
-        /// The late outcome is applied on the promise's own thread: wait for the write, bounded.
-        private List<ScheduledTaskStateValue> awaitWrittenStates(int count) {
+        /// The late outcome is applied on the promise's own thread: wait for the swap, bounded.
+        private ScheduledTaskStateValue awaitLateResolutions(KVStore<AetherKey, AetherValue> store, int count) {
             var deadline = System.currentTimeMillis() + 3_000L;
 
-            while (writtenStates().size() < count && System.currentTimeMillis() < deadline) {
+            while (committedStates(store).values().stream().noneMatch(row -> row.lateResolutions() == count)
+                   && System.currentTimeMillis() < deadline) {
                 try {
                     Thread.sleep(20);
                 } catch (InterruptedException e) {
@@ -237,15 +264,11 @@ class ScheduledTaskRoutesInjectTest {
                 }
             }
 
-            return writtenStates();
-        }
+            var row = committedStates(store).values().iterator().next();
 
-        private List<ScheduledTaskStateValue> writtenStates() {
-            return node.commands.stream()
-                                .flatMap(List::stream)
-                                .filter(command -> command instanceof KVCommand.Put<?, ?> put && put.value() instanceof ScheduledTaskStateValue)
-                                .map(command -> (ScheduledTaskStateValue) ((KVCommand.Put<?, ?>) command).value())
-                                .toList();
+            assertEquals(count, row.lateResolutions(), "premise: the late answer was applied");
+
+            return row;
         }
     }
 
@@ -635,12 +658,32 @@ class ScheduledTaskRoutesInjectTest {
                     @SuppressWarnings("unchecked")
                     var commands = (List<KVCommand<AetherKey>>) args[0];
 
-                    store.process(store.createBatch(commands));
-                    yield Promise.success(List.of());
+                    yield Promise.success(store.process(store.createBatch(commands)));
                 }
                 default -> throw new UnsupportedOperationException("Not implemented in test proxy: " + method.getName());
             }
         );
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static KVStore<AetherKey, AetherValue> storeWithLeader() {
+        var store = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), stubKvSerializer(), stubKvDeserializer());
+
+        commit(store, (KVCommand) new KVCommand.Put<>(LeaderKey.INSTANCE, LeaderValue.leaderValue(SELF_NODE, 1)));
+
+        return store;
+    }
+
+    private static void commit(KVStore<AetherKey, AetherValue> store, KVCommand<AetherKey> command) {
+        store.process(store.createBatch(List.of(command)));
+    }
+
+    private static java.util.Map<ScheduledTaskStateKey, ScheduledTaskStateValue> committedStates(KVStore<AetherKey, AetherValue> store) {
+        var rows = new java.util.HashMap<ScheduledTaskStateKey, ScheduledTaskStateValue>();
+
+        store.forEach(ScheduledTaskStateKey.class, ScheduledTaskStateValue.class, rows::put);
+
+        return rows;
     }
 
     private static Serializer stubKvSerializer() {

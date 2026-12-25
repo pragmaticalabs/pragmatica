@@ -17,6 +17,7 @@ import org.pragmatica.aether.api.ManagementApiResponses.ScheduledTaskExecutionsB
 import org.pragmatica.aether.api.ManagementApiResponses.ScheduledTaskInjectRequest;
 import org.pragmatica.aether.api.ManagementApiResponses.ScheduledTaskInjectResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.ScheduledTaskNodeExecution;
+import org.pragmatica.aether.invoke.ScheduledClaimStore;
 import org.pragmatica.aether.invoke.ScheduledTaskManager;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry.ScheduledTask;
@@ -49,11 +50,15 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import static org.pragmatica.http.routing.PathParameter.aString;
 
 
 @SuppressWarnings("JBCT-RET-01")
 public final class ScheduledTaskRoutes implements RouteSource {
+    private static final Logger log = LoggerFactory.getLogger(ScheduledTaskRoutes.class);
     private static final Cause TASK_NOT_FOUND = Causes.cause("Scheduled task not found");
     private static final String DEV_MODE_ENV = "AETHER_INSECURE_DEV_MODE";
 
@@ -390,22 +395,20 @@ public final class ScheduledTaskRoutes implements RouteSource {
     }
 
     /// The callee's response arrived after the injected fire had been recorded as UNKNOWN, or the invoker gave the fire up.
-    /// Applied to the row as it is now, except that a row older than the fire itself (its UNKNOWN commit not yet visible)
-    /// is replaced by `written` as the base, so the sequence never goes backwards (#1723). A row that is gone has nothing
-    /// to resolve.
+    /// Written by compare-and-set on the COMMITTED row ([ScheduledClaimStore#resolveLate]), so what a newer fire committed
+    /// meanwhile stands. A row that is gone has nothing to resolve.
     private void resolveLateOutcome(ScheduledTaskStateKey stateKey,
                                     ScheduledTaskStateValue written,
                                     UnaryOperator<ScheduledTaskStateValue> resolution) {
-        stateRegistry.stateFor(stateKey)
-                     .map(row -> ScheduledTaskStateValue.resolutionBase(row, written))
-                     .map(resolution::apply)
-                     .onPresent(value -> writeLateOutcome(stateKey, value));
-    }
-
-    private void writeLateOutcome(ScheduledTaskStateKey stateKey, ScheduledTaskStateValue value) {
-        KVCommand<AetherKey> command = new KVCommand.Put<>(stateKey, value);
-
-        nodeSupplier.get().apply(List.of(command));
+        var node = nodeSupplier.get();
+        // FER: a late answer that cannot be recorded is dropped with a warning; only the old fire's counters stay
+        // incomplete, and nothing newer is lost.
+        ScheduledClaimStore.scheduledClaimStore(node.kvStore(),
+                                                node::apply)
+                           .resolveLate(stateKey, written, resolution)
+                           .onFailure(cause -> log.warn("Injected fire {} late answer not recorded, counters incomplete: {}",
+                                                        stateKey,
+                                                        cause.message()));
     }
 
     /// A fire that ended without a success. A timeout of a REMOTE fire says nothing about the callee, so its outcome is
@@ -421,16 +424,14 @@ public final class ScheduledTaskRoutes implements RouteSource {
 
         nodeSupplier.get().apply(List.of(command));
         if (cause instanceof SliceInvokerError.CompletionUnknown unknown) {
-            var fireSeq = value.fireSeq();
-
             unknown.lateOutcome()
                    .onSuccess(_ -> resolveLateOutcome(stateKey,
                                                       value,
-                                                      base -> ScheduledTaskStateValue.lateSuccessState(base, fireSeq)))
+                                                      base -> ScheduledTaskStateValue.lateSuccessState(base, value)))
                    .onFailure(late -> resolveLateOutcome(stateKey,
                                                          value,
                                                          base -> ScheduledTaskStateValue.lateFailureState(base,
-                                                                                                          fireSeq,
+                                                                                                          value,
                                                                                                           late.clientMessage())));
         }
     }

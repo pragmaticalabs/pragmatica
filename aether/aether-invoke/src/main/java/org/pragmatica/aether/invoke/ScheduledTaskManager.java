@@ -313,13 +313,15 @@ public interface ScheduledTaskManager {
         final LeaderManager leaderManager;
         /// The last row THIS manager submitted per state key. The writer is asynchronous consensus and the reader the
         /// COMMITTED registry, so for a few milliseconds after a write the committed row is older than what this manager
-        /// already decided. Every decision that builds on "the row" (the next fire's prior, a late resolution) builds on
-        /// the newer of the two by `fireSeq`, so a row in flight is never overwritten with an older fire's.
+        /// already decided. The next fire's prior builds on the newer of the two by `fireSeq`, so a row in flight is never
+        /// overwritten with an older fire's. A late resolution does not: it is a compare-and-set on the committed row.
         final Map<ScheduledTaskStateKey, ScheduledTaskStateValue> submitted = new ConcurrentHashMap<>();
         final TimeSpan completionBound;
         final ScheduledFireObserver observer;
         /// The durable half of the SINGLE-mode in-flight guard: one fire per task across leader changes (#1155).
         final ScheduledTaskClaims claims;
+        /// The committed state a late resolution is written to (#3857).
+        final ScheduledClaimStore claimStore;
 
         static final String FIRE_LEADERSHIP_LOST = "leadership-lost";
 
@@ -371,6 +373,7 @@ public interface ScheduledTaskManager {
             this.leaderManager = leaderManager;
             this.completionBound = completionBound;
             this.observer = observer;
+            this.claimStore = claimStore;
             this.claims = new ScheduledTaskClaims(claimStore, self, leaderManager, completionBound, Time::millis);
             this.dormant = new Dormant(this);
             this.following = new Following(this);
@@ -502,6 +505,15 @@ public interface ScheduledTaskManager {
         void submit(ScheduledTaskStateKey key, ScheduledTaskStateValue value) {
             submitted.put(key, value);
             stateWriter.accept(new KVCommand.Put<>(key, value));
+        }
+
+        /// A late answer was committed. The submitted row follows it unless this manager has submitted another one since.
+        void committedLate(ScheduledTaskStateKey key, ScheduledClaimStore.LateResolved late) {
+            submitted.merge(key,
+                            late.resolved(),
+                            (own, resolved) -> own.equals(late.expected()) || own.equals(late.base())
+                                               ? resolved
+                                               : own);
         }
     }
 
@@ -1025,17 +1037,16 @@ public interface ScheduledTaskManager {
                                              long firedAt) {
             if (cause instanceof SliceInvokerError.CompletionUnknown unknown) {
                 var written = writeUnknownOutcomeState(ctx, task, holder, cause.message(), nextFireAt, firedAt);
-                var fireSeq = written.fireSeq();
 
                 unknown.lateOutcome()
                        .onSuccess(_ -> resolveLate(ctx,
                                                    task,
                                                    written,
-                                                   base -> ScheduledTaskStateValue.lateSuccessState(base, fireSeq)))
+                                                   base -> ScheduledTaskStateValue.lateSuccessState(base, written)))
                        .onFailure(late -> resolveLate(ctx,
                                                       task,
                                                       written,
-                                                      base -> lateFailure(task, base, fireSeq, late)));
+                                                      base -> lateFailure(task, base, written, late)));
             } else {
                 handleTaskFailure(ctx, task, holder, cause.message(), nextFireAt, firedAt);
             }
@@ -1043,14 +1054,14 @@ public interface ScheduledTaskManager {
 
         private static ScheduledTaskStateValue lateFailure(ScheduledTask task,
                                                            ScheduledTaskStateValue base,
-                                                           int fireSeq,
+                                                           ScheduledTaskStateValue written,
                                                            Cause late) {
             log.warn("Scheduled task {}.{} failed (late response): {}",
                      task.configSection(),
                      task.methodName().name(),
                      late.message());
 
-            return ScheduledTaskStateValue.lateFailureState(base, fireSeq, late.message());
+            return ScheduledTaskStateValue.lateFailureState(base, written, late.message());
         }
 
         private static void handleTaskFailure(Context ctx,
@@ -1069,8 +1080,9 @@ public interface ScheduledTaskManager {
         /// The state writes of a fire's own outcome (success, failure, unknown) are bound to the claim the fire took (`holder`):
         /// the applier refuses one made after a newer acquisition is committed, so a superseded fire cannot overwrite the
         /// row of the fire that replaced it (#1155). The late resolution of an UNKNOWN outcome ([#resolveLate]) is not bound,
-        /// on purpose: it normally arrives after the claim has moved on, and it resolves its own fire's counters without
-        /// touching the newest fire's outcome.
+        /// on purpose: it normally arrives after the claim has moved on. It is a compare-and-set on the committed row instead
+        /// ([ScheduledClaimStore#resolveLate]). Accepted limit: a later normal write by the new leader built on the
+        /// pre-late-answer row may drop the old fire's counters; nothing newer is lost.
         private static void writeSuccessState(Context ctx,
                                               ScheduledTask task,
                                               Option<String> holder,
@@ -1126,38 +1138,34 @@ public interface ScheduledTaskManager {
             return value;
         }
 
-        /// A late answer for the fire that wrote `written`. Applied to the newer, by `fireSeq`, of the committed row and the
-        /// last row this manager submitted ([ScheduledTaskStateValue#resolutionBase]): a newer fire's outcome stands (see
-        /// [ScheduledTaskStateValue#lateSuccessState]) even while its row is still in flight, and the sequence never goes
-        /// backwards. A row that is gone (the task was removed) has nothing to resolve.
+        /// A late answer for the fire that wrote `written`, applied to the COMMITTED row by compare-and-set, never to the last
+        /// row this manager submitted ([ScheduledClaimStore#resolveLate]): a newer fire's outcome and counters stand. A row
+        /// that is gone (the task was removed) has nothing to resolve.
         private static void resolveLate(Context ctx,
                                         ScheduledTask task,
                                         ScheduledTaskStateValue written,
                                         UnaryOperator<ScheduledTaskStateValue> resolution) {
             var key = stateKeyFor(ctx, task);
-
-            ctx.stateReader.apply(key)
-                           .map(row -> ScheduledTaskStateValue.resolutionBase(row,
-                                                                              Option.option(ctx.submitted.get(key)).or(written)))
-                           .onPresent(base -> writeResolved(ctx,
-                                                            task,
-                                                            key,
-                                                            base,
-                                                            resolution.apply(base)));
+            // FER: a late answer that cannot be recorded is dropped with a warning. It is not retried past the store's own
+            // rounds: only the old fire's counters stay incomplete, and nothing newer is lost.
+            ctx.claimStore.resolveLate(key, written, resolution)
+                          .onSuccess(applied -> applied.onPresent(row -> lateRecorded(ctx, task, key, row)))
+                          .onFailure(cause -> log.warn("Scheduled task {}.{} late answer not recorded, counters incomplete: {}",
+                                                       task.configSection(),
+                                                       task.methodName().name(),
+                                                       cause.message()));
         }
 
-        private static void writeResolved(Context ctx,
-                                          ScheduledTask task,
-                                          ScheduledTaskStateKey key,
-                                          ScheduledTaskStateValue base,
-                                          ScheduledTaskStateValue resolved) {
-            if (base.outcomeUnknown() && !resolved.outcomeUnknown()) {
+        private static void lateRecorded(Context ctx,
+                                         ScheduledTask task,
+                                         ScheduledTaskStateKey key,
+                                         ScheduledClaimStore.LateResolved applied) {
+            ctx.committedLate(key, applied);
+            if (applied.base().outcomeUnknown() && !applied.resolved().outcomeUnknown()) {
                 log.info("Scheduled task {}.{} outcome known again: the unknown fire was answered late",
                          task.configSection(),
                          task.methodName().name());
             }
-
-            ctx.submit(key, resolved);
         }
 
         /// The task is gone: an open UNKNOWN condition ends with it, so a task registered again under the same key starts

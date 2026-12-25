@@ -4,8 +4,10 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.invoke;
 
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -23,10 +25,15 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.consensus.leader.LeaderNotification;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.FrameworkCodecs;
@@ -149,6 +156,12 @@ class ScheduledTaskManagerLateRaceTest {
         var key = ScheduledTaskStateKey.scheduledTaskStateKey("cache", artifact, method, self);
         var committed = new ConcurrentHashMap<ScheduledTaskStateKey, ScheduledTaskStateValue>();
         var submitted = new CopyOnWriteArrayList<ScheduledTaskStateValue>();
+        var inFlight = new CopyOnWriteArrayList<ScheduledTaskStateValue>();
+        // consensus applies what was submitted earlier first: the compare-and-set of the late answer sees those rows
+        var store = new ScheduledTaskManagerTest.MapStateClaimStore(ScheduledClaimStore.inMemory(),
+                                                                    committed,
+                                                                    () -> inFlight.forEach(row -> committed.put(key, row)),
+                                                                    submitted::add);
         org.pragmatica.lang.Cause boom = () -> "fire 2 failed";
         Consumer<KVCommand<AetherKey>> writer = command -> {
             if (command instanceof KVCommand.Put<AetherKey, ?> put && put.value() instanceof ScheduledTaskStateValue value) {
@@ -158,6 +171,7 @@ class ScheduledTaskManagerLateRaceTest {
                     stub.unknownWithLateOutcome.set(false);
                     stub.setCompletionFailure(Option.some(boom));
                 } else if (submitted.size() == 2) {
+                    inFlight.add(value);
                     stub.lateOutcomes.getFirst()
                                      .succeed(Unit.unit());
                 }
@@ -168,7 +182,10 @@ class ScheduledTaskManagerLateRaceTest {
                                                                 self,
                                                                 writer,
                                                                 k -> Option.option(committed.get(k)),
-                                                                new ScheduledTaskManagerTest.TestLeaderManager(self));
+                                                                new ScheduledTaskManagerTest.TestLeaderManager(self),
+                                                                ScheduledTaskManager.DEFAULT_COMPLETION_BOUND,
+                                                                ScheduledFireObserver.NONE,
+                                                                store);
 
         stub.unknownWithLateOutcome.set(true);
         registry.onScheduledTaskPut(new ValuePut<>(new KVCommand.Put<>(ScheduledTaskKey.scheduledTaskKey("cache",
@@ -226,10 +243,17 @@ class ScheduledTaskManagerLateRaceTest {
                                                   1,
                                                   0));
         var submitted = new CopyOnWriteArrayList<ScheduledTaskStateValue>();
+        var inFlight = new CopyOnWriteArrayList<ScheduledTaskStateValue>();
+        // consensus applies what was submitted earlier first: the compare-and-set of the late answer sees those rows
+        var store = new ScheduledTaskManagerTest.MapStateClaimStore(ScheduledClaimStore.inMemory(),
+                                                                    committed,
+                                                                    () -> inFlight.forEach(row -> committed.put(key, row)),
+                                                                    submitted::add);
         Consumer<KVCommand<AetherKey>> writer = command -> {
             if (command instanceof KVCommand.Put<AetherKey, ?> put && put.value() instanceof ScheduledTaskStateValue value) {
                 submitted.add(value);
                 if (submitted.size() == 1) {
+                    inFlight.add(value);
                     // the callee's response arrives just after the timeout, before this Put commits
                     stub.lateOutcomes.getLast()
                                      .succeed(Unit.unit());
@@ -241,7 +265,10 @@ class ScheduledTaskManagerLateRaceTest {
                                                                 self,
                                                                 writer,
                                                                 k -> Option.option(committed.get(k)),
-                                                                new ScheduledTaskManagerTest.TestLeaderManager(self));
+                                                                new ScheduledTaskManagerTest.TestLeaderManager(self),
+                                                                ScheduledTaskManager.DEFAULT_COMPLETION_BOUND,
+                                                                ScheduledFireObserver.NONE,
+                                                                store);
 
         stub.unknownWithLateOutcome.set(true);
         registry.onScheduledTaskPut(new ValuePut<>(new KVCommand.Put<>(ScheduledTaskKey.scheduledTaskKey("cache",
@@ -273,9 +300,9 @@ class ScheduledTaskManagerLateRaceTest {
         assertThat(resolved.lastOutcome()).as("fire 6 is the newest").isEqualTo(ScheduledTaskStateValue.OUTCOME_SUCCESS);
     }
 
-    /// A fire of the old leader is UNKNOWN; its late answer is turned into a state write while the old leader has not seen
-    /// anything newer, and that write is applied only after a new leader acquired the claim, ran and recorded its own fire.
-    /// Claims and state rows go through one cluster applier.
+    /// A fire of the old leader is UNKNOWN; its late answer is turned into a compare-and-set while the old leader has not
+    /// seen anything newer, and that is applied only after a new leader acquired the claim, ran and recorded its own fire.
+    /// The swap is refused, and built again on the row as it then is. Claims and state rows go through one cluster applier.
     @Test
     void lateAnswer_appliedAfterANewerAcquisition_keepsTheNewerFiresOutcomeAndCounters() throws Exception {
         var oldNode = new NodeId("node-old");
@@ -288,17 +315,23 @@ class ScheduledTaskManagerLateRaceTest {
         var codec = FrameworkCodecs.frameworkCodecs();
         var applier = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), codec, codec);
         var store = ScheduledClaimStore.over(applier);
-        var heldLate = new CopyOnWriteArrayList<KVCommand<AetherKey>>();
-        Consumer<KVCommand<AetherKey>> oldWriter = command -> {
-            if (isLateResolution(command)) {
-                heldLate.add(command);
-            } else {
-                store.write(command);
+        var holding = new AtomicBoolean(true);
+        var heldLate = new CopyOnWriteArrayList<HeldSwap>();
+        var oldStore = ScheduledClaimStore.scheduledClaimStore(applier, commands -> {
+            if (holding.get() && isStateSwap(commands.getFirst())) {
+                var pending = Promise.<List<Object>>promise();
+                heldLate.add(new HeldSwap(commands, pending));
+
+                return pending;
             }
-        };
+
+            return Promise.success(process(applier, commands));
+        });
         var oldStub = new ScheduledTaskManagerTest.StubSliceInvoker(new CopyOnWriteArrayList<>(), Option.none());
         var oldRegistry = ScheduledTaskRegistry.scheduledTaskRegistry();
-        var oldLeader = singleModeManager(oldRegistry, oldStub, oldNode, oldWriter, applier, store);
+        var oldLeader = singleModeManager(oldRegistry, oldStub, oldNode, store::write, applier, oldStore);
+
+        commitLeader(applier, oldNode, 1);
 
         oldStub.unknownWithLateOutcome.set(true);
         startSingleModeTask(oldRegistry, oldLeader, taskKey, oldNode);
@@ -311,6 +344,7 @@ class ScheduledTaskManagerLateRaceTest {
         var newRegistry = ScheduledTaskRegistry.scheduledTaskRegistry();
         var newLeader = singleModeManager(newRegistry, newStub, newNode, store::write, applier, store);
 
+        commitLeader(applier, newNode, 2);
         newStub.setCompletionFailure(Option.some(() -> "newer fire failed"));
         startSingleModeTask(newRegistry, newLeader, taskKey, newNode);
         awaitUntil(() -> applier.getTyped(stateKey, ScheduledTaskStateValue.class)
@@ -323,7 +357,11 @@ class ScheduledTaskManagerLateRaceTest {
         assertThat(newer.lastOutcome()).as("premise: the newer fire failed")
                   .isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
         assertThat(newerClaim.holder()).as("premise: the new leader acquired the claim").isEqualTo(newNode);
-        store.write(heldLate.getFirst());
+        holding.set(false);
+        heldLate.getFirst().apply(applier);
+        awaitUntil(() -> applier.getTyped(stateKey, ScheduledTaskStateValue.class)
+                                .map(row -> row.lateResolutions() > newer.lateResolutions())
+                                .or(false));
         var after = applier.getTyped(stateKey, ScheduledTaskStateValue.class).unwrap();
 
         assertThat(applier.getTyped(claimKey, ScheduledTaskClaimValue.class).unwrap()).isEqualTo(newerClaim);
@@ -344,10 +382,45 @@ class ScheduledTaskManagerLateRaceTest {
                                    newer.lateResolutions() + 1);
     }
 
-    private static boolean isLateResolution(KVCommand<AetherKey> command) {
-        return command instanceof KVCommand.Put<AetherKey, ?> put
-               && put.value() instanceof ScheduledTaskStateValue value
-               && value.lateResolutions() > 0;
+    /// A newer fire whose writer never saw the older one's UNKNOWN takes the same number; its outcome still stands.
+    @Test
+    void lateAnswer_onARowWhoseNewerFireReusedTheNumber_leavesThatFiresOutcomeAlone() {
+        var fired = ScheduledTaskStateValue.unknownOutcomeState(Option.none(), 0L, 100L);
+        var newer = ScheduledTaskStateValue.failureState(Option.none(), 0L, 200L, "newer fire failed");
+        var resolved = ScheduledTaskStateValue.lateSuccessState(newer, fired);
+
+        assertThat(newer.fireSeq()).as("premise: the number is reused").isEqualTo(fired.fireSeq());
+        assertThat(resolved.lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
+        assertThat(resolved.consecutiveFailures()).isEqualTo(newer.consecutiveFailures());
+        assertThat(resolved.totalExecutions()).isEqualTo(newer.totalExecutions() + 1);
+        assertThat(resolved.lateResolutions()).isEqualTo(newer.lateResolutions() + 1);
+    }
+
+    private record HeldSwap(List<KVCommand<AetherKey>> commands, Promise<List<Object>> pending) {
+        void apply(KVStore<AetherKey, AetherValue> applier) {
+            pending.succeed(process(applier, commands));
+        }
+    }
+
+    private static boolean isStateSwap(KVCommand<AetherKey> command) {
+        return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
+               && transaction.key() instanceof ScheduledTaskStateKey;
+    }
+
+    private static List<Object> process(KVStore<AetherKey, AetherValue> applier, List<KVCommand<AetherKey>> commands) {
+        synchronized (applier) {
+            return applier.process(new Batch<>(Batch.Id.randomId(),
+                                               commands.stream().map(_ -> CorrelationId.randomCorrelationId()).toList(),
+                                               System.nanoTime(),
+                                               commands));
+        }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void commitLeader(KVStore<AetherKey, AetherValue> applier, NodeId leader, long view) {
+        var put = (KVCommand) new KVCommand.Put<>(LeaderKey.INSTANCE, LeaderValue.leaderValue(leader, view));
+
+        process(applier, List.of((KVCommand<AetherKey>) put));
     }
 
     private static ScheduledTaskManager singleModeManager(ScheduledTaskRegistry registry,

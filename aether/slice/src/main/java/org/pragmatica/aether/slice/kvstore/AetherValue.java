@@ -1228,16 +1228,19 @@ public sealed interface AetherValue {
                                                         0));
         }
 
-        /// The row a resolution is applied to: the newer, by `fireSeq`, of the committed `row` and `submitted`, the last row
-        /// the resolving manager itself wrote (the submitted one on a tie: it carries every write since). The writer is
-        /// asynchronous, so the committed row can lag what the manager has already decided: before the commit of this
-        /// fire's own UNKNOWN, or of a NEWER fire's outcome. Applying the resolution to the lagging row would write the
-        /// sequence BACKWARDS and, for an older fire's answer, overwrite the newer fire's outcome.
-        public static ScheduledTaskStateValue resolutionBase(ScheduledTaskStateValue row,
-                                                             ScheduledTaskStateValue submitted) {
-            return row.fireSeq() > submitted.fireSeq()
-                   ? row
-                   : submitted;
+        /// The row the late answer of the fire that wrote `fired` is applied to: the `committed` row, unless it predates that
+        /// fire (its own UNKNOWN commit is not visible yet), where `fired` stands in so the sequence never goes backwards.
+        public static ScheduledTaskStateValue resolutionBase(ScheduledTaskStateValue committed,
+                                                             ScheduledTaskStateValue fired) {
+            return committed.fireSeq() < fired.fireSeq() && committed.newestFireAt() < fired.newestFireAt()
+                   ? fired
+                   : committed;
+        }
+
+        /// Whether the newest fire recorded here is the one `fired` recorded. The number alone does not say: a newer fire
+        /// whose writer never saw that UNKNOWN takes the same number, so the start time is compared too.
+        private boolean newestIs(ScheduledTaskStateValue fired) {
+            return fireSeq == fired.fireSeq && newestFireAt == fired.newestFireAt;
         }
 
         /// The task was removed while its newest fire was unknown: the condition ends with the task, so a task registered
@@ -1267,13 +1270,14 @@ public sealed interface AetherValue {
                                                base.lateResolutions());
         }
 
-        /// The fire numbered `fireSeq`, recorded as UNKNOWN, was answered LATE with success (#1723): it was an execution
+        /// The fire that wrote `fired`, recorded as UNKNOWN, was answered LATE with success (#1723): it was an execution
         /// after all. It is counted in `totalExecutions` and `lateResolutions`. When it is still the NEWEST fire it also
         /// becomes the last outcome and resets the failure streak, as any success does; when a newer fire has been
         /// recorded since, that fire's outcome stands.
-        public static ScheduledTaskStateValue lateSuccessState(ScheduledTaskStateValue base, int fireSeq) {
+        public static ScheduledTaskStateValue lateSuccessState(ScheduledTaskStateValue base,
+                                                               ScheduledTaskStateValue fired) {
             var now = System.currentTimeMillis();
-            var newest = base.fireSeq() == fireSeq;
+            var newest = base.newestIs(fired);
 
             return new ScheduledTaskStateValue(newest
                                                ? now
@@ -1295,14 +1299,14 @@ public sealed interface AetherValue {
                                                base.lateResolutions() + 1);
         }
 
-        /// The fire numbered `fireSeq`, recorded as UNKNOWN, was answered LATE with a failure (#1723): a failure after all.
+        /// The fire that wrote `fired`, recorded as UNKNOWN, was answered LATE with a failure (#1723): a failure after all.
         /// It is counted in `lateResolutions`. When it is still the NEWEST fire it also becomes the last outcome and
         /// extends the streak; when a newer fire has been recorded since, that fire's outcome and the streak stand.
         public static ScheduledTaskStateValue lateFailureState(ScheduledTaskStateValue base,
-                                                               int fireSeq,
+                                                               ScheduledTaskStateValue fired,
                                                                String failureMessage) {
             var now = System.currentTimeMillis();
-            var newest = base.fireSeq() == fireSeq;
+            var newest = base.newestIs(fired);
 
             return new ScheduledTaskStateValue(newest
                                                ? now

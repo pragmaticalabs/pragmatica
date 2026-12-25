@@ -12,8 +12,10 @@ import org.pragmatica.aether.invoke.ScheduledTaskRegistry.ScheduledTask;
 import org.pragmatica.aether.slice.ExecutionMode;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskStateKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskClaimKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskStateValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskClaimValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.VersionFenced;
@@ -112,6 +114,18 @@ class ScheduledTaskClaimsTest {
             public Promise<Unit> write(KVCommand<AetherKey> command) {
                 return Causes.cause("consensus unavailable").promise();
             }
+
+            @Override
+            public Option<ScheduledTaskStateValue> readState(ScheduledTaskStateKey key) {
+                return store.readState(key);
+            }
+
+            @Override
+            public Promise<Boolean> replaceState(ScheduledTaskStateKey key,
+                                                 ScheduledTaskStateValue expected,
+                                                 ScheduledTaskStateValue replacement) {
+                return store.replaceState(key, expected, replacement);
+            }
         };
 
         assertThat(claimsOf(A, failing).acquire(SINGLE).await().unwrap().isPresent()).isFalse();
@@ -131,6 +145,18 @@ class ScheduledTaskClaimsTest {
                 return failRelease.get()
                        ? Causes.cause("consensus unavailable").promise()
                        : store.write(command);
+            }
+
+            @Override
+            public Option<ScheduledTaskStateValue> readState(ScheduledTaskStateKey key) {
+                return store.readState(key);
+            }
+
+            @Override
+            public Promise<Boolean> replaceState(ScheduledTaskStateKey key,
+                                                 ScheduledTaskStateValue expected,
+                                                 ScheduledTaskStateValue replacement) {
+                return store.replaceState(key, expected, replacement);
             }
         };
         var a = claimsOf(A, flaky);

@@ -338,8 +338,8 @@ public sealed interface SliceRuntimeAssembly {
                                                                              ScheduledTaskManager.DEFAULT_COMPLETION_BOUND,
                                                                              ScheduledFireAnnouncer.scheduledFireAnnouncer(config.self(),
                                                                                                                            delegateRouter::route),
-                                                                             scheduledClaimStore(kvStore,
-                                                                                                 switchableCluster));
+                                                                             ScheduledClaimStore.scheduledClaimStore(kvStore,
+                                                                                                                     switchableCluster::apply));
         // #273 item 1: resolve the drain hook now the manager exists. `DrainProcedure.initiate` runs this
         // once at the INACTIVE->DRAINING CAS, for every trigger (QUORUM_LOSS, CORE_ABSENCE, COMMANDED).
         scheduledTaskDrainHookRef.set(scheduledTaskManager::onDrainInitiated);
@@ -457,27 +457,6 @@ public sealed interface SliceRuntimeAssembly {
     /// carries no source TOML), is the built-in default (ON). The section was validated at apply, so a failure here means a document committed
     /// before validation existed; automatic rollback is then OFF — never take a destructive action on a policy
     /// that cannot be read — and the failure is logged.
-    /// The SINGLE-mode scheduled-task claims live in committed cluster state (#1155): read from this node's applied store, written
-    /// through consensus. A write resolves once applied; one the applier refused (VersionFenced) resolves too, so the scheduler
-    /// confirms every claim write by reading the row back.
-    private static ScheduledClaimStore scheduledClaimStore(KVStore<AetherKey, AetherValue> kvStore,
-                                                           SwitchableClusterNode<KVCommand<AetherKey>> cluster) {
-        return new ScheduledClaimStore() {
-            @Override
-            public Option<AetherValue.ScheduledTaskClaimValue> read(AetherKey.ScheduledTaskClaimKey key) {
-                return kvStore.get(key)
-                              .filter(AetherValue.ScheduledTaskClaimValue.class::isInstance)
-                              .map(AetherValue.ScheduledTaskClaimValue.class::cast);
-            }
-
-            @Override
-            public Promise<Unit> write(KVCommand<AetherKey> command) {
-                return cluster.apply(List.of(command))
-                              .mapToUnit();
-            }
-        };
-    }
-
     /// The forward filter's narrowing (#2936): a core forwards only to [`MembershipFsm#forwardableMembers`] (reachable
     /// minus peers reporting quorum loss); a worker narrows through its endpoint directory, which reads the same set.
     /// The connected-peer set is read only on the worker path.

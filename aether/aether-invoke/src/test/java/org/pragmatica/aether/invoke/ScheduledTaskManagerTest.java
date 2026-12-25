@@ -21,6 +21,7 @@ import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry.ScheduledTask;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskClaimKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskPauseKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskPauseValue;
@@ -28,6 +29,7 @@ import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
 import org.pragmatica.aether.slice.kvstore.KvstoreCodecsSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskStateKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskStateValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskClaimValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
@@ -100,7 +102,10 @@ class ScheduledTaskManagerTest {
                                                             self,
                                                             stateWriter,
                                                             key -> Option.option(stateMap.get(key)),
-                                                            leaderManager);
+                                                            leaderManager,
+                                                            ScheduledTaskManager.DEFAULT_COMPLETION_BOUND,
+                                                            ScheduledFireObserver.NONE,
+                                                            MapStateClaimStore.over(stateMap));
     }
 
     @AfterEach
@@ -1206,6 +1211,47 @@ class ScheduledTaskManagerTest {
 
     private void awaitTrue(BooleanSupplier condition, long timeoutMs) {
         time.until(condition, timeSpan(timeoutMs).millis());
+    }
+
+
+    /// Claims in a private applier, outcome rows in the map the test's state writer fills, so the compare-and-set of a late
+    /// answer runs against the rows the test reads. `beforeSwap` applies what was submitted earlier, as consensus would.
+    record MapStateClaimStore(ScheduledClaimStore claims,
+                              Map<ScheduledTaskStateKey, ScheduledTaskStateValue> rows,
+                              Runnable beforeSwap,
+                              Consumer<ScheduledTaskStateValue> swapped) implements ScheduledClaimStore {
+        static MapStateClaimStore over(Map<ScheduledTaskStateKey, ScheduledTaskStateValue> rows) {
+            return new MapStateClaimStore(ScheduledClaimStore.inMemory(), rows, () -> {}, row -> {});
+        }
+
+        @Override
+        public Option<ScheduledTaskClaimValue> read(ScheduledTaskClaimKey key) {
+            return claims.read(key);
+        }
+
+        @Override
+        public Promise<Unit> write(KVCommand<AetherKey> command) {
+            return claims.write(command);
+        }
+
+        @Override
+        public Option<ScheduledTaskStateValue> readState(ScheduledTaskStateKey key) {
+            return Option.option(rows.get(key));
+        }
+
+        @Override
+        public Promise<Boolean> replaceState(ScheduledTaskStateKey key,
+                                             ScheduledTaskStateValue expected,
+                                             ScheduledTaskStateValue replacement) {
+            beforeSwap.run();
+            var replaced = rows.replace(key, expected, replacement);
+
+            if (replaced) {
+                swapped.accept(replacement);
+            }
+
+            return Promise.success(replaced);
+        }
     }
 
     /// Minimal stub implementing only the invoke methods used by ScheduledTaskManager.
