@@ -18,7 +18,6 @@ import java.util.function.Supplier;
 import org.pragmatica.aether.api.AlertManager;
 import org.pragmatica.aether.api.ClusterEvent;
 import org.pragmatica.aether.api.ClusterEventAggregator;
-import org.pragmatica.aether.deployment.cluster.ClusterDeploymentManager;
 import org.pragmatica.aether.deployment.cluster.ClusterReplication;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
 import org.pragmatica.aether.deployment.cluster.DrainReason;
@@ -78,7 +77,6 @@ public sealed interface ClusterEventsAssembly {
     record EventAggregatorInputs(AetherNodeConfig config,
                                  KVStore<AetherKey, AetherValue> kvStore,
                                  HlcClock hlcClock,
-                                 ClusterDeploymentManager clusterDeploymentManager,
                                  BooleanSupplier isLeaderSupplier,
                                  ClusterTopologyManager clusterTopologyManager,
                                  Consumer<Supplier<ScheduledFuture<?>>> defer) {}
@@ -98,7 +96,6 @@ public sealed interface ClusterEventsAssembly {
         var config = in.config();
         var kvStore = in.kvStore();
         var hlcClock = in.hlcClock();
-        var clusterDeploymentManager = in.clusterDeploymentManager();
         var isLeaderSupplier = in.isLeaderSupplier();
         var clusterTopologyManager = in.clusterTopologyManager();
         var defer = in.defer();
@@ -163,8 +160,6 @@ public sealed interface ClusterEventsAssembly {
         var operatorWarningSink = operatorWarningSink(eventAggregator, kvStore::isReplaying);
         // #2062: an instance whose termination the CTM cannot confirm after its bounded retries is an operator event.
         clusterTopologyManager.setOperatorWarningSink(operatorWarningSink);
-        // #1109: the leader's committed-target gate reports a LOAD it has refused past the bound to THIS node's event log.
-        clusterDeploymentManager.setOperatorWarningSink(operatorWarningSink);
         // #2062: the marks of retired nodes whose termination is unconfirmed live in the replicated store, so a new leader inherits them.
         clusterTopologyManager.setUnconfirmedMarks(() -> {
             var marks = new HashMap<NodeId, AetherValue.UnconfirmedTerminationValue>();
@@ -446,7 +441,7 @@ public sealed interface ClusterEventsAssembly {
                                OperatorWarningCode.CLUSTER_EVENTS_REGISTRATION_REFUSED,
                                "system:cluster-events",
                                "system:cluster-events was not registered: {} — correct [replication.cluster_events] and re-apply the cluster config",
-                               cause.message());
+                               cause);
         alertManager.injectLocal(OperatorWarningCode.CLUSTER_EVENTS_REGISTRATION_REFUSED.code(),
                                  "CRITICAL",
                                  "system:cluster-events was not registered: " + cause.message()

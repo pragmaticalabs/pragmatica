@@ -60,7 +60,7 @@ class RoutesTest {
         return AppBlueprintValue.appBlueprintValue(expanded,
                                                    registerOnly,
                                                    attempt,
-                                                   Map.of(ORDERS, List.of(routes)));
+                                                   Map.of(ORDERS, List.of(routes)), 1L);
     }
 
     private static Option<AetherValue> committed(FsmHarness h, DeclaredRoute route) {
@@ -244,7 +244,7 @@ class RoutesTest {
         return AppBlueprintValue.appBlueprintValue(expanded,
                                                    false,
                                                    attempt,
-                                                   Map.of(ORDERS, List.of(routes)));
+                                                   Map.of(ORDERS, List.of(routes)), 1L);
     }
 
     private static Option<String> ownerOf(FsmHarness h, DeclaredRoute route) {

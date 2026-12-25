@@ -187,7 +187,7 @@ public final class DelegatedStorageAdapter {
         degrade.degraded(OperatorWarningCode.STORAGE_MAINTENANCE_NOT_STARTED,
                          "Leader-pinned storage maintenance (demotion, garbage collection) could not be started: {}; "
                         + "it is retried on the next maintenance ticks and on the next leader election",
-                         cause.message());
+                         cause);
     }
 
     private void stopPartiallyActivated(Result<Unit> demotion, Result<Unit> collector) {
@@ -235,7 +235,7 @@ public final class DelegatedStorageAdapter {
         degrade.degraded(OperatorWarningCode.STORAGE_MAINTENANCE_NOT_STOPPED,
                          "Leader-pinned storage maintenance (demotion, garbage collection) could not be stopped: {}; it keeps "
                         + "running on a node that is not the leader and is retried on the next maintenance ticks",
-                         cause.message());
+                         cause);
     }
 
     public boolean isActive() {

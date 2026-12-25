@@ -43,7 +43,7 @@ class EngineMarkerGuardStaleTimerTest {
     void aTimerOfACancelledWindow_doesNotEndTheNextWindow() {
         var clock = new Captured();
         var exits = Collections.synchronizedList(new ArrayList<String>());
-        var guard = EngineMarkerGuard.engineMarkerGuard(DeploymentEngine.FSM2, SELF, 13_000L, new EngineMarkerGuard.Reader() {
+        var guard = EngineMarkerGuard.engineMarkerGuard(SELF, 13_000L, new EngineMarkerGuard.Reader() {
             @Override
             public Option<DeploymentEngineValue> marker() {
                 return marker;

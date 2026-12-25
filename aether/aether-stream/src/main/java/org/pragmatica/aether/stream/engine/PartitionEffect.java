@@ -18,6 +18,9 @@ import org.pragmatica.lang.Option;
 
 /// What a step asks its executor to do (streams spec 5.1). The executor resolves each [StorageId] to a node when it sends; when there is
 /// none it sends nothing, and reports nothing back that could be read as a removal (see [PartitionState]).
+///
+/// **Order.** The effects of a step run in the order given, each finished before the next one starts and before the next step of the partition
+/// runs. An effect on the storage that fails stops the partition: a later step would build on a log that does not exist.
 public sealed interface PartitionEffect {
     /// Append the admitted request `requestId` to the local log from `firstOffset` under `epoch`, then sync it.
     record AppendLocal(long requestId, OwnerEpoch epoch, long firstOffset, List<RawRecord> records) implements PartitionEffect {
@@ -30,6 +33,25 @@ public sealed interface PartitionEffect {
                                               long firstOffset,
                                               List<RawRecord> records) {
             return new AppendLocal(requestId, epoch, firstOffset, records);
+        }
+    }
+
+    /// Write the owner's `records`, with the offsets and epochs they carry, at the end of the local log, then sync it. The sync is reported under
+    /// `epoch`, the one this copy follows, which is not always the one that wrote the records.
+    record StoreCopy(OwnerEpoch epoch, List<StoredRecord> records) implements PartitionEffect {
+        public StoreCopy {
+            records = List.copyOf(records);
+        }
+
+        public static StoreCopy storeCopy(OwnerEpoch epoch, List<StoredRecord> records) {
+            return new StoreCopy(epoch, records);
+        }
+    }
+
+    /// Drop every local record and continue the log at `lowOffset`. `lastEpoch` is the epoch of the record before it, none when there is none.
+    record RestartLocal(long lowOffset, Option<OwnerEpoch> lastEpoch) implements PartitionEffect {
+        public static RestartLocal restartLocal(long lowOffset, Option<OwnerEpoch> lastEpoch) {
+            return new RestartLocal(lowOffset, lastEpoch);
         }
     }
 
@@ -63,9 +85,18 @@ public sealed interface PartitionEffect {
     }
 
     /// Tell owner `to` that this copy is durable up to `durableOffset`.
-    record SendReplicaAck(OwnerEpoch epoch, StorageId to, long durableOffset) implements PartitionEffect {
-        public static SendReplicaAck sendReplicaAck(OwnerEpoch epoch, StorageId to, long durableOffset) {
-            return new SendReplicaAck(epoch, to, durableOffset);
+    /// Before it sends, the executor makes `promisedOffset` durable together with `epoch` and the history of the log, in one write; after a
+    /// restart the log is built with that history. A log that then ends below the promise is how the copy knows that it lost records; with
+    /// a history taken from the surviving records, the promise would be cut to their end without a report.
+    ///
+    /// The executor stores the promise as given, never the maximum of it and the stored one: an alignment lowers it rightly. It is above
+    /// `durableOffset` when the copy was refilled and is not yet back at what it once acknowledged.
+    record SendReplicaAck(OwnerEpoch epoch, StorageId to, long durableOffset, long promisedOffset) implements PartitionEffect {
+        public static SendReplicaAck sendReplicaAck(OwnerEpoch epoch,
+                                                    StorageId to,
+                                                    long durableOffset,
+                                                    long promisedOffset) {
+            return new SendReplicaAck(epoch, to, durableOffset, promisedOffset);
         }
     }
 
@@ -129,6 +160,8 @@ public sealed interface PartitionEffect {
     }
 
     /// Discard the local log of a lost copy, once its removal from the in-sync set was applied here.
+    /// The promise of the copy stays, and the epoch history of its log with it: an expand may still commit on the strength of an ack sent before,
+    /// and only the history tells whether a later epoch replaced the promised records. No step emits this effect yet.
     record DiscardLocal() implements PartitionEffect {
         public static DiscardLocal discardLocal() {
             return new DiscardLocal();
