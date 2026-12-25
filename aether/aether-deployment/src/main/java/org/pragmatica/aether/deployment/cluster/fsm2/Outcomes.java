@@ -378,7 +378,10 @@ public sealed interface Outcomes {
                                                                            value.blueprint().id())))
                              .or(() -> overtakerWitnesses(m, blueprint, putBack));
 
-        unrestored.onPresent(told -> ctx.warn(NOTHING_RESTORED, id.asString(), told));
+        unrestored.onPresent(told -> ctx.warn(NOTHING_RESTORED,
+                                              id.asString(),
+                                              told)
+                                        .emit(ClusterEffect.LogWarning.logWarning(told)));
         Outbox.direct(m,
                       TxDraft.draft(SubmitKind.ROLLBACK, new AppBlueprintKey(id), mutations).withGuards(witnesses));
 

@@ -1851,6 +1851,7 @@ class RebuildEquivalenceTest {
         assertThat(h.warns("rollback-restored-nothing")).containsExactly(new ClusterEffect.Warn("rollback-restored-nothing",
                                                                                                "org.example:app:1.0.0",
                                                                                                told));
+        assertThat(h.effects(ClusterEffect.LogWarning.class)).extracting(ClusterEffect.LogWarning::message).containsExactly(told);
         assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo("apply-deadline-exceeded; " + told);
         assertThat(outcomeOf(h, "0.9.0").cause()).as("the first publish, which named no predecessor").isEqualTo("apply-deadline-exceeded");
     }
@@ -1865,6 +1866,7 @@ class RebuildEquivalenceTest {
         assertPublished(h, "0.9.0", false);
         assertThat(outcomeOf(h, "0.9.0").cause()).isEqualTo("apply-deadline-exceeded");
         assertThat(h.warns("rollback-restored-nothing")).isEmpty();
+        assertThat(h.effects(ClusterEffect.LogWarning.class)).isEmpty();
     }
 
     private static FsmHarness rolledBackAfterItsPredecessorWasRemoved() {

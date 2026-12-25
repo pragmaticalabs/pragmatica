@@ -49,6 +49,13 @@ public sealed interface ClusterEffect {
     /// A log line for the interpreter's logger.
     record Log(String message) implements ClusterEffect {}
 
+    /// A log line at WARN for the interpreter's logger, for an event whose warning code is catalogued INFO.
+    record LogWarning(String message) implements ClusterEffect {
+        static LogWarning logWarning(String message) {
+            return new LogWarning(message);
+        }
+    }
+
     /// A counter increment: `aether_deployment_fsm_*` (spec 1.3, R-1.3.1).
     record Metric(String name, Map<String, String> tags, long delta) implements ClusterEffect {
         public Metric {
