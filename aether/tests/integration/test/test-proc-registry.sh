@@ -72,8 +72,8 @@ own() {
 settle() { { wait "$OWNER"; } 2> /dev/null; OWNER_RC=$?; }
 body_normal() { :; }
 body_fail() { set -e; false; }
-# body_hang: the owner is parked here until the probe signals it. It parks in a builtin, with no child (#4624): on bash 5 the
-# owner has no TERM trap of its own (a subshell reports the parent's), so TERM ends it at once and a foreground child is left.
+# body_hang: the owner is parked here until the probe signals it. It parks in a builtin, with no child (#4624): a TERM trap
+# waits for a foreground child, and without a trap TERM leaves that child behind.
 mkfifo "$WORK/park"
 body_hang() { read -r -t 60 _ <> "$WORK/park"; }
 
@@ -209,6 +209,26 @@ EOF
 bash "$T13B" > /dev/null 2>&1
 echo "$(cat "$WORK/t13b.pid") $(cat "$WORK/t13b0.pid")" >> "$WORK/p12.pids"
 [ "$(cat "$OUT13B")" = parent-trap ] && ok "P13b a tracking subshell does not repeat the parent's EXIT trap (ran $(grep -c . "$OUT13B") time)" || fail "P13b out=[$(tr '\n' ' ' < "$OUT13B")]"
+
+# P14: TERM to a subshell, below a shell that already owns the registry traps, while its exit reap waits out a child that
+# survives TERM. bash 5 reports the parent's TERM trap there; a subshell with none of its own dies mid-reap.
+PIDS="$WORK/p14.pids"; : > "$PIDS"; export PIDS
+case "$(trap -p TERM)" in *proc_reap_all*) parent14=yes ;; *) parent14=no ;; esac
+stubborn='trap ": > \"$1\"" TERM; echo $$ >> "$PIDS"; while :; do sleep 31 & echo $! >> "$PIDS"; wait; done'  # sleep-ok: hanging child fixture
+( PROC_REAP_TERM_WAIT_S=5; proc_start bash -c "$stubborn" _ "$WORK/p14.termed"; poll_until 10 has_pids "$PIDS" 2; exit 0 ) > /dev/null 2>&1 &
+OWNER=$!
+poll_until 15 test -f "$WORK/p14.termed"
+kill -TERM "$OWNER"; settle
+left=$(leftovers "$PIDS")
+[ "$parent14" = yes ] && [ -f "$WORK/p14.termed" ] && [ -z "$left" ] && [ "$OWNER_RC" = 143 ] && ok "P14 TERM to a subshell during its exit reap: the tracked tree is gone, exit 143" || fail "P14 parent-trap=$parent14 left=[$left] rc=$OWNER_RC"
+# P14b: a TERM trap the subshell set itself before its first proc_start stays its own.
+PIDS="$WORK/p14b.pids"; : > "$PIDS"; export PIDS
+( trap 'exit 7' TERM; proc_start bash -c 'echo $$ >> "$PIDS"; exec sleep 32'; read -r -t 60 _ <> "$WORK/park" ) > /dev/null 2>&1 &  # sleep-ok: hanging child fixture
+OWNER=$!
+poll_until 15 has_pids "$PIDS" 1
+kill -TERM "$OWNER"; settle
+left=$(leftovers "$PIDS")
+[ -z "$left" ] && [ "$OWNER_RC" = 7 ] && ok "P14b the subshell's own TERM trap ran (rc 7) and the tracked process is gone" || fail "P14b left=[$left] rc=$OWNER_RC"
 
 echo "  passed: $PASS"; echo "  failed: $FAIL"
 [ "$FAIL" -eq 0 ]
