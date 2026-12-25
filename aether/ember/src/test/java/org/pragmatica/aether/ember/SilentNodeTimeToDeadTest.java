@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Timeout;
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
 
 
 /// #2021: time until a node that is silent while its channels stay open is no longer counted by a survivor's membership view
@@ -324,7 +325,11 @@ class SilentNodeTimeToDeadTest {
     }
 
     private static boolean alive(AetherNode node, NodeId victimId) {
-        return ((NodeReplacementWiring.Wired) node.nodeReplacementService()).memberAlive(victimId);
+        if (node.nodeReplacementService() instanceof NodeReplacementWiring.Wired wired) {
+            return wired.memberAlive(victimId);
+        }
+
+        return fail("node replacement is not wired on " + node.self());
     }
 
     private void stopCluster() {
