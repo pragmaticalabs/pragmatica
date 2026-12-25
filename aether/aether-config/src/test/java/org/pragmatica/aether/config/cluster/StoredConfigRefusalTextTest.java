@@ -5,12 +5,11 @@ package org.pragmatica.aether.config.cluster;
 
 import java.util.stream.Stream;
 
-import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.TestFactory;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.lang.Cause;
-import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
@@ -40,6 +39,11 @@ class StoredConfigRefusalTextTest {
 
     /// One refused text: `key` is what both texts must name, `value` what neither may repeat.
     private record Refused(String name, String key, String value, String toml) {
+        @Override
+        public String toString() {
+            return name + " = " + value;
+        }
+
         static Refused refused(String name, String key, String value, String toml) {
             return new Refused(name, key, value, toml);
         }
@@ -62,8 +66,13 @@ class StoredConfigRefusalTextTest {
         assertThat(ClusterBootstrapConfigParser.parseStored(VALID).isSuccess()).isTrue();
     }
 
-    @TestFactory
-    Stream<DynamicTest> storedConfiguration_refusalNamesTheKey_neverTheValue() {
+    @ParameterizedTest
+    @MethodSource("refusedConfigurations")
+    void storedConfiguration_refusalNamesTheKey_neverTheValue(Refused refused) {
+        assertNamesTheKeyOnly(refused, refusal(ClusterBootstrapConfigParser.parseStored(refused.toml())));
+    }
+
+    private static Stream<Refused> refusedConfigurations() {
         return Stream.of(Refused.replaced("config_version", PLANTED, "config_version = \"1.0.0\"", assigned("config_version", PLANTED)),
                          Refused.replaced("config_version", "9." + PLANTED, "config_version = \"1.0.0\"", assigned("config_version", "9." + PLANTED)),
                          Refused.replaced("cluster.name", PLANTED + " !", "name = \"production\"", assigned("name", PLANTED + " !")),
@@ -94,22 +103,30 @@ class StoredConfigRefusalTextTest {
                          Refused.appended("community_policy.max_communities", TOO_SMALL, section("community_policy", "max_communities = " + TOO_SMALL)),
                          Refused.appended("Community stable", PLANTED,
                                           section("community.stable", "target_size = 3")
-                                          + section("community.stable.placement.first", assigned("source", PLANTED))))
-                     .map(refused -> namesTheKeyOnly(refused, ClusterBootstrapConfigParser::parseStored));
+                                          + section("community.stable.placement.first", assigned("source", PLANTED))));
     }
 
-    @TestFactory
-    Stream<DynamicTest> storedRollbackPolicy_refusalNamesTheKey_neverTheValue() {
+    @ParameterizedTest
+    @MethodSource("refusedRollbackPolicies")
+    void storedRollbackPolicy_refusalNamesTheKey_neverTheValue(Refused refused) {
+        assertNamesTheKeyOnly(refused, refusal(RollbackPolicyParser.fromClusterToml(Option.some(refused.toml()))));
+    }
+
+    private static Stream<Refused> refusedRollbackPolicies() {
         return Stream.of(Refused.appended("[rollback] cooldown", PLANTED, section("rollback", assigned("cooldown", PLANTED))),
                          Refused.appended("[rollback] cooldown", TOO_SMALL, section("rollback", "cooldown = " + TOO_SMALL)),
                          Refused.appended("[rollback] bake_window", "0ms", section("rollback", assigned("bake_window", "0ms"))),
                          Refused.appended("[rollback] max_rollbacks", PLANTED, section("rollback", assigned("max_rollbacks", PLANTED))),
-                         Refused.appended("[rollback] max_rollbacks", TOO_SMALL, section("rollback", "max_rollbacks = " + TOO_SMALL)))
-                     .map(refused -> namesTheKeyOnly(refused, toml -> RollbackPolicyParser.fromClusterToml(Option.some(toml))));
+                         Refused.appended("[rollback] max_rollbacks", TOO_SMALL, section("rollback", "max_rollbacks = " + TOO_SMALL)));
     }
 
-    @TestFactory
-    Stream<DynamicTest> storedReplicationDefaults_refusalNamesTheKey_neverTheValue() {
+    @ParameterizedTest
+    @MethodSource("refusedReplicationDefaults")
+    void storedReplicationDefaults_refusalNamesTheKey_neverTheValue(Refused refused) {
+        assertNamesTheKeyOnly(refused, refusal(ReplicationDefaultsParser.fromClusterToml(Option.some(refused.toml()))));
+    }
+
+    private static Stream<Refused> refusedReplicationDefaults() {
         return Stream.of(Refused.appended("[replication] replication_factor", TOO_SMALL, section("replication", "replication_factor = " + TOO_SMALL)),
                          Refused.appended("[replication] confirmation_factor", TOO_SMALL, section("replication", "confirmation_factor = " + TOO_SMALL)),
                          Refused.appended("[replication] tombstone_retention", PLANTED, section("replication", assigned("tombstone_retention", PLANTED))),
@@ -117,8 +134,7 @@ class StoredConfigRefusalTextTest {
                          Refused.appended("[replication.cluster_events] confirmation_factor", TOO_SMALL,
                                           section("replication.cluster_events", "confirmation_factor = " + TOO_SMALL)),
                          Refused.appended("[cache] replication_factor", TOO_SMALL, section("cache", "replication_factor = " + TOO_SMALL)),
-                         Refused.appended("[cache] confirmation_factor", TOO_SMALL, section("cache", "confirmation_factor = " + TOO_SMALL)))
-                     .map(refused -> namesTheKeyOnly(refused, toml -> ReplicationDefaultsParser.fromClusterToml(Option.some(toml))));
+                         Refused.appended("[cache] confirmation_factor", TOO_SMALL, section("cache", "confirmation_factor = " + TOO_SMALL)));
     }
 
     /// The name of an API key section is the key itself, wherever in the document the section sits.
@@ -146,12 +162,6 @@ class StoredConfigRefusalTextTest {
                                     .onFailure(cause -> fail(cause.message()))
                                     .onSuccess(config -> assertThat(config.sources().get("local").firewallRules()).extracting(FirewallRule::port)
                                                                                                                    .containsExactly(8070));
-    }
-
-    /// The parse runs inside the test, so one that throws fails its own case and not the cases after it.
-    private static DynamicTest namesTheKeyOnly(Refused refused, Fn1<Result<?>, String> parse) {
-        return DynamicTest.dynamicTest(refused.name() + " = " + refused.value(),
-                                       () -> assertNamesTheKeyOnly(refused, refusal(parse.apply(refused.toml()))));
     }
 
     private static void assertNamesTheKeyOnly(Refused refused, Cause cause) {
