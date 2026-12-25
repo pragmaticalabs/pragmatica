@@ -70,7 +70,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// reap lists again, deletes an instance that is still listed exactly once, and says nothing when none is.
 class ClusterTopologyManagerMarkAnswersTest {
     private static final NodeId SELF = nodeId("node-self").unwrap();
-    private static final NodeId LOST = nodeId("aether-prod-node-01J00000000000000000000001").unwrap();
+    private static final NodeId LOST = nodeId("aether-prod-node-01J00000000000000000ANSW01").unwrap();
     private static final String LOGGER_NAME = "org.pragmatica.aether.deployment.cluster.ClusterTopologyManager";
     /// A failed reap is retried every sixth of it (300 ms); a refused reap and a drain's grace take the whole of it; a mark is re-checked every
     /// five of it (9 s), which is longer than a test needs.

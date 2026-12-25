@@ -62,7 +62,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// for is not held; with auto-heal enabled the deletion happens as before.
 class ClusterTopologyManagerAutoHealDisabledReapTest {
     private static final NodeId SELF = nodeId("node-self").unwrap();
-    private static final NodeId LOST = nodeId("aether-prod-node-01J00000000000000000000001").unwrap();
+    private static final NodeId LOST = nodeId("aether-prod-node-01J00000000000000000HEAL01").unwrap();
     private static final String NODE_ID_TAG = "aether.node-id";
     private static final String LOGGER_NAME = "org.pragmatica.aether.deployment.cluster.ClusterTopologyManager";
 

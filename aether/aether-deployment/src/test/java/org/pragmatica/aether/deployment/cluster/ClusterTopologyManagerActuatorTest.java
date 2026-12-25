@@ -2650,6 +2650,61 @@ class ClusterTopologyManagerActuatorTest {
             assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
         }
 
+        /// A retry belongs to the tenure that parked the refusal. Once that tenure ended, its tick asks nothing, writes
+        /// nothing, provisions nothing and arms no further tick, while the same kind of chain in a running tenure
+        /// terminates its node. Both managers are built here, so no chain left by another test takes part.
+        @Test
+        void refusedRetry_ofAnEndedTenure_doesNothing_whileARunningTenuresRetryActs() {
+            var second = nodeId("node-second").unwrap();
+            var consults = new AtomicInteger();
+            var writes = new AtomicInteger();
+            var ended = voterAwareCtm(GRACE);
+            var running = voterAwareCtm(GRACE);
+
+            ended.setRetirementRefusal(node -> {
+                consults.incrementAndGet();
+
+                return voters.get().contains(node)
+                       ? Option.some("still an installed voter")
+                       : Option.none();
+            });
+            ended.setHierarchyStateWriter(countingWriter(writes));
+            voters.set(Set.of(DEAD, second));
+            ended.activate();
+            running.activate();
+            removed(ended, DEAD);
+            removed(running, second);
+            settleFor(timeSpan(250).millis());
+            assertThat(consults.get()).as("arming: the chain of the tenure to be ended ticked").isGreaterThan(1);
+
+            ended.deactivate();
+            var consultsAtEnd = consults.get();
+            var writesAtEnd = writes.get();
+            var provisionsAtEnd = lifecycleManager.provisionCount.get();
+
+            settleFor(timeSpan(450).millis());
+            voters.set(Set.of());
+            settleFor(timeSpan(450).millis());
+
+            assertThat(consults.get()).as("no tick after the first of an ended tenure asks again").isEqualTo(consultsAtEnd);
+            assertThat(writes.get()).as("an ended tenure writes nothing").isEqualTo(writesAtEnd);
+            assertThat(lifecycleManager.provisionCount.get()).as("nothing is provisioned").isEqualTo(provisionsAtEnd);
+            assertThat(lifecycleManager.terminatedNodeIds()).as("only the running tenure's retry terminates")
+                                                            .containsExactly(second);
+        }
+
+        private HierarchyStateWriter countingWriter(AtomicInteger writes) {
+            return HierarchyStateWriter.hierarchyStateWriter(
+                () -> Option.some(new org.pragmatica.cluster.state.kvstore.LeaderValue(SELF, 1)),
+                key -> key instanceof AutoHealStateKey ? clusterStore.autoHealState().map(value -> (AetherValue) value)
+                    : clusterStore.current().map(value -> (AetherValue) value),
+                command -> {
+                    writes.incrementAndGet();
+
+                    return clusterStore.apply(command);
+                });
+        }
+
         /// Control: a refused reap whose node shows life while the chain waits is dropped, not executed — even once
         /// the node is later voted out, a live node is never terminated.
         @Test
