@@ -35,6 +35,9 @@
         <!-- quarantine: flaky tests under the quarantine ruling stay out of the default build (tools/check-quarantine.py). -->
         <heavyDb.excludedGroups>heavy-db, quarantine</heavyDb.excludedGroups>
         <heavyDb.includedGroups></heavyDb.includedGroups>
+        <!-- Surefire forks (separate JVMs, each running whole test classes) for this module's unit suite. One here; CI passes
+             -Daether.test.forks, shared with aether/node, to shorten the module's test group. -->
+        <aether.test.forks>1</aether.test.forks>
     </properties>
 
     <dependencies>
@@ -259,6 +262,8 @@
                 <configuration>
                     <excludedGroups>${heavyDb.excludedGroups}</excludedGroups>
                     <groups>${heavyDb.includedGroups}</groups>
+                    <forkCount>${aether.test.forks}</forkCount>
+                    <reuseForks>true</reuseForks>
                 </configuration>
             </plugin>
         </plugins>

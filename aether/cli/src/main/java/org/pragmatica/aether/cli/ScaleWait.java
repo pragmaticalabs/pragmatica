@@ -32,9 +32,10 @@ public sealed interface ScaleWait {
     static int activeInstances(String slicesResponse, String artifact) {
         return OutputFormatter.isErrorResponse(slicesResponse)
                ? UNREADABLE
-               : OutputFormatter.MAPPER.readTree(slicesResponse)
-                                       .map(root -> countActive(root, artifact))
-                                       .or(UNREADABLE);
+               : CliJson.mapper()
+                        .readTree(slicesResponse)
+                        .map(root -> countActive(root, artifact))
+                        .or(UNREADABLE);
     }
 
     /// Renders a reading for display. [#UNREADABLE] is not a measurement — printing it as

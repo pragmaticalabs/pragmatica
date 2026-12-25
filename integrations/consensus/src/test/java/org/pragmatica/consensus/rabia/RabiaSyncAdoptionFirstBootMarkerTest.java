@@ -216,7 +216,7 @@ class RabiaSyncAdoptionFirstBootMarkerTest {
         private void driveTowardsAVote(StartedEngine started) throws InterruptedException {
             started.engine().handleSubmit(new RabiaEngineIO.SubmitCommands<>(List.of(new TestCommand("own"))));
 
-            Thread.sleep(50);
+            started.engine().settleForTesting().await();
 
             started.engine()
                    .processPropose(new Propose<>(NODE_2,

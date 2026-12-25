@@ -49,6 +49,7 @@ import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 
+import org.pragmatica.testing.PollUntil;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -168,7 +169,8 @@ class QuicClusterNetworkEncodeFailureTest {
             lenient().when(dataStream.parent()).thenReturn(channel);
             connection.registerStream(StreamType.FORWARD, dataStream);
             network.writeIfWritableForTest(dataStream, new byte[] {1, 2, 3}, peerId, StreamType.FORWARD);
-            Thread.sleep(200);
+            PollUntil.pollUntil(connection::activityKicksSent, sent -> sent > 0, Duration.ofSeconds(5))
+                     .assertMet("a data-lane write sends a kick");
 
             assertThat(connection.activityKicksSent()).as("control: a data-lane write opens it").isPositive();
         } finally {
