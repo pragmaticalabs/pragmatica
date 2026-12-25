@@ -72,7 +72,10 @@ own() {
 settle() { { wait "$OWNER"; } 2> /dev/null; OWNER_RC=$?; }
 body_normal() { :; }
 body_fail() { set -e; false; }
-body_hang() { sleep 60; }  # sleep-ok: the owner is parked here until the probe signals it
+# body_hang: the owner is parked here until the probe signals it. It parks in a builtin, with no child (#4624): on bash 5 the
+# owner has no TERM trap of its own (a subshell reports the parent's), so TERM ends it at once and a foreground child is left.
+mkfifo "$WORK/park"
+body_hang() { read -r -t 60 _ <> "$WORK/park"; }
 
 own p2 body_normal; settle; left=$(leftovers "$WORK/p2.pids")
 [ -z "$left" ] && [ "$OWNER_RC" = 0 ] && ok "P2 normal exit of the owner: its loop and the loop's child are gone" || fail "P2 left=[$left] rc=$OWNER_RC"
