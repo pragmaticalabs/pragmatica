@@ -94,6 +94,15 @@ class ClusterConfigRoutesUpgradeTomlTest {
         assertThat(committed.configVersion()).isEqualTo(2);
     }
 
+    /// A stored document may carry `[cluster.core] max_unavailable`, which is refused only when submitted.
+    @Test
+    void upgrade_ofACommittedTomlWithTheRemovedMaxUnavailableKey_succeeds() {
+        var store = storeWith(committed(UNPINNED + "\n[cluster.core]\nmax_unavailable = 1\n", 1));
+
+        assertThat(upgrade(store, "1.1.0", 1).isSuccess()).isTrue();
+        assertThat(tomlVersion(committed(store))).isEqualTo("1.1.0");
+    }
+
     /// The revert-on-apply half of the defect. `storeUpdatedConfig` stamps the stored version from the applied TOML's
     /// `[cluster] version`, so an apply that reaches the store (here a worker scale, through the real applier) put the
     /// committed TOML's OLD version back over the upgrade.

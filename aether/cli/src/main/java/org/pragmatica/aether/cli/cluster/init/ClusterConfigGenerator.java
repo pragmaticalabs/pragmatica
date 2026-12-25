@@ -80,7 +80,6 @@ public sealed interface ClusterConfigGenerator {
         appendKvBare(sb,
                      "max",
                      String.valueOf(answers.topology().core()));
-        appendKvBare(sb, "max_unavailable", "1");
         appendBlank(sb);
     }
 
