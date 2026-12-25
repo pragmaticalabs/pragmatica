@@ -161,10 +161,7 @@ public final class QuorumCollector<T> {
     /// is chosen exactly as before.
     @Contract
     public void onSuccess(T value, String source) {
-        bestValue.accumulateAndGet(value, this::select);
-        if (isLiveValue(value)) {
-            valueSource.compareAndSet(null, source);
-        }
+        keep(value, source);
 
         var answered = successCount.incrementAndGet();
 
@@ -173,6 +170,27 @@ public final class QuorumCollector<T> {
         }
 
         settleIfAllReplied(answered, failureCount.get());
+    }
+
+    /// Record an answer that does not count toward the quorum but whose value is still compared with the others: a replica
+    /// catching up may hold the newest entry, yet it is no evidence that nothing newer was acknowledged (#4457). The slot fails
+    /// with `cause`; the value is kept first, so a quorum completed by a later answer sees it.
+    @Contract
+    public void onUncounted(T value, String source, Cause cause) {
+        keep(value, source);
+        onFailure(cause);
+    }
+
+    /// The best answer recorded so far, counted or not; empty before the first one.
+    public Option<T> kept() {
+        return Option.option(bestValue.get());
+    }
+
+    private void keep(T value, String source) {
+        bestValue.accumulateAndGet(value, this::select);
+        if (isLiveValue(value)) {
+            valueSource.compareAndSet(null, source);
+        }
     }
 
     /// Record a failed response. Fails promise when quorum becomes arithmetically impossible —

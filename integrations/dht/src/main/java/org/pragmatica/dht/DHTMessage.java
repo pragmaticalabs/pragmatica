@@ -48,7 +48,7 @@ public sealed interface DHTMessage extends ProtocolMessage {
         SERVING,
         CATCHING_UP,
         UNKNOWN;
-        /// Whether an absent answer from a replica in this state counts as evidence of absence.
+        /// Whether an answer from a replica in this state, an entry or its absence, counts toward the read quorum.
         public boolean authoritative() {
             return this == SERVING;
         }

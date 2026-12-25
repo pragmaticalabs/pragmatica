@@ -906,8 +906,8 @@ public final class DHTNode {
     }
 
     /// Handle a get request (for message routing integration). The reply carries this node's
-    /// [Readiness] for the key's partition, so the reader can discount an absent answer from a replica
-    /// that is still catching up (#1777 track 2).
+    /// [Readiness] for the key's partition, so the reader does not count the answer of a replica
+    /// that is still catching up (#1777 track 2, #4457).
     ///
     /// The reply carries the stamp of the entry held — a value or a tombstone (#1777 track 3) — so the reader keeps
     /// the newest answer. A store that cannot be read is no evidence that there is no entry: it answers as a replica
@@ -915,7 +915,7 @@ public final class DHTNode {
     /// false absent).
     ///
     /// A node closed to reads ([#closeToReadsAt]) answers as a replica catching up, with no value: the reader fails the slot and never
-    /// counts it as "absent". A value would vote whatever the readiness, so the refusal carries none.
+    /// counts it as "absent". The reader would still compare an entry with the other answers, so the refusal carries none.
     @Contract
     public void handleGetRequest(DHTMessage.GetRequest request, Consumer<DHTMessage.GetResponse> responseHandler) {
         var readiness = readinessFor(request.key());

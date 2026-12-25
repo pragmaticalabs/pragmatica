@@ -856,8 +856,8 @@ public final class DistributedDHTClient implements DHTClient {
     }
 
     // --- Response handlers (called by message router) ---
-    /// Handle a get response from a remote node. An absent answer from a replica that is still
-    /// catching up is a refusal of the slot, not an "absent" vote (#1777 track 2).
+    /// Handle a get response from a remote node. An answer from a replica that is still
+    /// catching up is a refusal of the slot, not a vote ([#recordGet]).
     @Contract
     public void onGetResponse(DHTMessage.GetResponse response) {
         removePending(response.requestId()).onPresent(op -> recordGet(castCollector(op, Option.class),
@@ -938,8 +938,8 @@ public final class DistributedDHTClient implements DHTClient {
         }
     }
 
-    /// Handle an exists response from a remote node. A `false` from a replica still catching up is a
-    /// refusal of the slot, like an absent [#onGetResponse] (#1777 track 2).
+    /// Handle an exists response from a remote node. An answer from a replica still catching up is a
+    /// refusal of the slot, like in [#onGetResponse].
     @Contract
     public void onExistsResponse(DHTMessage.ExistsResponse response) {
         removePending(response.requestId()).onPresent(op -> recordGet(castCollector(op, Option.class),
@@ -955,17 +955,17 @@ public final class DistributedDHTClient implements DHTClient {
                                                                       response.sender()));
     }
 
-    /// Count a get or exists answer: an entry — a value or a tombstone — always votes; "no entry" only from an
-    /// authoritative replica (#1777 tracks 2 and 3). A tombstone is positive evidence of a remove, whatever the
-    /// replica's readiness.
+    /// Count a get or exists answer: only an authoritative replica votes, with an entry or without one. A replica catching up
+    /// may hold an entry older than the last acknowledged write, so its slot is refused; the entry — a value or a tombstone —
+    /// is still compared with the others and can be the newest (#1777 tracks 2 and 3, #4457).
     private static void recordGet(QuorumCollector<Option<DHTMessage.KeyValue>> collector,
                                   Option<DHTMessage.KeyValue> entry,
                                   DHTMessage.Readiness readiness,
                                   NodeId sender) {
-        if (entry.isEmpty() && !readiness.authoritative()) {
-            failCollector(collector, DHTError.replicaCatchingUp(sender));
-        } else {
+        if (readiness.authoritative()) {
             collector.onSuccess(entry, sender.id());
+        } else {
+            collector.onUncounted(entry, sender.id(), DHTError.replicaCatchingUp(sender));
         }
     }
 
@@ -1019,13 +1019,16 @@ public final class DistributedDHTClient implements DHTClient {
     /// give it a copy starts only after the ring listeners ran. Its "absent" is therefore no evidence of
     /// absence and must not vote: counting it breaks the R+W intersection (an absent original plus an
     /// absent replacement would out-vote a holder still owing its reply). A present answer fills the slot;
-    /// an absent one fails it, so the read either finds the value or fails fast as retryable.
+    /// an absent one fails it, so the read either finds the value or fails fast as retryable. A replacement still catching up
+    /// fails the slot too, and its entry is only compared with the others ([#recordGet]).
     private void dispatchReplacement(InFlightRead read, NodeId replacement) {
         Promise<Option<DHTMessage.KeyValue>> answer = Promise.promise();
         var single = QuorumCollector.newestEntryCollector(1, 1, answer);
         var _ = answer.onSuccess(value -> countReplacementAnswer(read, replacement, value))
-                      .onFailure(cause -> failCollector(read.collector(),
-                                                        cause));
+                      .onFailure(cause -> read.collector()
+                                              .onUncounted(keptEntry(single),
+                                                           replacement.id(),
+                                                           cause));
 
         if (replacement.equals(node.nodeId())) {
             handleLocalGet(read.key(), single);
@@ -1208,7 +1211,8 @@ public final class DistributedDHTClient implements DHTClient {
     /// Single-target best-effort read for the fallback probe: reuses the same local/remote get
     /// primitives as the quorum path but against a lone target (quorum 1 of 1). A transport refusal
     /// or timeout degrades to an empty result rather than failing, so one dead fallback candidate
-    /// never aborts the probe.
+    /// never aborts the probe. The probe looks for a stranded copy, not for a vote, so it takes the entry of a target that is
+    /// catching up ([#uncountedProbe]).
     private Promise<Option<DHTMessage.KeyValue>> probeTarget(NodeId target, byte[] key, AtomicInteger probesFailed) {
         Promise<Option<DHTMessage.KeyValue>> probe = Promise.promise();
         var collector = QuorumCollector.newestEntryCollector(1, 1, probe);
@@ -1220,7 +1224,7 @@ public final class DistributedDHTClient implements DHTClient {
         }
 
         return probe.timeout(config.get().operationTimeout())
-                    .recover(cause -> degradeAndCount(cause, probesFailed));
+                    .recover(cause -> uncountedProbe(cause, collector, probesFailed));
     }
 
     /// The newest stranded entry the bounded probes found — by owner epoch then version, so a tombstone beats an
@@ -1284,10 +1288,22 @@ public final class DistributedDHTClient implements DHTClient {
 
     /// The degrade-to-empty of a failed probe, counted where the failure is consumed so the count is settled
     /// before the probe's own promise is — a separate `onFailure` callback could run after the total is read.
-    private static Option<DHTMessage.KeyValue> degradeAndCount(Cause ignored, AtomicInteger probesFailed) {
+    /// FER: a probe that did not answer reads as empty and is counted as failed, so the miss report names it.
+    private static Option<DHTMessage.KeyValue> degradeAndCount(AtomicInteger probesFailed) {
         probesFailed.incrementAndGet();
 
         return Option.none();
+    }
+
+    /// A target catching up answered: its entry is the probe's find. Without one the probe degrades.
+    private static Option<DHTMessage.KeyValue> uncountedProbe(Cause ignored,
+                                                              QuorumCollector<Option<DHTMessage.KeyValue>> collector,
+                                                              AtomicInteger probesFailed) {
+        return keptEntry(collector).orElse(() -> degradeAndCount(probesFailed));
+    }
+
+    private static Option<DHTMessage.KeyValue> keptEntry(QuorumCollector<Option<DHTMessage.KeyValue>> collector) {
+        return collector.kept().flatMap(entry -> entry);
     }
 
     private static String hex(byte[] key) {
