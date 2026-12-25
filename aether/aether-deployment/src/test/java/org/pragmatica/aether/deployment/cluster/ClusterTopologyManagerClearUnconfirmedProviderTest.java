@@ -6,10 +6,12 @@ package org.pragmatica.aether.deployment.cluster;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 import org.pragmatica.aether.deployment.DeploymentMap;
@@ -25,9 +27,11 @@ import org.pragmatica.aether.environment.ProvisionRequest;
 import org.pragmatica.aether.environment.ProvisionSpec;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.CapacityLedgerKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.CapacityReservationKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.UnconfirmedTerminationKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityLedgerValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityReservationPhase;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityReservationValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterPhase;
@@ -302,6 +306,123 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
         assertClearsWithNoByIdRead(true, "external");
     }
 
+    /// The recorded machine is not known to be gone: whatever the operator names, a read of it that fails refuses the clear and names it.
+    @Test
+    void clearUnconfirmed_anotherId_whenTheReadOfTheRecordedInstanceFails_isRefusedNamingTheRecordedOne() {
+        reserve(observed(BINDING, Option.some(RECORDED)));
+
+        var provider = new ByIdProvider(Map.of(RECORDED, failureNamingAPath().promise()));
+
+        assertUnreachable(newCtm(capacityOver(provider), MembershipLiveness.UNWIRED).clearUnconfirmed(RETIRED, "alice", ATTESTED, false), RECORDED);
+        assertThat(provider.reads()).containsExactly(RECORDED);
+    }
+
+    /// Only TERMINATED (or not found) is gone. Red when: a status other than RUNNING counts as gone and the attested id decides instead.
+    @Test
+    void clearUnconfirmed_anotherIdThatIsGone_whileTheRecordedInstanceIsInAnyStateShortOfTerminated_isRefusedNamingTheRecordedOne() {
+        for (var status : List.of(InstanceStatus.PROVISIONING, InstanceStatus.STOPPING, InstanceStatus.UNKNOWN)) {
+            setUp();
+            reserve(observed(BINDING, Option.some(RECORDED)));
+
+            var provider = new ByIdProvider(Map.of(RECORDED, Promise.success(instance(RECORDED, status))));
+            var ctm = newCtm(capacityOver(provider), MembershipLiveness.UNWIRED);
+
+            assertRefused(ctm.clearUnconfirmed(RETIRED, "alice", ATTESTED, false),
+                          new UnconfirmedClearRefusal.InstanceStillListed(RETIRED,
+                                                                          RECORDED,
+                                                                          status.getClass().getSimpleName().toUpperCase(Locale.ROOT)));
+        }
+    }
+
+    /// Nothing is recorded when the clear begins; the inventory records a running machine while the provider is asked about the attested id.
+    /// Red when: the clear decides on what was recorded before that read.
+    @Test
+    void clearUnconfirmed_whileAnInstanceIsRecordedDuringTheReadOfTheAttestedOne_andRuns_isRefusedNamingIt() {
+        var dispatched = reservation(BINDING, CapacityReservationPhase.DISPATCHED, Option.none());
+        reserve(dispatched);
+
+        var attestedAnswer = Promise.<InstanceInfo> promise();
+        var provider = new ByIdProvider(Map.of(ATTESTED, attestedAnswer,
+                                               RECORDED, Promise.success(instance(RECORDED, InstanceStatus.RUNNING))));
+        var outcome = newCtm(capacityOver(provider), MembershipLiveness.UNWIRED).clearUnconfirmed(RETIRED, "alice", ATTESTED, false);
+
+        await().atMost(Duration.ofSeconds(10))
+               .until(() -> provider.reads().equals(List.of(ATTESTED)));
+        changeReservation(Option.some(dispatched), observed(BINDING, Option.some(RECORDED)));
+        attestedAnswer.fail(notFound());
+
+        assertRefused(outcome, new UnconfirmedClearRefusal.InstanceStillListed(RETIRED, RECORDED, "RUNNING"));
+    }
+
+    /// The first read of the recorded machine says not found, the release's read says it runs: the later answer decides.
+    @Test
+    void clearUnconfirmed_unknown_whenTheRecordedInstanceIsShownRunningAfterANotFound_isRefusedNamingIt() {
+        reserve(observed(BINDING, Option.some(RECORDED)));
+
+        assertRefused(newCtm(capacityOver(new LateProvider(new AtomicInteger())), MembershipLiveness.UNWIRED).clearUnconfirmed(RETIRED, "alice", "unknown", false),
+                      new UnconfirmedClearRefusal.InstanceStillListed(RETIRED, RECORDED, "RUNNING"));
+    }
+
+    @Test
+    void clearUnconfirmed_whenTheListingAndTheReadOfTheRecordedInstanceBothFail_theRefusalNamesTheRecordedOne() {
+        reserve(observed(BINDING, Option.some(RECORDED)));
+
+        var provider = new StubProvider(failureNamingAPath(), Option.some(failureNamingAPath()));
+
+        assertUnreachable(newCtm(capacityOver(provider), MembershipLiveness.UNWIRED).clearUnconfirmed(RETIRED, "alice", "unknown", false), RECORDED);
+    }
+
+    @Test
+    void clearUnconfirmed_anotherId_whenBothInstancesAreGone_theEventNamesBoth() {
+        reserve(observed(BINDING, Option.some(RECORDED)));
+
+        var ctm = newCtm(capacityOver(new ByIdProvider(Map.of())), MembershipLiveness.UNWIRED);
+
+        assertThat(ctm.clearUnconfirmed(RETIRED, "alice", ATTESTED, false).await().isSuccess()).isTrue();
+        assertThat(clearedEvent()).contains("by id " + RECORDED + ": not found; by id " + ATTESTED + ": not found");
+    }
+
+    /// The automatic re-check (C-2146-ID): an empty label listing is no proof while the machine recorded for the node runs, for a node seen before too.
+    /// Red when: the reap confirms the node gone on the listing alone.
+    @Test
+    void reapRetired_ofASeenNode_whileTheRecordedInstanceRuns_isNotConfirmed_andKeepsTheMarkAndTheSlot() {
+        reserve(observed(BINDING, Option.some(RECORDED)));
+
+        var provider = new ByIdProvider(Map.of(RECORDED, Promise.success(instance(RECORDED, InstanceStatus.RUNNING))));
+        var ctm = newCtm(capacityOver(provider), MembershipLiveness.UNWIRED);
+
+        ctm.setRetirementRefusal(_ -> Option.none());
+        ctm.reapRetired(RETIRED, SourceName.DEFAULT, true).await()
+           .onSuccess(_ -> org.junit.jupiter.api.Assertions.fail("a node whose recorded machine runs must not be confirmed gone"))
+           .onFailure(cause -> assertThat(cause.message()).contains(RECORDED));
+        assertThat(provider.reads()).as("the recorded machine was asked about").containsExactly(RECORDED);
+        assertThat(kvStore.get(MARK_KEY).isPresent()).as("the mark is kept").isTrue();
+        assertThat(kvStore.get(RESERVATION_KEY).isPresent()).as("the slot is kept").isTrue();
+    }
+
+    /// Control: the recorded machine is gone too, so the empty listing confirms the node and the slot is returned.
+    @Test
+    void reapRetired_ofASeenNode_whoseRecordedInstanceIsGone_isConfirmed_andReturnsTheSlot() {
+        reserve(observed(BINDING, Option.some(RECORDED)));
+        seedLedger();
+
+        var ctm = newCtm(capacityOver(new ByIdProvider(Map.of())), MembershipLiveness.UNWIRED);
+
+        ctm.setRetirementRefusal(_ -> Option.none());
+        assertThat(ctm.reapRetired(RETIRED, SourceName.DEFAULT, true).await().isSuccess()).isTrue();
+        assertThat(kvStore.get(RESERVATION_KEY).isEmpty()).as("the slot is returned").isTrue();
+    }
+
+    private void assertUnreachable(Promise<Unit> clear, String instance) {
+        clear.await()
+             .onSuccess(_ -> org.junit.jupiter.api.Assertions.fail("an unreadable instance must not clear"))
+             .onFailure(cause -> {
+                            assertThat(cause).isInstanceOf(UnconfirmedClearRefusal.ProviderUnreachable.class);
+                            assertThat(cause.message()).contains(instance);
+                        });
+        assertThat(kvStore.get(MARK_KEY).isPresent()).as("the mark survives the refusal").isTrue();
+    }
+
     private void assertClearsWithNoByIdRead(boolean force, String description) {
         var provider = new ByIdProvider(Map.of(RECORDED, failureNamingAPath().promise()));
         var outcome = newCtm(capacityOver(provider), MembershipLiveness.UNWIRED).clearUnconfirmed(RETIRED, "alice", "unknown", force).await();
@@ -319,14 +440,32 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
     }
 
     private void reserve(CapacityReservationValue reservation) {
+        changeReservation(Option.none(), reservation);
+    }
+
+    private void changeReservation(Option<CapacityReservationValue> before, CapacityReservationValue after) {
         kvStore.process(kvStore.createBatch((List) List.of(new KVCommand.LeaderTransaction<>(RESERVATION_KEY,
                                                                                              UUID.randomUUID().toString(),
                                                                                              new LeaderValue(SELF, 1),
                                                                                              List.of(),
                                                                                              List.of(new KVCommand.Mutation<>(RESERVATION_KEY,
+                                                                                                                              before.map(AetherValue.class::cast),
+                                                                                                                              Option.some(after)))))));
+        assertThat(kvStore.get(RESERVATION_KEY).unwrap()).as("fixture: the reservation is committed").isEqualTo(after);
+    }
+
+    /// The counter a release takes the slot from: without it nothing is released.
+    private void seedLedger() {
+        var ledger = new CapacityLedgerValue(1, 1, true);
+
+        kvStore.process(kvStore.createBatch((List) List.of(new KVCommand.LeaderTransaction<>(CapacityLedgerKey.INSTANCE,
+                                                                                             UUID.randomUUID().toString(),
+                                                                                             new LeaderValue(SELF, 1),
+                                                                                             List.of(),
+                                                                                             List.of(new KVCommand.Mutation<>(CapacityLedgerKey.INSTANCE,
                                                                                                                               Option.none(),
-                                                                                                                              Option.some(reservation)))))));
-        assertThat(kvStore.get(RESERVATION_KEY).isPresent()).as("fixture: the reservation is seeded").isTrue();
+                                                                                                                              Option.some(ledger)))))));
+        assertThat(kvStore.get(CapacityLedgerKey.INSTANCE).isPresent()).as("fixture: the ledger is seeded").isTrue();
     }
 
     private static CapacityReservationValue observed(String binding, Option<String> instanceId) {
@@ -567,6 +706,31 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
 
             return Option.option(answers.get(instanceId.value()))
                          .or(() -> EnvironmentError.instanceNotFound(instanceId).promise());
+        }
+    }
+
+    /// A provider that lists nothing and answers not found to the first by-id read, and a running instance to every later one.
+    private record LateProvider(AtomicInteger reads) implements ComputeProvider {
+        @Override
+        public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
+            return EnvironmentError.operationNotSupported("createFrom").promise();
+        }
+
+        @Override
+        public Promise<Unit> terminate(InstanceId instanceId) {
+            return EnvironmentError.operationNotSupported("terminate").promise();
+        }
+
+        @Override
+        public Promise<List<InstanceInfo>> listInstances() {
+            return Promise.success(List.of());
+        }
+
+        @Override
+        public Promise<InstanceInfo> instanceStatus(InstanceId instanceId) {
+            return reads.getAndIncrement() == 0
+                   ? EnvironmentError.instanceNotFound(instanceId).promise()
+                   : Promise.success(instance(instanceId.value(), InstanceStatus.RUNNING));
         }
     }
 
