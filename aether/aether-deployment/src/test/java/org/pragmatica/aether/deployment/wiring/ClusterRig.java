@@ -253,7 +253,9 @@ final class ClusterRig implements AutoCloseable {
         }
 
         if (input.equals(gatedInput)) {
-            await().atMost(Duration.ofSeconds(10)).until(() -> gate.getCount() == 0);
+            var held = gate;
+
+            await().atMost(Duration.ofSeconds(10)).until(() -> held.getCount() == 0);
         }
     }
 
@@ -290,6 +292,14 @@ final class ClusterRig implements AutoCloseable {
     void release() {
         gatedInput = "";
         gate.countDown();
+    }
+
+    /// Releases the held consumer and holds it again at its next `input` step.
+    void releaseUntil(String input) {
+        var held = gate;
+
+        holdConsumerAt(input);
+        held.countDown();
     }
 
     /// #3886 M1: the step of the next `input` the consumer takes from the mailbox throws (arm it before the input that leads to it).
