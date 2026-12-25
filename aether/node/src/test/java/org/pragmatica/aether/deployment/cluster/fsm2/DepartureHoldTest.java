@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
 
+import org.pragmatica.aether.deployment.cluster.TerminationRetirement;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DirectiveReceiptKey;
@@ -20,13 +21,19 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Retry;
+import org.pragmatica.lang.utils.Retry.BackoffStrategy;
 
 import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
 
 
 /// #3374: the slot of a worker declared Dead gets no new goal before the worker's stop bound has passed, and the rows of a departed
@@ -36,6 +43,10 @@ class DepartureHoldTest {
     private static final long PAST_THE_BOUND_MS = 6_000L;
     private static final long A_PASS_MS = 1_500L;
     private static final String COMMUNITY = "c1";
+
+    private static final Retry ONE_ATTEMPT = Retry.retry()
+                                                  .attempts(1)
+                                                  .strategy(BackoffStrategy.fixed().interval(TimeSpan.timeSpan(1).millis()));
 
     private final NodeId dead = node("worker-1");
     private final NodeId survivor = node("worker-2");
@@ -251,6 +262,42 @@ class DepartureHoldTest {
                                                     .filter(value -> value.goal() == SliceGoal.ACTIVE && value.generation()
                                                                                                               .equals(gen(7L)))
                                                     .isPresent()).isTrue());
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static TerminationRetirement forcedClearOver(FsmHarness h) {
+        return TerminationRetirement.directiveAndRecord(h.store,
+                                                        commands -> Promise.success(commands.stream()
+                                                                                            .map(command -> h.applyCommand((KVCommand) command))
+                                                                                            .toList()),
+                                                        ONE_ATTEMPT,
+                                                        () -> false);
+    }
+
+    // Red when: an operator's forced clear removes the unit of a held worker itself, or never ends once C17b has removed it.
+    @Test
+    void forcedClearDuringTheHold_leavesTheUnitToC17b_andEndsOnceItIsGone() {
+        var w = world();
+        var forcedClear = forcedClearOver(w.h);
+
+        w.h.deliver(new ClusterInput.WorkerLeave(dead));
+        pass(w, A_PASS_MS);
+        w.h.seed(new NodeDepartureKey(CORE_2), departed(CORE_2, DepartureCause.NODE_REMOVED));
+        assertThat(w.recordOf(CORE_2).isPresent()).as("precondition: the departed core's record stands").isTrue();
+        assertThat(forcedClear.retire(CORE_2).await().isSuccess()).as("control: a core's unit is removed by the clear")
+                  .isTrue();
+        assertThat(w.recordOf(CORE_2).isPresent()).as("control: its record is gone at once").isFalse();
+        forcedClear.retire(dead)
+                   .await()
+                   .onSuccess(_ -> fail("the clear ended during the hold"))
+                   .onFailure(cause -> assertThat(cause).isInstanceOf(TerminationRetirement.AwaitingDeparture.class));
+        assertThat(w.recordOf(dead).isPresent()).as("the held worker's record stands").isTrue();
+        assertThat(w.present(new ActivationDirectiveKey(dead))).as("and its directive").isTrue();
+        assertThat(w.present(row)).as("and its row").isTrue();
+        pass(w, JUST_BEFORE_THE_BOUND_MS + PAST_THE_BOUND_MS);
+        assertThat(w.recordOf(dead).isPresent()).as("C17b took the record").isFalse();
+        assertThat(w.present(row)).as("with the row").isFalse();
+        assertThat(forcedClear.retire(dead).await().isSuccess()).as("the clear ends: nothing is left").isTrue();
     }
 
     // Red when: the sweep of late slice rows takes the rows of a configured core that is merely away.

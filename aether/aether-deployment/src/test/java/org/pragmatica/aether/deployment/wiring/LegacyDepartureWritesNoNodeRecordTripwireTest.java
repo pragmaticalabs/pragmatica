@@ -7,7 +7,6 @@ package org.pragmatica.aether.deployment.wiring;
 import java.util.List;
 import java.util.Set;
 
-import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.cluster.fsm2.Admission;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
 import org.pragmatica.aether.deployment.cluster.fsm2.Seams;
@@ -28,19 +27,23 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
+import org.junit.jupiter.api.Test;
+
 import static org.pragmatica.aether.deployment.wiring.MembershipSliceRebuildTest.active;
 import static org.pragmatica.aether.deployment.wiring.MembershipSliceRebuildTest.commit;
 import static org.pragmatica.aether.deployment.wiring.WiringFixtures.SELF;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+
 
 /// A legacy departure never writes the node's membership record, whatever its cause. Legacy re-admits a node after any departure it recorded
 /// itself, while a DEPARTED membership record is final: a legacy departure that wrote the record would depart for good a node legacy may still
-/// re-admit. So every legacy cause the production assembly can produce (`NODE_REMOVED`, `WORKER_LEAVE`, the inferred `STALE`) commits its
-/// departure row and leaves an ACTIVE node record untouched. `SELF_SHUTDOWN` has no producer in the cluster FSM, and `UNKNOWN` is the codec
-/// sentinel: neither is drivable. The other direction holds too: a node whose record is DEPARTED is not re-admitted by legacy.
+/// re-admit. So the causes driven here (`NODE_REMOVED`, `WORKER_LEAVE`, the inferred `STALE`) commit their departure row and leave an ACTIVE
+/// node record untouched. `SELF_SHUTDOWN` is not driven here: `ClusterInput.WorkerLeave` records it instead of `WORKER_LEAVE` when the worker
+/// ended a commanded drain (#3374). `UNKNOWN` is the codec sentinel and has no producer. The other direction holds too: a node whose record
+/// is DEPARTED is not re-admitted by legacy.
 class LegacyDepartureWritesNoNodeRecordTripwireTest {
     private static final String UNTOUCHED = "a legacy departure never writes the membership record";
     private static final NodeId WORKER = NodeId.nodeId("worker-5").unwrap();
@@ -58,7 +61,6 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
             rig.settle();
             rig.interpreter.deliver(new ClusterInput.Flush());
             rig.settle();
-
             assertDepartedWithoutRecord(rig, ClusterRig.CORE_2, DepartureCause.NODE_REMOVED);
         }
     }
@@ -74,7 +76,6 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
             rig.settle();
             rig.interpreter.deliver(new ClusterInput.Flush());
             rig.settle();
-
             assertDepartedWithoutRecord(rig, WORKER, DepartureCause.WORKER_LEAVE);
         }
     }
@@ -86,7 +87,8 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
         try (var rig = new ClusterRig()) {
             commit(rig, SELF, none(), some(active(7L)));
             commit(rig, ClusterRig.CORE_2, none(), some(active(9L)));
-            rig.applier.put(ActivationDirectiveKey.activationDirectiveKey(ClusterRig.CORE_2), ActivationDirectiveValue.core());
+            rig.applier.put(ActivationDirectiveKey.activationDirectiveKey(ClusterRig.CORE_2),
+                            ActivationDirectiveValue.core());
             rig.supplied = withCoreView(Set.of(SELF, ClusterRig.CORE_2, ClusterRig.CORE_3));
             rig.activate();
             ticks(rig);
@@ -98,7 +100,6 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
             ticks(rig);
             rig.interpreter.deliver(new ClusterInput.Flush());
             rig.settle();
-
             assertDepartedWithoutRecord(rig, ClusterRig.CORE_2, DepartureCause.STALE);
         }
     }
@@ -119,27 +120,24 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
             rig.interpreter.deliver(new ClusterInput.Flush());
             rig.settle();
             ticks(rig);
-
             assertThat(departureOf(rig, ClusterRig.CORE_2).map(NodeDepartureValue::state)).as("no ADMITTED rewrite of the departure row")
-                                                                                          .isEqualTo(some(DepartureState.DEPARTED));
+                      .isEqualTo(some(DepartureState.DEPARTED));
             assertThat(departureOf(rig, ClusterRig.CORE_2)).as("the row is the one recorded before the rejoin, not a later departure of a landed admission")
-                                                           .isEqualTo(recorded);
+                      .isEqualTo(recorded);
             assertThat(phaseOf(rig, ClusterRig.CORE_2)).as("a DEPARTED record never resurrects")
-                                                       .isEqualTo(some(NodePhase.DEPARTED));
+                      .isEqualTo(some(NodePhase.DEPARTED));
         }
     }
 
     private static void assertDepartedWithoutRecord(ClusterRig rig, NodeId node, DepartureCause cause) {
         await().untilAsserted(() -> assertThat(departureOf(rig, node).flatMap(NodeDepartureValue::cause)).as("control: the legacy departure committed")
-                                                                                                         .isEqualTo(some(cause)));
+                                              .isEqualTo(some(cause)));
         // A write of the record that follows the departure would come from a later pass.
         ticks(rig);
         rig.interpreter.deliver(new ClusterInput.Flush());
         rig.settle();
-        assertThat(recordTransactions(rig, node)).as(UNTOUCHED)
-                                                 .isEmpty();
-        assertThat(phaseOf(rig, node)).as(UNTOUCHED)
-                                      .isEqualTo(some(NodePhase.ACTIVE));
+        assertThat(recordTransactions(rig, node)).as(UNTOUCHED).isEmpty();
+        assertThat(phaseOf(rig, node)).as(UNTOUCHED).isEqualTo(some(NodePhase.ACTIVE));
     }
 
     /// Reconcile ticks, one at a time with a settle after each: `ManualTimerService` runs only the entries present when called.
