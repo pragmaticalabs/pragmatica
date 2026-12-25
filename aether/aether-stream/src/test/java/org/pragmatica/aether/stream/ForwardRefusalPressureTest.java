@@ -34,6 +34,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.lang.utils.Time;
 import org.pragmatica.testing.ControlledTime;
 
@@ -187,10 +188,14 @@ class ForwardRefusalPressureTest {
         var manager = StreamPartitionManager.streamPartitionManager();
 
         manager.createStream(StreamConfig.streamConfig(STREAM, 1, RetentionPolicy.retentionPolicy(10_000, 1024 * 1024, 60_000), "earliest"));
-        var runtime = StreamConsumerRuntime.streamConsumerRuntime(manager,
-                                                                  DeadLetterHandler.deadLetterHandler(),
-                                                                  inMemoryCursorStore(),
-                                                                  forwardedReader(forwardClient));
+        var runtime = new ConsumerRuntimeState(manager,
+                                               DeadLetterHandler.deadLetterHandler(),
+                                               Option.some(inMemoryCursorStore()),
+                                               Option.none(),
+                                               forwardedReader(forwardClient),
+                                               ConsumerRuntimeState.DEAD_LETTER_APPEND_TIMEOUT,
+                                               Time::millis,
+                                               SharedScheduler::schedule);
 
         runtime.subscribe(STREAM, 0, ConsumerConfig.consumerConfig("group-1"), (_, _, _) -> Promise.unitPromise());
         var tick = new AtomicInteger();
