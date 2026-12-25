@@ -16,6 +16,7 @@ import org.pragmatica.aether.resource.db.Sql;
 import org.pragmatica.aether.resource.db.SqlConnector;
 import org.pragmatica.aether.slice.annotation.Slice;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
@@ -186,8 +187,74 @@ public interface FulfillmentService {
             destination_country, status, estimated_delivery, created_at
         FROM shipments WHERE tracking_number = ?""";
 
-    static FulfillmentService fulfillmentService(@Sql SqlConnector db) {
-        record fulfillmentService(SqlConnector db) implements FulfillmentService {
+    @FunctionalInterface
+    interface LoadShipment {
+        Promise<Option<Shipment>> byTrackingNumber(String trackingNumber);
+
+        static LoadShipment loadShipment(@Sql SqlConnector db) {
+            return trackingNumber -> db.queryOptional(SELECT_SHIPMENT_BY_TRACKING,
+                                                      LoadShipment::mapShipment,
+                                                      trackingNumber);
+        }
+
+        private static Result<Shipment> mapShipment(RowMapper.RowAccessor row) {
+            return Result.all(row.getString("shipment_id"),
+                              row.getString("order_id"),
+                              row.getString("tracking_number"),
+                              row.getString("shipping_option"),
+                              row.getString("destination_street"),
+                              row.getString("destination_city"),
+                              row.getString("destination_state"),
+                              row.getString("destination_postal"),
+                              row.getString("destination_country"))
+                         .flatMap(LoadShipment::buildShipmentFromRow);
+        }
+
+        private static Result<Shipment> buildShipmentFromRow(String shipmentId,
+                                                             String orderId,
+                                                             String trackingNumber,
+                                                             String shippingOption,
+                                                             String street,
+                                                             String city,
+                                                             String state,
+                                                             String postal,
+                                                             String country) {
+            return Result.all(Address.address(street, city, state, postal, country),
+                              OrderId.orderId(orderId))
+                         .map((addr, oid) -> new Shipment(shipmentId,
+                                                          oid,
+                                                          trackingNumber,
+                                                          ShippingOption.valueOf(shippingOption),
+                                                          addr,
+                                                          Shipment.ShipmentStatus.LABEL_CREATED,
+                                                          Instant.now(),
+                                                          Instant.now()));
+        }
+    }
+
+    @FunctionalInterface
+    interface PersistShipment {
+        Promise<Shipment> persist(Shipment shipment);
+
+        static PersistShipment persistShipment(@Sql SqlConnector db) {
+            return shipment -> db.update(INSERT_SHIPMENT,
+                                         shipment.shipmentId(),
+                                         shipment.orderId().value(),
+                                         shipment.trackingNumber(),
+                                         shipment.shippingOption().name(),
+                                         shipment.destination().street(),
+                                         shipment.destination().city(),
+                                         shipment.destination().state(),
+                                         shipment.destination().postalCode(),
+                                         shipment.destination().country(),
+                                         shipment.status().name(),
+                                         shipment.estimatedDelivery())
+                                 .map(_ -> shipment);
+        }
+    }
+
+    static FulfillmentService fulfillmentService(LoadShipment loadShipment, PersistShipment persistShipment) {
+        record fulfillmentService(LoadShipment loadShipment, PersistShipment persistShipment) implements FulfillmentService {
             private static final Set<String> NO_SAME_DAY_STATES = Set.of("AK", "HI", "PR", "VI");
             private static final BigDecimal FREE_SHIPPING_THRESHOLD = BigDecimal.valueOf(100);
 
@@ -206,73 +273,21 @@ public interface FulfillmentService {
 
                 var shipment = Shipment.shipment(request.orderId(), request.shippingAddress(), request.shippingOption());
 
-                return persistShipment(shipment);
+                return persistShipment.persist(shipment);
             }
 
             @Override
             public Promise<TrackingInfo> trackShipment(TrackShipmentRequest request) {
-                return db.queryOptional(SELECT_SHIPMENT_BY_TRACKING,
-                                        fulfillmentService::mapShipment,
-                                        request.trackingNumber())
-                         .flatMap(opt -> opt.toResult(new FulfillmentError.ShipmentNotFound(request.trackingNumber()))
-                                            .async())
-                         .map(TrackingInfo::trackingInfo);
+                return loadShipment.byTrackingNumber(request.trackingNumber())
+                                   .flatMap(opt -> opt.toResult(new FulfillmentError.ShipmentNotFound(request.trackingNumber()))
+                                                      .async())
+                                   .map(TrackingInfo::trackingInfo);
             }
 
             private static boolean isSameDayRestricted(CreateShipmentRequest request) {
                 return request.shippingOption() == ShippingOption.SAME_DAY && NO_SAME_DAY_STATES.contains(request.shippingAddress()
                                                                                                                  .state()
                                                                                                                  .toUpperCase(Locale.ROOT));
-            }
-
-            private Promise<Shipment> persistShipment(Shipment shipment) {
-                return db.update(INSERT_SHIPMENT,
-                                 shipment.shipmentId(),
-                                 shipment.orderId().value(),
-                                 shipment.trackingNumber(),
-                                 shipment.shippingOption().name(),
-                                 shipment.destination().street(),
-                                 shipment.destination().city(),
-                                 shipment.destination().state(),
-                                 shipment.destination().postalCode(),
-                                 shipment.destination().country(),
-                                 shipment.status().name(),
-                                 shipment.estimatedDelivery())
-                         .map(_ -> shipment);
-            }
-
-            private static Result<Shipment> mapShipment(RowMapper.RowAccessor row) {
-                return Result.all(row.getString("shipment_id"),
-                                  row.getString("order_id"),
-                                  row.getString("tracking_number"),
-                                  row.getString("shipping_option"),
-                                  row.getString("destination_street"),
-                                  row.getString("destination_city"),
-                                  row.getString("destination_state"),
-                                  row.getString("destination_postal"),
-                                  row.getString("destination_country"))
-                             .flatMap(fulfillmentService::buildShipmentFromRow);
-            }
-
-            private static Result<Shipment> buildShipmentFromRow(String shipmentId,
-                                                                 String orderId,
-                                                                 String trackingNumber,
-                                                                 String shippingOption,
-                                                                 String street,
-                                                                 String city,
-                                                                 String state,
-                                                                 String postal,
-                                                                 String country) {
-                return Result.all(Address.address(street, city, state, postal, country),
-                                  OrderId.orderId(orderId))
-                             .map((addr, oid) -> new Shipment(shipmentId,
-                                                              oid,
-                                                              trackingNumber,
-                                                              ShippingOption.valueOf(shippingOption),
-                                                              addr,
-                                                              Shipment.ShipmentStatus.LABEL_CREATED,
-                                                              Instant.now(),
-                                                              Instant.now()));
             }
 
             private List<ShippingQuote.ShippingOptionQuote> calculateAvailableOptions(List<LineItem> items,
@@ -328,6 +343,6 @@ public interface FulfillmentService {
             }
         }
 
-        return new fulfillmentService(db);
+        return new fulfillmentService(loadShipment, persistShipment);
     }
 }
