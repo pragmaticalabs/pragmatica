@@ -183,6 +183,25 @@ class BootstrapRetryTimerTest {
         assertThat(committedCoreOwner()).isEqualTo(Option.some(SELF));
     }
 
+    /// The late answer says nothing about the current term's write, so it does not report a success either.
+    @Test
+    void lateSuccessOfAnEarlierTerm_isNotLoggedAsTheEndOfTheFailures() {
+        try (var logged = LogCapture.capture(BootstrapFailureLog.class, Level.INFO, false)) {
+            var module = module();
+            var earlier = cluster.holdCoreWrite();
+
+            module.onLeaderGained();
+            module.onLeaderLost();
+            cluster.failCoreWrites(1);
+            module.onLeaderGained();
+            earlier.succeed(List.of());
+            assertThat(logged.messages(Level.INFO)).as("the current term's write failed").isEmpty();
+
+            scheduler.fireNext();
+            assertThat(logged.messages(Level.INFO)).as("control: the current term's retry succeeded").hasSize(1);
+        }
+    }
+
     @Test
     void stop_withARetryPending_writesNothing_andNothingIsScheduledLater() {
         var module = module();
