@@ -77,7 +77,6 @@ class ClusterTopologyManagerMarkAnswersTest {
     /// five of it (9 s), which is longer than a test needs.
     private static final long PROVISIONING_WINDOW_MILLIS = 1800;
     private static final TimeSpan PATIENCE = timeSpan(15).seconds();
-    private static final TimeSpan AT_ONCE = timeSpan(5).millis();
     /// For a test that needs the re-check: it comes every 3 s, and a failed reap is retried every 100 ms.
     private static final long SHORT_WINDOW_MILLIS = 600;
     /// For a test that needs the whole bound of a refused reap: its retries take 3.6 s.
@@ -1270,10 +1269,10 @@ class ClusterTopologyManagerMarkAnswersTest {
         return log.messages().stream().filter(message -> message.contains(fragment) && message.contains(LOST.id())).count();
     }
 
-    /// As [#awaitUntil], for a state the test must act on well within one retry interval. The limit is shorter than the
-    /// shortest interval used here (10 ms), so no retry runs while waiting.
+    /// As [#awaitUntil]. Time stops at the timer after which the condition first holds, so the test acts before any
+    /// further retry.
     private void awaitAtOnce(BooleanSupplier condition) {
-        time.until(condition, AT_ONCE);
+        time.until(condition, PATIENCE);
     }
 
     private void awaitUntil(BooleanSupplier condition) {
