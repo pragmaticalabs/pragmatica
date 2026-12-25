@@ -161,11 +161,12 @@ final class ClusterRig implements AutoCloseable {
         }
     }
 
+    /// The name the fault is armed by: the input's for an item that carries one, the item's own kind otherwise. Never empty, which is what "disarmed" is.
     private static String inputOf(Object item) {
         return switch (item) {
             case FsmItem.Input<?, ?> input -> input.input().getClass().getSimpleName();
             case FsmItem.Kv<?, ?> kv -> kv.input().getClass().getSimpleName();
-            default -> "";
+            default -> item.getClass().getSimpleName();
         };
     }
 
