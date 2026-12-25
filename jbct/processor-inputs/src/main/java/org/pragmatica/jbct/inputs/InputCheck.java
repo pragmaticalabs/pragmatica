@@ -28,12 +28,16 @@ import org.apache.maven.project.MavenProject;
 ///
 /// The compared content is the copy in the class output, which is what the processor reads and what resource filtering
 /// produces. Maven never deletes that copy, so a file counts as present only while a resource directory still has it.
+/// Maven also keeps a copy that is newer than the project file, so the copy must have the contents of a project file of
+/// that path. A filtered file differs from its copy by design; there the copy alone is compared.
 public final class InputCheck {
     /// Written by `jbct:collect-slice-deps`, so no resource directory has it.
     private static final String SLICE_DEPS = "slice-deps.properties";
     private static final String SLICE_MANIFESTS = "META-INF/slice/*.manifest";
     private static final String TERRA_SERVICES = "META-INF/services/org.pragmatica.terra.TerraFactory";
     private static final String TERRA_SUFFIX = "TerraFactory";
+    /// The state of a copy that no project file has. Never recorded, so it always differs.
+    private static final String OUTDATED = "?";
 
     private InputCheck() {}
 
@@ -46,15 +50,16 @@ public final class InputCheck {
         }
     }
 
-    /// Check `project` and the modules of the same build whose jars it packages. A dependency from a repository is
-    /// not checked: its files are not part of this build.
-    public static Result<Unit> check(MavenProject project, List<MavenProject> reactor) {
-        var modules = Stream.concat(Stream.of(project),
-                                    reactor.stream().filter(module -> isDependency(project, module)))
-                            .map(Module::module)
-                            .toList();
+    /// Check `project` and those of `modules` whose jars it packages. `modules` are all modules Maven has read, also the
+    /// ones this build does not select (`-pl`, `-rf`): their jars then come from the local repository and can be as old.
+    /// Any other dependency is not checked: its files are not there.
+    public static Result<Unit> check(MavenProject project, List<MavenProject> modules) {
+        var packaged = Stream.concat(Stream.of(project),
+                                     modules.stream().filter(module -> isDependency(project, module)))
+                             .map(Module::module)
+                             .toList();
 
-        return Result.allOf(modules.stream().map(Module::findings).toList())
+        return Result.allOf(packaged.stream().map(Module::findings).toList())
                      .map(InputCheck::flatten)
                      .flatMap(InputCheck::verdict);
     }
@@ -120,10 +125,13 @@ public final class InputCheck {
                          .map(manifest -> manifest.getProperty("slice.interface", path));
         }
 
+        // A service the project itself lists is written by hand and has no record.
         private Result<List<String>> terraSlices() {
-            return hasSource(TERRA_SERVICES)
-                   ? Result.success(List.of())
-                   : readLines(TERRA_SERVICES).map(InputCheck::terraSliceNames);
+            return Result.all(readLines(classOutput.resolve(TERRA_SERVICES)),
+                              Result.allOf(sources(TERRA_SERVICES).stream().map(InputCheck::readLines).toList()))
+                         .map((services, written) -> without(services,
+                                                             flatten(written)))
+                         .map(InputCheck::terraSliceNames);
         }
 
         private Result<List<String>> staleFiles() {
@@ -136,9 +144,10 @@ public final class InputCheck {
         }
 
         private Result<List<String>> staleFiles(String recordPath) {
-            return readLines(recordPath).flatMap(lines -> Result.allOf(lines.stream()
-                                                                            .map(line -> compare(line, lines))
-                                                                            .toList()))
+            return readLines(classOutput.resolve(recordPath)).flatMap(lines -> Result.allOf(lines.stream()
+                                                                                                 .map(line -> compare(line,
+                                                                                                                      lines))
+                                                                                                 .toList()))
                             .map(InputCheck::flatten);
         }
 
@@ -163,23 +172,54 @@ public final class InputCheck {
         }
 
         private Result<String> current(String path) {
-            return path.equals(SLICE_DEPS) || hasSource(path)
-                   ? InputRecord.state(classOutput.resolve(path))
-                   : Result.success(InputRecord.ABSENT);
+            var copy = InputRecord.state(classOutput.resolve(path));
+            var sources = sources(path);
+
+            if (path.equals(SLICE_DEPS) || isFiltered(path)) {
+                return copy;
+            }
+
+            return sources.isEmpty()
+                   ? Result.success(InputRecord.ABSENT)
+                   : Result.all(copy,
+                                Result.allOf(sources.stream().map(InputRecord::state).toList()))
+                           .map(InputCheck::copyOf);
         }
 
         private boolean hasSource(String path) {
+            return ! sources(path).isEmpty();
+        }
+
+        private boolean isFiltered(String path) {
             return resources.stream()
-                            .anyMatch(resource -> holdsSource(resource, path));
+                            .filter(Resource::isFiltering)
+                            .anyMatch(resource -> source(resource, path).isPresent());
         }
 
-        private Result<List<String>> readLines(String path) {
-            var file = classOutput.resolve(path);
-
-            return Files.isRegularFile(file)
-                   ? Result.lift(Causes::fromThrowable, () -> Files.readAllLines(file))
-                   : Result.success(List.of());
+        private List<Path> sources(String path) {
+            return resources.stream()
+                            .flatMap(resource -> source(resource, path).stream())
+                            .toList();
         }
+    }
+
+    // No copy at all is not an old copy: the resource may exclude the file.
+    private static String copyOf(String copy, List<String> sources) {
+        return copy.equals(InputRecord.ABSENT) || sources.contains(copy)
+               ? copy
+               : OUTDATED;
+    }
+
+    private static List<String> without(List<String> lines, List<String> excluded) {
+        return lines.stream()
+                    .filter(line -> !excluded.contains(line))
+                    .toList();
+    }
+
+    private static Result<List<String>> readLines(Path file) {
+        return Files.isRegularFile(file)
+               ? Result.lift(Causes::fromThrowable, () -> Files.readAllLines(file))
+               : Result.success(List.of());
     }
 
     // Throwing JDK I/O; the only caller lifts it into Result.
@@ -202,14 +242,14 @@ public final class InputCheck {
                        .toList();
     }
 
-    private static boolean holdsSource(Resource resource, String path) {
+    private static Option<Path> source(Resource resource, String path) {
         var target = Option.option(resource.getTargetPath()).map(Path::of).or(Path.of("")).normalize();
-        var file = Path.of(path);
 
-        return target.toString()
-                     .isEmpty()
-               ? Files.isRegularFile(Path.of(resource.getDirectory()).resolve(file))
-               : file.startsWith(target) && Files.isRegularFile(Path.of(resource.getDirectory()).resolve(target.relativize(file)));
+        return Option.some(Path.of(path))
+                     .filter(file -> target.toString()
+                                           .isEmpty() || file.startsWith(target))
+                     .map(file -> Path.of(resource.getDirectory()).resolve(target.relativize(file)))
+                     .filter(Files::isRegularFile);
     }
 
     private static Option<String> difference(String path, String recorded, String current) {

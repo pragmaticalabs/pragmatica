@@ -31,7 +31,7 @@ class AssembleMojoTest {
         project.getModel().setBuild(new Build());
         project.getBuild().setOutputDirectory(directory.resolve("target/classes").toString());
         set(mojo, "project", project);
-        set(mojo, "reactorProjects", List.of(project));
+        set(mojo, "allProjects", List.of(project));
 
         assertThatThrownBy(mojo::execute).isInstanceOf(MojoExecutionException.class)
                                          .hasMessageContaining("orders: sample/routes.toml was removed")

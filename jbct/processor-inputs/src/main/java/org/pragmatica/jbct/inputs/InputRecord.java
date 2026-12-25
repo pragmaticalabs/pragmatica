@@ -24,7 +24,7 @@ import org.pragmatica.lang.utils.Causes;
 ///
 /// One line per file, `<state> <path>`: the path is relative to the class output, the state is the SHA-256 of the
 /// content, [#ABSENT] for a file that was looked for and not there, or [#PATTERN] for a file name pattern (`V*.sql`)
-/// whose matches are listed on lines of their own. Contents decide, never timestamps. [InputCheck] reads it back.
+/// whose matches are listed on lines of their own. [InputCheck] reads it back.
 public final class InputRecord {
     static final String DIRECTORY = "META-INF/pragmatica/processor-inputs/";
     static final String ABSENT = "-";

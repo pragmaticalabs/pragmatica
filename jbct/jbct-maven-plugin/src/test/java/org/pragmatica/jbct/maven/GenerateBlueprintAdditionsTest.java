@@ -201,7 +201,7 @@ class GenerateBlueprintAdditionsTest {
             }
         });
         set(mojo, "project", project(classes));
-        set(mojo, "reactorProjects", List.of());
+        set(mojo, "allProjects", List.of());
         set(mojo, "projectHelper", ignoringHelper());
         set(mojo, "classesDirectory", classes.toFile());
         set(mojo, "outputDirectory", tmp.toFile());

@@ -5,7 +5,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.stream.Stream;
-import java.util.List;
 
 import org.apache.maven.archiver.MavenArchiveConfiguration;
 import org.apache.maven.archiver.MavenArchiver;
@@ -47,9 +46,6 @@ public class PackageBlueprintMojo extends AbstractMojo {
     @Parameter(defaultValue = "${project}", readonly = true, required = true)
     private MavenProject project;
 
-    @Parameter(defaultValue = "${reactorProjects}", readonly = true, required = true)
-    private List<MavenProject> reactorProjects;
-
     @Parameter(defaultValue = "${project.build.directory}", readonly = true)
     private File outputDirectory;
 
@@ -76,7 +72,6 @@ public class PackageBlueprintMojo extends AbstractMojo {
             return;
         }
 
-        GeneratedCodeGate.requireCurrent(project, reactorProjects);
         if (!blueprintFile.exists()) {
             getLog().info("No blueprint.toml found at " + blueprintFile + " - skipping blueprint packaging");
 

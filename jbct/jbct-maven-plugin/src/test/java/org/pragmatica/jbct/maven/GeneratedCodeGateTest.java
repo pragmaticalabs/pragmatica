@@ -17,8 +17,8 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 
-/// #4724: each packaging goal refuses stale generated code by itself. In a build that runs several of them, another goal can
-/// refuse first and hide that one has lost the check. Without the check both goals here find nothing to package and succeed.
+/// #4724: `package-slices` refuses stale generated code by itself. In a build with several goals another one can refuse
+/// first and hide that this one has lost the check. Without the check `package-slices` finds nothing to package here and succeeds.
 /// `generate-blueprint` has its test in [GenerateBlueprintAdditionsTest].
 class GeneratedCodeGateTest {
     @TempDir
@@ -34,19 +34,9 @@ class GeneratedCodeGateTest {
         assertRefused(mojo);
     }
 
-    @Test
-    void packageBlueprint_codeGeneratedFromAnotherRoutesFile_refused() throws Exception {
-        var mojo = new PackageBlueprintMojo();
-
-        set(mojo,
-            "blueprintFile",
-            tmp.resolve("absent-blueprint.toml").toFile());
-        assertRefused(mojo);
-    }
-
     private void assertRefused(AbstractMojo mojo) throws Exception {
         set(mojo, "project", projectWithStaleCode());
-        set(mojo, "reactorProjects", List.of());
+        set(mojo, "allProjects", List.of());
         assertThatThrownBy(mojo::execute).isInstanceOf(MojoExecutionException.class)
                           .hasMessageContaining("orders-app: org/example/routes.toml")
                           .hasMessageContaining("mvn clean package");

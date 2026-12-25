@@ -28,8 +28,8 @@ public final class AssembleMojo extends AbstractMojo {
     @Parameter(defaultValue = "${project}", readonly = true, required = true)
     private MavenProject project;
 
-    @Parameter(defaultValue = "${reactorProjects}", readonly = true, required = true)
-    private List<MavenProject> reactorProjects;
+    @Parameter(defaultValue = "${session.allProjects}", readonly = true, required = true)
+    private List<MavenProject> allProjects;
 
     @Component
     private MavenProjectHelper helper;
@@ -46,7 +46,7 @@ public final class AssembleMojo extends AbstractMojo {
     @Override
     @SuppressWarnings({"JBCT-EX-01", "JBCT-RET-01"})  // Maven SPI requires throwing the build failure at this boundary.
     public void execute() throws MojoExecutionException {
-        var result = InputCheck.check(project, reactorProjects).flatMap(_ -> assemble());
+        var result = InputCheck.check(project, allProjects).flatMap(_ -> assemble());
 
         if (result instanceof Result.Failure<Path>(var cause)) {
             throw new MojoExecutionException(cause.message());

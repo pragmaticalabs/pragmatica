@@ -19,8 +19,8 @@ final class GeneratedCodeGate {
     private GeneratedCodeGate() {}
 
     @Contract
-    static void requireCurrent(MavenProject project, List<MavenProject> reactor) throws MojoExecutionException {
-        if (InputCheck.check(project, reactor) instanceof Result.Failure<Unit>(var cause)) {
+    static void requireCurrent(MavenProject project, List<MavenProject> allProjects) throws MojoExecutionException {
+        if (InputCheck.check(project, allProjects) instanceof Result.Failure<Unit>(var cause)) {
             throw new MojoExecutionException(cause.message());
         }
     }
