@@ -98,6 +98,23 @@ class DrainGraceLivenessSeamTest {
                            .get()).containsExactlyInAnyOrder(SELF, PEER_B, PEER_C);
     }
 
+    /// #1055: the suspected set is the production input of the surplus-drain gate. A source that reads no
+    /// suspects would let the reconciler drain a healthy core while another one is in doubt. Armed by reading
+    /// the set empty before the suspicion.
+    @Test
+    void fsmBacked_suspectedCores_holdsASuspectedCore() {
+        var fsm = bootSeededFsm();
+        var membership = TopologyAssembly.fsmBacked(() -> fsm);
+
+        assertThat(membership.suspectedCores()
+                             .get()).as("arming: a healthy cluster has no suspects").isEmpty();
+
+        fsm.onSwimSuspect(PEER_C, 1L);
+
+        assertThat(membership.suspectedCores()
+                             .get()).containsOnlyKeys(PEER_C);
+    }
+
     /// #689 (verify-1120 SF-1): the advertised role is the FSM's descriptor role — merged under the
     /// blank-downgrade guard, so a label-less later sighting does not erase it — and `none()` for an id the
     /// FSM does not track, never a fabricated blank. Armed by feeding the same node a labelled then a
