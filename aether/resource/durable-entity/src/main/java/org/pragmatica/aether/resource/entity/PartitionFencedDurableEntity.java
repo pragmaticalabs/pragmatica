@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.resource.entity;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
@@ -213,7 +214,9 @@ final class PartitionFencedDurableEntity<K, S, C extends Mutator<S>> implements 
         // Unwired form (#3924): with no serve wired there is no owner proof, so the read refuses rather
         // than degrading to the bounded-stale read (which may even FORWARD on a non-holding node).
         // Unreachable in production wiring (DurableEntityFactory always provisions the serve).
-        return linearizableServe.fold(() -> linearizableUnavailable(key), serve -> serve.serve(key));
+        return withUtf8Form(String.valueOf(key),
+                            EntityError.NoUtf8Form.KEY,
+                            () -> linearizableServe.fold(() -> linearizableUnavailable(key), serve -> serve.serve(key)));
     }
 
     private static <S> Promise<Option<S>> linearizableUnavailable(Object key) {
@@ -237,8 +240,22 @@ final class PartitionFencedDurableEntity<K, S, C extends Mutator<S>> implements 
     /// outside any request scope capture [Deadline#unbounded()] and keep today's behavior.
     private <R> Promise<R> submitWithDeadline(K key, Supplier<Promise<R>> operation) {
         var deadline = Deadline.current();
+        var rendered = String.valueOf(key);
 
-        return perKey.submit(String.valueOf(key), () -> Deadline.runWith(deadline, operation));
+        return withUtf8Form(rendered,
+                            EntityError.NoUtf8Form.KEY,
+                            () -> perKey.submit(rendered, () -> Deadline.runWith(deadline, operation)));
+    }
+
+    /// Text with an unpaired surrogate has no UTF-8 form: the log would keep `?` in its place, and a replay would
+    /// hold the entry under another key or token. Every operation that carries a caller's key or token passes here
+    /// before anything is queued, held or written.
+    private static <R> Promise<R> withUtf8Form(String text,
+                                               EntityError.NoUtf8Form refusal,
+                                               Supplier<Promise<R>> operation) {
+        return StandardCharsets.UTF_8.newEncoder().canEncode(text)
+               ? operation.get()
+               : refusal.promise();
     }
 
     /// Schedule a one-shot timer on `key`, due `delay` from NOW (#345 I4).
@@ -281,7 +298,9 @@ final class PartitionFencedDurableEntity<K, S, C extends Mutator<S>> implements 
     /// @return `token`, once this timer is pending — the handle [#cancelTimer] takes
     @Override
     public Promise<TimerToken> scheduleTimer(K key, Duration delay, C onFire, TimerToken token) {
-        return submitWithDeadline(key, () -> doScheduleTimer(key, delay, onFire, token));
+        return withUtf8Form(token.value(),
+                            EntityError.NoUtf8Form.TIMER_TOKEN,
+                            () -> submitWithDeadline(key, () -> doScheduleTimer(key, delay, onFire, token)));
     }
 
     /// A remote committed owner is FORWARDED to rather than refused, on the same terms as every other
@@ -377,7 +396,9 @@ final class PartitionFencedDurableEntity<K, S, C extends Mutator<S>> implements 
     /// ownership committed, the local refusal stands.
     @Override
     public Promise<Unit> cancelTimer(K key, TimerToken token) {
-        return submitWithDeadline(key, () -> doCancelTimer(key, token));
+        return withUtf8Form(token.value(),
+                            EntityError.NoUtf8Form.TIMER_TOKEN,
+                            () -> submitWithDeadline(key, () -> doCancelTimer(key, token)));
     }
 
     /// Forwarded on the same terms as [#doScheduleTimer]. Cancel is idempotent, so a retry that races a
@@ -1214,7 +1235,11 @@ final class PartitionFencedDurableEntity<K, S, C extends Mutator<S>> implements 
     /// hop neither bypasses the single-writer total order nor escapes the epoch fence. Identical to the
     /// local shape once inside the queue, and says so by calling it.
     private <R> Promise<R> admittedOnOwner(K key, Supplier<Promise<R>> operation) {
-        return perKey.submit(String.valueOf(key), () -> admittedLocally(key, operation));
+        var rendered = String.valueOf(key);
+
+        return withUtf8Form(rendered,
+                            EntityError.NoUtf8Form.KEY,
+                            () -> perKey.submit(rendered, () -> admittedLocally(key, operation)));
     }
 
     /// The schedule half (#345 I4). Runs [#scheduleAdmitted], so the key-must-exist check, the
@@ -1241,8 +1266,12 @@ final class PartitionFencedDurableEntity<K, S, C extends Mutator<S>> implements 
                                                   long delayMillis,
                                                   byte[] encodedOnFire,
                                                   String token) {
-        return decoded(encodedKey).flatMap(key -> scheduleArrived(key, delayMillis, encodedOnFire, token))
-                      .map(TimerToken::value);
+        return withUtf8Form(token,
+                            EntityError.NoUtf8Form.TIMER_TOKEN,
+                            () -> decoded(encodedKey).flatMap(key -> scheduleArrived(key,
+                                                                                     delayMillis,
+                                                                                     encodedOnFire,
+                                                                                     token))).map(TimerToken::value);
     }
 
     private Promise<TimerToken> scheduleArrived(K key, long delayMillis, byte[] encodedOnFire, String token) {
@@ -1267,8 +1296,11 @@ final class PartitionFencedDurableEntity<K, S, C extends Mutator<S>> implements 
     /// two answers to "there is no payload", or the byte-convention end drifts into meaning something.
     @Override
     public Promise<Unit> cancelTimerForwarded(byte[] encodedKey, String token) {
-        return decoded(encodedKey).flatMap(key -> admittedOnOwner(key,
-                                                                  () -> cancelAdmitted(key, TimerToken.timerToken(token))));
+        return withUtf8Form(token,
+                            EntityError.NoUtf8Form.TIMER_TOKEN,
+                            () -> decoded(encodedKey).flatMap(key -> admittedOnOwner(key,
+                                                                                     () -> cancelAdmitted(key,
+                                                                                                          TimerToken.timerToken(token)))));
     }
 
     /// The read half, as [#applyForwarded] is update: the LOCAL bounded-stale path through this
