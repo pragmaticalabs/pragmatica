@@ -1366,6 +1366,7 @@ class RebuildEquivalenceTest {
                      SLICES.stream().filter(slice -> !slice.equals(ORDERS)).toList());
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
         assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo("apply-deadline-exceeded");
+        assertThat(h.warns("rollback-restored-nothing")).isEmpty();
         assertThat(versionOf(h, ORDERS)).as("0.9.0 has its slice back").isEqualTo(Option.some(ORDERS_OLD.version()));
         assertThat(versionOf(h, BILLING)).as("the slice both versions declare stays")
                   .isEqualTo(Option.some(BILLING.version()));
@@ -1834,6 +1835,39 @@ class RebuildEquivalenceTest {
     /// names 0.9.0, and the rollback of 1.0.0 does not deploy it.
     @Test
     void rollback_anApplyOpenedWhileTheRollbackWasInFlight_doesNotRestoreTheRemovedVersion() {
+        var h = rolledBackAfterItsPredecessorWasRemoved();
+
+        play(h, LONG_ENOUGH, List.of());
+        assertPublished(h, "0.9.0", false);
+    }
+
+    /// #4534: that rollback restores nothing although its apply named 0.9.0. The operator is warned, and the outcome says what to do.
+    @Test
+    void rollback_restoresNothingAlthoughItsApplyNamedAPredecessor_warnsAndTheOutcomeSaysWhy() {
+        var h = rolledBackAfterItsPredecessorWasRemoved();
+        var told = "org.example:app:1.0.0 was rolled back and nothing was restored: its predecessor org.example:app:0.9.0 was rolled back too."
+                   + " Publish an earlier version again.";
+
+        assertThat(h.warns("rollback-restored-nothing")).containsExactly(new ClusterEffect.Warn("rollback-restored-nothing",
+                                                                                               "org.example:app:1.0.0",
+                                                                                               told));
+        assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo("apply-deadline-exceeded; " + told);
+        assertThat(outcomeOf(h, "0.9.0").cause()).as("the first publish, which named no predecessor").isEqualTo("apply-deadline-exceeded");
+    }
+
+    /// #4534: a first publish names no predecessor, so there was nothing to restore and nothing to tell.
+    @Test
+    void rollback_ofAFirstPublish_doesNotWarnThatNothingWasRestored() {
+        var h = world();
+
+        publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD, BILLING);
+        awaitRolledBack(h, "0.9.0", List.of());
+        assertPublished(h, "0.9.0", false);
+        assertThat(outcomeOf(h, "0.9.0").cause()).isEqualTo("apply-deadline-exceeded");
+        assertThat(h.warns("rollback-restored-nothing")).isEmpty();
+    }
+
+    private static FsmHarness rolledBackAfterItsPredecessorWasRemoved() {
         var h = world();
         var failed = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD, BILLING);
         var rollback = deadlineRollbackHeld(h);
@@ -1845,8 +1879,8 @@ class RebuildEquivalenceTest {
                   .isInstanceOf(Settlement.Accepted.class);
         h.settleHeld(rollback, new Settlement.Accepted());
         awaitRolledBack(h, "1.0.0", List.of());
-        play(h, LONG_ENOUGH, List.of());
-        assertPublished(h, "0.9.0", false);
+
+        return h;
     }
 
     private static ClusterEffect.Submit deadlineRollbackHeld(FsmHarness h) {
