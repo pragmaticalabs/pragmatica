@@ -11,13 +11,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.api.ManagementServerError;
 import org.pragmatica.aether.api.OperationalEvent;
 import org.pragmatica.aether.artifact.Artifact;
-import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.deployment.DeploymentMap;
 import org.pragmatica.aether.deployment.cluster.PublishedBlueprint;
 import org.pragmatica.aether.http.security.AuditLog;
@@ -36,8 +34,6 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
-import org.pragmatica.aether.slice.kvstore.SliceOwnership;
-import org.pragmatica.aether.slice.kvstore.SliceOwnership.Declarer;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.TargetWrite;
@@ -45,8 +41,6 @@ import org.pragmatica.aether.slice.topology.SliceTopology;
 import org.pragmatica.aether.slice.topology.TopologyGraph;
 import org.pragmatica.aether.slice.topology.TopologyParser;
 import org.pragmatica.cluster.state.kvstore.KVCommand.LeaderTransaction;
-import org.pragmatica.cluster.state.kvstore.KVCommand.Mutation;
-import org.pragmatica.cluster.state.kvstore.KVCommand.ReadWitness;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.config.LayeredConfigProvider;
@@ -651,10 +645,7 @@ public final class SliceRoutes implements RouteSource {
     /// [SliceTargetFence#MAX_REBUILDS]). A target the blueprint has been deleted from under, or that moved, is refused (409) rather
     /// than re-created or reverted.
     ///
-    /// A slice with no target yet is created, naming the blueprint that declares it: this is the standalone deploy of a slice a committed
-    /// blueprint declares without writing its target (a register-only publish). The creation expects the target absent and witnesses every
-    /// committed blueprint declaring the slice, so a create racing the blueprint's own target put, or its delete, is refused; its
-    /// rebuild finds the put's target (and scales it) or no declaring blueprint (409).
+    /// A slice with no target is refused (409): a scale changes the count of a deployed slice, and only a deployment creates its target.
     private Promise<Unit> applyDeployCommand(Artifact artifact, int instances, Option<String> placement) {
         var node = nodeSupplier.get();
 
@@ -673,9 +664,8 @@ public final class SliceRoutes implements RouteSource {
                                                                                       Option<String> placement) {
         var key = SliceTargetKey.sliceTargetKey(artifact.base());
 
-        return SliceTargetFence.committedTarget(store, key)
-                               .fold(() -> createWrite(store, key, artifact, instances, placement),
-                                     read -> scaleWrite(store, key, read, instances, placement))
+        return SliceTargetFence.presentTarget(store, key)
+                               .flatMap(read -> scaleWrite(store, key, read, instances, placement))
                                .flatMap(write -> SliceTargetFence.transaction(store,
                                                                               List.of(write),
                                                                               List.of()));
@@ -701,50 +691,6 @@ public final class SliceRoutes implements RouteSource {
                                                                           target.effectiveMinInstances())
                                                                    .result()
                : Result.unitResult();
-    }
-
-    /// The first write of a slice's target: expects it absent, witnessed by every committed blueprint declaring the slice. Refused when these are
-    /// not versions of one blueprint.
-    private static Result<TargetWrite> createWrite(KVStore<AetherKey, AetherValue> store,
-                                                   SliceTargetKey key,
-                                                   Artifact artifact,
-                                                   int instances,
-                                                   Option<String> placement) {
-        var declarers = SliceOwnership.declarers(store, artifact.base());
-
-        if (declarers.isEmpty()) {
-            return NOT_IN_BLUEPRINT.result();
-        }
-
-        return SliceOwnership.declaringOwner(declarers, artifact)
-                             .toResult(severalOwners(artifact.base(),
-                                                     declarers))
-                             .map(owner -> SliceTargetValue.ownedTarget(artifact.version(),
-                                                                        instances,
-                                                                        owner)
-                                                           .withPlacement(placement.or("CORE_ONLY")))
-                             .map(created -> new TargetWrite(new Mutation<>(key,
-                                                                            Option.none(),
-                                                                            Option.some(created)),
-                                                             witnesses(declarers)));
-    }
-
-    private static List<ReadWitness<AetherKey>> witnesses(List<Declarer> declarers) {
-        return declarers.stream()
-                        .map(Declarer::witness)
-                        .toList();
-    }
-
-    /// A target created here would name no owner, and then no blueprint could change or remove it.
-    private static Cause severalOwners(ArtifactBase base, List<Declarer> declarers) {
-        var blueprints = declarers.stream()
-                                  .map(Declarer::id)
-                                  .map(BlueprintId::asString)
-                                  .collect(Collectors.joining(", "));
-
-        return ManagementServerError.Conflict.literal("Slice " + base.asString()
-                                                     + " is declared by several blueprints: " + blueprints
-                                                     + ". Delete all but the one that owns the slice, then scale again.");
     }
 
     /// A fence refusal is a state of the cluster the request lost to (409), or an election in progress (503); anything else is the apply's.

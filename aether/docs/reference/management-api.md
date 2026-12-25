@@ -982,7 +982,7 @@ Scale a blueprint-deployed slice to a new instance count. The slice must be part
 |-------|------|----------|-------------|
 | `artifact` | string | Yes | Full artifact coordinates (group:artifact:version) |
 | `instances` | integer | Yes | Target number of instances. At least 3 (#1495: the floor holds at runtime, not only when a blueprint is declared), and at least the slice's `minAvailable`; fewer answers `400` |
-| `placement` | string | No | Placement strategy: `CORE_ONLY` (default), `WORKER_PREFERRED`, `WORKER_ONLY`. When omitted, preserves existing placement or defaults to `CORE_ONLY` for new targets. |
+| `placement` | string | No | Placement strategy: `CORE_ONLY` (default), `WORKER_PREFERRED`, `WORKER_ONLY`. When omitted, preserves the existing placement. |
 
 **Response:**
 ```json
@@ -997,6 +997,15 @@ Scale a blueprint-deployed slice to a new instance count. The slice must be part
 ```json
 {
   "error": "Slice is not part of any active blueprint. Deploy via blueprint."
+}
+```
+
+**Error `409` (slice not deployed):** a scale changes the count of a deployed slice and never deploys one. A registered blueprint
+(`POST /api/v1/blueprints/publish`) deploys nothing until it is deployed with `POST /api/v1/blueprints/deploy`.
+```json
+{
+  "status": 409,
+  "detail": "Slice org.example:my-slice is not deployed, so it has no target; nothing was written. Deploy the blueprint that declares the slice, then retry."
 }
 ```
 

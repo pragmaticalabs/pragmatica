@@ -14,7 +14,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import org.pragmatica.aether.artifact.Artifact;
-import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -38,8 +37,7 @@ import static org.pragmatica.aether.api.routes.SliceRoutesScaleFloorTest.SLICE;
 /// The route reads the target and writes the scaled value. The write is held here while a racing change commits into the real
 /// `KVStore`, then the held write commits after it — the reverse of the order the two were decided in. A plain put lands either way:
 /// after a blueprint delete it re-creates the deleted blueprint's target (an orphan), after a republish it reverts the target to the
-/// version it read (the stale value wins), and over a target the blueprint wrote meanwhile its creation drops the owner. The fenced
-/// write is refused in each case, and its rebuild reads what committed.
+/// version it read (the stale value wins). The fenced write is refused in each case, and its rebuild reads what committed.
 class SliceRoutesScaleOrderingTest {
     private static final Artifact V2 = Artifact.artifact("org.example:svc-a:2.0.0").unwrap();
     private static final SliceTargetKey TARGET_KEY = SliceTargetKey.sliceTargetKey(SLICE.base());
@@ -147,134 +145,6 @@ class SliceRoutesScaleOrderingTest {
         assertThat(status(response)).as("the request lost to the delete").isEqualTo(HttpStatus.CONFLICT);
     }
 
-    /// No target yet, so the route creates one (a register-only blueprint's slice). The blueprint is deleted before the creation commits:
-    /// the creation must not leave an unowned target that no delete will ever sweep.
-    @Test
-    void scaleCreate_deleteCommitsFirst_createsNoTarget() {
-        var response = scaleTo(4);
-
-        commit(new KVCommand.Remove<>(BLUEPRINT_KEY));
-        commitAllAsTheyArrive();
-
-        assertThat(committedTarget()).as("no unowned target outlives the deleted blueprint").isEqualTo(Option.none());
-        assertThat(status(response)).isEqualTo(HttpStatus.CONFLICT);
-    }
-
-    /// No target yet; the blueprint's own target put commits before the creation. The creation must not replace it (dropping its owner):
-    /// its rebuild scales the committed target instead.
-    @Test
-    void scaleCreate_blueprintTargetCommitsFirst_scalesItAndKeepsTheOwner() {
-        var response = scaleTo(4);
-
-        commit(new KVCommand.Put<>(TARGET_KEY, ownedTarget(SLICE, 3)));
-        commitAllAsTheyArrive();
-
-        var committed = committedTarget().unwrap();
-
-        assertThat(committed.owningBlueprint()).as("the blueprint's ownership survives").isEqualTo(Option.some(BLUEPRINT_ID));
-        assertThat(committed.targetInstances()).isEqualTo(4);
-        assertThat(status(response)).isEqualTo(HttpStatus.OK);
-    }
-
-    /// With nothing racing, the slice's first target is created and names the blueprint that declares the slice. Red when: it names no owner,
-    /// so another blueprint may take the slice (#4395).
-    @Test
-    void scaleCreate_nothingRaces_createsTheTargetOwnedByItsBlueprint() {
-        var response = scaleTo(4);
-
-        commitAllAsTheyArrive();
-
-        assertThat(status(response)).isEqualTo(HttpStatus.OK);
-        assertThat(committedTarget().map(SliceTargetValue::owningBlueprint)).isEqualTo(Option.some(Option.some(BLUEPRINT_ID)));
-    }
-
-    /// Two blueprints declare the slice and no target says which one owns it. A target created here would name no owner, and no blueprint
-    /// could change or remove it afterwards. Red when: the scale creates it, or picks one of the blueprints by read order.
-    @Test
-    void scaleCreate_twoBlueprintsDeclareTheSlice_isRefusedAndCreatesNoTarget() {
-        var other = BlueprintId.blueprintId("org.example:other-app:1.0.0").unwrap();
-
-        commit(new KVCommand.Put<>(AppBlueprintKey.appBlueprintKey(other), blueprintOf(other, SLICE)));
-        var response = answeredOrSubmitted(4);
-
-        commitAllAsTheyArrive();
-
-        assertThat(status(response)).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(response.join().body()).contains(BLUEPRINT_ID.asString(), other.asString());
-        assertThat(committedTarget()).as("no target without an owner").isEqualTo(Option.none());
-    }
-
-    /// Versions of one blueprint are one owner. Red when: the refusal counts blueprint records instead of blueprints.
-    @Test
-    void scaleCreate_twoVersionsOfOneBlueprintDeclareTheSlice_createsATargetOwnedByTheBlueprint() {
-        var next = BlueprintId.blueprintId(BLUEPRINT_ID.base().asString() + ":9.0.0").unwrap();
-
-        commit(new KVCommand.Put<>(AppBlueprintKey.appBlueprintKey(next), blueprintOf(next, SLICE)));
-        var response = answeredOrSubmitted(4);
-
-        commitAllAsTheyArrive();
-
-        assertThat(status(response)).isEqualTo(HttpStatus.OK);
-        assertThat(committedTarget().flatMap(SliceTargetValue::owningBlueprint).map(BlueprintId::base)).isEqualTo(Option.some(BLUEPRINT_ID.base()));
-    }
-
-    /// The next versions are registered only, so 1.0.0 is the one that deploys. Red when: the owner depends on the order the records are read
-    /// in, or a registered version is preferred.
-    @Test
-    void scaleCreate_oneVersionDeploysAndOthersAreRegistered_namesTheDeployingVersion() {
-        List.of("2.0.0", "3.0.0", "4.0.0", "5.0.0", "6.0.0")
-            .forEach(version -> commitVersion(version, SLICE, true));
-
-        assertThat(ownerNamedByTheFirstScale()).isEqualTo(Option.some(BLUEPRINT_ID));
-    }
-
-    /// Every version deploys and only 1.0.0 declares the scaled version of the slice. Red when: the owner is a version that declares another one.
-    @Test
-    void scaleCreate_oneVersionDeclaresTheScaledArtifact_namesThatVersion() {
-        List.of("2.0.0", "3.0.0", "4.0.0", "5.0.0", "6.0.0")
-            .forEach(version -> commitVersion(version, V2, false));
-
-        assertThat(ownerNamedByTheFirstScale()).isEqualTo(Option.some(BLUEPRINT_ID));
-    }
-
-    /// Nothing else tells the versions apart. Red when: they are compared as text (9.0.0 above 10.0.0) or a pre-release is above its release.
-    @Test
-    void scaleCreate_versionsDeclareTheSameArtifact_namesTheHighestVersion() {
-        List.of("2.0.0", "9.0.0", "10.0.0-rc1", "10.0.0", "3.0.0")
-            .forEach(version -> commitVersion(version, SLICE, false));
-
-        assertThat(ownerNamedByTheFirstScale()).isEqualTo(Option.some(versionOfTheBlueprint("10.0.0")));
-    }
-
-    private Option<BlueprintId> ownerNamedByTheFirstScale() {
-        var response = answeredOrSubmitted(4);
-
-        commitAllAsTheyArrive();
-        assertThat(status(response)).isEqualTo(HttpStatus.OK);
-
-        return committedTarget().flatMap(SliceTargetValue::owningBlueprint);
-    }
-
-    private void commitVersion(String version, Artifact slice, boolean registerOnly) {
-        var id = versionOfTheBlueprint(version);
-
-        commit(new KVCommand.Put<>(AppBlueprintKey.appBlueprintKey(id),
-                                   AppBlueprintValue.appBlueprintValue(blueprintOf(id, slice).blueprint(), registerOnly, 1L)));
-    }
-
-    private static BlueprintId versionOfTheBlueprint(String version) {
-        return BlueprintId.blueprintId(BLUEPRINT_ID.base().asString() + ":" + version).unwrap();
-    }
-
-    /// A refusal answers without a submission, so waiting for one would time out.
-    private CompletableFuture<SliceRoutesScaleFloorTest.RecordingResponseWriter> answeredOrSubmitted(int instances) {
-        var response = CompletableFuture.supplyAsync(() -> SliceRoutesScaleFloorTest.scale(node(), instances));
-
-        Awaitility.await().atMost(Duration.ofSeconds(5)).until(() -> response.isDone() || heldCount() > 0);
-
-        return response;
-    }
-
     private CompletableFuture<SliceRoutesScaleFloorTest.RecordingResponseWriter> scaleTo(int instances) {
         var response = CompletableFuture.supplyAsync(() -> SliceRoutesScaleFloorTest.scale(node(), instances));
 
@@ -345,12 +215,8 @@ class SliceRoutesScaleOrderingTest {
     }
 
     private static AppBlueprintValue blueprintOf(Artifact slice) {
-        return blueprintOf(BLUEPRINT_ID, slice);
-    }
-
-    private static AppBlueprintValue blueprintOf(BlueprintId id, Artifact slice) {
         var resolved = ResolvedSlice.resolvedSlice(slice, 3, false).unwrap();
 
-        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(id, List.of(resolved)), 1L);
+        return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(BLUEPRINT_ID, List.of(resolved)), 1L);
     }
 }

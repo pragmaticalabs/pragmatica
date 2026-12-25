@@ -68,8 +68,9 @@ public sealed interface SliceTargetFence {
         record TargetAbsent(ArtifactBase base) implements SliceTargetFenceError {
             @Override
             public String message() {
-                return "Slice target of " + base.asString()
-                     + " is not committed (removed, or not written yet); it was not written";
+                return "Slice " + base.asString()
+                     + " is not deployed, so it has no target; nothing was written. "
+                     + "Deploy the blueprint that declares the slice, then retry.";
             }
         }
 
