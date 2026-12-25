@@ -280,19 +280,29 @@ class DepartureHoldTest {
                   .isTrue();
     }
 
-    /// Both kinds of hold at once: `w` has instances on workers that will die, and `pending` are cores with an instance each that are recorded as
-    /// departed, listed again and did not answer yet (#4509). Every node may host the slice; core-1 and the surviving worker are free.
-    private MbWorld besidePendingCores(MbWorld w, int instances, NodeId... pending) {
+    /// Both kinds of hold at once: `w` has an instance on each of the workers `dying`, and `pending` are cores with an instance each that are
+    /// recorded as departed, listed again and did not answer yet (#4509). Every node may host the slice; core-1 and the surviving worker are
+    /// free. Core-1 is ready only once the workers are announced: before that their instances are not counted, and it would be given one.
+    private MbWorld besidePendingCores(MbWorld w, int instances, List<NodeId> dying, NodeId... pending) {
         var cores = Stream.concat(Stream.of(CORE_1), Stream.of(pending)).collect(Collectors.toSet());
+        var workers = Stream.concat(Stream.of(survivor), dying.stream()).toList();
+        var ready = Stream.concat(cores.stream(), workers.stream()).collect(Collectors.toSet());
 
         w.target(ORDERS, instances, "ALL");
         Stream.of(pending).forEach(core -> seedPending(w, core));
         w.seams(seams -> seams.withCountedCores(cores)
-                              .withCoreView(Option.some(cores))).activate();
+                              .withCoreView(Option.some(cores))
+                              .withReady(Set.of()))
+         .activate()
+         .announce(COMMUNITY,
+                   survivor,
+                   workers.toArray(NodeId[]::new))
+         .refreshSeams(seams -> seams.withReady(ready));
         w.h.drain();
         assertThat(pending).as("precondition: their joins are open")
                   .allMatch(core -> Liveness.isPending(w.h.model(),
                                                        core));
+        assertThat(goalsOn(w, CORE_1, survivor)).as("precondition: nothing is placed on the free nodes").isZero();
 
         return w;
     }
@@ -320,7 +330,7 @@ class DepartureHoldTest {
     // Red when: the scale-up or its report leaves out one of the two holds: the slot of a dead worker or that of a pending core.
     @Test
     void deadWorkerAndPendingCore_bothSlotsAreHeld_andEachEndsWithItsOwnHold() {
-        var w = besidePendingCores(seeded(2, dead, survivor), 2, CORE_2);
+        var w = besidePendingCores(seeded(2, dead, survivor), 2, List.of(dead), CORE_2);
 
         w.h.deliver(new ClusterInput.WorkerLeave(dead));
         pass(w, JUST_BEFORE_THE_BOUND_MS);
@@ -350,7 +360,7 @@ class DepartureHoldTest {
                                                                    SliceObservedState.ACTIVE,
                                                                    gen(1L),
                                                                    MbWorld.tokenOf(alsoDead));
-        var w = besidePendingCores(workers, 3, CORE_2, CORE_3);
+        var w = besidePendingCores(workers, 3, List.of(dead, alsoDead), CORE_2, CORE_3);
 
         w.h.deliver(new ClusterInput.WorkerLeave(dead));
         w.h.deliver(new ClusterInput.WorkerLeave(alsoDead));
