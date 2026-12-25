@@ -5,6 +5,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.dht.storage.OwnerEpochGate;
+import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.utils.Time;
 import org.pragmatica.testing.ControlledTime;
@@ -244,7 +245,9 @@ class DHTSameEpochSweepTest {
 
                 ALL.forEach(ring::addNode);
                 var gate = new Gate(id.equals(N) ? NEW_EPOCH : OLD_EPOCH);
-                var node = dhtNode(id, memoryStorageEngine(gate), ring, CONFIG);
+                // Write stamps come from the held clock: X and W are stamped by different nodes, and only the pause
+                // between them orders the two stamps.
+                var node = dhtNode(id, memoryStorageEngine(gate), ring, CONFIG, HlcClock.hlcClock(id, Time::millis, 500L));
                 DHTNetwork network = AcceptingNetwork.accepting(this::deliver);
 
                 gates.put(id, gate);
