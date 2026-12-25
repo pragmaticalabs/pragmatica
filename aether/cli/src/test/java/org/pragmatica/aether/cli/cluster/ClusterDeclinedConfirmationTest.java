@@ -9,9 +9,12 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse.BodyHandler;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
+import org.pragmatica.aether.cli.AetherCli;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.http.HttpOperations;
 import org.pragmatica.http.HttpResult;
@@ -87,8 +90,10 @@ class ClusterDeclinedConfirmationTest {
         assertThat(requests).hasSize(1);
     }
 
+    /// Run from the root command: a `cluster` command asks it for the endpoint the session was given.
     private static int execute(String... args) {
-        return new CommandLine(new ClusterCommand()).execute(args);
+        return new CommandLine(new AetherCli()).execute(Stream.concat(Stream.of("cluster"), Arrays.stream(args))
+                                                              .toArray(String[]::new));
     }
 
     private static Option<String> endpointInForce() {
