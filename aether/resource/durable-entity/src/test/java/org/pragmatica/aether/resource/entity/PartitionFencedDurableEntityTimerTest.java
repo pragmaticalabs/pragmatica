@@ -745,6 +745,8 @@ class PartitionFencedDurableEntityTimerTest {
             assertKeyRefused(entity.get(HIGH));
             assertKeyRefused(entity.get(HIGH, ReadConsistency.BOUNDED_STALE));
             assertKeyRefused(entity.get(HIGH, ReadConsistency.LINEARIZABLE));
+            // A non-owner is where the serve would answer by itself, with an ownership refusal naming the key.
+            assertKeyRefused(entityAs(SELF, fixedOwner(OTHER)).get(HIGH, ReadConsistency.LINEARIZABLE));
             assertKeyRefused(entity.update(HIGH, new IntOp.Add(1)));
             assertKeyRefused(entity.delete(HIGH));
             assertKeyRefused(entity.scheduleTimer(HIGH, DELAY, new IntOp.Add(1)));
