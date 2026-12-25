@@ -516,6 +516,9 @@ class NodeReplacementEnvTest {
     @Test
     void noInstanceIsListedForObservation_whileTheReplacementIsStillBeingProvisioned() {
         states.put(OLD, "Member");
+        // Deferred, so the record stays PROVISIONING: an answered provision is followed by the JOINING plan in the same run.
+        when(ctm.provisionReplacement(any(), any(), any(), any(), any()))
+            .thenReturn(new org.pragmatica.aether.deployment.cluster.FleetInventoryInitializing().<ProvisionDisposition> promise());
         record(NodeReplacementPhase.PROVISIONING, 999_999L);
         wiring.reconciler().reconcile().await();
 
