@@ -5,6 +5,7 @@ package org.pragmatica.aether.cli.cluster;
 
 import java.util.concurrent.Callable;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
 import org.pragmatica.lang.Cause;
@@ -34,7 +35,7 @@ class ClusterUpgradeStatusCommand implements Callable<Integer> {
 
     private int onSuccess(String json) {
         // On stderr, so a script that parses the answer on stdout reads the same JSON as before.
-        UpgradeRunWait.MAPPER.readTree(json).option().flatMap(UpgradeRunWait::warning).onPresent(System.err::println);
+        CliJson.mapper().readTree(json).option().flatMap(UpgradeRunWait::warning).onPresent(System.err::println);
 
         return OutputFormatter.printQuery(json, parent.outputOptions());
     }

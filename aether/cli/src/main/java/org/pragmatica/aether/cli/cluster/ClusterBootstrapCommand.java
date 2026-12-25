@@ -11,6 +11,7 @@ import java.util.concurrent.Callable;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfig;
@@ -20,7 +21,6 @@ import org.pragmatica.aether.config.cluster.NodeRole;
 import org.pragmatica.aether.config.cluster.RoleSubTable;
 import org.pragmatica.aether.config.cluster.SourceProfile;
 import org.pragmatica.aether.management.route.ManagementRoute;
-import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
@@ -38,7 +38,6 @@ import static org.pragmatica.lang.Result.success;
 @SuppressWarnings({"JBCT-RET-01", "JBCT-PAT-01", "JBCT-SEQ-01"})
 class ClusterBootstrapCommand implements Callable<Integer> {
     private static final int POLL_INTERVAL_MS = 2000;
-    private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
     private static final String READY_PHASE = "CONVERGED";
     private static final String CLUSTER_PHASE_FIELD = "state";
     private static final String UNKNOWN = "UNKNOWN";
@@ -310,7 +309,7 @@ class ClusterBootstrapCommand implements Callable<Integer> {
 
     static String queryClusterPhase(Function<ManagementRoute, Result<String>> fetcher) {
         return fetcher.apply(ManagementRoute.CLUSTER_STATUS)
-                      .flatMap(MAPPER::readTree)
+                      .flatMap(CliJson.mapper()::readTree)
                       .map(node -> node.path(CLUSTER_PHASE_FIELD)
                                        .asText(UNKNOWN))
                       .or(UNKNOWN);

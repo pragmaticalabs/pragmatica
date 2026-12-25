@@ -51,6 +51,8 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.pragmatica.consensus.net.WriteOutcome;
 
+import org.pragmatica.testing.PollUntil;
+import java.time.Duration;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -97,9 +99,10 @@ class RabiaEnginePauseResumeTest {
 
     private void activateEngine() {
         engine.clusterState(ClusterStateNotification.active());
-        settle();
+        PollUntil.pollUntil(engine::isPendingCatchUp, syncing -> syncing, Duration.ofSeconds(5)).assertMet("engine entered Syncing");
         engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
         engine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
+        PollUntil.pollUntil(engine::isActive, active -> active, Duration.ofSeconds(5)).assertMet("engine activated");
         settle();
     }
 
