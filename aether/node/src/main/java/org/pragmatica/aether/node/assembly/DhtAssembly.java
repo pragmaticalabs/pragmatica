@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -104,6 +105,18 @@ public sealed interface DhtAssembly {
                 // is always included (it handles local replicas directly). Before the FSM is published
                 // (early boot / non-cluster worker paths) this degrades to the prior transport view
                 // (connectedPeers + self), preserving back-compat.
+                return peersIn(MembershipFsm::dhtRoutableMembers);
+            }
+
+            /// Every member not DEAD, DEPARTING included. The exclusion above protects operations that would wait on a node
+            /// about to halt; a catch-up only reads, bounds its wait, and may need a write that only the leaving node has.
+            /// A worker's view is its connections, which keep a leaving node until it halts, so there both views are one.
+            @Override
+            public Set<NodeId> catchUpPeers() {
+                return peersIn(MembershipFsm::broadcastEligibleMembers);
+            }
+
+            private Set<NodeId> peersIn(Function<MembershipFsm, Set<NodeId>> projection) {
                 if (configuredWorker(config)) {
                     return dhtNode.ring()
                                   .nodes()
@@ -113,7 +126,7 @@ public sealed interface DhtAssembly {
                 }
 
                 var live = Option.option(membershipFsmRef.get())
-                                 .map(MembershipFsm::dhtRoutableMembers)
+                                 .map(projection::apply)
                                  .or(() -> new HashSet<>(clusterNode.network().connectedPeers()));
 
                 live.add(config.self());

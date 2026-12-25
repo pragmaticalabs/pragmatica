@@ -121,9 +121,11 @@ final class CatchUpRound {
         return anchorless.get();
     }
 
-    /// Record one source's answer. Returns `true` exactly once: for the answer that completes the set.
+    /// Record one source's answer. Returns `true` exactly once: for the answer that completes the set. A source that
+    /// could not report a trustworthy state (UNKNOWN: its store failed, or it is closed to reads) has answered nothing:
+    /// it is not recorded and stays silent, so the round never decides on it and never pulls from it.
     boolean answer(NodeId source, Readiness readiness, boolean digestMatches) {
-        if (!sources.contains(source)) {
+        if (!sources.contains(source) || readiness == Readiness.UNKNOWN) {
             return false;
         }
 
@@ -144,15 +146,13 @@ final class CatchUpRound {
     }
 
     /// Decide on the answers in hand, for a round some source never answered (#1777, H2): allowed only when
-    /// [#servingAnchorsNeeded] answers came from serving ANCHORS (the previous replica set) and none was
-    /// UNKNOWN. Fewer may all have missed a write the silent holders acknowledged (#4457), and the partition
-    /// would serve the value from before it. A serving boot-walk node may hold nothing for the partition, so it
-    /// does not count. A round that heard only from catching-up sources never decides on silence — it would be
-    /// anchorless on a guess. Returns `true` exactly once, when this call claimed the decision.
+    /// [#servingAnchorsNeeded] answers came from serving ANCHORS (the previous replica set). Fewer may all have
+    /// missed a write the silent holders acknowledged (#4457), and the partition would serve the value from
+    /// before it. A serving boot-walk node may hold nothing for the partition, so it does not count. A round that
+    /// heard only from catching-up sources never decides on silence — it would be anchorless on a guess. Returns
+    /// `true` exactly once, when this call claimed the decision.
     boolean decideOnAnswersInHand() {
-        return servingAnchors() >= servingAnchorsNeeded
-               && !anyUnknown()
-               && claimDecision();
+        return servingAnchors() >= servingAnchorsNeeded && claimDecision();
     }
 
     private long servingAnchors() {
@@ -165,15 +165,9 @@ final class CatchUpRound {
                       .count();
     }
 
+    /// The sources with no usable answer: those that never answered and those that refused.
     int silentCount() {
         return sources.size() - answers.size();
-    }
-
-    /// Whether any source could not report a trustworthy state — the round must not decide on it.
-    boolean anyUnknown() {
-        return answers.values()
-                      .stream()
-                      .anyMatch(answer -> answer.readiness() == Readiness.UNKNOWN);
     }
 
     /// The sources this round must pull from, fixing whether the round is anchored or anchorless.

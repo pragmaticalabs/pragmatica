@@ -423,7 +423,7 @@ public final class DHTAntiEntropy {
     /// The current co-replicas plus every recorded previous holder still in the ring — the nodes that may
     /// hold this partition's data (#1777, ruling C1). Self is never a source, and neither is a node the
     /// transport does not consider live: a dead source never answers, and a round waits for every source,
-    /// so it would never decide (the same liveness view the read path filters its targets by).
+    /// so it would never decide (the read path's liveness view, plus the members that are leaving).
     /// A round that timed out with a source still silent decides on the answers in hand when enough of the previous
     /// set answered serving to have met every acknowledged write (#1777 H2, #4457): a live-but-silent node —
     /// SUSPECT, a backpressured lane — must not hold the partition catching up then. Short of that the partition
@@ -434,7 +434,7 @@ public final class DHTAntiEntropy {
             return false;
         }
 
-        log.info("Catch-up of partition {}: deciding on the answers in hand; {} of {} sources stayed silent",
+        log.info("Catch-up of partition {}: deciding on the answers in hand; {} of {} sources stayed silent or refused",
                  round.partition().value(),
                  round.silentCount(),
                  round.sources().size());
@@ -505,9 +505,11 @@ public final class DHTAntiEntropy {
         }
     }
 
-    /// An empty live set means the adapter has no liveness view (non-cluster paths): every source stays.
+    /// An empty live set means the adapter has no liveness view (non-cluster paths): every source stays. A leaving
+    /// node still in the ring is asked too ([DHTNetwork#catchUpPeers]): left out, the round would complete without the
+    /// writes only it has (#4457). Once it is closed to reads it refuses, which counts as silence.
     private void retainLive(Set<NodeId> sources) {
-        var live = network.livePeers();
+        var live = network.catchUpPeers();
 
         if (!live.isEmpty()) {
             sources.retainAll(live);
@@ -539,17 +541,8 @@ public final class DHTAntiEntropy {
     }
 
     /// Every source has answered: pull from the authoritative ones (or, with none, from all) whose digest
-    /// differs, or complete at once when nothing differs. An UNKNOWN answer abandons the round.
+    /// differs, or complete at once when nothing differs.
     private void decideCatchUp(CatchUpRound round) {
-        if (round.anyUnknown()) {
-            log.info("Catch-up of partition {} abandoned: a source could not report its state; retrying",
-                     round.partition().value());
-            rounds.remove(round.partition().value(),
-                          round);
-
-            return;
-        }
-
         var targets = round.pullTargets();
 
         if (targets.isEmpty()) {

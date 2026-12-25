@@ -50,4 +50,14 @@ public interface DHTNetwork {
     default Set<NodeId> livePeers() {
         return Set.of();
     }
+
+    /// The peers a catch-up may ask for a partition's data: [#livePeers] plus the members that are leaving but still run.
+    /// A leaving node takes no new reads or writes, because it is about to halt, but until it closes to reads its store
+    /// still has every write it acknowledged, and it may be the only holder left that has one. Empty means "filter
+    /// disabled", as for [#livePeers].
+    ///
+    /// Default impl is [#livePeers]: an adapter whose view does not tell leaving members apart has nothing to add.
+    default Set<NodeId> catchUpPeers() {
+        return livePeers();
+    }
 }
