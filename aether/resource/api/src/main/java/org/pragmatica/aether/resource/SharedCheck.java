@@ -14,6 +14,8 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 
+import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Option.some;
 import static org.pragmatica.lang.Unit.unit;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
@@ -26,7 +28,7 @@ final class SharedCheck {
     /// that a check that never ends is over at the next tick.
     static final TimeSpan LIMIT = timeSpan(8).seconds();
     /// One constant, because `compareAndExchange` compares identities.
-    private static final Option<Promise<ResourceHealth>> IDLE = Option.none();
+    private static final Option<Promise<ResourceHealth>> IDLE = none();
 
     private final AtomicReference<Option<Promise<ResourceHealth>>> running = new AtomicReference<>(IDLE);
 
@@ -41,7 +43,7 @@ final class SharedCheck {
         var answer = Promise.<ResourceHealth> promise();
 
         return running.compareAndExchange(IDLE,
-                                          Option.some(answer))
+                                          some(answer))
                       .or(() -> started(check, answer));
     }
 
