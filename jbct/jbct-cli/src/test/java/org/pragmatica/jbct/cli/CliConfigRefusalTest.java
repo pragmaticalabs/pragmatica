@@ -114,13 +114,13 @@ class CliConfigRefusalTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"format", "lint", "check", "score", "shape-census", "obligations"})
-    void command_stopsNamingFileKeyAndValue_whenConfigKeyHasWrongType(String command) throws Exception {
+    void command_stopsNamingFileAndKeyOnly_whenConfigKeyHasWrongType(String command) throws Exception {
         var config = config("[format]\nmaxLineLength = \"wide\"\n");
 
         assertThat(run(command, config)).isEqualTo(2);
         assertThat(err.toString(UTF_8)).contains(config.toString())
                                        .contains("format.maxLineLength")
-                                       .contains("wide");
+                                       .doesNotContain("wide");
     }
 
     @ParameterizedTest

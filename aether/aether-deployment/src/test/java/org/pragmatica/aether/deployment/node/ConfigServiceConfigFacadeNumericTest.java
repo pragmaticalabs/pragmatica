@@ -55,9 +55,9 @@ class ConfigServiceConfigFacadeNumericTest {
         var result = callWithoutThrowing(() -> FACADE.requireLong("pool", "size"));
 
         assertThat(result.isFailure()).as("a malformed long must be a failed Result").isTrue();
-        result.onFailure(cause -> assertThat(cause.message()).as("the cause names the key and the value, not a stack trace")
-                                            .contains("twelve")
+        result.onFailure(cause -> assertThat(cause.message()).as("the cause names the key, not the value or a stack trace")
                                             .contains("pool.size")
+                                            .doesNotContain("twelve")
                                             .doesNotContain("\n"));
     }
 
@@ -66,37 +66,37 @@ class ConfigServiceConfigFacadeNumericTest {
         var result = callWithoutThrowing(() -> FACADE.requireDouble("pool", "ratio"));
 
         assertThat(result.isFailure()).as("a malformed double must be a failed Result").isTrue();
-        result.onFailure(cause -> assertThat(cause.message()).contains("half")
-                                            .contains("pool.ratio"));
+        result.onFailure(cause -> assertThat(cause.message()).contains("pool.ratio")
+                                            .doesNotContain("half"));
     }
 
     /// #1098 — the optional twin must not read a malformed value as ABSENT either: that is the
     /// path on which the caller's default applies silently. (Before #1098 this test asserted the
     /// opposite, `readsAsAbsent` — it specified the defect.)
     @Test
-    void getLong_malformedValue_failsNamingKeyAndValue_doesNotThrow() {
+    void getLong_malformedValue_failsNamingTheKeyOnly_doesNotThrow() {
         assertRefused(callWithoutThrowing(() -> FACADE.getLong("pool", "size")), "pool.size", "twelve");
     }
 
     @Test
-    void getDouble_malformedValue_failsNamingKeyAndValue_doesNotThrow() {
+    void getDouble_malformedValue_failsNamingTheKeyOnly_doesNotThrow() {
         assertRefused(callWithoutThrowing(() -> FACADE.getDouble("pool", "ratio")), "pool.ratio", "half");
     }
 
     @Test
-    void getInt_malformedValue_failsNamingKeyAndValue_doesNotThrow() {
+    void getInt_malformedValue_failsNamingTheKeyOnly_doesNotThrow() {
         assertRefused(callWithoutThrowing(() -> FACADE.getInt("pool", "size")), "pool.size", "twelve");
     }
 
     /// Before #1098 `ConfigService.getBoolean` went through `Boolean.parseBoolean`, so `"yes"` was
     /// not absent but a silent `false`.
     @Test
-    void getBoolean_malformedValue_failsNamingKeyAndValue_doesNotThrow() {
+    void getBoolean_malformedValue_failsNamingTheKeyOnly_doesNotThrow() {
         assertRefused(callWithoutThrowing(() -> FACADE.getBoolean("pool", "flag")), "pool.flag", "yes");
     }
 
     @Test
-    void requireInt_and_requireBoolean_malformedValue_failNamingKeyAndValue() {
+    void requireInt_and_requireBoolean_malformedValue_failNamingTheKeyOnly() {
         assertRefused(FACADE.requireInt("pool", "size"), "pool.size", "twelve");
         assertRefused(FACADE.requireBoolean("pool", "flag"), "pool.flag", "yes");
     }
@@ -104,7 +104,7 @@ class ConfigServiceConfigFacadeNumericTest {
     private static void assertRefused(Result<?> read, String key, String raw) {
         assertThat(read.isFailure()).describedAs("%s=\"%s\" must be refused, read %s", key, raw, read).isTrue();
         read.onFailure(cause -> assertThat(cause.message()).contains(key)
-                                          .contains(raw)
+                                          .doesNotContain(raw)
                                           .doesNotContain("not found"));
     }
 

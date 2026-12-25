@@ -37,16 +37,16 @@ class MapConfigSourceTest {
         assertThat(result.unwrap().unwrap()).isEqualTo(8080);
     }
 
-    /// #1098: a present, unparseable value is a refusal naming the key and the value — before
+    /// #1098: a present, unparseable value is a refusal naming the key, never the value — before
     /// #1098 this test asserted `returnsEmpty`, i.e. it specified the defect.
     @Test
-    void getInt_failsNamingKeyAndValue_whenNotInteger() {
+    void getInt_failsNamingTheKeyOnly_whenNotInteger() {
         var source = MapConfigSource.mapConfigSource("test", Map.of("port", "not-a-number")).unwrap();
 
         var result = source.getInt("port");
 
         assertThat(result.isFailure()).isTrue();
-        result.onFailure(cause -> assertThat(cause.message()).contains("port").contains("not-a-number"));
+        result.onFailure(cause -> assertThat(cause.message()).contains("port").doesNotContain("not-a-number"));
     }
 
     @Test
@@ -70,13 +70,13 @@ class MapConfigSourceTest {
     }
 
     @Test
-    void getBoolean_failsNamingKeyAndValue_whenNotBoolean() {
+    void getBoolean_failsNamingTheKeyOnly_whenNotBoolean() {
         var source = MapConfigSource.mapConfigSource("test", Map.of("enabled", "maybe")).unwrap();
 
         var result = source.getBoolean("enabled");
 
         assertThat(result.isFailure()).isTrue();
-        result.onFailure(cause -> assertThat(cause.message()).contains("enabled").contains("maybe"));
+        result.onFailure(cause -> assertThat(cause.message()).contains("enabled").doesNotContain("maybe"));
     }
 
     @Test
