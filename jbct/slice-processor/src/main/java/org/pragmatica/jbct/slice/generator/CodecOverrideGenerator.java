@@ -401,10 +401,6 @@ final class CodecOverrideGenerator {
             return new Reach(bound, path, trail, depth);
         }
 
-        boolean isNamedBySignature() {
-            return depth == 0;
-        }
-
         String location() {
             return trail.isEmpty()
                    ? path
@@ -667,21 +663,20 @@ final class CodecOverrideGenerator {
     }
 
     private void followUnregistered(Reach reach, TypeElement te, TypeRef name, Walk walk) {
-        if (!isLeftUnwarned(reach, te)) {
+        if (!isLeftUnwarned(te)) {
             warnNoCodec(reach, name, walk);
         }
     }
 
     /// Never warned about: `Object` and the types the node supplies. Nor is an interface or abstract class that a
-    /// supported class implements (`Number`, `CharSequence`, `Collection`: the value is written by its own class), one
-    /// from `org.pragmatica` (the node registers the implementations of `Cause`, for one), or one of the application's
-    /// that a signature names. Every other one is, a JDK one also where a signature names it.
-    /// `slice-api.md` states this list to users.
-    private boolean isLeftUnwarned(Reach reach, TypeElement te) {
+    /// supported class implements (`Number`, `CharSequence`, `Collection`: the value is written by its own class) or one
+    /// from `org.pragmatica` (the node registers the implementations of `Cause`, for one). `slice-api.md` states this list,
+    /// and what [#isPlacedForTheNode] adds to it, to users.
+    private boolean isLeftUnwarned(TypeElement te) {
         var fqn = te.getQualifiedName().toString();
 
         return OBJECT.equals(fqn) || NODE_CODECS.contains(fqn) || isAbstract(te)
-                                                                  && (hasSupportedSubtype(te) || fqn.startsWith(OWN_PACKAGES) || reach.isNamedBySignature() && !PlatformTypes.isPlatformClass(fqn));
+                                                                  && (hasSupportedSubtype(te) || fqn.startsWith(OWN_PACKAGES));
     }
 
     private boolean hasSupportedSubtype(TypeElement te) {
