@@ -1357,7 +1357,7 @@ class RebuildEquivalenceTest {
         play(h, LONG_ENOUGH);
         assertThat(Blueprints.isRefused(h.model(), FOREIGN)).as("control: the later blueprint is refused").isTrue();
         assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS.version()));
-        commitHeldRollback(h);
+        commitHeldRollback(h, FOREIGN);
         assertRefusalRolledBack(h, FOREIGN);
         assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS.version()));
     }
@@ -1414,17 +1414,20 @@ class RebuildEquivalenceTest {
             changeLeader(h, Order.SORTED);
         }
 
-        h.holdKinds = Set.of();
         assertThat(Blueprints.isRefused(h.model(), FOREIGN)).as("control: the later blueprint is refused").isTrue();
         assertThat(versionOf(h, ORDERS)).as("control: 1.0.0 is the target").isEqualTo(Option.some(ORDERS.version()));
         passDeadline(h,
                      SLICES.stream().filter(slice -> !slice.equals(ORDERS)).toList());
+        // The refusal's rollback stays in flight while the rollback of 1.0.0, held with it, commits.
+        commitHeldRollback(h, app("1.0.0"));
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
+        play(h, LONG_ENOUGH);
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
         assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo("apply-deadline-exceeded");
         assertThat(versionOf(h, ORDERS)).as("0.9.0 has its slice back").isEqualTo(Option.some(ORDERS_OLD.version()));
         assertThat(h.store.get(new AppBlueprintKey(FOREIGN)).isPresent()).as("control: the refused record was stored all along")
                   .isTrue();
-        commitHeldRollback(h);
+        commitHeldRollback(h, FOREIGN);
         assertRefusalRolledBack(h, FOREIGN);
         assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS_OLD.version()));
     }
@@ -2120,13 +2123,27 @@ class RebuildEquivalenceTest {
                      .next();
     }
 
-    /// The rollback in flight commits, as a late write does.
-    private static void commitHeldRollback(FsmHarness h) {
-        var rollback = heldRollback(h);
+    /// The last rollback of `id` that was sent commits, as a late write does. A rollback that does not settle is sent again, so more than
+    /// one can be held.
+    private static void commitHeldRollback(FsmHarness h, BlueprintId id) {
+        var rollback = h.submits(SubmitKind.ROLLBACK)
+                        .stream()
+                        .filter(submit -> writesTheOutcomeOf(submit, id))
+                        .toList()
+                        .getLast();
 
+        assertThat(h.held).as("control: the rollback of " + id + " is in flight").containsKey(rollback.correlationId());
         h.holdKinds = Set.of();
         h.settleHeld(rollback,
                      h.applyHeld(rollback.correlationId()));
+    }
+
+    private static boolean writesTheOutcomeOf(ClusterEffect.Submit submit, BlueprintId id) {
+        return submit.transaction()
+                     .mutations()
+                     .stream()
+                     .anyMatch(mutation -> mutation.key()
+                                                   .equals(new DeploymentOutcomeKey(id)));
     }
 
     /// The target moves to `instances` while the rollback is in flight, so the applier refuses the rollback; its leader has not heard of it.
