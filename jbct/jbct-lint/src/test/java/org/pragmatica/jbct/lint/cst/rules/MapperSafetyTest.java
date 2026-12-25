@@ -40,8 +40,11 @@ class MapperSafetyTest {
     private static final int HUGE = 12_000;
     private static final int SMALL_STACK = 1024 * 1024;
 
-    /// The regex the plain scan replaced (#4392), kept as the reference for what a literal is. Only short inputs are safe.
-    private static final Pattern LITERAL_REFERENCE = Pattern.compile("\"\"\"(?:[^\"\\\\]++|\\\\.|\"(?!\"\"))*\"\"\"|\"(?:[^\"\\\\\\n]++|\\\\.)*\"");
+    /// The regex the plain scan replaced (#4392), kept as the reference for what a literal is: a text block, a string or a
+    /// char literal. Only short inputs are safe.
+    private static final Pattern LITERAL_REFERENCE = Pattern.compile("\"\"\"(?:[^\"\\\\]++|\\\\(?s:.)|\"(?!\"\"))*\"\"\""
+                                                                    + "|\"(?:[^\"\\\\\\n]++|\\\\[^\\n])*\""
+                                                                    + "|'(?:[^'\\\\\\n]|\\\\[^\\n](?:[^'\\\\\\n]|\\\\[^\\n])*)'");
 
     private static final Pattern TOKEN_REFERENCE = Pattern.compile(LITERAL_REFERENCE.pattern()
                                                                   + "|" + MapperSafety.COMMENT.pattern(),
@@ -153,7 +156,7 @@ class MapperSafetyTest {
 
     /// The masks try the regex only where a quote or a slash stands (#4336); the plain `find()` loop below is what they replaced.
     @ParameterizedTest
-    @ValueSource(strings = {"", "no quote and no slash", "\"\"", "a(\"x\")/b/\"y\"", "\"unterminated\nnext(\"closed\")", "\"\"\"\n text \"inner\" \"\" \\\"\"\" more\n\"\"\"; \"after\"", "\"\"\"\n never closed \"x\"", "'\"' + \"s\" + '\"'", "\"back\\\\\" + \"slash\\\"d\"", "a / b / c // tail / \"quoted\"\nnext /* block\n * \"q\" // x\n */ end /", "/* never closed\n // line\n code", "/**/ /***/ / * not a comment */ //", "url(\"http://x/y\") /* \"half */ + \"half\"", "//\r\n/*\r\n*/\"\\\r\"", "\"a\\\n\" // \"b\\\n\"", "\"\"\"\n a \\\n b\n\"\"\" + \"c\\\r\" /* d */", "\"\"\"\n ends in a backslash \\", "\"\\"})
+    @ValueSource(strings = {"", "no quote and no slash", "\"\"", "a(\"x\")/b/\"y\"", "\"unterminated\nnext(\"closed\")", "\"\"\"\n text \"inner\" \"\" \\\"\"\" more\n\"\"\"; \"after\"", "\"\"\"\n never closed \"x\"", "'\"' + \"s\" + '\"'", "\"back\\\\\" + \"slash\\\"d\"", "a / b / c // tail / \"quoted\"\nnext /* block\n * \"q\" // x\n */ end /", "/* never closed\n // line\n code", "/**/ /***/ / * not a comment */ //", "url(\"http://x/y\") /* \"half */ + \"half\"", "//\r\n/*\r\n*/\"\\\r\"", "\"a\\\n\" // \"b\\\n\"", "\"\"\"\n a \\\n b\n\"\"\" + \"c\\\r\" /* d */", "\"\"\"\n ends in a backslash \\", "\"\\", "f('\"', \"a\", '\\'', '\\\\', '\\u0041', ';')", "'", "'\\", "''", "'a", "'\n'", "it's \"a\" isn't", "/* don't */ \"x\" // 'q'"})
     void masks_equalPlainRegexScan_forLiteralsAndCommentsInEveryForm(String source) {
         assertMasksEqualPlainScan(source);
     }
@@ -254,10 +257,15 @@ class MapperSafetyTest {
     }
 
     private static String collapsedByRegex(String code) {
-        return LITERAL_REFERENCE.matcher(code).replaceAll(match -> match.group()
-                                                                        .startsWith("\"\"\"")
-                                                                   ? "\"\"\"\"\"\""
-                                                                   : "\"\"");
+        return LITERAL_REFERENCE.matcher(code).replaceAll(match -> emptied(match.group()));
+    }
+
+    private static String emptied(String literal) {
+        return literal.startsWith("'")
+               ? "''"
+               : literal.startsWith("\"\"\"")
+                 ? "\"\"\"\"\"\""
+                 : "\"\"";
     }
 
     private static String partialOperation(String source) {

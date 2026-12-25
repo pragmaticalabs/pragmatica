@@ -562,6 +562,66 @@ class IoReferenceRuleTest {
                    found.getFirst().message());
     }
 
+    /// `java.util.*` may bind any name, so it proves nothing about where the annotation is declared.
+    @Test
+    void sliceFactoryResourceParameter_outsideQualifierBesideAJdkOnDemandImport_isAWarning() {
+        var source = SLICE.formatted("@OrdersDb SqlConnector db", "return id -> id;")
+                          .replace("@Slice\n", "import java.util.*; import org.shared.db.*;\n@Slice\n");
+        var found = findings(rooted("com.acme"), source);
+
+        assertEquals(List.of(9), found.stream().map(Diagnostic::line).toList());
+        assertEquals(DiagnosticSeverity.WARNING, found.getFirst().severity());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"import java.beans.ConstructorProperties;~@ConstructorProperties(\"x\")", "~@java.beans.ConstructorProperties(\"x\")"})
+    void sliceFactoryResourceParameter_jdkAnnotationNamedByTheFile_isAnError(String importAndUse) {
+        var parts = importAndUse.split("~");
+        var source = SLICE.formatted(parts[1] + " SqlConnector db", "return id -> id;")
+                          .replace("@Slice\n", parts[0] + "\n@Slice\n");
+        var found = findings(rooted("com.acme"), source);
+
+        assertEquals(List.of(9), found.stream().map(Diagnostic::line).toList());
+        assertEquals(DiagnosticSeverity.ERROR, found.getFirst().severity());
+    }
+
+    /// A local record, enum or interface is implicitly static: the name in it is never the factory's parameter.
+    @Test
+    void sliceFactoryResourceParameter_recordComponentWithTheSameName_isClean() {
+        assertEquals(List.of(),
+                     slice("@Sql SqlConnector db",
+                           "record orders(Load db) implements Orders { public String find(String id) { return db.run(); } } return new orders(Load.load(db));"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"interface Local { static String run(Load db) { return db.run(); } }", "enum Local { ONE; String run(Load db) { return db.run(); } }"})
+    void sliceFactoryResourceParameter_sameNameInALocalInterfaceOrEnum_isClean(String local) {
+        assertEquals(List.of(), slice("@Sql SqlConnector db", local + " var load = Load.load(db); return id -> load.run();"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"class Local implements Orders { public String find(String id) { return db.query(id); } } return new Local();",
+                            "return new Orders() { public String find(String id) { return db.query(id); } };",
+                            "record Local(Load db) {} return id -> db.query(id);"})
+    void sliceFactoryResourceParameter_calledWhereALocalClassOrLambdaCapturesIt_isFlagged(String body) {
+        assertEquals(List.of(9), slice("@Sql SqlConnector db", body));
+    }
+
+    @Test
+    void sliceFactoryResourceParameter_arrayDimensionsAfterTheName_callIsFlagged() {
+        assertEquals(List.of(9), slice("@Sql SqlConnector db[]", "return id -> db[0].query(id);"));
+        assertEquals(List.of(9), slice("@Sql SqlConnector db[][]", "return id -> db[0][0].query(id);"));
+    }
+
+    /// Tripwire for a documented limit: the rule reads one file and does not follow a hand-off into its target.
+    @ParameterizedTest
+    @ValueSource(strings = {"var held = com.acme.util.Box.box(db); return id -> held.value().query(id);", "return orders(db, held -> held.query(\"x\"));"})
+    void sliceFactoryResourceParameter_givenBackByAProjectTypeOrOwnOverload_isNotFollowed(String body) {
+        assertEquals(List.of(),
+                     slice("@Sql SqlConnector db", body),
+                     "#2527: a hand-off is now followed into its target; expect line 9 here and drop the limit from README.md, changelog.d/2527-io-rules.md");
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"SqlConnector db", "@Deprecated SqlConnector db", "@SuppressWarnings(\"unused\") SqlConnector db"})
     void sliceFactoryResourceParameter_withNoPossibleQualifier_isAnError(String parameter) {
