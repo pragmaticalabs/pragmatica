@@ -17,6 +17,8 @@ import org.pragmatica.aether.environment.AutoHealConfig;
 import org.pragmatica.aether.metrics.DrainCommandRegistry;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.drain.AcceptId;
+import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.statemachine.FsmObserver;
@@ -171,7 +173,7 @@ class DrainQueueUntimedHeadTest {
     void queuedManagersDrain_clearedWhileWaiting_endsItsAttemptAndReapsNothing() {
         managersDrainQueuedBehindA(TimeSpan.timeSpan(500).millis());
         assertThat(h.writer()
-                    .end(W, EndKind.CLEARED)
+                    .end(W, EndKind.CLEARED, openAttemptOf(W), h.writer().lifeOf(W))
                     .await(BOUND)
                     .isSuccess()).as("instrument: the clear committed").isTrue();
         assertThat(queueTargets(h.ledger())).as("instrument: W left the queue").isEqualTo(List.of(A, C));
@@ -199,6 +201,14 @@ class DrainQueueUntimedHeadTest {
                           .await(BOUND)
                           .isSuccess()).as("instrument: the manager's drain of W is accepted").isTrue();
         reapAsked.clear();
+    }
+
+    /// The attempt that opened the entry of `node`: a clear ends an entry only for the attempt it names.
+    private AcceptId openAttemptOf(NodeId node) {
+        return h.ledger()
+                .flatMap(ledger -> Option.from(ledger.queue().stream().filter(entry -> entry.target().equals(node)).findFirst()))
+                .map(OpenDrain::acceptId)
+                .unwrap();
     }
 
     private ClusterTopologyManager managerOver(DrainLedgerWriter writer, TimeSpan provisioningTimeout) {
