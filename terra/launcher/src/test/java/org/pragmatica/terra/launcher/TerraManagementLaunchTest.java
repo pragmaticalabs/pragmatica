@@ -21,7 +21,6 @@ import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 import io.netty.handler.ssl.util.SelfSignedCertificate;
 import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.config.ConfigurationProvider;
@@ -219,7 +218,7 @@ class TerraManagementLaunchTest {
         collector.createContext("/v1/metrics", exchange -> receive(exchange, received));
         collector.start();
         try {
-            var host = launch("test:ok:1", HTTP + """
+            write("test:ok:1", """
                     [management.otlp.metrics.export]
                     url = "http://127.0.0.1:%d/v1/metrics"
                     step = "1h"
@@ -227,11 +226,14 @@ class TerraManagementLaunchTest {
                     region = "terra-region-probe"
                     """.formatted(collector.getAddress().getPort()));
 
-            try {
-                assertThat(get(host.port(), "/actuator/health").statusCode()).isEqualTo(200);
-            } finally {
-                close(host);
-            }
+            var app = TerraLaunchPlan.load(directory)
+                                     .flatMap(TerraLaunchPlan::startApplication)
+                                     .await(timeSpan(15).seconds())
+                                     .unwrap();
+
+            // A registry without meters pushes nothing.
+            app.metrics().registry().counter("terra.launch.probe").increment();
+            assertThat(app.close().await(timeSpan(10).seconds()).isSuccess()).isTrue();
 
             assertThat(received.get(10, TimeUnit.SECONDS)).contains("region", "terra-region-probe");
         } finally {
