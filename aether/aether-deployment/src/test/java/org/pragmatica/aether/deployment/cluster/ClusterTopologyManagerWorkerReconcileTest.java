@@ -1545,6 +1545,83 @@ class ClusterTopologyManagerWorkerReconcileTest {
         assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
     }
 
+    /// Two workers expire; both join while the first termination is on its way. The second must not be terminated.
+    @Test
+    void probeP1_workerThatJoinedBeforeItsTermination_isNotTerminated() {
+        seedTopology(entry("primary", "core", 3), entry("primary", "worker", 2));
+        lifecycleManager.neverJoined(workerInstance("primary", X), workerInstance("primary", "primary-worker-1"));
+        ctm.activate();
+        lifecycleManager.holdTerminations = true;
+        passAfter(PAST_THE_LIMIT_MS);
+        await().until(() -> lifecycleManager.terminationGates.size() == 1);
+        assertThat(lifecycleManager.terminatedNodeIds()).as("CONTROL: one termination is on its way").hasSize(1);
+        join(X);
+        join("primary-worker-1");
+        lifecycleManager.holdTerminations = false;
+        lifecycleManager.terminationGates.getFirst().succeed(unit());
+
+        await().pollDelay(java.time.Duration.ofSeconds(1)).until(() -> true);
+        assertThat(lifecycleManager.terminatedNodeIds()).as("the other worker is a member now").hasSize(1);
+    }
+
+    /// A termination slower than the 30 s an entry gets: the pass is released, the next one runs beside it.
+    @Test
+    void probeP2_terminationSlowerThanTheEntryDeadline_createsOneReplacement() throws InterruptedException {
+        seedOneWorker();
+        lifecycleManager.neverJoined(workerInstance("primary", X));
+        ctm.activate();
+        lifecycleManager.holdTerminations = true;
+        passAfter(PAST_THE_LIMIT_MS);
+        await().until(() -> lifecycleManager.terminationGates.size() == 1);
+        Thread.sleep(31_000);
+        ctm.reconcileWorkerTopology();
+        await().until(() -> lifecycleManager.terminationGates.size() == 2);
+        assertThat(lifecycleManager.provisionedNodeIds()).as("CONTROL: nothing created yet").isEmpty();
+        lifecycleManager.terminationGates.get(0).succeed(unit());
+        await().until(() -> !lifecycleManager.provisionedNodeIds().isEmpty());
+        Thread.sleep(200);
+        lifecycleManager.terminationGates.get(1).succeed(unit());
+
+        await().pollDelay(java.time.Duration.ofSeconds(1)).until(() -> true);
+        assertThat(lifecycleManager.provisionedNodeIds()).as("one slot, one replacement").hasSize(1);
+    }
+
+    /// X goes as surplus. The worker created later for another worker's death never joins: it is due its own one replacement.
+    @Test
+    void probeP3_surplusVictim_isNotTheOriginalOfALaterCreate() {
+        captureRetirementRequests();
+        seedOneWorker();
+        lifecycleManager.neverJoined(workerInstance("primary", X));
+        lifecycleManager.preExisting(workerInstance("primary", "primary-worker-rzzz-0"));
+        ctm.activate();
+        assertThat(lifecycleManager.terminatedNodeIds()).as("CONTROL: X was the surplus").containsExactly(X);
+        lifecycleManager.joined.clear();
+        passAfter(1_000);
+        var created = lastCreated();
+
+        passAfter(PAST_THE_LIMIT_MS);
+
+        assertThat(lifecycleManager.terminatedNodeIds()).as("never joined, replaced nothing: terminated and replaced once").contains(created);
+    }
+
+    /// The termination of X is refused for good; the joined worker of the other slot dies.
+    @Test
+    void probeP4_refusedTermination_doesNotBlockAnotherSlot() {
+        seedTopology(entry("primary", "core", 3), entry("primary", "worker", 2));
+        lifecycleManager.neverJoined(workerInstance("primary", X));
+        lifecycleManager.preExisting(workerInstance("primary", "primary-worker-1"));
+        lifecycleManager.terminationFails = true;
+        ctm.activate();
+        passAfter(PAST_THE_LIMIT_MS);
+        assertThat(lifecycleManager.provisionedNodeIds()).as("CONTROL: X is not replaced").isEmpty();
+        lifecycleManager.joined.clear();
+        lifecycleManager.vanish("primary-worker-1");
+
+        passAfter(1_000);
+
+        assertThat(lifecycleManager.provisionedNodeIds()).as("the slot of the dead worker").hasSize(1);
+    }
+
     private static final class StubSnapshotSource implements GenerationSnapshotSource {
         @Override public Option<MembershipView> currentMembershipView() {
             return Option.none();
@@ -1578,6 +1655,8 @@ class ClusterTopologyManagerWorkerReconcileTest {
         private final CopyOnWriteArrayList<String> calls = new CopyOnWriteArrayList<>();
         private volatile boolean listingEmpty;
         private volatile boolean terminationFails;
+        private volatile boolean holdTerminations;
+        private final CopyOnWriteArrayList<Promise<Unit>> terminationGates = new CopyOnWriteArrayList<>();
 
         /// Workers that are listed and have joined.
         void preExisting(InstanceInfo... instances) {
@@ -1706,6 +1785,13 @@ class ClusterTopologyManagerWorkerReconcileTest {
 
             terminated.add(nodeId.id());
             calls.add("terminate " + nodeId.id());
+
+            if (holdTerminations) {
+                var gate = Promise.<Unit> promise();
+                terminationGates.add(gate);
+                return gate.map(_ -> { vanish(nodeId.id()); return unit(); });
+            }
+
             vanish(nodeId.id());
 
             return Promise.success(unit());
