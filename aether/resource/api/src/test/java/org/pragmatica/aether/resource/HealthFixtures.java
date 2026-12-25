@@ -27,7 +27,8 @@ final class HealthFixtures {
 
     private HealthFixtures() {}
 
-    record StoreConfig(String endpoint) {}
+    /// Public, because the config binder calls its constructor from another package.
+    public record StoreConfig(String endpoint) {}
 
     record Store(StoreConfig config, AtomicInteger closes) {}
 

@@ -255,6 +255,8 @@ import org.pragmatica.aether.node.assembly.EntityAssembly;
 import org.pragmatica.aether.node.assembly.DhtAssembly;
 import org.pragmatica.aether.node.assembly.ClusterSyncAssembly;
 import org.pragmatica.aether.node.assembly.ClusterBootstrapAssembly;
+import org.pragmatica.aether.node.assembly.ResourceHealthAssembly;
+import org.pragmatica.aether.node.assembly.ResourceHealthAssembly.ResourceHealthInputs;
 import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.aether.node.journal.TransitionJournal;
 import org.pragmatica.net.tcp.Server;
@@ -3473,6 +3475,8 @@ public interface AetherNode extends ManageableNode {
                                                                  deploymentWiring.applyRecords());
 
         ClusterEventsAssembly.eventTick(new ClusterEventsAssembly.EventTickInputs(eventAggregator, periodicTasks::defer));
+        ResourceHealthAssembly.resourceHealthTick(ResourceHealthInputs.resourceHealthInputs(resourceProviderSetup.spiProvider(),
+                                                                                            periodicTasks::defer));
         var placementReconciler = TopologyAssembly.placementReconciler(new TopologyAssembly.PlacementReconcilerInputs(config,
                                                                                                                       kvStore,
                                                                                                                       clusterNode,
