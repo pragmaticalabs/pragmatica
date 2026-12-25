@@ -897,7 +897,7 @@ class MembershipFsmTest {
     /// seed-500 part 2 (symmetry fix) — the DEPARTING-RECOVERY listener
     /// ([`MembershipFsm#onDepartingRecovery`]) wired in AetherNode to the DHT ring RE-ADD. It fires
     /// ONCE per fresh DEPARTING→MEMBER recovery (`recoverFromDepartingIfNewer`: a strictly-newer
-    /// incarnation refuting the drain), undoing the [`#onEnteredDeparting`] ring prune. It is scoped
+    /// incarnation refuting a departure from silence), undoing the [`#onEnteredDeparting`] ring prune. It is scoped
     /// to that recovery edge ONLY: a normal OBSERVED→MEMBER join (already covered by
     /// JOINED→`NodeJoined`→`onNodeJoined`) and a SUSPECT→MEMBER flap-recovery (never pruned) do NOT
     /// fire it, and a same-incarnation liveness in DEPARTING (no recovery) does not either.
@@ -975,8 +975,7 @@ class MembershipFsmTest {
 
             manager.onEnteredDeparting(pruned::add);
             manager.onDepartingRecovery(recovered::add);
-            promoteToMember(manager, A);
-            manager.onDrainRequested(A);
+            departSilently(manager, A);
             manager.onSwimHealthy(A, 2L);
             assertThat(pruned).as("pruned once on the DEPARTING edge").containsExactly(A);
             assertThat(recovered).as("re-added once on the recovery edge — symmetric").containsExactly(A);
