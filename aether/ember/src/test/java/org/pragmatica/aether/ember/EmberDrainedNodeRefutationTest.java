@@ -48,8 +48,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// gossip passes it on (#4643). These tests bring that incarnation to the leader while the leader already holds the core as leaving, and as
 /// gone, and check that the drain still ends: the core exits by itself, and the leader stops counting it.
 ///
-/// **How the refutation is produced.** One request is held in flight, so the drain lasts its whole grace period. The core is cut from both
-/// others until both suspect it, then healed towards the follower alone. What the leader learns after that comes through the follower.
+/// **How the refutation is produced.** One request is held in flight, so the drain lasts its whole grace period. A leaving core is cut from
+/// both others until both suspect it, then healed towards the follower alone. A gone core is suspected by the leader without help, because the
+/// leader drops its connection, so only the link between the two is cut. Either way, what the leader learns comes through the follower.
 @PortBudget
 class EmberDrainedNodeRefutationTest {
     private static final int CORES = 3;
@@ -84,16 +85,28 @@ class EmberDrainedNodeRefutationTest {
     @Test
     @Timeout(480)
     void refutationWhileLeaving_drainStillEnds() {
-        drainEndsAfterRefutationAt("Departing", "drleave");
+        var scene = drainingScene("Departing", "drleave");
+
+        scene.cutFromBoth();
+        awaitTrue(scene, "both others suspect the core", EXIT_DEADLINE, scene::isSuspectedByBoth);
+        var suspected = scene.highestIncarnation();
+
+        scene.healTowardsFollower();
+        drainEndsAfterRefutation(scene, suspected);
     }
 
     @Test
     @Timeout(480)
     void refutationWhileGone_drainStillEnds() {
-        drainEndsAfterRefutationAt("Dead", "drgone");
+        var scene = drainingScene("Dead", "drgone");
+        var suspected = scene.incarnationAtLeader();
+
+        scene.cutFromLeader();
+        drainEndsAfterRefutation(scene, suspected);
     }
 
-    private void drainEndsAfterRefutationAt(String leaderRecord, String prefix) {
+    /// A formed cluster with one core draining, held in the drain by one request, once the leader's record of it is `leaderRecord`.
+    private Scene drainingScene(String leaderRecord, String prefix) {
         var running = formedCluster(prefix);
         var scene = Scene.scene(running);
         // Before its first sighting a core is held at incarnation 0, and that sighting alone withdraws a departure.
@@ -106,22 +119,22 @@ class EmberDrainedNodeRefutationTest {
                                running.getLeaderManagementPort().or(-1))).as("the drain route admits the drain")
                   .isEqualTo(200);
         awaitTrue(scene,
-                  "the leader heard the drain and holds the core " + leaderRecord,
+                  "the core drains and the leader holds it " + leaderRecord,
                   EXIT_DEADLINE,
-                  () -> scene.reported() == NodeReportedState.DRAINING && leaderRecord.equals(scene.leaderRecord()));
-        scene.cutFromBoth();
-        awaitTrue(scene, "both others suspect the core", EXIT_DEADLINE, scene::isSuspectedByBoth);
-        var suspected = scene.highestIncarnation();
+                  () -> scene.drain()
+                             .state() == DrainState.DRAINING && leaderRecord.equals(scene.leaderRecord()));
 
-        scene.healTowardsFollower();
-        scene.note("healed towards the follower, suspected at " + suspected);
+        return scene;
+    }
+
+    private static void drainEndsAfterRefutation(Scene scene, long suspected) {
         awaitTrue(scene,
-                  "the leader learned a newer incarnation, or the core exited",
+                  "the leader learned an incarnation above " + suspected + ", or the core exited",
                   EXIT_DEADLINE,
                   () -> scene.leaderHoldsAliveAbove(suspected) || scene.hasExited());
         var learnedWhileDraining = scene.leaderHoldsAliveAbove(suspected) && scene.drain().state() == DrainState.DRAINING;
 
-        scene.note("newer incarnation at the leader while draining: " + learnedWhileDraining);
+        scene.note("incarnation above " + suspected + " at the leader while draining: " + learnedWhileDraining);
         awaitTrue(scene, "the core exited by itself", EXIT_DEADLINE, scene::hasExited);
         scene.note("exited");
         awaitTrue(scene, "the leader holds the core gone and does not count it", GONE_DEADLINE, scene::isGoneAtLeader);
@@ -174,9 +187,16 @@ class EmberDrainedNodeRefutationTest {
             note("cut from both");
         }
 
+        void cutFromLeader() {
+            drained.partitionFrom(Set.of(leader.self()));
+            leader.partitionFrom(Set.of(drained.self()));
+            note("cut from the leader");
+        }
+
         void healTowardsFollower() {
             follower.partitionFrom(Set.of());
             drained.partitionFrom(Set.of(leader.self()));
+            note("healed towards the follower");
         }
 
         NodeReportedState reported() {
@@ -215,6 +235,10 @@ class EmberDrainedNodeRefutationTest {
             return Math.max(incarnationAt(leaderSwim), incarnationAt(followerSwim));
         }
 
+        long incarnationAtLeader() {
+            return incarnationAt(leaderSwim);
+        }
+
         boolean leaderHoldsAliveAbove(long incarnation) {
             return isAliveAbove(leaderSwim, incarnation);
         }
@@ -240,7 +264,10 @@ class EmberDrainedNodeRefutationTest {
         }
 
         void note(String text) {
-            lines.add("+" + Duration.ofNanos(System.nanoTime() - startNanos).toMillis() + " ms " + text);
+            var line = "+" + Duration.ofNanos(System.nanoTime() - startNanos).toMillis() + " ms " + text;
+
+            lines.add(line);
+            System.out.println("drained-node refutation: " + line);
         }
 
         String text() {
@@ -367,13 +394,11 @@ class EmberDrainedNodeRefutationTest {
         }
     }
 
-    /// Waits for `condition`, recording every change on the way. The recorded lines are printed whether or not it is met.
+    /// Waits for `condition`, recording every change on the way.
     private static void awaitTrue(Scene scene, String what, Duration deadline, BooleanSupplier condition) {
-        var seen = scene.lines().size();
         var report = PollUntil.pollUntil(() -> sampled(scene, condition), met -> met, deadline, POLL_INTERVAL);
 
         scene.sample();
-        scene.lines().stream().skip(seen).forEach(line -> System.out.println("drained-node refutation: " + line));
         assertThat(report.met()).as("%s within %s: %s%n%s", what, deadline, report, scene.text()).isTrue();
     }
 
