@@ -17,10 +17,13 @@ package org.pragmatica.serialization.json.tests;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.vo.Currency;
+import org.pragmatica.lang.vo.Money;
 import org.pragmatica.serialization.json.Json;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 
 /// One fixture set for both value-object rules: the generator's (`JsonType.RecordDefinition#isValueObject`) and
 /// Jackson's (`ValueObjectModule#valueObjectFactory`). Each record is a root of its own `@Json` holder, so the
@@ -59,6 +62,26 @@ public interface ValueObjectFixtures {
     record Local(String value) {
         static Result<Local> local(String value) {
             return Result.success(new Local(value));
+        }
+    }
+
+    /// A factory that cannot fail makes a value object too.
+    @Json
+    record Total(String value) {
+        public static Total total(String value) {
+            return new Total(value);
+        }
+    }
+
+    /// Core `Currency`, over the JDK's: nested it is the bare code, inside `Money` as well.
+    @Json
+    record Priced(Money price, Currency currency, Map<Total, Money> byLabel) {}
+
+    /// A total factory over a component that is no scalar makes no value object.
+    @Json
+    record TotalTags(List<String> value) {
+        public static TotalTags totalTags(List<String> value) {
+            return new TotalTags(value);
         }
     }
 

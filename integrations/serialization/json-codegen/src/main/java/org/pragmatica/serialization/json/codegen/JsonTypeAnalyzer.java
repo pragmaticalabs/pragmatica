@@ -298,7 +298,9 @@ final class JsonTypeAnalyzer {
             return badName.flatMap(reason -> fail(name, reason));
         }
 
-        var definition = new JsonType.RecordDefinition(element, List.copyOf(components), findFactory(element));
+        var definition = new JsonType.RecordDefinition(element,
+                                                       List.copyOf(components),
+                                                       findFactory(element, isSingleScalar(components)));
         // The value-object rule must not depend on where the holder lives (Jackson cannot know it): a value
         // object whose factory this holder cannot call is left to the fallback, never re-shaped into an object.
         if (definition.isValueObject() && !isAccessible(definition.factory())) {
@@ -470,9 +472,10 @@ final class JsonTypeAnalyzer {
     }
 
     // The JBCT factory: static, not private, named after the type in lower camel case, taking exactly the
-    // record's components in order, returning Result<ThisRecord>. Whether this holder can call it is decided
-    // by the caller, so the shape alone decides what is a value object.
-    private Option<ExecutableElement> findFactory(TypeElement element) {
+    // record's components in order, returning Result<ThisRecord>, or ThisRecord itself where the record is one
+    // scalar (`totalAccepted`). Whether this holder can call it is decided by the caller, so the shape alone
+    // decides what is a value object.
+    private Option<ExecutableElement> findFactory(TypeElement element, boolean totalAccepted) {
         var simple = element.getSimpleName().toString();
         var factoryName = Character.toLowerCase(simple.charAt(0)) + simple.substring(1);
         var components = element.getRecordComponents();
@@ -485,8 +488,7 @@ final class JsonTypeAnalyzer {
             var method = (ExecutableElement) enclosed;
 
             if (!method.getModifiers().contains(Modifier.STATIC) || method.getModifiers().contains(Modifier.PRIVATE) || method.getParameters()
-                                                                                                                              .size() != components.size() || !returnsResultOf(method,
-                                                                                                                                                                               element)) {
+                                                                                                                              .size() != components.size() || !returnsRecord(method, element, totalAccepted)) {
                 continue;
             }
 
@@ -503,6 +505,15 @@ final class JsonTypeAnalyzer {
         }
 
         return Option.none();
+    }
+
+    private static boolean isSingleScalar(List<JsonType.Component> components) {
+        return components.size() == 1 && components.getFirst()
+                                                   .type() instanceof JsonType.Scalar;
+    }
+
+    private boolean returnsRecord(ExecutableElement method, TypeElement element, boolean totalAccepted) {
+        return returnsResultOf(method, element) || totalAccepted && types.isSameType(method.getReturnType(), element.asType());
     }
 
     private boolean returnsResultOf(ExecutableElement method, TypeElement element) {
