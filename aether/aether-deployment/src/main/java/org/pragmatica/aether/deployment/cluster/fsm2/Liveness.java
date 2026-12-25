@@ -74,6 +74,13 @@ public sealed interface Liveness {
         return windowCompleted(withProcess(m, ctx, node, token), ctx, node);
     }
 
+    /// #4509: the active leader is joined by its own activation. It never receives its own ping, so no answer resolves its window ([#onAnswer]), and
+    /// without this a leader recorded as DEPARTED holds itself departed for the whole window. It needs no listing: this process runs the FSM. The
+    /// result is that of a completed window, so a committed membership departure still stands, and a removal input still ends the join.
+    static ClusterModel joinSelf(ClusterModel m, Ctx ctx) {
+        return windowCompleted(m, ctx, ctx.self());
+    }
+
     private static ClusterModel withProcess(ClusterModel m, Ctx ctx, NodeId node, long token) {
         return m.admissions.get(node)
                            .or(Admission.UNKNOWN)

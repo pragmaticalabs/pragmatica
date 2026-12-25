@@ -477,6 +477,25 @@ class Fsm2SystemTest {
             }
         }
 
+        /// #4509. Red when: a node recorded as DEPARTED under an earlier leader still holds itself DEPARTED once it is the active leader. No sample and no
+        /// answer is delivered after the activation: a leader never receives its own ping.
+        @Test
+        void anActivation_countsTheLeaderItself_whenAnEarlierLeaderRecordedItAsDeparted() {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
+                harness.commitLeader();
+                harness.leaderPut(new AetherKey.NodeDepartureKey(Fsm2Harness.SELF),
+                                  new AetherValue.NodeDepartureValue(AetherValue.DepartureState.DEPARTED,
+                                                                     1L,
+                                                                     new AetherValue.ProcessIncarnation(1L, Fsm2Harness.SELF_TOKEN),
+                                                                     Option.some(AetherValue.DepartureCause.NODE_REMOVED),
+                                                                     1L));
+                harness.router.route(LeaderNotification.leaderChange(Option.some(Fsm2Harness.SELF), true));
+                harness.awaitThat(() -> activeModel(harness).isPresent());
+
+                assertThat(activeModel(harness).map(model -> model.isDeparted(Fsm2Harness.SELF))).isEqualTo(Option.some(false));
+            }
+        }
+
         private static void becomeLeader(Fsm2Harness harness) {
             harness.commitLeader();
             harness.router.route(LeaderNotification.leaderChange(Option.some(Fsm2Harness.SELF), true));
