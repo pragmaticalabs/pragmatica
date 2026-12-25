@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
+import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.util.UUID;
@@ -13,8 +14,10 @@ import java.util.Set;
 
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.vo.Currency;
 import org.pragmatica.lang.vo.Email;
 import org.pragmatica.lang.vo.IsoDateTime;
+import org.pragmatica.lang.vo.Money;
 import org.pragmatica.lang.vo.NonBlankString;
 import org.pragmatica.lang.vo.Url;
 import org.pragmatica.lang.vo.Uuid;
@@ -29,7 +32,7 @@ import static org.pragmatica.serialization.SliceCodec.writeCompact;
 import static org.pragmatica.serialization.SliceCodec.writeString;
 
 
-@CodecFor({InetSocketAddress.class, MethodName.class, TimeSpan.class, URI.class, UUID.class, OffsetDateTime.class, Email.class, Url.class, NonBlankString.class, Uuid.class, IsoDateTime.class})
+@CodecFor({InetSocketAddress.class, MethodName.class, TimeSpan.class, URI.class, UUID.class, OffsetDateTime.class, Email.class, Url.class, NonBlankString.class, Uuid.class, IsoDateTime.class, Currency.class, Money.class})
 public sealed interface NodeCodecs {
     record unused() implements NodeCodecs {}
 
@@ -119,6 +122,8 @@ public sealed interface NodeCodecs {
         all.add(nonBlankStringCodec());
         all.add(uuidCodec());
         all.add(isoDateTimeCodec());
+        all.add(currencyCodec());
+        all.add(moneyCodec());
         var requiredTypes = collectRequiredTypes();
 
         return SliceCodec.systemCodec(parent, all, requiredTypes);
@@ -136,6 +141,8 @@ public sealed interface NodeCodecs {
         types.add(NonBlankString.class);
         types.add(Uuid.class);
         types.add(IsoDateTime.class);
+        types.add(Currency.class);
+        types.add(Money.class);
 
         return types;
     }
@@ -195,6 +202,28 @@ public sealed interface NodeCodecs {
                                deterministicTag("org.pragmatica.lang.vo.IsoDateTime"),
                                (codec, buf, val) -> writeString(buf, val.toString()),
                                (codec, buf) -> new IsoDateTime(OffsetDateTime.parse(readString(buf))));
+    }
+
+    private static TypeCodec<Currency> currencyCodec() {
+        return new TypeCodec<>(Currency.class,
+                               deterministicTag("org.pragmatica.lang.vo.Currency"),
+                               (codec, buf, val) -> writeString(buf, val.code()),
+                               (codec, buf) -> Currency.currency(readString(buf))
+                                                       .getOrThrow(IllegalArgumentException::new, "Currency"));
+    }
+
+    // Read through the factory: the peer's JDK may give a currency other fraction digits, and an amount this node cannot
+    // hold exactly must fail the read, not enter as a Money with a foreign scale.
+    private static TypeCodec<Money> moneyCodec() {
+        return new TypeCodec<>(Money.class,
+                               deterministicTag("org.pragmatica.lang.vo.Money"),
+                               (codec, buf, val) -> {
+                                   codec.write(buf, val.amount());
+                                   codec.write(buf, val.currency());
+                               },
+                               (codec, buf) -> Money.money(codec.<BigDecimal> read(buf),
+                                                           codec.<Currency> read(buf))
+                                                    .getOrThrow(IllegalArgumentException::new, "Money"));
     }
 
     private static TypeCodec<MethodName> methodNameCodec() {

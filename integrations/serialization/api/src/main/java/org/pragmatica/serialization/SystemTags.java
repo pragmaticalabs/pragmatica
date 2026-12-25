@@ -1047,6 +1047,9 @@ public interface SystemTags {
         pin(table, 3340, "org.pragmatica.aether.slice.kvstore.AetherKey.AdmissionEpochKey");
         pin(table, 3341, "org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionEpochValue");
         pin(table, 3342, "org.pragmatica.aether.slice.kvstore.AetherValue.IncarnationPair");
+        // #3010: core money value types, inside the 3370..3379 reservation of wire-tag-ranges.txt.
+        pin(table, 3370, "org.pragmatica.lang.vo.Currency");
+        pin(table, 3371, "org.pragmatica.lang.vo.Money");
         // ---- unpinned numbers up to 16383 RESERVED: reserve a range in wire-tag-ranges.txt first ----
         rejectDuplicateTags(table);
 
