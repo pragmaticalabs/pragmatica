@@ -551,17 +551,18 @@ class ScheduledStateWriteOrderTest {
 
         node.fire();
         node.fire();
+        assertThat(node.row().totalExecutions()).as("premise: three successful runs").isEqualTo(3);
         node.lagging = Option.some(older);
         node.injectFailing();
         awaitUntil(() -> node.ctx().stateWrites
                              .pendingRowCount() == 0);
         assertThat(node.row().lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
-        assertThat(node.row().totalExecutions()).as("four runs, the older row counted one").isEqualTo(2);
+        assertThat(node.row().totalExecutions()).as("back to the older row's count").isEqualTo(1);
         node.lagging = Option.none();
         node.fire();
         assertThat(node.row().lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_SUCCESS);
         assertThat(node.row().consecutiveFailures()).isZero();
-        assertThat(node.row().totalExecutions()).as("five runs, two stay uncounted").isEqualTo(3);
+        assertThat(node.row().totalExecutions()).as("four successful runs, two stay uncounted").isEqualTo(2);
     }
 
     private static void assertInjectIsNewest(Node node, long injectedAt) {
