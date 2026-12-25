@@ -198,7 +198,14 @@ public record Main(String[] args) {
                                .backupConfig(resolveBackup(aetherConfig))
                                .membership(resolveMembership(aetherConfig))
                                .streaming(resolveStreaming(aetherConfig))
-                               .build();
+                               .build()
+                               .withTimeouts(resolveTimeouts(aetherConfig));
+    }
+
+    /// #4685: the loaded `[timeouts]` record, whole. Without a config file the node runs the compiled defaults.
+    private static TimeoutsConfig resolveTimeouts(Option<AetherConfig> aetherConfig) {
+        return aetherConfig.map(AetherConfig::timeouts)
+                           .or(TimeoutsConfig::timeoutsConfig);
     }
 
     static AppHttpConfig resolveAppHttp(Option<AetherConfig> aetherConfig) {
