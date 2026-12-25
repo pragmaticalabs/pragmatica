@@ -331,6 +331,16 @@ public interface ClusterSyncCollector {
     @Contract
     default void setCorePingObserver(Runnable observer) {}
 
+    /// The departed workers this node neither pings nor answers (#4678). A worker keeps its instances while a core answers it, so an answer
+    /// after its committed departure would leave them running beside their replacements. Unconfigured collectors know no departed worker.
+    @Contract
+    default void setDepartedWorkers(Predicate<NodeId> isDepartedWorker) {}
+
+    /// Whether `peer` is a departed worker this node must stay silent to; see [#setDepartedWorkers].
+    default boolean isDepartedWorker(NodeId peer) {
+        return false;
+    }
+
     /// Monotonic elapsed time since this node directly received a pong from the peer.
     /// Absence means no direct evidence; it is neither a health assertion nor an inferred death.
     /// Hierarchical core polling covers cores and governors, while governor health reports cover workers.
