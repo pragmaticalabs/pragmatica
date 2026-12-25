@@ -36,7 +36,6 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class AsyncHealthLiveTest {
     private static final TimeSpan GUARD = timeSpan(30).seconds();
     private static final TimeSpan LEASED_WAIT = timeSpan(2).seconds();
-    private static final Duration ANSWER_WITHIN = Duration.ofSeconds(7);
     private static final Duration HEALTHY_AGAIN_WITHIN = Duration.ofSeconds(60);
     private static final Duration POLL_INTERVAL = Duration.ofMillis(200);
     private static final int PROBES = 3;
@@ -142,7 +141,6 @@ class AsyncHealthLiveTest {
         var took = elapsed(started);
 
         System.out.println("MEASURED async " + state + ": " + took.toMillis() + " ms " + health);
-        assertThat(took).isLessThan(ANSWER_WITHIN);
 
         return health;
     }

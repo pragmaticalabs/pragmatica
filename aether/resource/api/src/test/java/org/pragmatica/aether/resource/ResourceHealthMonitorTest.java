@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.pragmatica.aether.resource.db.ConnectionHealth;
 import org.pragmatica.aether.resource.HealthFixtures.SharedStoreFactory;
 import org.pragmatica.aether.resource.HealthFixtures.StoreFactory;
 import org.pragmatica.aether.resource.ResourceHealthListener.Change;
@@ -96,6 +97,14 @@ class ResourceHealthMonitorTest {
 
     private void release(String slice) {
         assertThat(provider.releaseAll(slice).await(TIMEOUT).isSuccess()).isTrue();
+    }
+
+    /// A probe ends by its own limit before the shared check gives up on it, so the cause an operator reads is the probe's, and
+    /// a check that does not end is over before the next one is due.
+    @Test
+    void limits_probeEndsFirst_thenTheSharedCheck_thenTheIntervalIsOver() {
+        assertThat(ConnectionHealth.LIMIT.duration()).isLessThan(SharedCheck.LIMIT.duration());
+        assertThat(SharedCheck.LIMIT.duration()).isLessThan(ResourceHealthMonitor.CHECK_INTERVAL.duration());
     }
 
     @Test
