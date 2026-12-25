@@ -150,15 +150,17 @@ final class ClusterRig implements AutoCloseable {
 
             var mailbox = mailboxField.get(interpreter);
             var handler = (Consumer<Object>) handlerField.get(mailbox);
-            Consumer<Object> arming = item -> {
-                armFaults(inputOf(item));
-                handler.accept(item);
-            };
+            Consumer<Object> arming = item -> armThenHandle(item, handler);
 
             handlerField.set(mailbox, arming);
         } catch (ReflectiveOperationException e) {
             throw new AssertionError("the rig cannot reach the mailbox handler", e);
         }
+    }
+
+    private void armThenHandle(Object item, Consumer<Object> handler) {
+        armFaults(inputOf(item));
+        handler.accept(item);
     }
 
     /// The name the fault is armed by: the input's for an item that carries one, the item's own kind otherwise. Never empty, which is what "disarmed" is.
