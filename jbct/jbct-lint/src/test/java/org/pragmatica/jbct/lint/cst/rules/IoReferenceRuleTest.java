@@ -365,6 +365,7 @@ class IoReferenceRuleTest {
                 %s
             }
             interface Load {
+                String run();
                 static Load load(SqlConnector db) {
                     return () -> db.query();
                 }
