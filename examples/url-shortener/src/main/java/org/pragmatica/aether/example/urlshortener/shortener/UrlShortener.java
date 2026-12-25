@@ -118,9 +118,58 @@ public interface UrlShortener {
     Promise<ShortenResponse> shorten(ShortenRequest request);
     Promise<ResolveResponse> resolve(ResolveRequest request);
 
+    /// The I/O-code step behind short codes: the SHA-256 digest is acquired with `lift`, which belongs in I/O code.
+    @FunctionalInterface
+    interface ShortCodes {
+        Result<String> shortCode(String url);
+
+        static ShortCodes shortCodes() {
+            return url -> getSha256Digest().map(digest -> digest.digest(url.getBytes(StandardCharsets.UTF_8)))
+                             .map(ShortCodes::formatHashBytes)
+                             .map(ShortCodes::sevenBytesToBase62);
+        }
+
+        private static String sevenBytesToBase62(String hexHash) {
+            return toBase62(hexHash, 7);
+        }
+
+        private static Result<MessageDigest> getSha256Digest() {
+            return Result.lift(() -> MessageDigest.getInstance("SHA-256"));
+        }
+
+        private static String formatHashBytes(byte[] hashBytes) {
+            var sb = new StringBuilder();
+
+            for (int i = 0; i < 8; i++) {
+                sb.append(String.format("%02x", hashBytes[i]));
+            }
+
+            return sb.toString();
+        }
+
+        private static String toBase62(String hexHash, int length) {
+            var value = Long.parseUnsignedLong(hexHash.substring(0, 12), 16);
+            var sb = new StringBuilder();
+
+            while (value > 0 && sb.length() < length) {
+                sb.insert(0, BASE62_CHARS.charAt((int)(value % 62)));
+                value /= 62;
+            }
+
+            while (sb.length() < length) {
+                sb.insert(0, '0');
+            }
+
+            return sb.toString();
+        }
+    }
+
     static UrlShortener urlShortener(UrlPersistence persistence,
-                                     @ClickEventPublisher Publisher<ClickEvent> clickPublisher) {
-        record urlShortener(UrlPersistence persistence, Publisher<ClickEvent> clickPublisher) implements UrlShortener {
+                                     @ClickEventPublisher Publisher<ClickEvent> clickPublisher,
+                                     ShortCodes shortCodes) {
+        record urlShortener(UrlPersistence persistence,
+                            Publisher<ClickEvent> clickPublisher,
+                            ShortCodes shortCodes) implements UrlShortener {
             @Override
             public Promise<ShortenResponse> shorten(ShortenRequest request) {
                 var url = request.url();
@@ -147,7 +196,7 @@ public interface UrlShortener {
             }
 
             private Promise<ShortenResponse> createNewShortUrl(String url) {
-                return computeShortCode(url).async()
+                return shortCodes.shortCode(url).async()
                                        .flatMap(shortCode -> insertNewUrl(url, shortCode));
             }
 
@@ -155,53 +204,14 @@ public interface UrlShortener {
                 return persistence.insertUrl(shortCode, url)
                                   .map(_ -> ShortenResponse.shortenResponse(shortCode, url));
             }
-
-            private static Result<String> computeShortCode(String url) {
-                return getSha256Digest().map(digest -> digest.digest(url.getBytes(StandardCharsets.UTF_8)))
-                                      .map(urlShortener::formatHashBytes)
-                                      .map(urlShortener::sevenBytesToBase62);
-            }
-
-            private static String sevenBytesToBase62(String hexHash) {
-                return toBase62(hexHash, 7);
-            }
-
-            private static Result<MessageDigest> getSha256Digest() {
-                return Result.lift(() -> MessageDigest.getInstance("SHA-256"));
-            }
-
-            private static String formatHashBytes(byte[] hashBytes) {
-                var sb = new StringBuilder();
-
-                for (int i = 0; i < 8; i++) {
-                    sb.append(String.format("%02x", hashBytes[i]));
-                }
-
-                return sb.toString();
-            }
-
-            private static String toBase62(String hexHash, int length) {
-                var value = Long.parseUnsignedLong(hexHash.substring(0, 12), 16);
-                var sb = new StringBuilder();
-
-                while (value > 0 && sb.length() < length) {
-                    sb.insert(0, BASE62_CHARS.charAt((int)(value % 62)));
-                    value /= 62;
-                }
-
-                while (sb.length() < length) {
-                    sb.insert(0, '0');
-                }
-
-                return sb.toString();
-            }
         }
 
-        return new urlShortener(persistence, clickPublisher);
+        return new urlShortener(persistence, clickPublisher, shortCodes);
     }
 
     static UrlShortener urlShortener(UrlPersistence persistence) {
         return urlShortener(persistence,
-                            _ -> Promise.success(Unit.unit()));
+                            _ -> Promise.success(Unit.unit()),
+                            ShortCodes.shortCodes());
     }
 }

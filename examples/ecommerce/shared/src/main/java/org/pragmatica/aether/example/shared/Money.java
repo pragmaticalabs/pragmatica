@@ -8,6 +8,8 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Verify;
+import org.pragmatica.lang.parse.I18n;
+import org.pragmatica.lang.parse.Number;
 import org.pragmatica.lang.utils.Causes;
 
 
@@ -101,11 +103,11 @@ public record Money(BigDecimal amount, Currency currency) {
     }
 
     private static Result<BigDecimal> parseAmount(String raw) {
-        return Result.lift(_ -> new MoneyError.InvalidAmount(raw), () -> new BigDecimal(raw));
+        return Number.parseBigDecimal(raw).mapError(_ -> new MoneyError.InvalidAmount(raw));
     }
 
     private static Result<Currency> parseCurrency(String code) {
-        return Result.lift(_ -> new MoneyError.InvalidCurrency(code), () -> Currency.getInstance(code));
+        return I18n.parseCurrency(code).mapError(_ -> new MoneyError.InvalidCurrency(code));
     }
 
     @Override
