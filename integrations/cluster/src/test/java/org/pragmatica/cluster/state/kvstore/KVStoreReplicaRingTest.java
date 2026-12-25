@@ -35,10 +35,9 @@ import static org.pragmatica.cluster.state.kvstore.RingFixtures.store;
 class KVStoreReplicaRingTest {
     private static final IncarnationTag TAG_A = IncarnationTag.incarnationTag(1, "A", RingFixtures.LINEAGE);
 
-    private static List<String> effectsOf(KVStore<StructuredKey, Object> store) {
+    private static List<Object> effectsOf(KVStore<StructuredKey, Object> store) {
         return store.replicaRing().entries().stream()
-                    .flatMap(entry -> entry.effects().stream())
-                    .map(String::valueOf)
+                    .<Object>flatMap(entry -> entry.effects().stream())
                     .toList();
     }
 
@@ -228,7 +227,7 @@ class KVStoreReplicaRingTest {
         commit(store, 1, put("secret-1", "s"), put("public-1", "p"));
         commit(store, 2, put("secret-2", "s"));
 
-        assertThat(effectsOf(store)).as("I-W2 (mutation: the recorder ignores the filter)").containsExactly(new KVCommand.Put<>(new Key("public-1"), "p").toString());
+        assertThat(effectsOf(store)).as("I-W2 (mutation: the recorder ignores the filter)").containsExactly(new KVCommand.Put<>(new Key("public-1"), "p"));
         assertThat(store.replicaRing().nextSlot()).as("a batch that is entirely excluded still moves the frontier").isEqualTo(3L);
 
         var snapshot = store.captureReplicaSnapshot(excludeSecrets).unwrap();

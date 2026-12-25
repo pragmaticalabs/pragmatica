@@ -472,8 +472,8 @@ public final class BackupRestoreCoordinator {
                       .filter(AetherValue.ClusterConfigValue.class::isInstance)
                       .map(AetherValue.ClusterConfigValue.class::cast)
                       .flatMap(AetherValue.ClusterConfigValue::tomlContent)
-                      .flatMap(toml -> ClusterBootstrapConfigParser.parse(toml).fold(_ -> Option.<org.pragmatica.aether.config.cluster.ClusterBootstrapConfig> none(),
-                                                                                     Option::some))
+                      .flatMap(toml -> ClusterBootstrapConfigParser.parseStored(toml).fold(_ -> Option.<org.pragmatica.aether.config.cluster.ClusterBootstrapConfig> none(),
+                                                                                           Option::some))
                       .map(config -> config.sources()
                                            .values()
                                            .stream()

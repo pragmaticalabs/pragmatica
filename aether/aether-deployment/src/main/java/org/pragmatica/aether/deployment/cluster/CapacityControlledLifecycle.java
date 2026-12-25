@@ -878,18 +878,18 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
         return config.tomlContent()
                      .fold(() -> org.pragmatica.lang.Result.success(List.of(new InventorySource(SourceName.DEFAULT.value(),
                                                                                                 config.clusterName()))),
-                           toml -> ClusterBootstrapConfigParser.parse(toml).map(parsed -> parsed.sources()
-                                                                                                .values()
-                                                                                                .stream()
-                                                                                                .filter(value -> value.type() != SourceType.SSH)
-                                                                                                .sorted(java.util.Comparator.comparing(value -> value.name()
-                                                                                                                                                     .value()))
-                                                                                                .map(value -> new InventorySource(value.name()
-                                                                                                                                       .value(),
-                                                                                                                                  parsed.cluster()
-                                                                                                                                        .name()
-                                                                                                                                        .value()))
-                                                                                                .toList()));
+                           toml -> ClusterBootstrapConfigParser.parseStored(toml).map(parsed -> parsed.sources()
+                                                                                                      .values()
+                                                                                                      .stream()
+                                                                                                      .filter(value -> value.type() != SourceType.SSH)
+                                                                                                      .sorted(java.util.Comparator.comparing(value -> value.name()
+                                                                                                                                                           .value()))
+                                                                                                      .map(value -> new InventorySource(value.name()
+                                                                                                                                             .value(),
+                                                                                                                                        parsed.cluster()
+                                                                                                                                              .name()
+                                                                                                                                              .value()))
+                                                                                                      .toList()));
     }
 
     private Promise<Unit> inventory(List<InventorySource> sources) {
