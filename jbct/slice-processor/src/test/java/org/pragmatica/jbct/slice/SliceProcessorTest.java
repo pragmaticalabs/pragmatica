@@ -1509,7 +1509,7 @@ class SliceProcessorTest {
         var compilation = compileClosureSlice("record Holder(" + component + " value) {}");
 
         assertCompilation(compilation).succeeded();
-        assertThat(codecWarnings(compilation)).isZero();
+        assertThat(codecWarnings(compilation)).isEqualTo(0L);
     }
 
     /// The node supplies these, or refuses the slice when it loads it: documented in `slice-api.md`.
@@ -1520,7 +1520,7 @@ class SliceProcessorTest {
         var compilation = compileSignature("Promise<String> take(" + type + " value)");
 
         assertCompilation(compilation).succeeded();
-        assertThat(codecWarnings(compilation)).isZero();
+        assertThat(codecWarnings(compilation)).isEqualTo(0L);
     }
 
     private String factorySource(Compilation compilation) throws IOException {
