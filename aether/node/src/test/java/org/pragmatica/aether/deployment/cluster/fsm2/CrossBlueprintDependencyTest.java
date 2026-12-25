@@ -681,10 +681,10 @@ class CrossBlueprintDependencyTest {
     }
 
     /// The open apply of the shop declares ORDERS, whose target names no owner and another version, and STOCK, which has no target.
-    /// Red when: a new leader gives a target without an owner to the blueprint that declares its slice, or sends the batch again at every bound
-    /// because that target never becomes the declared one.
+    /// Red when: a new leader leaves a target without an owner as it is although the shop is the first published blueprint that declares its
+    /// slice, or sends the batch again at every bound once the target names the shop.
     @Test
-    void newLeader_leavesATargetWithoutAnOwner_andDeploysTheOtherSlices() throws IOException {
+    void newLeader_givesATargetWithoutAnOwner_toItsFirstDeclarer_andDeploysTheOtherSlices() throws IOException {
         var ownerless = SliceTargetValue.sliceTargetValue(ORDERS_V2.version(), 3, Option.none());
 
         emptyCluster();
@@ -694,13 +694,16 @@ class CrossBlueprintDependencyTest {
         });
 
         assertThat(Blueprints.isRefused(h.model(), blueprintId(SHOP))).as("shop refused").isFalse();
-        assertThat(target(ORDERS)).as("the target without an owner").isEqualTo(Option.some(ownerless));
+        assertThat(ownerOf(ORDERS)).as("the target that named no owner").isEqualTo(Option.some(blueprintId(SHOP)));
+        assertThat(targetOf(ORDERS)).as("its version").isEqualTo(Option.some(ORDERS.version()));
         assertThat(ownerOf(STOCK)).as("the slice without a target").isEqualTo(Option.some(blueprintId(SHOP)));
+
+        var claimed = target(ORDERS);
 
         h.clearLog();
         h.advanceBySeconds(300);
-        assertThat(h.submits(ClusterModel.SubmitKind.TARGETS)).as("target batches once every slice it may declare has a target").isEmpty();
-        assertThat(target(ORDERS)).as("the target without an owner, later").isEqualTo(Option.some(ownerless));
+        assertThat(h.submits(ClusterModel.SubmitKind.TARGETS)).as("target batches once every slice it declares has a target").isEmpty();
+        assertThat(target(ORDERS)).as("the claimed target, later").isEqualTo(claimed);
     }
 
     /// Nobody may change or remove such a target, so the operator is told of each one when a leader takes over.
@@ -726,38 +729,53 @@ class CrossBlueprintDependencyTest {
         return blueprint(SHOP, false, "attempt-s", slice(ORDERS, 3, 2, Set.of()), slice(STOCK, 3, 2, Set.of()));
     }
 
-    /// Red when: a target put that was lost is sent again over a target without an owner that committed meanwhile.
+    /// The shop is the first published blueprint that declares the slice, so it holds the target that names no owner.
+    /// Red when: a target put that was lost is dropped because a target without an owner committed meanwhile.
     @Test
-    void lostTargetPut_isNotSentAgain_overATargetWithoutAnOwner() throws IOException {
-        assertLostPutLeaves(Option.none());
+    void lostTargetPut_isSentAgain_overATargetWithoutAnOwner_thatItsBlueprintHolds() throws IOException {
+        losePut(shop("attempt-s", Set.of()), Option.none(), Option.none());
+
+        assertThat(ownerOf(ORDERS)).as("the owner of the target").isEqualTo(Option.some(blueprintId(SHOP)));
+        assertThat(targetOf(ORDERS)).as("the version of the target").isEqualTo(Option.some(ORDERS.version()));
+        assertThat(h.model().pendingTargetPuts.containsKey(ORDERS.base())).as("the put is still watched").isFalse();
+    }
+
+    /// Red when: a target put that was lost is sent again over a target without an owner that an application published earlier holds.
+    @Test
+    void lostTargetPut_isNotSentAgain_overATargetWithoutAnOwner_thatAnotherBlueprintDeclaredFirst() throws IOException {
+        assertPutIsDropped(losePut(publishedAt(shop("attempt-s", Set.of()), 2L), Option.some(payments("attempt-p")), Option.none()));
     }
 
     /// Red when: a target put that was lost is sent again over the target of another blueprint that committed meanwhile.
     @Test
     void lostTargetPut_isNotSentAgain_overTheTargetOfAnotherBlueprint() throws IOException {
-        assertLostPutLeaves(Option.some(blueprintId(PAYMENTS)));
+        assertPutIsDropped(losePut(shop("attempt-s", Set.of()), Option.some(payments("attempt-p")), Option.some(blueprintId(PAYMENTS))));
     }
 
     /// The shop has no open apply, so nothing but the awaited-target watch sends its put again. The other blueprint is published: the target of
     /// an owner that is not published is removed as an orphan.
-    private void assertLostPutLeaves(Option<BlueprintId> owner) throws IOException {
+    private SliceTargetValue losePut(AppBlueprintValue shop, Option<AppBlueprintValue> other, Option<BlueprintId> owner) throws IOException {
         var committed = SliceTargetValue.sliceTargetValue(ORDERS_V2.version(), 3, owner);
 
         emptyCluster();
         h.holdKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
-        h.seed(new AppBlueprintKey(blueprintId(SHOP)), shop("attempt-s", Set.of()));
+        h.seed(new AppBlueprintKey(blueprintId(SHOP)), shop);
         h.drain();
 
         var put = h.submits(ClusterModel.SubmitKind.TARGETS).getFirst();
 
         assertThat(h.model().pendingTargetPuts.containsKey(ORDERS.base())).as("control: the put is watched").isTrue();
-        owner.onPresent(id -> h.seed(new AppBlueprintKey(id), payments("attempt-p")));
+        other.onPresent(value -> h.seed(new AppBlueprintKey(value.blueprint().id()), value));
         h.seed(new SliceTargetKey(ORDERS.base()), committed);
         h.drain();
         h.holdKinds = Set.of();
         h.settleHeld(put, new Settlement.Failed("injected"));
         h.advanceBySeconds(300);
 
+        return committed;
+    }
+
+    private void assertPutIsDropped(SliceTargetValue committed) {
         assertThat(target(ORDERS)).as("the committed target").isEqualTo(Option.some(committed));
         assertThat(h.model().pendingTargetPuts.containsKey(ORDERS.base())).as("the put is still watched").isFalse();
     }
@@ -2060,6 +2078,10 @@ class CrossBlueprintDependencyTest {
         h.seed(new DeploymentOutcomeKey(id), DeploymentOutcomeValue.inProgress(openedAt, 1L, value.attemptId()));
         h.seed(new DeploymentApplyKey(id), new DeploymentApplyValue(value.attemptId(), Option.none(), openedAt));
         h.seed(new AppBlueprintKey(id), value);
+    }
+
+    private static AppBlueprintValue publishedAt(AppBlueprintValue value, long publishedAt) {
+        return AppBlueprintValue.appBlueprintValue(value.blueprint(), false, value.attemptId(), value.declaredRoutes(), publishedAt);
     }
 
     private static AppBlueprintValue payments(String attempt) {
