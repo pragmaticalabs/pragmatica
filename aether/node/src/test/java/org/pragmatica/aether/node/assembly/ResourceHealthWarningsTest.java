@@ -19,9 +19,13 @@ import org.pragmatica.aether.resource.ProvisionedResource;
 import org.pragmatica.aether.resource.ResourceHealth;
 import org.pragmatica.aether.resource.ResourceHealthMonitor;
 import org.pragmatica.aether.resource.ResourceHolder;
+import org.pragmatica.aether.resource.db.DatabaseConnectorConfig;
+import org.pragmatica.aether.resource.db.async.AsyncSqlConnectorFactory;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.testing.UnresponsivePostgres;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
@@ -29,6 +33,8 @@ import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.aether.resource.db.DatabaseConnectorConfig.databaseConnectorConfigBuilder;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 
 /// #3943: the warning pair an operator reads. Every opened warning is closed, whether the resource answers again or its
@@ -40,6 +46,8 @@ class ResourceHealthWarningsTest {
     private static final ResourceHealth DEAD = ResourceHealth.Unhealthy.unhealthy(Causes.cause("connection refused"));
 
     private static final ResourceHealth ALIVE = ResourceHealth.Healthy.healthy();
+
+    private static final TimeSpan GUARD = timeSpan(30).seconds();
 
     private final BlockingQueue<OperatorWarning> raised = new LinkedBlockingQueue<>();
     private final Map<String, ResourceHealth> answers = new ConcurrentHashMap<>();
@@ -83,6 +91,28 @@ class ResourceHealthWarningsTest {
                   .doesNotContain("db-internal-7");
     }
 
+    /// PostgreSQL quotes what it refused in the MESSAGE of its error. The refusal here takes the async connector's own
+    /// health path, so the cause is the one a node gets.
+    @Test
+    void changed_serverRefusesTheLogin_eventCarriesNoServerText() throws IOException, InterruptedException {
+        try (var server = UnresponsivePostgres.refusing("28000",
+                                                        "no pg_hba.conf entry for host \"10.20.30.40\", user \"alice\", database \"payroll\"")) {
+            var factory = new AsyncSqlConnectorFactory();
+            var connector = factory.provision(config(server)).await(GUARD).unwrap();
+            var health = factory.health(connector).await(GUARD).unwrap();
+
+            assertThat(health).isInstanceOfSatisfying(ResourceHealth.Unhealthy.class,
+                                                      unhealthy -> assertThat(unhealthy.cause().message()).contains("10.20.30.40",
+                                                                                                                    "alice",
+                                                                                                                    "payroll"));
+            open = List.of(resource("a", "orders"));
+            failAll(health, "a");
+            assertThat(next().message()).contains("database.main", "FATAL: SQLSTATE=28000")
+                      .doesNotContain("10.20.30.40", "alice", "payroll", "pg_hba");
+            connector.stop().await(GUARD).unwrap();
+        }
+    }
+
     @Test
     void changed_releasedWhileUnhealthy_closesTheWarning() throws InterruptedException {
         open = List.of(resource("a", "orders"));
@@ -110,6 +140,14 @@ class ResourceHealthWarningsTest {
         monitor.tick();
         assertThat(next().code()).isEqualTo(OperatorWarningCode.RESOURCE_HEALTHY);
         assertNoMore();
+    }
+
+    private static DatabaseConnectorConfig config(UnresponsivePostgres server) {
+        return databaseConnectorConfigBuilder().withAsyncUrl("postgresql://" + server.host() + ":" + server.port() + "/payroll")
+                                               .withUsername("alice")
+                                               .withPassword("password")
+                                               .build()
+                                               .unwrap();
     }
 
     private void failAll(String... ids) {
