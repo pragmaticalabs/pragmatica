@@ -19,32 +19,36 @@ import org.pragmatica.consensus.NodeId;
 ///
 /// @param serving   joined workers, and those another workflow owns (a node replacement in flight)
 /// @param waiting   workers that never joined and are within the join limit
-/// @param uncertain creates the provider has not confirmed yet
-/// @param expired   workers that never joined within the limit and were not a replacement of such a worker: terminated, then replaced once
+/// @param uncertain workers with a provider call that has no answer or was refused in this chain, and creates the ledger has not confirmed
+/// @param expired   workers that never joined within the limit and replaced none: terminated, then replaced once
 /// @param kept      replacement to the original it replaced, neither of which joined: not capacity, but it holds the slot
-/// @param newlyKept the entries of `kept` this observation added, which the operator has not been told about
-/// @param noLongerKept workers the operator was told are kept and which hold no slot any more
+/// @param lost      replacement to the original it replaced, where the replacement disappeared before it joined: it holds the slot like a kept one
+/// @param newlyHeld the entries of `kept` and `lost` the operator has not been told about
+/// @param noLongerHeld workers the operator was told about and which hold no slot any more
 record WorkerCapacity(Set<NodeId> serving,
                       Set<NodeId> waiting,
                       Set<NodeId> uncertain,
                       Set<NodeId> expired,
                       Map<NodeId, NodeId> kept,
-                      Map<NodeId, NodeId> newlyKept,
-                      Set<NodeId> noLongerKept) {
+                      Map<NodeId, NodeId> lost,
+                      Map<NodeId, NodeId> newlyHeld,
+                      Set<NodeId> noLongerHeld) {
     static WorkerCapacity workerCapacity(Set<NodeId> serving,
                                          Set<NodeId> waiting,
                                          Set<NodeId> uncertain,
                                          Set<NodeId> expired,
                                          Map<NodeId, NodeId> kept,
-                                         Map<NodeId, NodeId> newlyKept,
-                                         Set<NodeId> noLongerKept) {
+                                         Map<NodeId, NodeId> lost,
+                                         Map<NodeId, NodeId> newlyHeld,
+                                         Set<NodeId> noLongerHeld) {
         return new WorkerCapacity(Set.copyOf(serving),
                                   Set.copyOf(waiting),
                                   Set.copyOf(uncertain),
                                   Set.copyOf(expired),
                                   Map.copyOf(kept),
-                                  Map.copyOf(newlyKept),
-                                  Set.copyOf(noLongerKept));
+                                  Map.copyOf(lost),
+                                  Map.copyOf(newlyHeld),
+                                  Set.copyOf(noLongerHeld));
     }
 
     /// The workers that count.
@@ -52,9 +56,9 @@ record WorkerCapacity(Set<NodeId> serving,
         return serving.size() + waiting.size() + uncertain.size();
     }
 
-    /// Slots to fill for `target`; negative for a surplus. A slot held by a kept worker is not filled.
+    /// Slots to fill for `target`; negative for a surplus. A slot held by a kept or a lost worker is not filled.
     int missing(int target) {
-        return target - counted() - kept.size();
+        return target - counted() - kept.size() - lost.size();
     }
 
     /// The workers of a surplus that never joined, newest first: they go before any joined worker. An unconfirmed create may still resolve to
