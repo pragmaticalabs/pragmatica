@@ -945,7 +945,7 @@ class AetherCliPostBootstrapKeyTest {
                          "7",
                          "status");
         InProcessCli.run(secondHome, Map.of(), Option.none(), "status");
-        assertThat(keysOf(requests)).containsExactly(BOOTSTRAP_KEY);
+        assertThat(keysOf(requests)).containsExactly("first-env-key");
         assertThat(keysOf(otherRequests)).containsExactly("null");
     }
 
