@@ -457,7 +457,7 @@ public final class ClusterConfigRoutes implements RouteSource {
         return planFor(request).flatMap(this::executePlan);
     }
 
-    /// `POST /api/v1/cluster/config/preview` (#4480): what applying the same request would do, refusals included. It plans
+    /// `POST /api/v1/cluster/config-preview` (#4480): what applying the same request would do, refusals included. It plans
     /// and describes; it has no path to [#executePlan], the one place a plan is stored. What an apply refuses only while
     /// committing (no leader, a competing write) depends on the moment of the commit and is not previewed.
     Promise<Object> handlePreviewConfig(ApplyConfigRequest request) {

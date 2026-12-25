@@ -83,9 +83,24 @@ class ClusterApplyCommand implements Callable<Integer> {
 
     private Result<Long> fetchCurrentVersion() {
         return ClusterHttpClient.fetch(CLUSTER_CONFIG_GET)
-                                .flatMap(CliJson.mapper()::readTree)
-                                .map(node -> node.path("configVersion")
-                                                 .asLong(0));
+                                .flatMap(ClusterApplyCommand::versionOf)
+                                .fold(ClusterApplyCommand::versionWhenNothingIsStored, Result::success);
+    }
+
+    private static Result<Long> versionOf(String json) {
+        return CliJson.mapper()
+                      .readTree(json)
+                      .map(node -> node.path("configVersion")
+                                       .asLong(0));
+    }
+
+    /// The read answers not-found while nothing is stored, and a first apply, or its dry run, goes out as version 0. The
+    /// server refuses version 0 over a stored operator configuration. Every other failure ends the command.
+    private static Result<Long> versionWhenNothingIsStored(Cause cause) {
+        return switch (cause) {
+            case ClusterHttpClient.HttpError.ApiError error when error.statusCode() == 404 -> success(0L);
+            default -> cause.result();
+        };
     }
 
     /// A dry run is the preview request (#4480) with the body an apply would send, so the server answers for that apply.
