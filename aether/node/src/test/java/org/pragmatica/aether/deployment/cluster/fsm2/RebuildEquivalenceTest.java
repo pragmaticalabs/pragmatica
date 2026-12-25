@@ -1404,9 +1404,7 @@ class RebuildEquivalenceTest {
         passDeadline(h, othersThanOrdersV1());
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
         assertTarget(h, ORDERS_OLD, 1, app("0.9.0"));
-        assertThat(h.store.get(new AppBlueprintKey(app("0.9.0")))
-                          .isPresent()).as("the row of 0.9.0 is back")
-                  .isTrue();
+        assertThat(h.store.get(new AppBlueprintKey(app("0.9.0"))).isPresent()).as("the row of 0.9.0 is back").isTrue();
     }
 
     /// The rollback commits and the leader is lost before it writes anything else: the targets of the restored version, with the count the

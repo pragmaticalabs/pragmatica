@@ -329,8 +329,9 @@ public sealed interface Outcomes {
                                                                         Option.some((AetherValue) value),
                                                                         Option.none())));
         Outbox.direct(m,
-                      TxDraft.draft(SubmitKind.ROLLBACK, new AppBlueprintKey(id), mutations)
-                             .withGuards(overtakerWitnesses(m, blueprint, previous)));
+                      TxDraft.draft(SubmitKind.ROLLBACK, new AppBlueprintKey(id), mutations).withGuards(overtakerWitnesses(m,
+                                                                                                                           blueprint,
+                                                                                                                           previous)));
 
         return m;
     }
@@ -407,6 +408,7 @@ public sealed interface Outcomes {
                                    String attempt,
                                    List<KVCommand.Mutation<AetherKey, AetherValue>> mutations) {
         var restoredId = restored.blueprint().id();
+
         if (restoredId.equals(id)) {
             mutations.add(new KVCommand.Mutation<>(new AppBlueprintKey(id),
                                                    rolledBack.map(v -> (AetherValue) v),
@@ -415,7 +417,6 @@ public sealed interface Outcomes {
             mutations.add(new KVCommand.Mutation<>(new AppBlueprintKey(restoredId),
                                                    m.blueprints.get(restoredId).map(v -> (AetherValue) v),
                                                    Option.some((AetherValue) restored)));
-
             mutations.add(new KVCommand.Mutation<>(new AppBlueprintKey(id),
                                                    rolledBack.map(v -> (AetherValue) v),
                                                    Option.none()));
