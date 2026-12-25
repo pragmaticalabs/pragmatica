@@ -1291,7 +1291,7 @@ final class DeparturePushRun {
     private boolean claimExit() {
         var onlySecondPartLeft = partLive(Part.FORMER) && owed(true).isEmpty();
         var ready = !closed && !closing && !exitInFlight && !onlySecondPartLeft && !partLive(Part.GAINING) && owed(false).stream()
-                                                                                                                         .allMatch(key -> key.absent);
+                                                                                                                  .allMatch(key -> key.absent);
 
         exitInFlight = exitInFlight || ready;
 
@@ -1469,13 +1469,17 @@ final class DeparturePushRun {
     /// Under `transitions`: closes when the second part has ended and nothing is owed. A lost holder leaves its keys owed here: its
     /// record is gone, and a new one is covered by no probe yet. Losses are not counted: one in the second part alone repeats no probe.
     private boolean closeIfClean() {
-        return !partLive(Part.FORMER) && owed(true).isEmpty() && closeUnder(false);
+        return ! partLive(Part.FORMER)
+               && owed(true).isEmpty()
+               && closeUnder(false);
     }
 
     /// Under `transitions`, at the end of a second part's chain: closes a run whose probe has passed. It never starts an exit attempt: a
     /// key found owed here is left to the re-plan that is to page it, or to the deadline's report.
     private boolean closeAfterSecondPart() {
-        return !closing && !partLive(Part.GAINING) && closeIfClean();
+        return ! closing
+               && !partLive(Part.GAINING)
+               && closeIfClean();
     }
 
     // --- close ---
