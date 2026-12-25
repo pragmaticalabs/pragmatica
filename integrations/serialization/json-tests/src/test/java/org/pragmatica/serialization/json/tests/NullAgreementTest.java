@@ -327,7 +327,7 @@ class NullAgreementTest {
                                                  new TypeToken<Inner[]>() {});
 
         assertTrue(jackson.isFailure(), "jackson: " + jackson);
-        jackson.onFailure(cause -> assertMentions(cause, "null is not accepted"));
+        jackson.onFailure(cause -> assertMentions(cause, "expected Inner[]"));
     }
 
     @Test

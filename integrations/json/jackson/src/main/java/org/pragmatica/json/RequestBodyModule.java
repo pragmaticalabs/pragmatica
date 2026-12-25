@@ -36,6 +36,7 @@ import tools.jackson.databind.DeserializationContext;
 import tools.jackson.databind.ValueDeserializer;
 import tools.jackson.databind.cfg.MapperConfig;
 import tools.jackson.databind.deser.ValueDeserializerModifier;
+import tools.jackson.databind.deser.std.StdScalarDeserializer;
 import tools.jackson.databind.deser.std.DelegatingDeserializer;
 import tools.jackson.databind.introspect.Annotated;
 import tools.jackson.databind.introspect.AnnotatedMember;
@@ -56,6 +57,10 @@ import tools.jackson.databind.type.MapType;
 /// refusal. A `null` element of a collection or array, or a `null` map value, is refused at any depth, except where the
 /// element type reads `null` as its own empty value (`Option`). A document that is the literal `null` is not covered
 /// here: the caller refuses it.
+///
+/// Text that Jackson reads as no value for a non-text scalar (`""`, a blank, `"null"` for a number, a boolean or a
+/// time) is refused wherever it stands, so that it never becomes `Some(null)`, a `Null` patch or a value object over
+/// `null`. For a `String` it is a value.
 public class RequestBodyModule extends SimpleModule {
     public RequestBodyModule() {
         super("pragmatica-request-body", Version.unknownVersion());
@@ -66,6 +71,7 @@ public class RequestBodyModule extends SimpleModule {
     public void setupModule(SetupContext context) {
         super.setupModule(context);
         context.addDeserializerModifier(new ContainersOnly());
+        context.addDeserializerModifier(new ScalarsOnly());
         // Appended, so that an explicit annotation on a component wins.
         context.appendAnnotationIntrospector(new RequiredComponents());
     }
@@ -95,6 +101,40 @@ public class RequestBodyModule extends SimpleModule {
                 case AnnotatedMember member -> member.getDeclaringClass();
                 default -> Object.class;
             };
+        }
+    }
+
+    // Where the check belongs: the scalar is what turns text into `null`, whatever wraps it. A `String` deserializer is
+    // left alone: it reads every text as itself.
+    private static final class ScalarsOnly extends ValueDeserializerModifier {
+        @Override
+        public ValueDeserializer<?> modifyDeserializer(DeserializationConfig config,
+                                                       BeanDescription.Supplier description,
+                                                       ValueDeserializer<?> deserializer) {
+            return deserializer instanceof StdScalarDeserializer<?> && description.getBeanClass() != String.class
+                   ? new NoNullFromText(deserializer)
+                   : deserializer;
+        }
+    }
+
+    /// Jackson asks a deserializer to read only what is not the `null` token, so a `null` it answers came from text.
+    private static final class NoNullFromText extends DelegatingDeserializer {
+        NoNullFromText(ValueDeserializer<?> delegate) {
+            super(delegate);
+        }
+
+        @Override
+        protected ValueDeserializer<?> newDelegatingInstance(ValueDeserializer<?> newDelegatee) {
+            return new NoNullFromText(newDelegatee);
+        }
+
+        @Override
+        public Object deserialize(JsonParser parser, DeserializationContext context) {
+            var value = super.deserialize(parser, context);
+
+            return value == null
+                   ? context.reportInputMismatch(handledType(), "text that stands for no value is not accepted")
+                   : value;
         }
     }
 
