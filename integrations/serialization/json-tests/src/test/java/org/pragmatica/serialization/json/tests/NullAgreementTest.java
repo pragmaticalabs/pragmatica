@@ -81,6 +81,9 @@ class NullAgreementTest {
                    Option<Level> maybeLevel,
                    Option<Count> maybeCount,
                    Option<List<Integer>> maybeInts,
+                   Option<List<Integer>> wholeList,
+                   Option<Map<String, Integer>> wholeMap,
+                   Option<Inner> maybeInner,
                    List<Option<Integer>> eachMaybe,
                    Patch<Integer> patchInt,
                    Patch<Count> patchCount,
@@ -256,6 +259,9 @@ class NullAgreementTest {
         values.put("maybeLevel", "\"LOW\"");
         values.put("maybeCount", "1");
         values.put("maybeInts", "[1]");
+        values.put("wholeList", "[1]");
+        values.put("wholeMap", "{\"k\":1}");
+        values.put("maybeInner", "{\"name\":\"n\"}");
         values.put("eachMaybe", "[1]");
         values.put("patchInt", "1");
         values.put("patchCount", "1");
@@ -269,7 +275,7 @@ class NullAgreementTest {
         return values;
     }
 
-    /// A scalar sent as text that stands for no value: empty, blank and the word `null`.
+    /// A non-text value sent as text that stands for no value: empty, blank and the word `null`.
     static Stream<Arguments> emptyTextRows() {
         return SCALAR_VALUES.keySet()
                             .stream()
