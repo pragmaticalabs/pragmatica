@@ -26,6 +26,7 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.config.RepositoryType;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
+import org.pragmatica.aether.deployment.cluster.fsm2.Liveness;
 import org.pragmatica.aether.deployment.cluster.fsm2.SlicePair;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.node.deployment.Fsm2System;
@@ -241,7 +242,7 @@ class EmberQuorumFlapServesAgainTest {
     }
 
     /// The leader's FSM ends its activation and starts another, and every other core is taken back by its answer to a ping.
-    private static void activateAgain(AetherNode leader) {
+    private void activateAgain(AetherNode leader) {
         var interpreter = system(leader).clusterInterpreter();
         var before = interpreter.activeIncarnation();
         var answers = applied(leader, "cluster", "CoreAnswered");
@@ -250,7 +251,19 @@ class EmberQuorumFlapServesAgainTest {
         awaitUntil(() -> interpreter.activeIncarnation() == 0L, STATE_BOUND_MS, "the activation of the leader ends");
         system(leader).onLeaderChange(LeaderNotification.leaderChange(Option.some(leader.self()), true));
         awaitUntil(() -> interpreter.activeIncarnation() > before, STATE_BOUND_MS, "the leader is activated again");
-        awaitUntil(() -> applied(leader, "cluster", "CoreAnswered") == answers + CORES - 1, STATE_BOUND_MS, "the other cores are joined by their answers");
+        awaitUntil(() -> applied(leader, "cluster", "CoreAnswered") >= answers + CORES - 1 && joinedTheOthers(interpreter.state(), leader.self()),
+                   STATE_BOUND_MS,
+                   "the other cores are joined by their answers");
+    }
+
+    /// No other core's join is still open. The cores answer every ping, so an answer can be applied more than once and the count alone says nothing.
+    private boolean joinedTheOthers(ClusterState state, NodeId self) {
+        return state instanceof ClusterState.Active active
+               && cluster.allNodes()
+                         .stream()
+                         .map(AetherNode::self)
+                         .filter(node -> !node.equals(self))
+                         .noneMatch(node -> Liveness.isPending(active.model(), node));
     }
 
     /// The writes of a departure (`DepartureFlow`): the DEPARTED record, and the removal of the goal and the routes. The observed row stays.

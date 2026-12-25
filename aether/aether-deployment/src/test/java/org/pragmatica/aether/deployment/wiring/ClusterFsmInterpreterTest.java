@@ -18,10 +18,12 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
 import org.pragmatica.aether.deployment.cluster.fsm2.Liveness;
 import org.pragmatica.aether.deployment.cluster.fsm2.RoutedEvent;
 import org.pragmatica.aether.deployment.cluster.fsm2.Seams;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.testlogging.LogCapture;
@@ -488,10 +490,51 @@ class ClusterFsmInterpreterTest {
             }
         }
 
-        // Red when: an answer that arrives before the core is listed is recorded as fed, so the listed core waits its whole window; when the
-        // repeating pongs are each delivered; or when an answer fed in one activation is refused in the next.
+        /// Whether `batch` holds an ADMITTED write of core-2's record.
+        private static boolean admitsCore2(List<KVCommand<AetherKey>> batch) {
+            return batch.stream()
+                        .anyMatch(command -> command instanceof KVCommand.LeaderTransaction<?, ?> tx
+                                             && tx.mutations().stream().anyMatch(CoreAnswers::isAdmissionOfCore2));
+        }
+
+        private static boolean isAdmissionOfCore2(KVCommand.Mutation<?, ?> mutation) {
+            return mutation.key().equals(NodeDepartureKey.nodeDepartureKey(ClusterRig.CORE_2))
+                   && mutation.replacement()
+                              .map(value -> value instanceof AetherValue.NodeDepartureValue record && record.state() == AetherValue.DepartureState.ADMITTED)
+                              .or(false);
+        }
+
+        // Red when: an answer that repeats while the ADMITTED write of the join is in flight writes the record a second time.
         @Test
-        void anAnswer_isFedOncePerActivation_andNotBeforeTheListing() {
+        void aRepeatedAnswer_whileTheAdmissionIsInFlight_writesNothingTwice() {
+            try (var rig = new ClusterRig()) {
+                rig.departed(ClusterRig.CORE_2, new AetherValue.ProcessIncarnation(1L, 0x0AL));
+                rig.supplied = listing(Set.of(SELF, ClusterRig.CORE_2));
+                rig.activate();
+                // The admission leaves for the engine and is never answered.
+                rig.cluster.script = batch -> admitsCore2(batch) ? Promise.promise() : Promise.success(rig.applier.commit(batch));
+                var flushes = rig.countOf("Flush");
+
+                rig.holdConsumerAt("Flush");
+                rig.interpreter.deliver(new ClusterInput.Flush());
+                rig.awaitThat(() -> rig.countOf("Flush") > flushes);
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("the first answer").isTrue();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("the repeat, queued behind it").isTrue();
+                rig.release();
+                rig.settle();
+                assertThat(rig.countOf("CoreAnswered")).as("control: both answers were stepped").isEqualTo(2);
+                assertThat(model(rig).record(ClusterRig.CORE_2).map(AetherValue.NodeDepartureValue::state)).as("control: the admission is still in flight")
+                                                                                                             .isEqualTo(Option.some(AetherValue.DepartureState.DEPARTED));
+
+                assertThat(rig.cluster.applied.stream().filter(CoreAnswers::admitsCore2)).as("one ADMITTED write for both answers").hasSize(1);
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("the next pong: the write already joined the core").isFalse();
+            }
+        }
+
+        // Red when: an answer is fed before the core is listed, after it is joined or while Dormant; when a repeat is held back while the join is
+        // still open; or when an answer fed in one activation is refused in the next.
+        @Test
+        void anAnswer_isFedWhileTheJoinIsOpen_andNotBeforeTheListing() {
             try (var rig = new ClusterRig()) {
                 rig.activate();
                 assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("unlisted: not fed").isFalse();
@@ -503,10 +546,11 @@ class ClusterFsmInterpreterTest {
                 rig.interpreter.deliver(new ClusterInput.Flush());
                 rig.awaitThat(() -> rig.countOf("Flush") > flushes);
                 assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("listed: fed").isTrue();
-                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("the next pong, before the first is stepped").isFalse();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("the next pong, before the first is stepped").isTrue();
                 rig.release();
                 rig.settle();
-                assertThat(rig.countOf("CoreAnswered")).isEqualTo(1);
+                assertThat(rig.countOf("CoreAnswered")).isEqualTo(2);
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("joined: not fed").isFalse();
 
                 rig.interpreter.deactivate();
                 rig.settle();
