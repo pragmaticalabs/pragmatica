@@ -4,13 +4,11 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -20,6 +18,11 @@ import java.util.stream.Stream;
 
 import org.apache.logging.log4j.Level;
 import org.assertj.core.api.SoftAssertions;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.testing.ControlledTime;
+import org.pragmatica.lang.utils.Time;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -62,10 +65,8 @@ import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
-import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
@@ -80,9 +81,11 @@ class ClusterTopologyManagerMarkTableTest {
     private static final String LOGGER_NAME = "org.pragmatica.aether.deployment.cluster.ClusterTopologyManager";
     /// A failed reap is retried every sixth of it (300 ms); a refused reap takes the whole of it; a mark is re-checked every five of it (9 s).
     private static final long PROVISIONING_WINDOW_MILLIS = 1800;
-    private static final Duration PATIENCE = Duration.ofSeconds(15);
+    private static final TimeSpan PATIENCE = timeSpan(15).seconds();
     /// Two retry intervals of a failed reap: long enough for a wrong act to show.
-    private static final Duration SETTLE = Duration.ofMillis(PROVISIONING_WINDOW_MILLIS / 3);
+    private static final TimeSpan QUIET_POLL = timeSpan(100).millis();
+    private static final int QUIET_POLLS = 3;
+    private static final TimeSpan SETTLE = timeSpan(PROVISIONING_WINDOW_MILLIS / 3).millis();
     private static final Cause FAILURE = EnvironmentError.operationNotSupported("the provider did not answer");
     /// A mark whose instance no listing has shown: a re-check has nothing to list, so it leaves the record alone.
     private static final UnconfirmedTerminationValue EARLIER_MARK = new UnconfirmedTerminationValue("left by an earlier tenure", false, true);
@@ -172,18 +175,22 @@ class ClusterTopologyManagerMarkTableTest {
     private final Set<NodeId> live = ConcurrentHashMap.newKeySet();
     private final AtomicReference<Option<String>> refusal = new AtomicReference<>(Option.none());
     private final AtomicInteger refusalChecks = new AtomicInteger();
-    private final List<OperatorWarning> events = new CopyOnWriteArrayList<>();
+    private final RecordedWarnings events = new RecordedWarnings();
     private LogCapture log;
     private ClusterTopologyManagerRecord ctm;
     /// The delete of the last [#deleteCommitted].
     private long delete;
+
+    /// Timers, retries and awaits run on this clock; it moves only inside a call of the test.
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
 
     @BeforeEach
     void setUp() {
         log = LogCapture.capture(LOGGER_NAME, Level.WARN, false);
         ctm = (ClusterTopologyManagerRecord) newCtm();
         ctm.setRetirementRefusal(this::refusalOf);
-        ctm.setOperatorWarningSink(OperatorWarningSink.handingOffTo(events::add));
+        ctm.setOperatorWarningSink(events.sink());
         ctm.setHierarchyStateWriter(HierarchyStateWriter.hierarchyStateWriter(() -> Option.some(new LeaderValue(SELF, 1)),
                                                                               _ -> Option.none(),
                                                                               this::apply));
@@ -292,7 +299,7 @@ class ClusterTopologyManagerMarkTableTest {
         settle();
 
         assertThat(held().marked()).as("marked").isTrue();
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events.delivered()).isEqualTo(1);
     }
 
     @Test
@@ -501,7 +508,7 @@ class ClusterTopologyManagerMarkTableTest {
         assertThat(held().confirmed()).as("confirmed").isTrue();
         assertThat(held().warningOpen()).as("warning open").isFalse();
         assertThat(committed).as("committed marks").isEmpty();
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events.delivered()).isEqualTo(1);
     }
 
     /// The raise of the set-up is the first warning; the one that asks for a hand is the second, and a repeated answer adds none.
@@ -514,7 +521,7 @@ class ClusterTopologyManagerMarkTableTest {
         answer(Kind.W, carried);
         settle();
 
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(2);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events.delivered()).isEqualTo(2);
         assertThat(committed.get(LOST).absent()).as("the committed mark is absent").isTrue();
     }
 
@@ -527,7 +534,7 @@ class ClusterTopologyManagerMarkTableTest {
 
         assertThat(held().marked()).as("marked").isTrue();
         assertThat(committed).as("committed marks").containsOnlyKeys(LOST);
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events.delivered()).isEqualTo(1);
     }
 
     private void assertRetriedOnce(Attempt carried) {
@@ -617,7 +624,7 @@ class ClusterTopologyManagerMarkTableTest {
                             ctm.marks().nodes().contains(LOST),
                             Map.copyOf(committed),
                             writes.get(),
-                            events.stream().map(OperatorWarning::code).toList(),
+                            events.delivered().stream().map(OperatorWarning::code).toList(),
                             listings.get(),
                             reads.get(),
                             List.copyOf(terminated),
@@ -628,11 +635,13 @@ class ClusterTopologyManagerMarkTableTest {
     /// What is observed once the set-up has had all its effects: events are handed over on another thread.
     private Observed quiet() {
         var last = new AtomicReference<>(observed());
+        var deadline = Time.nanos() + PATIENCE.nanos();
 
-        await().pollInterval(Duration.ofMillis(100))
-               .during(Duration.ofMillis(300))
-               .atMost(PATIENCE)
-               .until(() -> unchangedSince(last));
+        for (var unchanged = 0; unchanged < QUIET_POLLS; ) {
+            assertThat(Time.nanos()).as("the set-up went quiet").isLessThan(deadline);
+            time.advance(QUIET_POLL);
+            unchanged = unchangedSince(last) ? unchanged + 1 : 0;
+        }
 
         return last.get();
     }
@@ -644,15 +653,15 @@ class ClusterTopologyManagerMarkTableTest {
     }
 
     private long eventsOf(OperatorWarningCode code) {
-        return events.stream().filter(event -> event.code() == code && event.subject().equals(LOST.id())).count();
+        return events.delivered().stream().filter(event -> event.code() == code && event.subject().equals(LOST.id())).count();
     }
 
-    private static void awaitUntil(Callable<Boolean> condition) {
-        await().atMost(PATIENCE).until(condition);
+    private void awaitUntil(BooleanSupplier condition) {
+        time.until(condition, PATIENCE);
     }
 
-    private static void settle() {
-        await().pollDelay(SETTLE).atMost(PATIENCE).until(() -> true);
+    private void settle() {
+        time.advance(SETTLE);
     }
 
     private Option<String> refusalOf(NodeId node) {

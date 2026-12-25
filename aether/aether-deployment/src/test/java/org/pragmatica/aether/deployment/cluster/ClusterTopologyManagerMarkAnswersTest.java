@@ -9,8 +9,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.Semaphore;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -62,7 +60,6 @@ import org.pragmatica.testing.ControlledTime;
 import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
-import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.consensus.NodeId.nodeId;
@@ -79,8 +76,6 @@ class ClusterTopologyManagerMarkAnswersTest {
     /// five of it (9 s), which is longer than a test needs.
     private static final long PROVISIONING_WINDOW_MILLIS = 1800;
     private static final TimeSpan PATIENCE = timeSpan(15).seconds();
-    private static final String DRAIN = "test-drain";
-    private static final long DRAIN_LIMIT_SECONDS = 5;
     /// For a test that needs the re-check: it comes every 3 s, and a failed reap is retried every 100 ms.
     private static final long SHORT_WINDOW_MILLIS = 600;
     /// For a test that needs the whole bound of a refused reap: its retries take 3.6 s.
@@ -124,9 +119,7 @@ class ClusterTopologyManagerMarkAnswersTest {
     private final AtomicReference<Runnable> onNextLifeRead = new AtomicReference<>(() -> {});
     private final AtomicBoolean autoHealEnabled = new AtomicBoolean(true);
     private final AtomicReference<Option<String>> refusal = new AtomicReference<>(Option.none());
-    private final List<OperatorWarning> events = new CopyOnWriteArrayList<>();
-    private final Semaphore drained = new Semaphore(0);
-    private final OperatorWarningSink sink = OperatorWarningSink.handingOffTo(this::deliver);
+    private final RecordedWarnings events = new RecordedWarnings();
     private LogCapture log;
     private ClusterTopologyManager ctm;
 
@@ -145,7 +138,7 @@ class ClusterTopologyManagerMarkAnswersTest {
     private void manageWithin(long windowMillis) {
         ctm = newCtm(windowMillis);
         ctm.setRetirementRefusal(_ -> refusal.get());
-        ctm.setOperatorWarningSink(sink);
+        ctm.setOperatorWarningSink(events.sink());
         ctm.setHierarchyStateWriter(HierarchyStateWriter.hierarchyStateWriter(() -> Option.some(new LeaderValue(SELF, 1)),
                                                                               _ -> Option.none(),
                                                                               this::apply));
@@ -338,8 +331,8 @@ class ClusterTopologyManagerMarkAnswersTest {
         awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED) > 0);
         settle();
         assertThat(terminated).as("instances terminated").containsExactly("i-1", "i-2");
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isEqualTo(1);
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events.delivered()).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events.delivered()).isEqualTo(1);
     }
 
     /// The node is removed after the new tenure began and before that tenure read the committed marks: the read of the marks is where it lands.
@@ -383,8 +376,8 @@ class ClusterTopologyManagerMarkAnswersTest {
 
         awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_REAP_RELEASED) > 0);
         settle();
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_REAP_RELEASED)).as("RELEASED events: %s", events).isEqualTo(1);
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_REAP_HELD)).as("HELD events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_REAP_RELEASED)).as("RELEASED events: %s", events.delivered()).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_REAP_HELD)).as("HELD events: %s", events.delivered()).isEqualTo(1);
         assertThat(terminated).as("instances terminated").containsExactly("i-1");
         assertOnlyTheClearWasAnnounced();
     }
@@ -441,7 +434,7 @@ class ClusterTopologyManagerMarkAnswersTest {
 
         awaitReapGivenUp(givenUp);
         assertWarnedAndMarked(2);
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)).as("CLEARED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)).as("CLEARED events: %s", events.delivered()).isEqualTo(1);
     }
 
     /// The same with the delete refused: the first warning is still open and its mark still stands, so nothing is said again.
@@ -457,7 +450,7 @@ class ClusterTopologyManagerMarkAnswersTest {
 
         awaitReapGivenUp(givenUp);
         assertWarnedAndMarked(1);
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)).as("CLEARED events: %s", events).isZero();
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)).as("CLEARED events: %s", events.delivered()).isZero();
     }
 
     /// The delete that is answered late took the earlier mark; the warning raised since has its own.
@@ -517,10 +510,10 @@ class ClusterTopologyManagerMarkAnswersTest {
         assertClearFailed(clear.outcome());
 
         awaitReapGivenUp(givenUp);
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events.delivered()).isEqualTo(1);
         assertThat(forcedClear().await().isSuccess()).as("the retry of the clear succeeded").isTrue();
         awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED) > 0);
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)).as("CLEARED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)).as("CLEARED events: %s", events.delivered()).isEqualTo(1);
     }
 
     /// The delivered delete of an adopted mark is the proof the lost answer would have been.
@@ -549,7 +542,7 @@ class ClusterTopologyManagerMarkAnswersTest {
         clear.answer().fail(ANSWER_LOST);
         assertClearFailed(clear.outcome());
 
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events.delivered()).isEqualTo(1);
     }
 
     /// A reap that fails for good while the delete is in flight is announced: the first warning is on its way out.
@@ -577,7 +570,7 @@ class ClusterTopologyManagerMarkAnswersTest {
         lost();
         awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED) == 1);
 
-        assertThat(delivered()).filteredOn(event -> event.code() == OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)
+        assertThat(events.delivered()).filteredOn(event -> event.code() == OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)
                           .singleElement()
                           .extracting(OperatorWarning::message)
                           .asString()
@@ -840,8 +833,8 @@ class ClusterTopologyManagerMarkAnswersTest {
 
         awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED) > 0 || warned(OPERATOR_ONLY));
         settle();
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isEqualTo(1);
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events.delivered()).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events.delivered()).isEqualTo(1);
         assertThat(marks).as("committed marks").isEmpty();
     }
 
@@ -862,7 +855,7 @@ class ClusterTopologyManagerMarkAnswersTest {
         awaitUntil(() -> listings.get() > before);
         settle();
         assertWarnedAndMarked(1);
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isZero();
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events.delivered()).isZero();
     }
 
     /// The caller's listing is answered after the drain's own reap confirmed the node, and shows only the instance that reap deleted.
@@ -900,7 +893,7 @@ class ClusterTopologyManagerMarkAnswersTest {
 
         awaitUntil(() -> listings.get() > before);
         settle();
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events.delivered()).isEqualTo(1);
         assertThat(marks).as("committed marks").isEmpty();
     }
 
@@ -1135,7 +1128,7 @@ class ClusterTopologyManagerMarkAnswersTest {
         lost();
         awaitUntil(() -> terminated.contains(instanceId));
         settle();
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events.delivered()).isEqualTo(1);
     }
 
     /// Returns the number of reaps given up before this one, once this one has asked for its first terminate.
@@ -1162,7 +1155,7 @@ class ClusterTopologyManagerMarkAnswersTest {
     }
 
     private void assertWarnedAndMarked(int warnings) {
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isEqualTo(warnings);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events.delivered()).isEqualTo(warnings);
         assertThat(marks).as("committed marks").containsOnlyKeys(LOST);
     }
 
@@ -1237,9 +1230,9 @@ class ClusterTopologyManagerMarkAnswersTest {
     }
 
     private void assertOnlyTheClearWasAnnounced() {
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)).as("CLEARED events: %s", events).isEqualTo(1);
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events).isZero();
-        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events).isZero();
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED)).as("CLEARED events: %s", events.delivered()).isEqualTo(1);
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events.delivered()).isZero();
+        assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events.delivered()).isZero();
         assertThat(marks).as("committed marks").isEmpty();
     }
 
@@ -1263,30 +1256,8 @@ class ClusterTopologyManagerMarkAnswersTest {
         return held;
     }
 
-    private void deliver(OperatorWarning warning) {
-        if (warning.subject().equals(DRAIN)) {
-            drained.release();
-        } else {
-            events.add(warning);
-        }
-    }
-
-    /// The events handed to the sink so far. The sink delivers on its own thread, in order, which the controlled clock does not wait for:
-    /// a marker goes in behind them and is awaited in real time.
-    private List<OperatorWarning> delivered() {
-        sink.accept(OperatorWarning.operatorWarning(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED, DRAIN, DRAIN));
-
-        try {
-            assertThat(drained.tryAcquire(DRAIN_LIMIT_SECONDS, TimeUnit.SECONDS)).as("the event hand-off drained").isTrue();
-        } catch (InterruptedException e) {
-            throw new AssertionError("interrupted while the event hand-off drained", e);
-        }
-
-        return events;
-    }
-
     private long eventsOf(OperatorWarningCode code) {
-        return delivered().stream().filter(event -> event.code() == code && event.subject().equals(LOST.id())).count();
+        return events.delivered().stream().filter(event -> event.code() == code && event.subject().equals(LOST.id())).count();
     }
 
     private boolean warned(String fragment) {
