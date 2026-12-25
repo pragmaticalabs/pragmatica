@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.invoke;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -38,6 +39,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.FrameworkCodecs;
+import org.pragmatica.testing.PollUntil;
 
 import org.junit.jupiter.api.Test;
 
@@ -485,13 +487,8 @@ class ScheduledTaskManagerLateRaceTest {
         manager.onQuorumStateChange(ClusterStateNotification.active());
     }
 
-    private static void awaitUntil(BooleanSupplier condition) throws InterruptedException {
-        var deadline = System.currentTimeMillis() + 10_000;
-
-        while (!condition.getAsBoolean() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(10);
-        }
-
-        assertThat(condition.getAsBoolean()).as("premise reached in time").isTrue();
+    private static void awaitUntil(BooleanSupplier condition) {
+        PollUntil.pollUntil(condition::getAsBoolean, Boolean::booleanValue, Duration.ofSeconds(10))
+                 .assertMet("premise reached in time");
     }
 }

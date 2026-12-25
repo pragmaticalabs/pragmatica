@@ -205,7 +205,7 @@ public interface ScheduledClaimStore {
     }
 
     private static List<Object> applyInOrder(KVStore<AetherKey, AetherValue> applier,
-                                               List<KVCommand<AetherKey>> commands) {
+                                             List<KVCommand<AetherKey>> commands) {
         synchronized (applier) {
             return applier.process(batchOf(commands));
         }
