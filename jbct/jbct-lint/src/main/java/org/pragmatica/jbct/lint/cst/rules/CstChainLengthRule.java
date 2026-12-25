@@ -56,40 +56,19 @@ public class CstChainLengthRule implements CstLintRule {
     }
 
     private int countChainedCalls(Cursor stmt) {
-        var stmtText = text(stmt);
+        var code = MapperSafety.blankNonCode(text(stmt));
         int count = 0;
         int depth = 0;
-        boolean inString = false;
-        boolean inChar = false;
 
-        for (int i = 0; i < stmtText.length(); i++) {
-            char c = stmtText.charAt(i);
-
-            if ((inString || inChar) && c == '\\') {
-                i++;
-                continue;
-            }
-
-            if (c == '"' && !inChar) {
-                inString = !inString;
-                continue;
-            }
-
-            if (c == '\'' && !inString) {
-                inChar = !inChar;
-                continue;
-            }
-
-            if (inString || inChar) continue;
+        for (int i = 0; i < code.length(); i++) {
+            char c = code.charAt(i);
 
             if (c == '(' || c == '[') {
                 depth++;
             } else if (c == ')' || c == ']') {
                 depth--;
-            } else if (c == '.' && depth == 0) {
-                if (isFollowedByMethodCall(stmtText, i)) {
-                    count++;
-                }
+            } else if (c == '.' && depth == 0 && isFollowedByMethodCall(code, i)) {
+                count++;
             }
         }
 

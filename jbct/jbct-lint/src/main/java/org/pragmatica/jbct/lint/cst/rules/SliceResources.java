@@ -25,11 +25,13 @@ import static org.pragmatica.jbct.parser.CstNodes.*;
 /// and annotations; the rest of an annotated declaration stays judged.
 ///
 /// `misuses` enforce one invariant: a resource-qualified parameter whose type is in the I/O catalog
-/// ([CstIoReferenceRule]) is a finding everywhere in the factory body, unless the name is a whole argument of a call
-/// handing it on to a factory. That call is another overload of the slice factory, or `x` of a type `X` of a package
-/// under the base package, written `X.x(...)` or statically imported. Parameter and argument are CST nodes; the type is
-/// resolved by the imports, else as one of this package. A name the imports leave open (an on-demand import from
-/// outside the base package and the JDK) resolves to nothing, so the use is flagged.
+/// ([CstIoReferenceRule]) is a finding everywhere in the factory body (records, enums and interfaces declared there
+/// cannot see it), unless the name is a whole argument of a call handing it on to a factory. That call is another
+/// overload of the slice factory, or `x` of a type `X` of a package under the base package, written `X.x(...)` or
+/// statically imported. Parameter and argument are CST nodes; the type is resolved by the imports, else as one of this
+/// package. A name the imports leave open (an on-demand import from outside the base package and the JDK) resolves to
+/// nothing, so the use is flagged. Where a target gives the resource back (a generic holder, the slice's own overload),
+/// the use is not followed (#2527).
 ///
 /// `unchecked` are the I/O-typed parameters of a slice factory carrying an annotation whose declaration the run does not
 /// see, and no qualifier it does see. It may be a qualifier, so neither the parameter nor its uses are claimed as
@@ -184,7 +186,16 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses, List<SliceR
         var written = writtenName(annotation);
         var implicit = JDK_PARAMETER_ANNOTATIONS.contains(written) && imported.bindingFor(written, false).isEmpty();
 
-        return implicit || names(root, annotation, imported).anyMatch(name -> annotations.contains(name) || name.startsWith(JDK));
+        return implicit || isJdkName(written, imported) || names(root, annotation, imported).anyMatch(annotations::contains);
+    }
+
+    /// Whether `written` is a JDK name by a single import or in full. An on-demand import only offers a guess.
+    private static boolean isJdkName(String written, ImportedNames imported) {
+        return imported.bindingFor(firstSegment(written),
+                                   false)
+                       .map(ImportedNames.Binding::qualifiedName)
+                       .or(written)
+                       .startsWith(JDK);
     }
 
     private static String writtenName(Cursor annotation) {
@@ -363,9 +374,11 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses, List<SliceR
     private static Stream<Misuse> misusesOf(Resource resource, Calls calls) {
         var span = spanOf(resource);
         var code = calls.code();
+        // Array dimensions may follow the name (`db[]`), so it is the last name, not the last token.
         var name = IntStream.range(0,
                                    code.size())
                             .filter(index -> span.covers(code.offset(index)))
+                            .filter(index -> code.isHead(index) && !code.is(index - 1, "@"))
                             .mapToObj(code::text)
                             .reduce("",
                                     (_, last) -> last);
@@ -380,14 +393,30 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses, List<SliceR
     private static Stream<Misuse> misusesIn(Cursor body, String name, Factory factory, Calls calls) {
         var code = calls.code();
         var argumentLists = findAll(body, RuleKind.ARGS);
+        var staticTypes = implicitlyStaticTypes(body);
 
         return IntStream.range(0,
                                code.size())
                         .filter(index -> body.spanStart() <= code.offset(index) && code.offset(index) < body.spanEnd())
                         .filter(index -> code.isHead(index) && code.is(index, name))
+                        .filter(index -> staticTypes.stream()
+                                                    .noneMatch(type -> type.covers(code.offset(index))))
                         .filter(index -> !isHandedOn(calls, argumentLists, index, factory))
                         .mapToObj(index -> Misuse.misuse(name,
                                                          code.offset(index)));
+    }
+
+    /// The records, enums and interfaces declared in `body`. They cannot capture a parameter of the factory, so its name
+    /// means something else in them. A local or anonymous class can capture it and stays judged.
+    private static List<Span> implicitlyStaticTypes(Cursor body) {
+        return findAll(body, SliceResources::isImplicitlyStatic).stream()
+                      .map(type -> Span.span(type.spanStart(),
+                                             type.spanEnd()))
+                      .toList();
+    }
+
+    private static boolean isImplicitlyStatic(Cursor node) {
+        return node.kindIs(RuleKind.RECORD_DECL) || node.kindIs(RuleKind.ENUM_DECL) || node.kindIs(RuleKind.INTERFACE_DECL);
     }
 
     /// Whether the name at `index` is a whole argument of a factory call.

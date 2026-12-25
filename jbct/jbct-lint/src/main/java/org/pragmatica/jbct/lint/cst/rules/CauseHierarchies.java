@@ -217,31 +217,6 @@ final class CauseHierarchies {
         return count;
     }
 
-    /// Content of a leading string literal (`"…"` or text block), or empty when `raw` does not
-    /// start with one — the guard that separates call sites from declaration sites.
-    static String leadingStringLiteral(String raw) {
-        if (raw.startsWith("\"\"\"")) {
-            return literalContent(raw, "\"\"\"");
-        }
-
-        return raw.startsWith("\"")
-               ? literalContent(raw, "\"")
-               : "";
-    }
-
-    /// Content up to the first closing `delimiter` that is not escaped, or empty when there is none.
-    private static String literalContent(String raw, String delimiter) {
-        for (var i = delimiter.length(); i < raw.length(); i++) {
-            if (raw.charAt(i) == '\\') {
-                i++;
-            } else if (raw.startsWith(delimiter, i)) {
-                return raw.substring(delimiter.length(), i);
-            }
-        }
-
-        return "";
-    }
-
     static int lineAt(String source, int offset) {
         var line = 1;
 

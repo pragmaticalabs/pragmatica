@@ -104,8 +104,8 @@ public sealed interface MapperSafety permits MapperSafety.unused {
     /// simple names (`PrimitiveIterator.OfInt::next` reads as `OfInt`) are what the reference match sees.
     Set<String> ITERATOR_RECEIVERS = Set.of("Iterator", "ListIterator", "OfInt", "OfLong", "OfDouble");
     String TEXT_DELIMITER = "\"\"\"";
-    /// What `.` does not match without DOTALL.
-    String LINE_TERMINATORS = "\n\r\u0085\u2028\u2029";
+    /// The characters a string literal, a text block or a char literal starts with.
+    String LITERAL_OPENERS = "\"'";
     /// Line (`//`) and block (`/* */`) comments — blanked before scanning so a marker or guard
     /// mentioned only in a comment is never mistaken for code.
     Pattern COMMENT = Pattern.compile("//[^\\n]*|/\\*.*?\\*/", Pattern.DOTALL);
@@ -254,7 +254,7 @@ public sealed interface MapperSafety permits MapperSafety.unused {
     /// placeholder) instead of spaces, so op-argument shapes see a string as a present-but-opaque
     /// argument rather than empty parens.
     static String maskForOps(String code) {
-        return blankComments(fillMatches(code, at -> literalMatchEnd(code, at), '"', '#'));
+        return blankComments(fillMatches(code, at -> literalMatchEnd(code, at), LITERAL_OPENERS, '#'));
     }
 
     /// Comment-only view of `code`: everything except comment text becomes a space (newlines preserved). Strings and comments
@@ -274,42 +274,60 @@ public sealed interface MapperSafety permits MapperSafety.unused {
                 sb.replace(at, comment, code.substring(at, comment));
                 at = comment;
             } else {
-                at = Math.max(at + 1, literalEnd(code, at, true));
+                at = Math.max(at + 1, literalEnd(code, at));
             }
         }
 
         return sb.toString();
     }
 
-    /// Every string literal collapsed to an empty one with the same delimiter, so that a pattern never matches inside it.
+    /// Every literal collapsed to an empty one with the same delimiter, so that a pattern never matches inside it.
     static String collapseLiterals(String code) {
         var sb = new StringBuilder(code.length());
         var copied = 0;
-        var at = code.indexOf('"');
+        var at = nextOf(LITERAL_OPENERS, code, 0);
 
-        while (at >= 0) {
-            var end = literalEnd(code, at, false);
+        while (at < code.length()) {
+            var end = literalEnd(code, at);
 
             if (end > at) {
-                sb.append(code, copied, at)
-                  .append(code.startsWith(TEXT_DELIMITER, at) && end - at >= 6
-                          ? "\"\"\"\"\"\""
-                          : "\"\"");
+                sb.append(code, copied, at).append(emptyLiteral(code, at, end));
                 copied = end;
             }
 
-            at = code.indexOf('"',
-                              end > at
-                              ? end
-                              : at + 1);
+            at = nextOf(LITERAL_OPENERS, code, Math.max(end, at + 1));
         }
 
         return sb.append(code.substring(copied))
                  .toString();
     }
 
+    private static String emptyLiteral(String code, int at, int end) {
+        var delimiter = delimiterOf(code, at, end);
+
+        return delimiter + delimiter;
+    }
+
+    /// The delimiter of the literal spanning `at` to `end`.
+    private static String delimiterOf(String code, int at, int end) {
+        return code.startsWith(TEXT_DELIMITER, at) && end - at >= 2 * TEXT_DELIMITER.length()
+               ? TEXT_DELIMITER
+               : code.substring(at, at + 1);
+    }
+
+    /// The first position from `from` on where one of `openers` stands, or the length of `code`.
+    private static int nextOf(String openers, String code, int from) {
+        var at = from;
+
+        while (at < code.length() && openers.indexOf(code.charAt(at)) < 0) {
+            at++;
+        }
+
+        return at;
+    }
+
     private static int literalMatchEnd(String code, int at) {
-        return Math.max(at + 1, literalEnd(code, at, false));
+        return Math.max(at + 1, literalEnd(code, at));
     }
 
     private static int commentMatchEnd(Matcher comments, int at, int length) {
@@ -319,24 +337,57 @@ public sealed interface MapperSafety permits MapperSafety.unused {
                : at + 1;
     }
 
-    /// End (exclusive) of the Java string literal or text block that starts at `at`, or -1 when none does. A plain scan:
-    /// the regex it replaces recursed once per escape and overflowed the stack on a long literal (#4392). `dotAll` says
-    /// whether a backslash may escape a line terminator.
-    private static int literalEnd(String code, int at, boolean dotAll) {
+    /// Content of the string literal or text block `code` starts with, or empty when it starts with none.
+    static String leadingStringLiteral(String code) {
+        var end = code.startsWith("\"")
+                  ? literalEnd(code, 0)
+                  : -1;
+
+        return end < 0
+               ? ""
+               : contentOf(code, end);
+    }
+
+    private static String contentOf(String code, int end) {
+        var delimiter = delimiterOf(code, 0, end).length();
+
+        return code.substring(delimiter, end - delimiter);
+    }
+
+    /// End (exclusive) of the Java string literal, text block or char literal that starts at `at`, or -1 when none does: the
+    /// one place that decides where a literal ends. A plain scan: the regex it replaces recursed once per escape and
+    /// overflowed the stack on a long literal (#4392). A backslash escapes the character after it; a line end only in a
+    /// text block.
+    private static int literalEnd(String code, int at) {
+        if (code.charAt(at) == '\'') {
+            return charLiteralEnd(code, at + 1);
+        }
+
         if (code.charAt(at) != '"') {
             return -1;
         }
 
         var block = code.startsWith(TEXT_DELIMITER, at)
-                    ? textBlockEnd(code, at + 3, dotAll)
+                    ? textBlockEnd(code, at + 3)
                     : -1;
 
         return block >= 0
                ? block
-               : lineLiteralEnd(code, at + 1, dotAll);
+               : lineLiteralEnd(code, at + 1, '"');
     }
 
-    private static int textBlockEnd(String code, int from, boolean dotAll) {
+    /// One character or one escape: an apostrophe in a comment (`don't`) opens no literal.
+    private static int charLiteralEnd(String code, int from) {
+        if (code.startsWith("\\", from)) {
+            return lineLiteralEnd(code, from, '\'');
+        }
+
+        return code.startsWith("'", from + 1) && "'\n".indexOf(code.charAt(from)) < 0
+               ? from + 2
+               : -1;
+    }
+
+    private static int textBlockEnd(String code, int from) {
         var i = from;
 
         while (i < code.length()) {
@@ -344,69 +395,57 @@ public sealed interface MapperSafety permits MapperSafety.unused {
                 return i + 3;
             }
 
-            if (code.charAt(i) != '\\') {
-                i++;
-            } else if (escapes(code, i, dotAll)) {
-                i += 2;
-            } else {
-                return -1;
-            }
+            i += code.charAt(i) == '\\'
+                 ? 2
+                 : 1;
         }
 
         return -1;
     }
 
-    private static int lineLiteralEnd(String code, int from, boolean dotAll) {
+    private static int lineLiteralEnd(String code, int from, char delimiter) {
         var i = from;
 
         while (i < code.length() && code.charAt(i) != '\n') {
-            if (code.charAt(i) == '"') {
+            if (code.charAt(i) == delimiter) {
                 return i + 1;
             }
 
-            if (code.charAt(i) != '\\') {
-                i++;
-            } else if (escapes(code, i, dotAll)) {
-                i += 2;
-            } else {
-                return -1;
-            }
+            i += code.charAt(i) == '\\' && !code.startsWith("\n", i + 1)
+                 ? 2
+                 : 1;
         }
 
         return -1;
     }
 
-    private static boolean escapes(String code, int backslash, boolean dotAll) {
-        return backslash + 1 < code.length() && (dotAll || LINE_TERMINATORS.indexOf(code.charAt(backslash + 1)) < 0);
-    }
-
-    /// Replaces every string-literal character with a space (newlines preserved).
+    /// Replaces every character of a string literal, text block or char literal with a space (newlines preserved).
     static String blankStrings(String code) {
-        return fillMatches(code, at -> literalMatchEnd(code, at), '"', ' ');
+        return fillMatches(code, at -> literalMatchEnd(code, at), LITERAL_OPENERS, ' ');
     }
 
     /// Replaces every comment character with a space (newlines preserved).
     static String blankComments(String code) {
         var comments = COMMENT.matcher(code);
 
-        return fillMatches(code, at -> commentMatchEnd(comments, at, code.length()), '/', ' ');
+        return fillMatches(code, at -> commentMatchEnd(comments, at, code.length()), "/", ' ');
     }
 
-    /// Fills every match, trying only where `first` stands: a string literal starts with `"` and a comment with `/` (#4336).
+    /// Fills every match, trying only where one of `openers` stands: [#LITERAL_OPENERS] or the `/` of a comment (#4336).
     /// `matchEnd` gives the end of the match at a position; a match is at least two characters long, so one past the
     /// position means no match.
-    private static String fillMatches(String code, IntUnaryOperator matchEnd, char first, char fill) {
+    private static String fillMatches(String code, IntUnaryOperator matchEnd, String openers, char fill) {
         var sb = new StringBuilder(code);
-        var at = code.indexOf(first);
+        var at = nextOf(openers, code, 0);
 
-        while (at >= 0) {
+        while (at < code.length()) {
             var next = matchEnd.applyAsInt(at);
 
             if (next > at + 1) {
                 fillRange(sb, at, next, fill);
             }
 
-            at = code.indexOf(first, next);
+            at = nextOf(openers, code, next);
         }
 
         return sb.toString();

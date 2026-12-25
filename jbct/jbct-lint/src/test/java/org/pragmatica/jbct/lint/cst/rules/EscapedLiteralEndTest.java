@@ -150,9 +150,11 @@ class EscapedLiteralEndTest {
                                       member("Object run(Option<List<String>> xs) { return xs.map(v -> check(~) ? v.getFirst() : \"x\"); }")),
                          Arguments.of("JBCT-TOT-02",
                                       member("Object run(Option<List<String>> xs) { return xs.map(Sample::first); }\n"
-                                             + "    static String first(List<String> v) { return check(~) ? v.getFirst() : \"x\"; }")),
-                         Arguments.of("JBCT-STY-03", member("Object run() { return call(~, com.acme.Foo.bar(), \"x\"); }")),
-                         Arguments.of("JBCT-IO-02", member("Object run() { return call(~, Promise.lift(X::new, () -> 1), \"x\"); }")),
+                                            + "    static String first(List<String> v) { return check(~) ? v.getFirst() : \"x\"; }")),
+                         Arguments.of("JBCT-STY-03",
+                                      member("Object run() { return call(~, com.acme.Foo.bar(), \"x\"); }")),
+                         Arguments.of("JBCT-IO-02",
+                                      member("Object run() { return call(~, Promise.lift(X::new, () -> 1), \"x\"); }")),
                          Arguments.of("JBCT-IO-04",
                                       """
                                       package com.acme.checkout;
@@ -166,7 +168,8 @@ class EscapedLiteralEndTest {
                                           }
                                       }
                                       """),
-                         Arguments.of("JBCT-CAUSE-07", member("static final Object PLAIN = pair(~, Causes.forOneValue(\"Bad %s\"));")),
+                         Arguments.of("JBCT-CAUSE-07",
+                                      member("static final Object PLAIN = pair(~, Causes.forOneValue(\"Bad %s\"));")),
                          Arguments.of("JBCT-STAGE-01",
                                       member("Object run(Ctx c) { return call(~, c.request().request().request().id(), \"x\"); }")));
     }
@@ -185,19 +188,24 @@ class EscapedLiteralEndTest {
     @ParameterizedTest
     @MethodSource("codeAfterACharLiteral")
     void quoteCharLiteral_hidesNoFinding(String rule, String template) {
-        CHAR_LITERALS.forEach(literal -> assertThat(reports(rule, template, literal)).as(literal).isTrue());
+        CHAR_LITERALS.forEach(literal -> assertThat(reports(rule, template, literal)).as(literal)
+                                                   .isTrue());
     }
 
     @ParameterizedTest
     @MethodSource("stringAfterACharLiteral")
     void quoteCharLiteral_exposesNoStringContent(String rule, String template) {
-        CHAR_LITERALS.forEach(literal -> assertThat(reports(rule, template, literal)).as(literal).isFalse());
+        CHAR_LITERALS.forEach(literal -> assertThat(reports(rule, template, literal)).as(literal)
+                                                   .isFalse());
     }
 
     private static final List<String> CHAR_LITERALS = List.of("'q'", "'\"'", "'\\\"'", "'\\''", "'\\\\'", "'\\u0041'");
 
     private static boolean reports(String rule, String template, String literal) {
-        return ! IoFixtures.findings(rule, IoFixtures.rooted("com.acme"), template.replace("~", literal)).isEmpty();
+        return ! IoFixtures.findings(rule,
+                                     IoFixtures.rooted("com.acme"),
+                                     template.replace("~", literal))
+                           .isEmpty();
     }
 
     private static String member(String code) {
