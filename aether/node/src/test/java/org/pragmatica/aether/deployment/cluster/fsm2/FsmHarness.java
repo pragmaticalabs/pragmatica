@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -81,6 +82,8 @@ final class FsmHarness {
     final List<List<ClusterEffect>> steps = new ArrayList<>();
     final Map<String, ClusterEffect.Submit> held = new LinkedHashMap<>();
     final Map<NodeId, Admission> admissions = new HashMap<>();
+    /// Called with every transaction the applier accepted, before its notifications are delivered.
+    Consumer<ClusterEffect.Submit> onCommitted = _ -> {};
     long wallMs = START_WALL;
     long monoNs = START_MONO;
     long order;
@@ -397,6 +400,10 @@ final class FsmHarness {
     /// Apply the transaction with the real applier; the verdict is the applier's.
     Settlement applyTransaction(ClusterEffect.Submit submit) {
         var result = (KVCommand.TransactionResult) applyCommand(submit.transaction());
+
+        if (result.accepted()) {
+            onCommitted.accept(submit);
+        }
 
         return result.accepted()
                ? new Settlement.Accepted()
