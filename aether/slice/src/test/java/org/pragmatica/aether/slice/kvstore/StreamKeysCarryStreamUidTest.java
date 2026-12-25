@@ -41,9 +41,10 @@ class StreamKeysCarryStreamUidTest {
     }
 
     @Test
-    void census_countsExactlyTheEightKeys() {
+    void census_countsExactlyTheNineKeys() {
         assertThat(names(RECORDS.stream())).containsExactly("ConsumerGroupKey",
                                                             "CursorKey",
+                                                            "DeclaredLossKey",
                                                             "EntityCheckpointKey",
                                                             "LandingMarkKey",
                                                             "PartitionMetaKey",
@@ -57,6 +58,7 @@ class StreamKeysCarryStreamUidTest {
         assertThat(names(RECORDS.stream().filter(StreamKeysCarryStreamUidTest::hasUid))).as("keys with a StreamUid component")
                                                                                          .containsExactly("ConsumerGroupKey",
                                                                                                           "CursorKey",
+                                                                                                          "DeclaredLossKey",
                                                                                                           "EntityCheckpointKey",
                                                                                                           "LandingMarkKey",
                                                                                                           "PartitionMetaKey",
@@ -65,10 +67,11 @@ class StreamKeysCarryStreamUidTest {
     }
 
     @Test
-    void sixKeysAreClusterState_andTheHolderAndTheLandingMarkAreRuntime() {
+    void sevenKeysAreClusterState_andTheHolderAndTheLandingMarkAreRuntime() {
         assertThat(names(RECORDS.stream().filter(ClusterStateKey.class::isAssignableFrom))).as("backed-up roots")
                                                                                             .containsExactly("ConsumerGroupKey",
                                                                                                              "CursorKey",
+                                                                                                             "DeclaredLossKey",
                                                                                                              "EntityCheckpointKey",
                                                                                                              "PartitionMetaKey",
                                                                                                              "StreamDefKey",
@@ -80,6 +83,7 @@ class StreamKeysCarryStreamUidTest {
     void markers_arePinnedPerKey() {
         assertThat(names(RECORDS.stream().filter(LeaderAuthorizedKey.class::isAssignableFrom))).as("LeaderAuthorizedKey")
                                                                                                  .containsExactly("ConsumerGroupKey",
+                                                                                                                  "DeclaredLossKey",
                                                                                                                   "LandingMarkKey",
                                                                                                                   "PartitionMetaKey",
                                                                                                                   "StreamDefKey",

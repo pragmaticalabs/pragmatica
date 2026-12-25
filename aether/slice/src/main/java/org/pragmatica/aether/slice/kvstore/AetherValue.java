@@ -6090,8 +6090,8 @@ public sealed interface AetherValue {
         /// a reason. A restored `|isr|` may be below `cf`.
         ///
         /// The fence holds only while the key exists: a removal followed by a first write is not fenced, so an old step would be admitted
-        /// again. No production code writes or removes this value yet. A future remover must remove it together with the stream definition,
-        /// and a proposer must not re-stamp an old step over an absent key.
+        /// again. The only writer, `PartitionMetaWriter`, is not wired yet, and nothing removes this value. A future remover must remove it
+        /// together with the stream definition, and a proposer must not re-stamp an old step over an absent key.
         record PartitionMetaValue(StorageId owner,
                                   StorageId activeOwner,
                                   OwnerEpoch epoch,
@@ -6175,6 +6175,37 @@ public sealed interface AetherValue {
             @Override
             public long watermark() {
                 return revision;
+            }
+        }
+
+        /// What one declaration of a partition's loss gave up (`DeclaredLossKey`): `givenUp`, the copies the operator named, and `startOffset`, where
+        /// the new log begins, as in the [PartitionEpochStart] of the key's epoch. [LeaderAuthorized]. [TransitionFenced]: a write is admitted only
+        /// while nothing is committed under the key, so a committed record is never replaced. A removal is admitted, and a later write then
+        /// enters; after the stream is deleted, a later transaction of the catalog writer removes the record.
+        record DeclaredLossValue(long startOffset, Set<StorageId> givenUp) implements AetherValue, LeaderAuthorized, TransitionFenced {
+            public DeclaredLossValue {
+                givenUp = Set.copyOf(givenUp);
+            }
+
+            public static DeclaredLossValue declaredLossValue(long startOffset, Set<StorageId> givenUp) {
+                return new DeclaredLossValue(startOffset, givenUp);
+            }
+
+            @Override
+            public boolean admitsFrom(Option<Object> committed) {
+                return committed.isEmpty();
+            }
+
+            /// Every record is a legal first write, so a restore may install each.
+            @Override
+            public Option<Cause> restoreRefusal() {
+                return Option.none();
+            }
+
+            /// Whether the stream is deleted is not known here: the leader transaction that removes the record witnesses it.
+            @Override
+            public boolean admitsRemoval() {
+                return true;
             }
         }
 
