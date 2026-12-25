@@ -106,6 +106,22 @@ class InputCheckTest {
         assertRefused(app, "app: sample/routes.toml was changed");
     }
 
+    /// The usual pair: one directory, declared with filtering for some files and without it for the others.
+    @Test
+    void check_directoryAlsoDeclaredWithFiltering_fileWithoutPlaceholderNotCopied_refused() throws IOException {
+        declareAgainWithFiltering();
+        InputCheck.check(app, List.of(app)).onFailure(cause -> fail(cause.message()));
+        write(source(app).resolve(ROUTES), "default = \"authenticated\"");
+        assertRefused(app, "app: sample/routes.toml was changed");
+    }
+
+    @Test
+    void check_directoryAlsoDeclaredWithFiltering_fileWithPlaceholder_comparedByItsCopy() throws IOException {
+        declareAgainWithFiltering();
+        write(source(app).resolve(ROUTES), "default = \"@security@\"");
+        InputCheck.check(app, List.of(app)).onFailure(cause -> fail(cause.message()));
+    }
+
     /// For example a file that the `<excludes>` of its resource directory name.
     @Test
     void check_fileMavenNeverCopies_passes() throws IOException {
@@ -221,6 +237,13 @@ class InputCheckTest {
         project.getBuild().addResource(resource(base.resolve(name).resolve("src/main/resources")));
 
         return project;
+    }
+
+    private void declareAgainWithFiltering() {
+        var filtered = resource(source(app));
+
+        filtered.setFiltering(true);
+        app.getBuild().addResource(filtered);
     }
 
     private static Resource resource(Path directory) {

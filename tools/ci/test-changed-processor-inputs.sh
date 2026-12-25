@@ -13,7 +13,10 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 VERSION="$(sed -n 's:.*<version>\(.*\)</version>.*:\1:p' "$ROOT/pom.xml" | head -1)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-MVN=(mvn -B -ntp "-Dmaven.repo.local.tail=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}")
+# The retry options the repository itself uses for downloads.
+# shellcheck disable=SC2207
+RETRY=($(grep '^-Daether' "$ROOT/.mvn/maven.config"))
+MVN=(mvn -B -ntp "${RETRY[@]}" "-Dmaven.repo.local.tail=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}")
 
 dependency() {  # <group> <artifact> <version> <scope>
     echo "<dependency><groupId>$1</groupId><artifactId>$2</artifactId><version>$3</version><scope>$4</scope></dependency>"
@@ -174,6 +177,13 @@ expect_policy() {  # <target> <module> <policy>
     [ "$(policy "$1" "$2")" = "$3" ] || fail "$1" "the compiled route of $2 is $(policy "$1" "$2"), expected $3"
 }
 
+resources() {  # <project dir> <module> <settings of one declaration of src/main/resources...>
+    local pom="$1/$2/pom.xml" saved="$1/pom.saved" declared="" settings
+    shift 2
+    for settings in "$@"; do declared+="<resource><directory>src/main/resources</directory>$settings</resource>"; done
+    sed "s#<build>#<build><resources>$declared</resources>#" "$saved" > "$pom"
+}
+
 cases() {  # <target>, after its first build
     local target="$1" dir="$WORK/$1" edited other file path gate
     # The edits go to a module Maven does not compile again. In the Aether project it compiles shop in every build: the jar of
@@ -232,17 +242,28 @@ cases() {  # <target>, after its first build
         refused "$target" "the dependent module packaged alone" shop "stock: org/example/stock/routes.toml was changed" package -pl shop
     fi
 
-    sed -i.saved "s:<build>:<build><resources><resource><directory>src/main/resources</directory><filtering>true</filtering></resource></resources>:" \
-        "$dir/$edited/pom.xml"
+    cp "$dir/$edited/pom.xml" "$dir/pom.saved"
+    resources "$dir" "$edited" '<filtering>true</filtering>'
     routes "$dir" "$edited" authenticated
+    # Filtering must not change a file without placeholders, or a correct project is refused.
+    printf '# caf\303\251\r\n' >> "$file"
     accepted "$target" "filtered resources, clean" -o clean package
+    accepted "$target" "filtered resources, packaged again" -o package
     # Maven filters and copies again whatever the time stamps say.
     routes "$dir" "$edited" public
     touch -t 202001010000 "$file"
     refused "$target" "filtered, changed, with an older time stamp" "$gate" "$edited: org/example/$edited/routes.toml was changed"
+
+    resources "$dir" "$edited" '<filtering>true</filtering><includes><include>**/*.properties</include></includes>' \
+        '<excludes><exclude>**/*.properties</exclude></excludes>'
+    routes "$dir" "$edited" authenticated
+    accepted "$target" "resources declared twice, clean" -o clean package
+    routes "$dir" "$edited" public
+    touch -t 202001010000 "$file"
+    refused "$target" "declared twice, changed, with an older time stamp" "$gate" "$edited: org/example/$edited/routes.toml was changed"
 }
 
-# The first builds may download plugins into the shared local repository, so they do not overlap; the others are offline.
+# The first builds may download plugins; all others are offline.
 for target in terra aether; do
     project "$target"
     accepted "$target" "first build" clean install
