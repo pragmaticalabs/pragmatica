@@ -22,6 +22,7 @@ import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.NullReturn;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
@@ -47,6 +48,8 @@ class ApiKeyWriteConflictTest {
     private final List<Runnable> competing = new ArrayList<>();
     private KVStore<AetherKey, AetherValue> kvStore;
     private ApiKeyRoutes routes;
+    private boolean loseNextAnswer;
+    private boolean refuseWrites;
 
     @BeforeEach
     void setUp() {
@@ -146,16 +149,92 @@ class ApiKeyWriteConflictTest {
         assertThat(audits()).isEmpty();
     }
 
+    /// A resent create: the first one was committed and its answer lost, as on a timeout or a leader change.
+    @Test
+    void create_resentAfterALostAnswer_succeedsAndWritesNothingMore() {
+        loseNextAnswer = true;
+        routes.handleCreateKey(createRequest("new-hash"))
+              .await()
+              .onSuccess(response -> fail("the first answer was to be lost: " + response));
+        var first = committed();
+
+        routes.handleCreateKey(createRequest("new-hash"))
+              .await()
+              .onFailure(cause -> fail("the resent create failed: " + cause.message()))
+              .onSuccess(response -> assertThat(response.toString()).contains("status=ACTIVE"));
+        assertThat(committed()).isEqualTo(first);
+        assertThat(audits()).containsExactly("CREATED");
+    }
+
+    @Test
+    void create_ofTheSameHashWithAnotherRole_answersConflictAndChangesNothing() {
+        var existing = active(-1);
+
+        store(existing);
+        assertConflict(routes.handleCreateKey(new ApiKeyRoutes.CreateKeyRequest(KEY_ID,
+                                                                                "hash",
+                                                                                0L,
+                                                                                "CREATED",
+                                                                                "test",
+                                                                                "ADMIN")));
+        assertThat(committed()).isEqualTo(existing);
+        assertThat(audits()).isEmpty();
+    }
+
+    @Test
+    void create_ofTheSameRevokedCredential_answersConflict() {
+        var revoked = active(-1).withRevoked(0);
+
+        store(revoked);
+        assertConflict(routes.handleCreateKey(createRequest("hash")));
+        assertThat(committed()).isEqualTo(revoked);
+        assertThat(audits()).isEmpty();
+    }
+
+    /// A key that still reads as active was not ended, whatever refused the write.
+    @Test
+    void revoke_refusedWhileTheKeyStaysActive_answersConflict() {
+        var existing = active(-1);
+
+        store(existing);
+        refuseWrites = true;
+        assertConflict(routes.handleRevokeKey(KEY_ID, new ApiKeyRoutes.RevokeKeyRequest(true, 0L, "test")));
+        assertThat(committed()).isEqualTo(existing);
+    }
+
+    /// A key past its expiry gets no grace, whatever was asked for: the answer is what was stored.
+    @Test
+    void revoke_answersTheStoredGrace() {
+        store(active(System.currentTimeMillis() - 1));
+        routes.handleRevokeKey(KEY_ID,
+                               new ApiKeyRoutes.RevokeKeyRequest(false, HOUR, "test"))
+              .await()
+              .onFailure(cause -> fail("revocation failed: " + cause.message()))
+              .onSuccess(response -> assertThat(response.toString()).contains("gracePeriodMs=0"));
+        assertThat(committed().gracePeriodMs()).isZero();
+    }
+
     private Promise<List<Object>> commit(List<KVCommand<AetherKey>> commands) {
         competing.forEach(Runnable::run);
         competing.clear();
+        if (refuseWrites) {
+            return Promise.success(List.of());
+        }
 
-        return Promise.success(kvStore.process(kvStore.createBatch(commands)));
+        var results = kvStore.process(kvStore.createBatch(commands));
+
+        if (loseNextAnswer) {
+            loseNextAnswer = false;
+
+            return Causes.cause("answer lost").promise();
+        }
+
+        return Promise.success(results);
     }
 
     private static void assertConflict(Promise<Object> answer) {
         answer.await()
-              .onSuccess(response -> fail("an existing id was accepted: " + response))
+              .onSuccess(response -> fail("the write was accepted: " + response))
               .onFailure(cause -> assertThat(((HttpStatusAware) cause).httpStatus()).isEqualTo(HttpStatus.CONFLICT));
     }
 
