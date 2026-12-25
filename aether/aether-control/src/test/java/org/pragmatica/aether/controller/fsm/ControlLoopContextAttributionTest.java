@@ -371,7 +371,7 @@ class ControlLoopContextAttributionTest {
                                              new StubMetricsCollector(),
                                              Option.none(),
                                              cluster,
-                                             FencedTargetWrites.fencedStore(SELF),
+                                             FencedTargetWrites.fencedStore(SELF, TARGET_OWNER),
                                              TimeSpan.timeSpan(5_000).millis(),
                                              config,
                                              sink);
