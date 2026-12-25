@@ -92,11 +92,11 @@ class ScaleUpFiveToSevenProbeTest {
     private static final Logger log = LoggerFactory.getLogger(ScaleUpFiveToSevenProbeTest.class);
     private static final int INITIAL_CORES = 5;
     private static final int TARGET_CORES = 7;
+
     // Ember's slot pool is sized 2 * targetClusterSize at start() => 10 slots for a 5-core cluster.
     // 5→7 needs 2 spare slots; headroom is ample. (Pool size is internal; see caveat in the report.)
-    private static final int BASE_PORT = 5660;
-    private static final int BASE_MGMT_PORT = 5760;
-    private static final int BASE_APP_HTTP_PORT = 5860;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(60);
     private static final Duration SCALE_TIMEOUT = Duration.ofSeconds(120);
     private static final Duration POLL = Duration.ofMillis(500);
@@ -115,7 +115,7 @@ class ScaleUpFiveToSevenProbeTest {
     @BeforeAll
     @TerminalOperation
     void setUp() {
-        cluster = emberCluster(INITIAL_CORES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "scale");
+        cluster = emberCluster(INITIAL_CORES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "scale");
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(FORM_TIMEOUT).pollInterval(POLL).until(() -> cluster.currentLeader()
                                                                            .isPresent());

@@ -247,9 +247,11 @@ class AhsePartitionStorageOverlapTest {
     void seal_overtakenByClose_writesNoAnchor_andIsClosed() {
         sealedThenTail();
         fixture.beforeSeal = storage::close;
+        fixture.events.clear();
 
         var overtaken = answerOf(storage.seal(9, 9));
 
+        assertThat(fixture.events).as("the block is put, and no anchor is written after the close").containsExactly("seal");
         assertThat(fixture.anchorVersions).as("the anchor writes: the first seal's only").hasSize(1);
         assertThat(failureOf(overtaken)).isEqualTo(closedPartition());
 
