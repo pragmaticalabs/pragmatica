@@ -16,6 +16,7 @@ import java.util.stream.IntStream;
 import org.pragmatica.aether.environment.BackupPathRule;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.config.toml.TomlDocument;
+import org.pragmatica.config.toml.TomlError;
 import org.pragmatica.config.toml.TomlParser;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
@@ -56,18 +57,25 @@ public final class ClusterBootstrapConfigParser {
     private static final String DATABASES_PREFIX = "databases.";
     private static final Set<String> ROLE_NAMES = Set.of("core", "worker", "spot");
 
-    /// The single parse boundary both readers share: the CLI bootstrap AND the KV-persisted re-parse
-    /// a leader/CTM does (`ClusterConfigRoutes`/`ClusterTopologyManagerRecord` call this). #480 — the
+    /// The parse of a text its reader holds: the CLI bootstrap and the text of an apply request. The log text of a refusal
+    /// quotes the value; a text the SERVER holds is read with [#parseStored]. #480 — the
     /// W6 `config_version` gate ([#validateConfigVersion]) runs FIRST, before template inheritance
     /// resolution, so an old/newer-format config surfaces the Q1 named error rather than a
     /// template-resolution error. (A former `parseFile` overload existed but had zero callers, #479 —
-    /// deleted; this is the only entry point.)
+    /// deleted.)
     public static Result<ClusterBootstrapConfig> parse(String content) {
         return TomlParser.parse(content)
                          .mapError(ClusterConfigError.ParseFailed::withoutQuote)
                          .flatMap(ClusterBootstrapConfigParser::validateConfigVersion)
                          .flatMap(resolved -> TemplateInheritanceResolver.resolve(resolved).mapError(ClusterBootstrapConfigParser::wrapError))
                          .flatMap(ClusterBootstrapConfigParser::fromDocument);
+    }
+
+    /// The parse of a text the server holds (the committed configuration): the same verdict as [#parse], with a refusal that names
+    /// `section.key` and the expectation in BOTH texts and never the value, because the server's callers put `message()` into logs,
+    /// operator warnings and records.
+    public static Result<ClusterBootstrapConfig> parseStored(String content) {
+        return parse(content).mapError(ClusterConfigError.ParseFailed::withoutQuote);
     }
 
     /// #1573: the `[rollback]` policy is validated here, typed, so a bad value refuses the apply; the runtime
@@ -81,7 +89,7 @@ public final class ClusterBootstrapConfigParser {
                                    .flatMap(_ -> parseConfigVersion(doc))
                                    .flatMap(_ -> parseClusterIdentity(doc).flatMap(cluster -> buildConfig(doc, cluster)))
                                    .flatMap(config -> doc.requireNoTypeMismatches()
-                                                         .mapError(ClusterBootstrapConfigParser::wrapError)
+                                                         .mapError(ClusterBootstrapConfigParser::mismatchRefused)
                                                          .map(_ -> config));
     }
 
@@ -135,13 +143,18 @@ public final class ClusterBootstrapConfigParser {
         }
 
         return isNewerThanRequired(version)
-               ? parseFailed("Persisted config_version '" + version
-                            + "' is NEWER than this build supports (" + REQUIRED_CONFIG_VERSION
-                            + "); restore the pre-upgrade persisted state — this build "
-                            + "cannot read a forward-versioned config.").result()
-               : parseFailed("Persisted config_version '" + version
-                            + "' is not supported by this build (requires " + REQUIRED_CONFIG_VERSION
-                            + ") — re-bootstrap the cluster.").result();
+               ? versionRefused(version,
+                                " is NEWER than this build supports (" + REQUIRED_CONFIG_VERSION
+                               + "); restore the pre-upgrade persisted state — this build "
+                               + "cannot read a forward-versioned config.").result()
+               : versionRefused(version,
+                                " is not supported by this build (requires " + REQUIRED_CONFIG_VERSION
+                               + ") — re-bootstrap the cluster.").result();
+    }
+
+    private static ClusterConfigError.ParseFailed versionRefused(String version, String verdict) {
+        return new ClusterConfigError.ParseFailed("Persisted config_version '" + version + "'" + verdict,
+                                                  "Persisted config_version" + verdict);
     }
 
     private static boolean isNewerThanRequired(String version) {
@@ -258,7 +271,11 @@ public final class ClusterBootstrapConfigParser {
         return doc.getString(section, "type")
                   .toResult(parseFailed("Missing required field: " + section + ".type"))
                   .flatMap(SourceType::sourceType)
-                  .mapError(ClusterBootstrapConfigParser::wrapError);
+                  .mapError(cause -> sourceTypeRefused(section, cause));
+    }
+
+    private static ClusterConfigError.ParseFailed sourceTypeRefused(String section, Cause cause) {
+        return new ClusterConfigError.ParseFailed(cause.message(), section + ".type: " + wrapError(cause).clientDetail());
     }
 
     private static Result<SourceProfile> buildSourceProfile(TomlDocument doc,
@@ -292,10 +309,20 @@ public final class ClusterBootstrapConfigParser {
     }
 
     private static Result<String> backupPathVerdict(String section, SourceType type, String path) {
-        return BackupPathRule.refusal(path, type == SourceType.DOCKER)
-                             .map(reason -> section + ".node_config.backup.path " + reason)
-                             .fold(() -> Result.success(path),
-                                   reason -> parseFailed(reason).<String> result());
+        return BackupPathRule.refusal(path, type == SourceType.DOCKER).fold(() -> Result.success(path),
+                                                                            reason -> backupPathRefused(section
+                                                                                                       + ".node_config.backup.path",
+                                                                                                        type,
+                                                                                                        reason).<String> result());
+    }
+
+    /// The rule's reason quotes the path, so the client text states the expectation itself.
+    private static ClusterConfigError.ParseFailed backupPathRefused(String key, SourceType type, String reason) {
+        var expectation = type == SourceType.DOCKER
+                          ? " must be an absolute path under /data"
+                          : " must be an absolute path";
+
+        return new ClusterConfigError.ParseFailed(key + " " + reason, key + expectation);
     }
 
     /// #1049 — `replacement_ceiling` is optional (absent → the runtime's ten-minute default), but a
@@ -309,12 +336,10 @@ public final class ClusterBootstrapConfigParser {
     }
 
     private static Result<Option<TimeSpan>> resolveReplacementCeiling(String section, String raw) {
-        return timeSpan(raw).mapError(cause -> framing(cause,
-                                                       text -> section
-                                                              + "." + REPLACEMENT_CEILING_KEY
-                                                              + ": " + text
-                                                              + " (was '" + raw
-                                                              + "')"))
+        return timeSpan(raw).mapError(cause -> ClusterConfigError.ParseFailed.duration(section
+                                                                                      + "." + REPLACEMENT_CEILING_KEY,
+                                                                                       cause,
+                                                                                       raw))
                        .map(parsed -> TimeSpan.fromDuration(parsed.duration()))
                        .flatMap(ceiling -> requirePositiveCeiling(section, raw, ceiling))
                        .flatMap(ceiling -> requireCeilingAboveMinimum(section, raw, ceiling))
@@ -323,10 +348,10 @@ public final class ClusterBootstrapConfigParser {
 
     private static Result<TimeSpan> requirePositiveCeiling(String section, String raw, TimeSpan ceiling) {
         if (ceiling.nanos() <= 0) {
-            return parseFailed(section
-                              + "." + REPLACEMENT_CEILING_KEY
-                              + " must be a positive duration, e.g. \"10m\" (was '" + raw
-                              + "')").result();
+            return ClusterConfigError.ParseFailed.quoting(section
+                                                         + "." + REPLACEMENT_CEILING_KEY
+                                                         + " must be a positive duration, e.g. \"10m\"",
+                                                          raw).result();
         }
 
         return success(ceiling);
@@ -337,13 +362,14 @@ public final class ClusterBootstrapConfigParser {
     /// is in force.
     private static Result<TimeSpan> requireCeilingAboveMinimum(String section, String raw, TimeSpan ceiling) {
         if (ceiling.nanos() <= SourceProfile.MINIMUM_REPLACEMENT_CEILING.nanos()) {
-            return parseFailed(section
-                              + "." + REPLACEMENT_CEILING_KEY
-                              + " must exceed " + SourceProfile.MINIMUM_REPLACEMENT_CEILING.duration().toMinutes()
-                              + "m: the " + SourceProfile.REPLACEMENT_FIRST_LISTING_FLOOR.duration().toMinutes()
-                              + "m an absent replacement is watched for plus a " + SourceProfile.REPLACEMENT_JOIN_ALLOWANCE.duration().toMinutes()
-                              + "m join allowance; a shorter ceiling re-dispatches replacements that are still booting (was '" + raw
-                              + "')").result();
+            return ClusterConfigError.ParseFailed.quoting(section
+                                                         + "." + REPLACEMENT_CEILING_KEY
+                                                         + " must exceed " + SourceProfile.MINIMUM_REPLACEMENT_CEILING.duration().toMinutes()
+                                                         + "m: the " + SourceProfile.REPLACEMENT_FIRST_LISTING_FLOOR.duration().toMinutes()
+                                                         + "m an absent replacement is watched for plus a " + SourceProfile.REPLACEMENT_JOIN_ALLOWANCE.duration().toMinutes()
+                                                         + "m join allowance; a shorter ceiling re-dispatches replacements that are still booting",
+                                                          raw)
+                                                 .result();
         }
 
         return success(ceiling);
@@ -414,8 +440,7 @@ public final class ClusterBootstrapConfigParser {
     }
 
     private static Result<TimeSpan> parseLeadTime(String path, String raw) {
-        return timeSpan(raw).mapError(cause -> framing(cause,
-                                                       text -> path + ": " + text + " (was '" + raw + "')"))
+        return timeSpan(raw).mapError(cause -> ClusterConfigError.ParseFailed.duration(path, cause, raw))
                        .map(parsed -> TimeSpan.fromDuration(parsed.duration()))
                        .flatMap(leadTime -> requirePositiveLeadTime(path, raw, leadTime));
     }
@@ -423,7 +448,7 @@ public final class ClusterBootstrapConfigParser {
     private static Result<TimeSpan> requirePositiveLeadTime(String path, String raw, TimeSpan leadTime) {
         return leadTime.nanos() > 0
                ? success(leadTime)
-               : parseFailed(path + " must be a positive duration, e.g. \"65s\" (was '" + raw + "')").result();
+               : ClusterConfigError.ParseFailed.quoting(path + " must be a positive duration, e.g. \"65s\"", raw).result();
     }
 
     private static Result<Option<Integer>> parseSourceMaxNodes(TomlDocument doc, String section) {
@@ -435,29 +460,24 @@ public final class ClusterBootstrapConfigParser {
     private static Result<Option<Integer>> requirePositiveMaxNodes(String path, int value) {
         return value >= 1
                ? success(Option.some(value))
-               : parseFailed(path + " must be >= 1 (was " + value + ")").result();
+               : new ClusterConfigError.ParseFailed(path + " must be >= 1 (was " + value + ")", path + " must be >= 1").result();
     }
 
     private static Result<CostClass> parseCostClass(TomlDocument doc, String section) {
         return doc.getString(section, COST_CLASS_KEY)
                   .fold(() -> success(CostClass.ONDEMAND),
-                        raw -> CostClass.costClass(raw).mapError(cause -> framing(cause,
-                                                                                  text -> section
-                                                                                         + "." + COST_CLASS_KEY
-                                                                                         + ": " + text
-                                                                                         + " (was '" + raw
-                                                                                         + "')")));
+                        raw -> CostClass.costClass(raw).mapError(cause -> notListed(section + "." + COST_CLASS_KEY,
+                                                                                    cause,
+                                                                                    raw)));
     }
 
     private static Result<SourceFallback> parseSourceFallback(TomlDocument doc, String section) {
         return doc.getString(section, FALLBACK_KEY)
                   .fold(() -> success(SourceFallback.ALLOW),
-                        raw -> SourceFallback.sourceFallback(raw).mapError(cause -> framing(cause,
-                                                                                            text -> section
-                                                                                                   + "." + FALLBACK_KEY
-                                                                                                   + ": " + text
-                                                                                                   + " (was '" + raw
-                                                                                                   + "')")));
+                        raw -> SourceFallback.sourceFallback(raw).mapError(cause -> notListed(section
+                                                                                             + "." + FALLBACK_KEY,
+                                                                                              cause,
+                                                                                              raw)));
     }
 
     private static final String LEAD_TIME_KEY = "lead_time";
@@ -481,11 +501,7 @@ public final class ClusterBootstrapConfigParser {
     private static Result<Option<CloudProviderName>> resolveProvider(String section, String raw) {
         return CloudProviderName.cloudProviderName(raw)
                                 .map(Option::some)
-                                .mapError(cause -> framing(cause,
-                                                           text -> section
-                                                                  + ".provider: " + text
-                                                                  + " (was '" + raw
-                                                                  + "')"));
+                                .mapError(cause -> notListed(section + ".provider", cause, raw));
     }
 
     private static SourceProfile assembleSourceProfile(TomlDocument doc,
@@ -904,5 +920,18 @@ public final class ClusterBootstrapConfigParser {
 
     private static ClusterConfigError.ParseFailed wrapError(Cause cause) {
         return framing(cause, text -> text);
+    }
+
+    /// The operator needs `section.key` to find a wrong-typed value, so the client text keeps the section, never the value.
+    private static ClusterConfigError.ParseFailed mismatchRefused(Cause cause) {
+        return cause instanceof TomlError.TypeMismatches refused
+               ? new ClusterConfigError.ParseFailed(refused.message(),
+                                                    refused.describing(ClusterBootstrapConfigValidator::expectationInSection))
+               : wrapError(cause);
+    }
+
+    /// The refusal of a value outside a fixed list: `cause` states the list and never the value.
+    private static ClusterConfigError.ParseFailed notListed(String key, Cause cause, String raw) {
+        return ClusterConfigError.ParseFailed.quoting(key + ": " + cause.message(), raw);
     }
 }

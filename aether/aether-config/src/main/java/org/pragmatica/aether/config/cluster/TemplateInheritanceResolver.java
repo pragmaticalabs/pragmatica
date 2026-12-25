@@ -79,7 +79,9 @@ public final class TemplateInheritanceResolver {
         if (depth >= MAX_DEPTH) {
             return new ClusterConfigError.ParseFailed("Template inheritance depth exceeded " + MAX_DEPTH
                                                      + " for descendant chain at '" + templateName
-                                                     + "' (REQ-5.3.2)").result();
+                                                     + "' (REQ-5.3.2)",
+                                                      "Template inheritance depth exceeded " + MAX_DEPTH
+                                                     + " (REQ-5.3.2)").result();
         }
 
         var templateSection = TEMPLATE_PREFIX + templateName;
@@ -217,13 +219,19 @@ public final class TemplateInheritanceResolver {
         if (!doc.hasSection(templateSection)) {
             return new ClusterConfigError.ParseFailed("Template '" + templateName
                                                      + "' not found for section '" + sectionName
-                                                     + "' (REQ-5.3.3)").result();
+                                                     + "' (REQ-5.3.3)",
+                                                      sectionName
+                                                     + "." + INHERIT_KEY
+                                                     + " names a template that is not defined (REQ-5.3.3)").result();
         }
 
         if (!visited.add(templateName)) {
             return new ClusterConfigError.ParseFailed("Cyclic template inheritance detected: '" + templateName
                                                      + "' in chain for '" + sectionName
-                                                     + "' (REQ-5.3.1)").result();
+                                                     + "' (REQ-5.3.1)",
+                                                      sectionName
+                                                     + "." + INHERIT_KEY
+                                                     + " is part of a template inheritance cycle (REQ-5.3.1)").result();
         }
 
         return resolveTemplateChain(templateSection, doc, visited, depth + 1).map(base -> mergeSectionOverBase(base,
@@ -252,13 +260,19 @@ public final class TemplateInheritanceResolver {
         if (!doc.hasSection(parentSection)) {
             return new ClusterConfigError.ParseFailed("Template '" + parentName
                                                      + "' not found for template '" + templateSection
-                                                     + "' (REQ-5.3.3)").result();
+                                                     + "' (REQ-5.3.3)",
+                                                      templateSection
+                                                     + "." + INHERIT_KEY
+                                                     + " names a template that is not defined (REQ-5.3.3)").result();
         }
 
         if (!visited.add(parentName)) {
             return new ClusterConfigError.ParseFailed("Cyclic template inheritance detected: '" + parentName
                                                      + "' in chain for '" + templateSection
-                                                     + "' (REQ-5.3.1)").result();
+                                                     + "' (REQ-5.3.1)",
+                                                      templateSection
+                                                     + "." + INHERIT_KEY
+                                                     + " is part of a template inheritance cycle (REQ-5.3.1)").result();
         }
 
         return resolveTemplateChain(parentSection, doc, visited, depth + 1).map(base -> mergeSectionOverBase(base,

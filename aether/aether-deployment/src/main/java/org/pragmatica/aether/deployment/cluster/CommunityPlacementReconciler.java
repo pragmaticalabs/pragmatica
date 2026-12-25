@@ -326,7 +326,7 @@ record PlacementReconciler(NodeId self,
                      .filter(AetherValue.ClusterConfigValue.class::isInstance)
                      .map(AetherValue.ClusterConfigValue.class::cast)
                      .flatMap(AetherValue.ClusterConfigValue::tomlContent)
-                     .flatMap(toml -> ClusterBootstrapConfigParser.parse(toml).option());
+                     .flatMap(toml -> ClusterBootstrapConfigParser.parseStored(toml).option());
     }
 
     @Override

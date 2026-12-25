@@ -69,7 +69,9 @@ public final class CommunityPolicyView {
     // evaluation. Guarantee: the leader never halts on it; the config route refuses the same text at apply time.
     // Mechanism: the unparseable text is cached as "no policy", so it is not re-parsed on every join.
     private Option<CommunityPolicy> parse(String toml) {
-        var policy = ClusterBootstrapConfigParser.parse(toml).option().flatMap(ClusterBootstrapConfig::communityPolicy);
+        var policy = ClusterBootstrapConfigParser.parseStored(toml)
+                                                 .option()
+                                                 .flatMap(ClusterBootstrapConfig::communityPolicy);
 
         parsed.set(Parsed.parsed(toml, policy));
 

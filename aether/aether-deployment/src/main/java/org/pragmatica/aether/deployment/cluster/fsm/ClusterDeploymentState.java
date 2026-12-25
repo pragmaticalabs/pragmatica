@@ -1198,7 +1198,7 @@ public sealed interface ClusterDeploymentState extends FsmState<ClusterDeploymen
             return observed.flatMap(AetherValue.ClusterConfigValue::tomlContent)
                            .fold(() -> Result.success(new PlacementConfiguration(observed,
                                                                                  Map.of())),
-                                 toml -> org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser.parse(toml)
+                                 toml -> org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser.parseStored(toml)
                                                                                                           .map(config -> new PlacementConfiguration(observed,
                                                                                                                                                     config.communities())));
         }

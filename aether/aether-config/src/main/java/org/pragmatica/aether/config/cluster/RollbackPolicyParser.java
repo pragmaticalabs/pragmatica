@@ -44,13 +44,13 @@ public sealed interface RollbackPolicyParser {
     String BAKE_WINDOW = "bake_window";
     Set<String> KEYS = Set.of(ENABLED, TRIGGER, COOLDOWN, MAX_ROLLBACKS, BAKE_WINDOW);
 
-    /// The policy committed in `tomlContent`. The self-bootstrap seed carries no source configuration
+    /// The policy committed in `tomlContent`, a text the server holds: a refusal names the key, never the value. The self-bootstrap seed carries no source configuration
     /// ([Option#none()]) and is the built-in default.
     static Result<RollbackConfig> fromClusterToml(Option<String> tomlContent) {
         return tomlContent.fold(() -> success(RollbackConfig.rollbackConfig()),
                                 toml -> TomlParser.parse(toml)
-                                                  .mapError(ClusterConfigError.ParseFailed::withoutQuote)
-                                                  .flatMap(RollbackPolicyParser::parse));
+                                                  .flatMap(RollbackPolicyParser::parse)
+                                                  .mapError(ClusterConfigError.ParseFailed::withoutQuote));
     }
 
     /// The `[rollback]` section of an already parsed document; an absent section is the built-in default.
@@ -114,11 +114,7 @@ public sealed interface RollbackPolicyParser {
     }
 
     private static Result<TimeSpan> parsedDuration(String key, String raw, boolean positive) {
-        return timeSpan(raw).mapError(cause -> ClusterConfigError.ParseFailed.framing(cause,
-                                                                                      text -> "[rollback] " + key
-                                                                                             + ": " + text
-                                                                                             + " (was '" + raw
-                                                                                             + "')"))
+        return timeSpan(raw).mapError(cause -> ClusterConfigError.ParseFailed.duration("[rollback] " + key, cause, raw))
                        .map(parsed -> TimeSpan.fromDuration(parsed.duration()))
                        .flatMap(span -> checkSign(key, raw, span, positive));
     }
@@ -130,12 +126,12 @@ public sealed interface RollbackPolicyParser {
 
         return valid
                ? success(span)
-               : failed("[rollback] " + key
-                       + " must be " + (positive
-                                        ? "a positive"
-                                        : "a non-negative")
-                       + " duration (was '" + raw
-                       + "')");
+               : ClusterConfigError.ParseFailed.quoting("[rollback] " + key
+                                                       + " must be " + (positive
+                                                                        ? "a positive"
+                                                                        : "a non-negative")
+                                                       + " duration",
+                                                        raw).result();
     }
 
     private static boolean present(TomlDocument doc, String key) {

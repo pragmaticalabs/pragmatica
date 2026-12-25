@@ -639,14 +639,21 @@ public final class ClusterBootstrapConfigValidator {
                : cause.clientMessage();
     }
 
-    private static String expectationInSection(TomlDocument.TypeMismatch mismatch) {
-        var section = mismatch.section().startsWith(ConfigLoader.API_KEY_SECTION_PREFIX)
-                      ? ConfigLoader.API_KEY_SECTION_PREFIX + "<redacted>"
-                      : mismatch.section();
+    static String expectationInSection(TomlDocument.TypeMismatch mismatch) {
+        var section = withoutApiKey(mismatch.section());
 
         return section.isEmpty()
                ? mismatch.describeExpectation()
                : section + "." + mismatch.describeExpectation();
+    }
+
+    /// The prefix is found anywhere in the name: a source's `node_config` holds the same section below its own.
+    private static String withoutApiKey(String section) {
+        var start = section.indexOf(ConfigLoader.API_KEY_SECTION_PREFIX);
+
+        return start < 0
+               ? section
+               : section.substring(0, start) + ConfigLoader.API_KEY_SECTION_PREFIX + "<redacted>";
     }
 
     private static Option<TomlDocument> composedAppHttp(SourceProfile source) {

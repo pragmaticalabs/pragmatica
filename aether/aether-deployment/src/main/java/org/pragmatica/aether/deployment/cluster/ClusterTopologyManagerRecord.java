@@ -1688,7 +1688,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     private static Option<ClusterBootstrapConfig> parseConfig(String toml) {
-        return ClusterBootstrapConfigParser.parse(toml).option();
+        return ClusterBootstrapConfigParser.parseStored(toml).option();
     }
 
     /// RFC-0017 stage 5 — the instance type for a provision of `intendedRole`, resolved from the
@@ -1780,9 +1780,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Override
     public Result<SourceName> sourceOfSourcelessNode(NodeRole intendedRole) {
         return committedToml().fold(() -> Result.success(ProvisionContext.DEFAULT_SOURCE_NAME),
-                                    toml -> ClusterBootstrapConfigParser.parse(toml).fold(cause -> new ReplacementConfigUnparseable(cause.message()).<SourceName> result(),
-                                                                                          config -> soleSourceDeclaring(config,
-                                                                                                                        intendedRole).map(SourceProfile::name)));
+                                    toml -> ClusterBootstrapConfigParser.parseStored(toml).fold(cause -> new ReplacementConfigUnparseable(cause.message()).<SourceName> result(),
+                                                                                                config -> soleSourceDeclaring(config,
+                                                                                                                              intendedRole).map(SourceProfile::name)));
     }
 
     private static Result<SourceProfile> soleSourceDeclaring(ClusterBootstrapConfig config, NodeRole role) {
@@ -2349,9 +2349,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// never consult user-data, so an absent render is correct there.
     private Result<Option<String>> renderReplacementUserData(ProvisionContext context, NodeRole intendedRole) {
         return committedToml().fold(() -> Result.success(Option.none()),
-                                    toml -> ClusterBootstrapConfigParser.parse(toml).flatMap(config -> renderFromConfig(config,
-                                                                                                                        context,
-                                                                                                                        intendedRole)));
+                                    toml -> ClusterBootstrapConfigParser.parseStored(toml).flatMap(config -> renderFromConfig(config,
+                                                                                                                              context,
+                                                                                                                              intendedRole)));
     }
 
     private Result<Option<String>> renderFromConfig(ClusterBootstrapConfig config,

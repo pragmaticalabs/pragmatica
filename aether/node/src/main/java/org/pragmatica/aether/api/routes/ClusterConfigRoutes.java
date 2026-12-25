@@ -535,7 +535,7 @@ public final class ClusterConfigRoutes implements RouteSource {
                                                     stored.configVersion() + 1,
                                                     WriteFence.writeFence(Option.some(stored))),
                            toml -> checkVersionAsync(stored.configVersion(),
-                                                     request.expectedVersion()).flatMap(_ -> ClusterBootstrapConfigParser.parse(toml).async())
+                                                     request.expectedVersion()).flatMap(_ -> ClusterBootstrapConfigParser.parseStored(toml).async())
                                                     .flatMap(storedConfig -> executeDiff(stored,
                                                                                          storedConfig,
                                                                                          desired,
@@ -652,11 +652,11 @@ public final class ClusterConfigRoutes implements RouteSource {
     private Result<List<KVCommand.ReadWitness<AetherKey>>> retirementGuards(Option<ClusterConfigValue> before,
                                                                             ClusterConfigValue after) {
         var previous = before.flatMap(ClusterConfigValue::tomlContent)
-                             .flatMap(toml -> ClusterBootstrapConfigParser.parse(toml).option())
+                             .flatMap(toml -> ClusterBootstrapConfigParser.parseStored(toml).option())
                              .map(ClusterBootstrapConfig::communities)
                              .or(Map.of());
         var next = after.tomlContent()
-                        .flatMap(toml -> ClusterBootstrapConfigParser.parse(toml).option())
+                        .flatMap(toml -> ClusterBootstrapConfigParser.parseStored(toml).option())
                         .map(ClusterBootstrapConfig::communities)
                         .or(Map.of());
         var guards = new java.util.ArrayList<KVCommand.ReadWitness<AetherKey>>();
@@ -789,7 +789,7 @@ public final class ClusterConfigRoutes implements RouteSource {
         var source = nonBlank(request.source());
 
         if (role.equals(org.pragmatica.aether.config.cluster.NodeRole.WORKER.value()) && stored.tomlContent()
-                                                                                               .flatMap(toml -> ClusterBootstrapConfigParser.parse(toml).option())
+                                                                                               .flatMap(toml -> ClusterBootstrapConfigParser.parseStored(toml).option())
                                                                                                .filter(value -> !value.communities()
                                                                                                                       .isEmpty())
                                                                                                .isPresent()) {
@@ -1203,7 +1203,7 @@ public final class ClusterConfigRoutes implements RouteSource {
     }
 
     private static Result<Option<String>> upgradeToml(String toml, String targetVersion) {
-        return ClusterBootstrapConfigParser.parse(toml)
+        return ClusterBootstrapConfigParser.parseStored(toml)
                                            .flatMap(config -> pinnedRefusal(config, targetVersion))
                                            .flatMap(_ -> ClusterUpgradeToml.withVersion(toml, targetVersion))
                                            .map(Option::some);

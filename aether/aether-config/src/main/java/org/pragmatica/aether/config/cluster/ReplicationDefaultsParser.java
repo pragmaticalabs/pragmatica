@@ -60,13 +60,13 @@ public sealed interface ReplicationDefaultsParser {
     Set<String> CACHE_KEYS = Set.of(REPLICATION_FACTOR, CONFIRMATION_FACTOR);
     int MINIMUM_DEFAULT_FACTOR = 3;
 
-    /// The defaults committed in `tomlContent`. The self-bootstrap seed carries no source configuration
+    /// The defaults committed in `tomlContent`, a text the server holds: a refusal names the key, never the value. The self-bootstrap seed carries no source configuration
     /// ([Option#none()]) and is the built-in default.
     static Result<ReplicationDefaultsConfig> fromClusterToml(Option<String> tomlContent) {
         return tomlContent.fold(() -> success(ReplicationDefaultsConfig.BUILT_IN),
                                 toml -> TomlParser.parse(toml)
-                                                  .mapError(ClusterConfigError.ParseFailed::withoutQuote)
-                                                  .flatMap(ReplicationDefaultsParser::parse));
+                                                  .flatMap(ReplicationDefaultsParser::parse)
+                                                  .mapError(ClusterConfigError.ParseFailed::withoutQuote));
     }
 
     /// The `[replication]` sections of an already parsed document; absent sections are the built-in defaults.
@@ -109,34 +109,37 @@ public sealed interface ReplicationDefaultsParser {
                                                                int cacheCf,
                                                                TimeSpan retention) {
         if (rf < MINIMUM_DEFAULT_FACTOR) {
-            return failed("[replication] replication_factor = " + rf
-                         + " is below 3; a default must be at least 3 (a lower factor is declared on the resource itself)");
+            return failed("[replication] replication_factor",
+                          " = " + rf,
+                          " is below 3; a default must be at least 3 (a lower factor is declared on the resource itself)");
         }
 
         if (cf < 1 || cf > rf) {
-            return failed("[replication] confirmation_factor = " + cf
-                         + " is invalid for replication_factor = " + rf
-                         + ": 1 <= confirmation_factor <= replication_factor must hold");
+            return failed("[replication] confirmation_factor",
+                          " = " + cf + " is invalid for replication_factor = " + rf,
+                          ": 1 <= confirmation_factor <= replication_factor must hold");
         }
 
         if (eventsCf < 1) {
-            return failed("[replication.cluster_events] confirmation_factor = " + eventsCf
-                         + " is invalid: must be at least 1");
+            return failed("[replication.cluster_events] confirmation_factor",
+                          " = " + eventsCf,
+                          " is invalid: must be at least 1");
         }
 
         if (cacheRf < 1) {
-            return failed("[cache] replication_factor = " + cacheRf + " is invalid: must be at least 1");
+            return failed("[cache] replication_factor", " = " + cacheRf, " is invalid: must be at least 1");
         }
 
         if (cacheCf < 1 || cacheCf > cacheRf) {
-            return failed("[cache] confirmation_factor = " + cacheCf
-                         + " is invalid for replication_factor = " + cacheRf
-                         + ": 1 <= confirmation_factor <= replication_factor must hold");
+            return failed("[cache] confirmation_factor",
+                          " = " + cacheCf + " is invalid for replication_factor = " + cacheRf,
+                          ": 1 <= confirmation_factor <= replication_factor must hold");
         }
 
         if (retention.compareTo(MINIMUM_TOMBSTONE_RETENTION) < 0) {
-            return failed("[replication] tombstone_retention = " + retention
-                         + " is below the floor of 6m30s: a removed key's tombstone must outlive the stray horizon "
+            return failed("[replication] tombstone_retention",
+                          " = " + retention,
+                          " is below the floor of 6m30s: a removed key's tombstone must outlive the stray horizon "
                          + "(the retention less 90s) by at least five minutes");
         }
 
@@ -154,10 +157,9 @@ public sealed interface ReplicationDefaultsParser {
     }
 
     private static Result<TimeSpan> parsedRetention(String raw) {
-        return timeSpan(raw).mapError(cause -> ClusterConfigError.ParseFailed.framing(cause,
-                                                                                      text -> "[replication] tombstone_retention: " + text
-                                                                                             + " (was '" + raw
-                                                                                             + "')"))
+        return timeSpan(raw).mapError(cause -> ClusterConfigError.ParseFailed.duration("[replication] tombstone_retention",
+                                                                                       cause,
+                                                                                       raw))
                        .map(parsed -> TimeSpan.fromDuration(parsed.duration()));
     }
 
@@ -180,6 +182,11 @@ public sealed interface ReplicationDefaultsParser {
                ? doc.getInt(section, key)
                     .toResult(new ClusterConfigError.ParseFailed("[" + section + "] " + key + " must be an integer"))
                : success(fallback);
+    }
+
+    /// `value` is the part that repeats the configuration: the log text carries it, the client text does not.
+    private static <T> Result<T> failed(String key, String value, String expectation) {
+        return new ClusterConfigError.ParseFailed(key + value + expectation, key + expectation).result();
     }
 
     private static <T> Result<T> failed(String message) {
