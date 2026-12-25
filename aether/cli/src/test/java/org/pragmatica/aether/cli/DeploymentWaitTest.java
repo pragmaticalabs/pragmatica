@@ -83,34 +83,34 @@ class DeploymentWaitTest {
     class OverallStatusExtraction {
         @Test
         void overallStatus_allSlicesDeployed_returnsDeployed() {
-            assertEquals("DEPLOYED", DeploymentWait.overallStatus(COMPLETED_BLUEPRINT_STATUS));
+            assertEquals("DEPLOYED", statusOf(COMPLETED_BLUEPRINT_STATUS));
         }
 
         @Test
         void overallStatus_noInstancesActive_returnsPending() {
-            assertEquals("PENDING", DeploymentWait.overallStatus(STUCK_BLUEPRINT_STATUS));
+            assertEquals("PENDING", statusOf(STUCK_BLUEPRINT_STATUS));
         }
 
         @Test
         void overallStatus_errorEnvelope_returnsUnknown() {
             assertEquals(DeploymentWait.UNKNOWN,
-                         DeploymentWait.overallStatus("{\"error\":\"Blueprint not found\"}"));
+                         statusOf("{\"error\":\"Blueprint not found\"}"));
         }
 
         @Test
         void overallStatus_problemDetail_returnsUnknown() {
             assertEquals(DeploymentWait.UNKNOWN,
-                         DeploymentWait.overallStatus("{\"status\":503,\"title\":\"No leader\"}"));
+                         statusOf("{\"status\":503,\"title\":\"No leader\"}"));
         }
 
         @Test
         void overallStatus_malformedResponse_returnsUnknown() {
-            assertEquals(DeploymentWait.UNKNOWN, DeploymentWait.overallStatus("connection refused"));
+            assertEquals(DeploymentWait.UNKNOWN, statusOf("connection refused"));
         }
 
         @Test
         void overallStatus_fieldMissing_returnsUnknown() {
-            assertEquals(DeploymentWait.UNKNOWN, DeploymentWait.overallStatus("{\"id\":\"x\",\"slices\":[]}"));
+            assertEquals(DeploymentWait.UNKNOWN, statusOf("{\"id\":\"x\",\"slices\":[]}"));
         }
     }
 
@@ -138,15 +138,15 @@ class DeploymentWaitTest {
     }
 
     @Nested
-    class AwaitCompletion {
+    class AwaitOutcome {
         @Test
-        void awaitCompletion_statusReachesDeployed_returnsSuccessWithoutWaitingForDeadline() {
-            var remaining = scripted("PENDING", "IN_PROGRESS", "DEPLOYED");
+        void awaitOutcome_statusReachesDeployed_returnsSuccessWithoutWaitingForDeadline() {
+            var remaining = scripted(response("PENDING"), response("IN_PROGRESS"), response("DEPLOYED"));
             var polls = new AtomicInteger();
             var startedAt = System.currentTimeMillis();
             var deadline = startedAt + 300_000;
 
-            var exitCode = DeploymentWait.awaitCompletion(() -> countedStatus(polls, remaining),
+            var exitCode = DeploymentWait.awaitOutcome(() -> countedStatus(polls, remaining),
                                                           deadline,
                                                           POLL_INTERVAL_MS);
 
@@ -157,11 +157,11 @@ class DeploymentWaitTest {
         }
 
         @Test
-        void awaitCompletion_statusNeverLeavesPending_returnsTimeout() {
-            var remaining = scripted("PENDING");
+        void awaitOutcome_statusNeverLeavesPending_returnsTimeout() {
+            var remaining = scripted(response("PENDING"));
             var polls = new AtomicInteger();
 
-            var exitCode = DeploymentWait.awaitCompletion(() -> countedStatus(polls, remaining),
+            var exitCode = DeploymentWait.awaitOutcome(() -> countedStatus(polls, remaining),
                                                           System.currentTimeMillis() + 100,
                                                           POLL_INTERVAL_MS);
 
@@ -171,31 +171,31 @@ class DeploymentWaitTest {
         }
 
         @Test
-        void awaitCompletion_statusUnreadable_returnsTimeout() {
-            var remaining = scripted(DeploymentWait.UNKNOWN);
+        void awaitOutcome_statusUnreadable_returnsTimeout() {
+            var remaining = scripted("connection refused");
 
             assertEquals(ExitCode.TIMEOUT,
-                         DeploymentWait.awaitCompletion(() -> nextStatus(remaining),
+                         DeploymentWait.awaitOutcome(() -> nextStatus(remaining),
                                                         System.currentTimeMillis() + 50,
                                                         POLL_INTERVAL_MS));
         }
 
         @Test
-        void awaitCompletion_deadlineAlreadyPassedButDeployed_returnsSuccess() {
-            var remaining = scripted("DEPLOYED");
+        void awaitOutcome_deadlineAlreadyPassedButDeployed_returnsSuccess() {
+            var remaining = scripted(response("DEPLOYED"));
 
             assertEquals(ExitCode.SUCCESS,
-                         DeploymentWait.awaitCompletion(() -> nextStatus(remaining),
+                         DeploymentWait.awaitOutcome(() -> nextStatus(remaining),
                                                         System.currentTimeMillis() - 1,
                                                         POLL_INTERVAL_MS));
         }
 
         @Test
-        void awaitCompletion_deadlineAlreadyPassedAndPending_returnsTimeout() {
-            var remaining = scripted("PENDING");
+        void awaitOutcome_deadlineAlreadyPassedAndPending_returnsTimeout() {
+            var remaining = scripted(response("PENDING"));
 
             assertEquals(ExitCode.TIMEOUT,
-                         DeploymentWait.awaitCompletion(() -> nextStatus(remaining),
+                         DeploymentWait.awaitOutcome(() -> nextStatus(remaining),
                                                         System.currentTimeMillis() - 1,
                                                         POLL_INTERVAL_MS));
         }
@@ -212,39 +212,47 @@ class DeploymentWaitTest {
             assertTrue(COMPLETED_SLICES_STATUS.contains("org.example:hello-hello-world:1.0.0-SNAPSHOT"));
 
             assertEquals("DEPLOYED",
-                         DeploymentWait.overallStatus(COMPLETED_BLUEPRINT_STATUS),
+                         statusOf(COMPLETED_BLUEPRINT_STATUS),
                          "the blueprint status surface agrees with slices status that the deploy finished");
         }
 
         @Test
-        void awaitCompletion_completedDeploymentPayload_returnsSuccess() {
+        void awaitOutcome_completedDeploymentPayload_returnsSuccess() {
             var remaining = scripted(COMPLETED_BLUEPRINT_STATUS);
 
             assertEquals(ExitCode.SUCCESS,
-                         DeploymentWait.awaitCompletion(() -> DeploymentWait.overallStatus(nextStatus(remaining)),
+                         DeploymentWait.awaitOutcome(() -> nextStatus(remaining),
                                                         System.currentTimeMillis() + 5_000,
                                                         POLL_INTERVAL_MS));
         }
 
         @Test
-        void awaitCompletion_stuckDeploymentPayload_returnsTimeout() {
+        void awaitOutcome_stuckDeploymentPayload_returnsTimeout() {
             var remaining = scripted(STUCK_BLUEPRINT_STATUS);
 
             assertEquals(ExitCode.TIMEOUT,
-                         DeploymentWait.awaitCompletion(() -> DeploymentWait.overallStatus(nextStatus(remaining)),
+                         DeploymentWait.awaitOutcome(() -> nextStatus(remaining),
                                                         System.currentTimeMillis() + 100,
                                                         POLL_INTERVAL_MS));
         }
 
         @Test
-        void awaitCompletion_deploymentThatCompletesMidWait_returnsSuccess() {
+        void awaitOutcome_deploymentThatCompletesMidWait_returnsSuccess() {
             var remaining = scripted(STUCK_BLUEPRINT_STATUS, STUCK_BLUEPRINT_STATUS, COMPLETED_BLUEPRINT_STATUS);
 
             assertEquals(ExitCode.SUCCESS,
-                         DeploymentWait.awaitCompletion(() -> DeploymentWait.overallStatus(nextStatus(remaining)),
+                         DeploymentWait.awaitOutcome(() -> nextStatus(remaining),
                                                         System.currentTimeMillis() + 5_000,
                                                         POLL_INTERVAL_MS));
         }
+    }
+
+    private static String statusOf(String response) {
+        return DeploymentWait.StatusSample.statusSample(response).overallStatus();
+    }
+
+    private static String response(String overallStatus) {
+        return "{\"overallStatus\":\"" + overallStatus + "\"}";
     }
 
     private static Deque<String> scripted(String... statuses) {

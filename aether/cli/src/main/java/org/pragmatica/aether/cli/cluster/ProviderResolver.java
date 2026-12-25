@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.aether.config.BackupConfig;
 import org.pragmatica.aether.config.cluster.CloudCredentialSchema;
 import org.pragmatica.aether.config.cluster.NodeRole;
@@ -132,7 +133,7 @@ public final class ProviderResolver {
         var missing = new ArrayList<String>();
 
         for (var entry : handle.credentialEnvVars().entrySet()) {
-            var value = System.getenv(entry.getValue());
+            var value = CliEnvironment.variableOrNull(entry.getValue());
 
             if (value == null || value.isBlank()) {
                 missing.add(entry.getValue());
@@ -199,7 +200,7 @@ public final class ProviderResolver {
 
         return override != null
                ? override.apply(name)
-               : System.getenv(name);
+               : CliEnvironment.variableOrNull(name);
     }
 
     private static Result<EnvironmentIntegrationFactory> lookupFactory(String providerName) {

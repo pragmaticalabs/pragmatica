@@ -756,6 +756,9 @@ aether deploy <group:artifact:version> --rolling
 #   --latency <ms>           Max latency threshold in ms (default: 500); stored, not evaluated
 #   --manual-approval        No effect: every promote is manual
 
+# Wait for the end of an immediate deployment
+aether deploy <group:artifact:version> --wait [--timeout <seconds>]   # default 300
+
 # List active deployments
 aether deploy list      # a deployment whose record cannot be read has the state UNREADABLE
 
@@ -780,9 +783,20 @@ aether deploy complete <deploymentId>
 | `<coords> --rolling` | Start rolling deployment |
 | `list` | List active deployments |
 | `status <id>` | Show deployment status |
-| `promote <id>` | Advance the recorded routing value; `--traffic` is ignored |
+| `promote <id>` | Advance the recorded routing value; `--traffic` is ignored, with a warning |
 | `rollback <id>` | Rollback to previous version |
 | `complete <id>` | Finalize, keeping the new version |
+
+`--wait` applies to an immediate deployment. It polls the blueprint's deployment status and writes progress to stderr. After exit 1 or 7, `aether blueprints status <group:artifact:version>` shows the current state; after 1, fix the cause and deploy again; after 7 the deployment may still complete.
+
+| Exit code with `--wait` | Meaning |
+|-----------|---------|
+| `0` | The node reports the deployment as `DEPLOYED` |
+| `1` | The node recorded the deployment as failed or rolled back (the cause and the failing slices are printed), or the deploy response named no blueprint to poll |
+| `2` | Usage: `--timeout` without `--wait`, `--wait` with `--canary`, `--blue-green` or `--rolling` (every promote is manual), or `--wait` without coordinates, or a `--timeout` of 0 or less. Nothing is sent |
+| `7` | `--timeout` seconds passed first |
+
+A deploy request the cluster refuses exits as it does without `--wait`. A status poll that fails is retried until `--timeout`.
 
 A start, `promote`, `rollback` or `complete` that the cluster refuses (for example `409` because the deployment already ended, or because another command changed it first) writes nothing. The CLI sends each of these commands once and does not repeat a refused one; run `aether deploy list` before trying again. See [Refused deployment commands](management-api.md#refused-deployment-commands).
 
@@ -2607,8 +2621,10 @@ The management API refuses a drain or a shutdown of the current leader or of the
 > summary prints `Registry entry: KEPT` with the retry command — so the cluster stays
 > addressable while its VMs may still be billing. Just re-run the command. From a repo
 > checkout, `tools/cloud-reaper.sh --cluster <name>` (dry-run; add `--destroy` to delete)
-> is the label-driven safety net that finds resources no local state knows about. It covers Hetzner
-> only: on other providers, remove leftovers by hand.
+> is the label-driven safety net that finds resources no local state knows about. It selects only what
+> is labelled for that cluster and counts the unlabelled Aether resources it left alone;
+> `--include-unlabelled` lists and selects those too, and they may belong to another cluster. It covers
+> Hetzner only: on other providers, remove leftovers by hand.
 >
 > **The exit code is a retry signal (#587).** Non-zero means the registry entry was **kept** and a
 > re-run has work to do — and if the VMs were already deleted when it failed (the registry save

@@ -64,7 +64,8 @@ import org.pragmatica.testlogging.SourceWalk;
 /// The port rules narrowed with #3801: the build-time `port-bind-gate` (a bytecode scan of every test class) owns every socket-bind and
 /// port-allocation call, whatever its argument, so `PICK_THEN_REBIND` (a port-0 construction outside the shared helper or without a
 /// `// port0-held:` marker) and the literal-port constructor form of `FIXED_PORT` are retired. `FIXED_PORT` keeps what bytecode cannot
-/// see: a port constant (`int httpPort = 8080`) and a literal handed to `bind`, `listen` or a config setter.
+/// see: a port constant (`int httpPort = 8080`), a literal handed to `bind`, `listen` or a config setter, and a literal base
+/// handed to `emberCluster` (#4570).
 ///
 /// `PARK_SLEEP` is a hazard in a wait (#3386, #3850), found by [SingleParkSleep] over the whole text of every scanned file, not by a line regex: a
 /// `parkNanos` call that waits to neither a deadline nor a re-checked state (no loop around it, or a loop whose condition and guards read only a
@@ -79,8 +80,9 @@ final class FlakeScan {
               List.of("sleep"),
               "wait for the condition with org.pragmatica.testing.PollUntil.pollUntil(supplier, predicate, deadline): a bounded poll that reports first and final value, elapsed time and margin; a fixed sleep guesses how long the work takes"),
         FIXED_PORT("(?i)\\b(static\\s+final\\s+int|int|long|Integer)\\s+\\w*port\\w*\\s*=\\s*[0-9][0-9_]{3,5}\\b"
-                   + "|\\.\\s*(bind|listen|withPort|port|udpPort|tcpPort|httpPort)\\s*\\(\\s*[0-9][0-9_]{3,5}\\b",
-                   List.of("port", "bind", "listen"),
+                   + "|\\.\\s*(bind|listen|withPort|port|udpPort|tcpPort|httpPort)\\s*\\(\\s*[0-9][0-9_]{3,5}\\b"
+                   + "|\\bemberCluster\\s*\\(\\s*[^,()]+,\\s*[1-9][0-9_]{3,5}\\b",
+                   List.of("port", "bind", "listen", "embercluster"),
                    "take a free or held port at bind time (the module's ClusterTestPorts/EmberTestPorts helper, or a port-0 bind) instead of a literal: a literal collides under the module-parallel build"),
         WALL_CLOCK_BOUND("(?i)\\b\\w*(elapsed|took|returnedAfter)\\w*\\s*(\\(\\))?\\s*\\)?\\s*\\.\\s*(isLessThan|isLessThanOrEqualTo|isBetween|isGreaterThan|isGreaterThanOrEqualTo|isCloseTo)\\s*\\("
                          + "|assertTrue\\s*\\(\\s*\\w*(elapsed|took)\\w*\\s*[<>]",
