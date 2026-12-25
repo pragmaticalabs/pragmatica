@@ -86,7 +86,7 @@ sealed interface UsageErrors {
     private static List<ArgSpec> refusedArguments(ParameterException error) {
         return error instanceof MissingParameterException missing
                ? missing.getMissing()
-               : option(error.getArgSpec()).map(List::of)
+               : option(error.getArgSpec()).map(argument -> List.of(argument))
                        .or(List.of());
     }
 
