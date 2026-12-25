@@ -27,7 +27,7 @@ public sealed interface Lifecycle {
     // -- Rebuild (C1) ----------------------------------------------------------------------------------------------
     /// Build every index from the committed mirror, once (R-3.3.1, R-7.3.1: the only full scan). `absentSince` and
     /// `announcementSeenAt` start **empty** (R-2.14c, R-2.15), `joined` starts **empty** (R-2.11, D-4 (ii): the seed never
-    /// supersedes a committed DEPARTED) and then holds this node only ([Liveness#joinSelf]), `inherited` is seeded from the snapshot's non-STALE DEPARTED records (H-1), and
+    /// supersedes a committed DEPARTED) and then holds this node only, unless it is draining ([Liveness#joinSelf]), `inherited` is seeded from the snapshot's non-STALE DEPARTED records (H-1), and
     /// `incarnationStart` is taken from the monotonic clock. The `coreView` of the snapshot only starts the liveness clocks
     /// (R-2.11 (b)). Then schedule the two timers (NT-07) and the leader's quorum heartbeat (lane L7h) and queue the first reconcile; strays, intake re-drive and departed rows are
     /// handled by that reconcile. `inherit` seeds the family state from the committed rows (#3274, rule O); a family warning the rebuild

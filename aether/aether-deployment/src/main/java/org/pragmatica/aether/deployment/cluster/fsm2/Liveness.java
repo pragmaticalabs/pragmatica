@@ -79,7 +79,13 @@ public sealed interface Liveness {
     /// result is that of a completed window, so a committed membership departure still stands, and a removal input still ends the join.
     /// The join is that of the running process: the admissions come from a token source that knows the peers only, so the leader's own boot token is
     /// learned from its settings first. Without it a record of the leader's previous process would read as its own.
+    /// A leader that is itself draining is not joined: it accepts no new work and exits, so its departure stands. The sample of the snapshot names
+    /// it, because the node's own drain state is part of `draining`.
     static ClusterModel joinSelf(ClusterModel m, Ctx ctx) {
+        if (m.seams.draining().contains(ctx.self())) {
+            return m;
+        }
+
         return windowCompleted(withProcess(m,
                                            ctx,
                                            ctx.self(),
