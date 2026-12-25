@@ -35,7 +35,6 @@ version = "1.0.0"
 [cluster.core]
 min            = 3
 max            = 9
-max_unavailable = 1
 
 [source.hetzner-eu]
 type        = "cloud"
@@ -105,9 +104,10 @@ this build; absent, older, or newer values are rejected before any other field i
 |---|---|---|---|---|
 | `min` | int | none | no | Lower bound checked against the *derived* CORE count (sum of every `[source.<name>.core]` `count`/`hosts` across all sources). No bound is enforced if omitted. |
 | `max` | int | none | no | Upper bound, same derivation. |
-| `max_unavailable` | int | `1` | no | Rolling-restart budget. Validated, but no command performs a rolling restart with it (#3925). |
 
-If `[cluster.core]` is absent entirely, `min`/`max` are unset (no bound) and `max_unavailable` is `1`.
+If `[cluster.core]` is absent entirely, `min`/`max` are unset (no bound).
+
+`max_unavailable` was removed (#3925). A bootstrap file or a config apply that carries it is refused: delete the line. A configuration the cluster already stores with it keeps working.
 
 ### `[source.<name>]` — one or more required
 
