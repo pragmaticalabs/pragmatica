@@ -96,13 +96,34 @@ record ImportedNames(Map<String, Binding> bindings, Set<String> types, Set<Strin
                                RuleKind.TYPED_LAMBDA_PARAM,
                                RuleKind.TOP_TYPE_PATTERN);
         var lambdaNames = names(root, ANY_NAME, RuleKind.LAMBDA_PARAMS);
+        var afterType = namesAfterType(root,
+                                       RuleKind.FOR_CTRL,
+                                       RuleKind.RESOURCE,
+                                       RuleKind.CATCH,
+                                       RuleKind.TYPE_PATTERN);
         var constants = findAll(root, RuleKind.ENUM_CONST).stream()
                                .flatMap(node -> matches(LEADING_NAME,
                                                         ANNOTATION.matcher(text(node)).replaceAll(" ")));
 
-        return Stream.of(declarators, parameters, lambdaNames, constants)
+        return Stream.of(declarators, parameters, lambdaNames, afterType, constants)
                      .flatMap(found -> found)
                      .collect(Collectors.toSet());
+    }
+
+    /// For-each variables, resources, catch parameters and record pattern bindings: the name after the declared type.
+    private static Stream<String> namesAfterType(Cursor root, RuleKind... kinds) {
+        return Stream.of(kinds)
+                     .flatMap(kind -> findAll(root, kind).stream())
+                     .flatMap(ImportedNames::nameAfterType);
+    }
+
+    private static Stream<String> nameAfterType(Cursor node) {
+        return children(node).stream()
+                       .filter(child -> isRule(child, RuleKind.TYPE) || isRule(child, RuleKind.LOCAL_VAR_TYPE))
+                       .reduce((_, last) -> last)
+                       .stream()
+                       .flatMap(type -> matches(LEADING_NAME,
+                                                text(node).substring(type.spanEnd() - node.spanStart())));
     }
 
     private static Stream<String> names(Cursor root, Pattern pattern, RuleKind... kinds) {
