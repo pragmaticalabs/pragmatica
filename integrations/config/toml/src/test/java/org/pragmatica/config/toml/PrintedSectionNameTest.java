@@ -93,7 +93,7 @@ class PrintedSectionNameTest {
     }
 
     private static TomlDocument parsed(String text) {
-        return TomlParser.parse(text).unwrap();
+        return TomlParser.parse(text).unwrap().recordingReads();
     }
 
     private static String refusal(String text) {

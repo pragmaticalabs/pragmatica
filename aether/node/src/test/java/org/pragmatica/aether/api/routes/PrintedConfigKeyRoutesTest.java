@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
+package org.pragmatica.aether.api.routes;
+
+import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Stream;
+
+import org.pragmatica.aether.api.DynamicConfigManager;
+import org.pragmatica.aether.api.OperationalEvent.ConfigChanged;
+import org.pragmatica.aether.http.security.AuditLog;
+import org.pragmatica.aether.management.route.ManagementRoute;
+import org.pragmatica.aether.node.ManageableNode;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ConfigKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ConfigValue;
+import org.pragmatica.cluster.node.ClusterNode;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
+import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
+import org.pragmatica.config.ConfigurationProvider;
+import org.pragmatica.config.DynamicConfigurationProvider;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.http.Headers;
+import org.pragmatica.http.HttpMethod;
+import org.pragmatica.http.HttpStatus;
+import org.pragmatica.http.QueryParams;
+import org.pragmatica.http.routing.RequestContext;
+import org.pragmatica.http.routing.Route;
+import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.type.TypeToken;
+import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.messaging.MessageRouter;
+import org.pragmatica.serialization.Deserializer;
+import org.pragmatica.serialization.Serializer;
+import org.pragmatica.testlogging.LogCapture;
+
+import io.netty.buffer.ByteBuf;
+import io.netty.handler.codec.http.HttpHeaders;
+import org.apache.logging.log4j.Level;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+
+/// The node prints a configuration key in its printed form in its log, its audit record, its events and its problem
+/// answers; the listeners and the overlay get the key itself.
+class PrintedConfigKeyRoutesTest {
+    private static final NodeId SELF = NodeId.nodeId("node-1").unwrap();
+    private static final String SEGMENT = "planted-segment";
+    private static final String KEY = "app-http.api-keys." + SEGMENT + ".name";
+    private static final String MASKED = "app-http.api-keys.<redacted>.name";
+
+    private final List<Object> routed = new CopyOnWriteArrayList<>();
+    private final LogCapture managerLog = LogCapture.capture(DynamicConfigManager.class, Level.DEBUG, false);
+    private final LogCapture auditLog = LogCapture.capture("org.pragmatica.aether.audit", Level.DEBUG, false);
+
+    @AfterEach
+    void closeCaptures() {
+        auditLog.close();
+        managerLog.close();
+    }
+
+    @Test
+    void setAndRemove_printTheKeyMasked_inLogAuditAndEvents() {
+        var manager = manager(Promise.success(List.of()));
+
+        call(manager, ManagementRoute.CONFIG_SET, List.of(), new ConfigRoutes.SetConfigRequest(KEY, "ops", Option.none()));
+        call(manager, ManagementRoute.CONFIG_SET, List.of(), new ConfigRoutes.SetConfigRequest(KEY, "ops", Option.some(SELF.id())));
+        call(manager, ManagementRoute.CONFIG_DELETE, List.of(KEY), "");
+        call(manager, ManagementRoute.CONFIG_NODE_DELETE, List.of(SELF.id(), KEY), "");
+
+        assertThat(routed).hasSize(4)
+                          .allSatisfy(event -> assertThat(((ConfigChanged) event).key()).isEqualTo(MASKED));
+        assertMasked(managerLog, 4);
+        assertMasked(auditLog, 4);
+    }
+
+    @Test
+    void refusedWrites_printTheKeyMasked() {
+        var manager = manager(Causes.cause("not applied").promise());
+
+        manager.setConfig(KEY, "ops").await();
+        manager.setNodeConfig(KEY, "ops", SELF).await();
+        manager.removeConfig(KEY).await();
+        manager.removeNodeConfig(KEY, SELF).await();
+
+        assertMasked(managerLog, 4);
+    }
+
+    @Test
+    void committedWrite_printsTheKeyMasked_andHandsTheListenersTheKeyItself() {
+        var manager = manager(Promise.success(List.of()));
+        var applied = new CopyOnWriteArrayList<String>();
+        var key = ConfigKey.forKey(KEY);
+
+        manager.onApplied(applied::add);
+        manager.onApplied(_ -> {
+            throw new IllegalStateException("listener failed");
+        });
+        manager.onConfigPut(new ValuePut<>(new KVCommand.Put<>(key, ConfigValue.configValue(KEY, "ops")), Option.none()));
+
+        assertThat(manager.overrides()).containsEntry(KEY, "ops");
+
+        manager.onConfigRemove(new ValueRemove<>(new KVCommand.Remove<>(key), Option.none()));
+
+        assertThat(manager.overrides()).doesNotContainKey(KEY);
+        assertThat(applied).containsExactly(KEY, KEY);
+        assertMasked(managerLog, 4);
+    }
+
+    @Test
+    void auditedRequestPath_isPrintedMasked() {
+        var path = "/api/v1/config/" + KEY;
+
+        AuditLog.authSuccess("req-1", "ops", "DELETE", path);
+        AuditLog.authFailure("req-1", "no credential", "DELETE", path);
+        AuditLog.managementAccess("req-1", "ops", "DELETE", path);
+        AuditLog.accessDenied("ops", "DELETE", path, "service", "admin");
+
+        assertMasked(auditLog, 4);
+    }
+
+    @Test
+    void problemAnswer_namesTheRequestPathMasked() {
+        var body = new String(ProblemResponses.renderProblemBytes(HttpStatus.NOT_FOUND, "none", "/api/v1/config/" + KEY, "req-1"),
+                              StandardCharsets.UTF_8);
+
+        assertThat(body).contains("/api/v1/config/" + MASKED).doesNotContain(SEGMENT);
+    }
+
+    private static void assertMasked(LogCapture log, int lines) {
+        assertThat(log.messages()).hasSize(lines)
+                                  .allSatisfy(line -> assertThat(line).contains(MASKED).doesNotContain(SEGMENT));
+    }
+
+    private void call(DynamicConfigManager manager, ManagementRoute which, List<String> pathParams, Object body) {
+        routes(manager).filter(candidate -> candidate.name().equals(which.name()))
+                       .findFirst()
+                       .orElseThrow()
+                       .handler()
+                       .handle(new StubRequestContext(pathParams, body))
+                       .await()
+                       .onFailure(cause -> org.junit.jupiter.api.Assertions.fail(which.name() + ": " + cause.message()));
+    }
+
+    private Stream<Route<?>> routes(DynamicConfigManager manager) {
+        return ConfigRoutes.configRoutes(manager, this::recordingNode).routes();
+    }
+
+    private ManageableNode recordingNode() {
+        return (ManageableNode) Proxy.newProxyInstance(ManageableNode.class.getClassLoader(),
+                                                       new Class[]{ManageableNode.class},
+                                                       (_, method, args) -> recordRouted(method.getName(), args));
+    }
+
+    private Object recordRouted(String method, Object[] args) {
+        if (!"route".equals(method)) {
+            throw new UnsupportedOperationException(method);
+        }
+
+        routed.add(args[0]);
+
+        return null;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static DynamicConfigManager manager(Promise<List<Object>> applied) {
+        var node = (ClusterNode<KVCommand<AetherKey>>) mock(ClusterNode.class);
+
+        when(node.apply(anyList())).thenReturn((Promise) applied);
+
+        return DynamicConfigManager.dynamicConfigManager(node,
+                                                         emptyStore(),
+                                                         DynamicConfigurationProvider.dynamicConfigurationProvider(ConfigurationProvider.builder().build()),
+                                                         SELF);
+    }
+
+    private static KVStore<AetherKey, AetherValue> emptyStore() {
+        return new KVStore<>(MessageRouter.mutable(), new Serializer() {
+            @Override
+            public <T> void write(ByteBuf byteBuf, T object) {}
+        }, new Deserializer() {
+            @Override
+            public <T> T read(ByteBuf byteBuf) {
+                return null;
+            }
+        });
+    }
+
+    private record StubRequestContext(List<String> pathParams, Object requestBody) implements RequestContext {
+        @Override
+        public String path() {
+            return "/api/v1/config";
+        }
+
+        @Override
+        public QueryParams queryParams() {
+            return QueryParams.queryParams(Map.of());
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public <T> Result<T> fromJson(TypeToken<T> literal) {
+            return Result.success((T) requestBody);
+        }
+
+        @Override
+        public String requestId() {
+            return "req-1";
+        }
+
+        @Override
+        public Route<?> route() {
+            throw new UnsupportedOperationException("route");
+        }
+
+        @Override
+        public HttpHeaders responseHeaders() {
+            throw new UnsupportedOperationException("responseHeaders");
+        }
+
+        @Override
+        public HttpMethod method() {
+            throw new UnsupportedOperationException("method");
+        }
+
+        @Override
+        public Headers headers() {
+            throw new UnsupportedOperationException("headers");
+        }
+
+        @Override
+        public byte[] body() {
+            throw new UnsupportedOperationException("body");
+        }
+    }
+}
