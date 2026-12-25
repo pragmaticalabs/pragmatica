@@ -329,6 +329,27 @@ awk|prot=|protected filter
 awk|$2, $3|dedupe
 STEPS
 
+# Exit 0 says everything labelled for the cluster is gone; unlabelled leftovers do not change it.
+reap '{"servers":[{"id":3,"name":"stray-node","labels":{"aether-node-id":"n3"}}],
+       "ssh_keys":[{"id":5,"name":"stray-key","labels":{"aether-node-id":"n5"}}]}' \
+     "" --cluster a --destroy --force
+if is 0 "" && tail -3 "${WORK}/out" | grep -qF "$NOTICE"; then
+    ok "R21 only unlabelled resources left: exit 0, and their number is printed"
+else fail "R21 rc=${RC} deleted=${DELETED}; $(shown)"; fi
+
+# A protected or excluded cluster's resources are never selected, so "nothing selected" must not read as gone.
+for args in "--cluster test-pg" "--cluster a --exclude-cluster a"; do
+    # shellcheck disable=SC2086
+    reap '{"servers":[{"id":1,"name":"a-node","labels":{"aether-cluster":"a"}},
+                      {"id":2,"name":"pg","labels":{"aether-cluster":"test-pg"}}]}' "" $args --destroy --force
+    if is 1 "" && ! claimed_clean; then ok "R22 '${args}' (protected): refused, never reported clean"
+    else fail "R22 '${args}': rc=${RC} deleted=${DELETED}; $(shown)"; fi
+done
+reap '{"servers":[{"id":2,"name":"pg","labels":{"aether-cluster":"test-pg"}}]}' \
+     "" --cluster test-pg --allow-protected --destroy --force
+if is 0 "2,"; then ok "R23 --allow-protected still destroys the named protected cluster"
+else fail "R23 rc=${RC} deleted=${DELETED}; $(shown)"; fi
+
 echo ""
 echo "  ----"
 echo "  passed: ${PASS}"

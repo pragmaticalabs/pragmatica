@@ -96,10 +96,14 @@ EXAMPLES
     cloud-reaper.sh --destroy --force        # CI: nuke all aether resources
 
 EXIT CODES
-    0  — clean / success
-    1  — usage / setup error, unlabelled deletion not confirmed, or a listing failed before any
-         deletion (nothing deleted)
-    2  — one or more deletions failed, or a listing failed after the deletions (orphans may remain)
+    0  — --destroy: a listing taken after the deletions (the first one if nothing was selected) shows
+         no selected resource; with --cluster <name>, nothing of the five kinds labelled for it is
+         left. Unlabelled resources left alone are counted in the last line and do not change the code.
+         Dry run: the listings succeeded; resources may exist.
+    1  — usage / setup error, --cluster naming a protected or excluded cluster, unlabelled deletion
+         not confirmed, or a listing failed before any deletion (nothing deleted)
+    2  — a deletion failed, resources are still listed afterwards, or a listing failed after the
+         deletions (resources may remain)
 
 An API call succeeds only if curl exits 0 and the status is 2xx; a listing also has to contain its array
 and meta.pagination.
@@ -179,6 +183,16 @@ done
 if [ "$INCLUDE_UNLABELLED" = true ] && [ -z "$CLUSTER" ]; then
     log_err "--include-unlabelled needs --cluster <name>; without --cluster they are selected already"
     exit 1
+fi
+
+# A protected or excluded cluster is never selected, so a reap of it would find nothing and report CLEAN.
+if [ -n "$CLUSTER" ] && [ "$ALLOW_PROTECTED" != true ]; then
+    for protected in "${PROTECTED_CLUSTERS[@]}"; do
+        if [ "$protected" = "$CLUSTER" ]; then
+            log_err "cluster '${CLUSTER}' is protected or excluded: nothing deleted or checked (--allow-protected lifts this)"
+            exit 1
+        fi
+    done
 fi
 
 # ---------------------------------------------------------------------------

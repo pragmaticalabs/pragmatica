@@ -3451,22 +3451,47 @@ _cloud_unregister_reaped_cluster() {
     return 0
 }
 
-## End-of-run teardown reap of one named cluster (run-tests.sh cloud teardown), then unregister it. The reap is
-## the planned destruction of a finished run's cluster, so unlike _cloud_full_drain_recover it is not gated on
-## drain evidence. rc 0 (clean) and rc 2 (orphans left) both leave the cluster gone, so both unregister; rc 1 is
-## a usage/setup error (e.g. no HCLOUD_TOKEN) that deleted nothing, so the registry entry is kept. Always returns
-## 0 (teardown is best effort). AETHER_CLOUD_REAPER overrides the reaper path (same test seam as above).
+## tools/cloud-reaper.sh, located relative to THIS file (lib/ -> integration -> tests -> aether -> pragmatica ->
+## tools), not the caller's SCRIPT_DIR, which is a suite's own directory. AETHER_CLOUD_REAPER overrides it
+## (test seam).
+_cloud_reaper_path() {
+    printf '%s\n' "${AETHER_CLOUD_REAPER:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../tools" 2>/dev/null && pwd)/cloud-reaper.sh}"
+}
+
+## End-of-run teardown reap of one named cluster (run-tests.sh cloud teardown). The reap is the planned
+## destruction of a finished run's cluster, so unlike _cloud_full_drain_recover it is not gated on drain
+## evidence. Only reaper rc 0 (a listing that shows nothing of the cluster left) unregisters it (#4604). Any
+## other code keeps the registry entry and bootstrap state, prints the commands that finish the job, sets
+## CLOUD_TEARDOWN_REAP_FAILED (run-tests.sh on_exit turns the run red) and returns 1.
 _cloud_teardown_reap_cluster() {
-    local name="$1" reaper out rc
-    reaper="${AETHER_CLOUD_REAPER:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../tools" 2>/dev/null && pwd)/cloud-reaper.sh}"
-    out=$("$reaper" --cluster "$name" --destroy --force 2>&1)
-    rc=$?
-    printf '%s\n' "$out" | tail -3
-    case "$rc" in
-        0|2) _cloud_unregister_reaped_cluster "$name" ;;
-        *) log_warn "_cloud_teardown_reap_cluster: reaper failed for '${name}' (rc=${rc}) — registry entry kept" ;;
-    esac
-    return 0
+    local name="$1" reaper out rc=0
+    reaper=$(_cloud_reaper_path)
+    out=$("$reaper" --cluster "$name" --destroy --force 2>&1) || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        printf '%s\n' "$out" | tail -3
+        _cloud_unregister_reaped_cluster "$name"
+        return 0
+    fi
+    printf '%s\n' "$out"
+    CLOUD_TEARDOWN_REAP_FAILED=true
+    log_fail "_cloud_teardown_reap_cluster: reap of '${name}' did not show it gone (rc=${rc}) — registry entry and bootstrap state kept. Repeat: with-hcloud ${reaper} --cluster ${name} --destroy --force ; once it exits 0: aether cluster remove ${name} && mv ~/.aether/clusters/${name} ~/.aether/clusters/${name}.reaped-manual"
+    return 1
+}
+
+## The end-of-run sweep with no --cluster, for orphans carrying a different or no cluster label. A non-zero
+## reaper rc sets CLOUD_TEARDOWN_REAP_FAILED, like a per-cluster reap (#4604).
+_cloud_teardown_sweep_orphans() {
+    local reaper out rc=0
+    reaper=$(_cloud_reaper_path)
+    out=$("$reaper" --destroy --force 2>&1) || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        printf '%s\n' "$out" | tail -3
+        return 0
+    fi
+    printf '%s\n' "$out"
+    CLOUD_TEARDOWN_REAP_FAILED=true
+    log_fail "_cloud_teardown_sweep_orphans: sweep failed (rc=${rc}) — cloud resources may still exist. Repeat, only while no other run is live: with-hcloud ${reaper} --destroy --force"
+    return 1
 }
 
 ## #441 S20: cluster-scoped reap + fresh bootstrap — the cloud analog of the
@@ -3489,7 +3514,7 @@ _cloud_teardown_reap_cluster() {
 ##
 ## #1051 round 3: called ONLY through _cloud_reap_after_confirmed_drain, which first
 ## confirms the full drain from per-VM evidence. rc 2 = refused in preflight, nothing
-## destroyed; rc 1 = the reap or the bootstrap failed. AETHER_CLOUD_REAPER overrides
+## destroyed; rc 1 = the reap (any reaper rc but 0, #4604) or the bootstrap failed. AETHER_CLOUD_REAPER overrides
 ## the reaper path (test seam: test/test-chaos-harness.sh points it at a recording
 ## stub; real runs leave it unset).
 _cloud_full_drain_recover() {
@@ -3516,14 +3541,8 @@ _cloud_full_drain_recover() {
         return 2
     fi
 
-    # Locate tools/cloud-reaper.sh relative to THIS file (lib/cluster.sh), not the
-    # caller's SCRIPT_DIR — SCRIPT_DIR points at the calling suite's own
-    # suites/NN-name/ directory, not aether/tests/integration, so it cannot be
-    # used to reach the top-level tools/ dir. Same BASH_SOURCE-relative pattern
-    # as _cloud_transport_ports above. lib/ -> integration -> tests -> aether ->
-    # pragmatica -> tools.
     local reaper
-    reaper="${AETHER_CLOUD_REAPER:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../tools" 2>/dev/null && pwd)/cloud-reaper.sh}"
+    reaper=$(_cloud_reaper_path)
     if [ ! -x "$reaper" ]; then
         log_fail "_cloud_full_drain_recover: tools/cloud-reaper.sh not found or not executable (resolved path: ${reaper}) — nothing destroyed"
         return 2
@@ -3534,16 +3553,13 @@ _cloud_full_drain_recover() {
     local reap_out reap_rc
     reap_out=$("$reaper" --cluster "$cluster_name" --destroy --force 2>&1)
     reap_rc=$?
-    # Reaper rc contract: 0=clean, 1=usage/setup error (fatal — e.g. missing
-    # HCLOUD_TOKEN, bad invocation), 2=one-or-more-deletions-failed (orphans
-    # remain, but the reap otherwise ran — fresh VMs from the rebootstrap below
-    # get new IDs and won't collide with lingering orphans, so this is a
-    # degraded-but-proceedable state, not fatal).
-    case "$reap_rc" in
-        0) log_info "_cloud_full_drain_recover: reap of '${cluster_name}' clean" ;;
-        2) log_warn "_cloud_full_drain_recover: reap of '${cluster_name}' left orphan resources behind (rc=2) — proceeding to rebootstrap anyway: ${reap_out}" ;;
-        *) log_fail "_cloud_full_drain_recover: cloud-reaper.sh --cluster ${cluster_name} --destroy --force failed (rc=${reap_rc}): ${reap_out}"; return 1 ;;
-    esac
+    # Only rc 0 shows the cluster gone. With anything left (rc 2) or unknown, the registry entry stays, so no
+    # fresh bootstrap can take the name, and the recovery fails (#4604).
+    if [ "$reap_rc" -ne 0 ]; then
+        log_fail "_cloud_full_drain_recover: cloud-reaper.sh --cluster ${cluster_name} --destroy --force failed (rc=${reap_rc}) — registry entry kept, no rebootstrap: ${reap_out}"
+        return 1
+    fi
+    log_info "_cloud_full_drain_recover: reap of '${cluster_name}' clean"
 
     # #2213: the fresh bootstrap below is refused while the registry or local state still holds this name.
     _cloud_unregister_reaped_cluster "$cluster_name"

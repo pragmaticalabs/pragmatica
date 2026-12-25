@@ -985,7 +985,7 @@ teardown() {
             #      longer take it even if the guard above is wrong again — the tool enforces
             #      it rather than every caller having to remember.
             if [ "${CLOUD_RESOURCES_PROVISIONED:-false}" = true ]; then
-                ("${REPO_ROOT}/../tools/cloud-reaper.sh" --destroy --force 2>&1 | tail -3 || true)
+                _cloud_teardown_sweep_orphans
             fi
             # Re-close PG firewall (5432 → denied) after cluster teardown.
             "${REPO_ROOT}/../tools/pg-firewall.sh" close 2>&1 | tail -1 || true
@@ -1180,6 +1180,11 @@ on_exit() {
             preserve_on_failure "$rc"
         else
             teardown
+            # #4604: a teardown reap that did not show its resources gone fails the run.
+            if [ "${CLOUD_TEARDOWN_REAP_FAILED:-false}" = true ]; then
+                log_error "Teardown left cloud resources, or could not show they are gone (see above) — the run is red"
+                [ "$rc" -ne 0 ] || rc=1
+            fi
         fi
     fi
     exit "$rc"
