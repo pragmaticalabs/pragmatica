@@ -237,6 +237,22 @@ public sealed interface PartitionStorageError extends Cause {
         }
     }
 
+    /// The read that starts at `fromOffset` met a damaged frame in the log, so what it asked for cannot be answered in full: it is
+    /// neither the end of the log nor a missing record, and the records found before the damage are not returned as a shorter
+    /// answer. `origin` is what the log reported and names the file and the byte. Records above the damage can still be read.
+    record LogUnreadable(String streamUid, int partition, long fromOffset, Cause origin, String message) implements PartitionStorageError, Cause.Wrapped {
+        static LogUnreadable logUnreadable(String streamUid, int partition, long fromOffset, Cause origin) {
+            return new LogUnreadable(streamUid,
+                                     partition,
+                                     fromOffset,
+                                     origin,
+                                     "The read from offset %d of partition %d of stream %s met damage in the log: %s".formatted(fromOffset,
+                                                                                                                                partition,
+                                                                                                                                streamUid,
+                                                                                                                                origin.message()));
+        }
+    }
+
     /// An append came while a cut of the partition was waiting or running: the record could fall under the cut, so it is refused
     /// before it is written. The owner appends again once the cut's Promise has resolved.
     record CutPending(String streamUid, int partition, String message) implements PartitionStorageError {

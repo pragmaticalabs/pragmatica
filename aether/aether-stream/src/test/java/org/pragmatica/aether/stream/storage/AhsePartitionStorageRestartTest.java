@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.LongStream;
+import java.util.zip.CRC32;
 
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.stream.storage.LogMark.CatchUpUnfinished;
@@ -65,6 +66,8 @@ class AhsePartitionStorageRestartTest {
     private static final Option<LogMark> MARKED = some(CatchUpUnfinished.catchUpUnfinished(ORDERED_BY));
     private static final byte[] FRESH = {42, 43};
     private static final Cause DOWN = Causes.cause("tier down");
+    private static final int FRAME_HEADER_BYTES = 24;
+    private static final int INDEX_ENTRY_BYTES = 20;
 
     @TempDir
     Path root;
@@ -584,6 +587,73 @@ class AhsePartitionStorageRestartTest {
     }
 
     @Test
+    void aDamagedLog_keepsEveryByte_acrossAReopenAndAnAppend() throws IOException {
+        damaged().close();
+        var log = largestFile(root.resolve("logs"));
+        var before = Files.readAllBytes(log);
+
+        try (var reopened = StreamsFixture.over(root).open()) {
+            assertThat(Arrays.equals(Files.readAllBytes(log), before)).as("unchanged by the open").isTrue();
+            reopened.sync(appendAs(OLD, reopened, 1)).await().unwrap();
+            assertThat(answeredOffsets(reopened, 64L, 1)).containsExactly(64L);
+        }
+
+        var after = Files.readAllBytes(log);
+
+        assertThat(after.length).isGreaterThan(before.length);
+        assertThat(Arrays.equals(after, 0, before.length, before, 0, before.length)).as("old bytes unchanged").isTrue();
+    }
+
+    @Test
+    void aReadBelowTheDamage_answers() throws IOException {
+        try (var storage = damaged()) {
+            assertThat(answeredOffsets(storage, 0L, 1)).containsExactly(0L);
+        }
+    }
+
+    @Test
+    void aReadAboveTheDamage_answers_upToTheEndOfTheLog() throws IOException {
+        try (var storage = damaged()) {
+            assertAll(() -> assertThat(answeredOffsets(storage, 2L, 1)).as("next to the damage").containsExactly(2L),
+                      () -> assertThat(answeredOffsets(storage, 40L, 3)).as("in the middle").containsExactly(40L, 41L, 42L),
+                      () -> assertThat(answeredOffsets(storage, 62L, 10)).as("last records").containsExactly(62L, 63L),
+                      () -> assertThat(answeredOffsets(storage, 64L, 10)).as("end of the log").isEmpty());
+        }
+    }
+
+    /// A read that begins on the damage, and one that begins below it and does not end before it.
+    @Test
+    void aReadThatMeetsTheDamage_failsTyped_andIsNoShorterAnswer() throws IOException {
+        try (var storage = damaged()) {
+            assertAll(() -> assertUnreadable(storage, 1L, 1), () -> assertUnreadable(storage, 0L, 2));
+        }
+    }
+
+    /// Records of 1 KiB, so an index entry names only every 63rd record: from the damage up to the next entry nothing says where a
+    /// record begins.
+    @Test
+    void theRecordsBetweenTheDamageAndTheNextIndexEntry_failTyped() throws IOException {
+        try (var storage = damaged(300, 1024)) {
+            assertAll(() -> assertUnreadable(storage, 2L, 1),
+                      () -> assertUnreadable(storage, 62L, 1),
+                      () -> assertThat(answeredOffsets(storage, 63L, 1)).as("at the entry").containsExactly(63L),
+                      () -> assertThat(answeredOffsets(storage, 100L, 2)).as("above the entry").containsExactly(100L, 101L));
+        }
+    }
+
+    /// The entry of record 40 names the position of record 41, and the entry of record 50 is damaged itself.
+    @Test
+    void aStaleOrDamagedIndexEntry_isSkippedToTheNextOne() throws IOException {
+        try (var storage = damaged()) {
+            overwriteIndexEntry(40, indexEntry(40L, 41L * (FRAME_HEADER_BYTES + 256 * 1024)));
+            overwriteIndexEntry(50, new byte[INDEX_ENTRY_BYTES]);
+
+            assertAll(() -> assertThat(answeredOffsets(storage, 40L, 2)).as("stale entry").containsExactly(40L, 41L),
+                      () -> assertThat(answeredOffsets(storage, 50L, 2)).as("damaged entry").containsExactly(50L, 51L));
+        }
+    }
+
+    @Test
     void aTailReadOvertakenBeforeItsScan_isRefused() {
         assertTailReadRefused(AhsePartitionStorage::tailWindowProbe);
     }
@@ -695,20 +765,64 @@ class AhsePartitionStorageRestartTest {
 
     /// 64 synced records of 256 KiB, reopened, with bytes changed inside record 1.
     private AhsePartitionStorage damaged() throws IOException {
+        return damaged(64, 256 * 1024);
+    }
+
+    /// `records` synced records of `payloadBytes`, reopened, with bytes changed inside record 1.
+    private AhsePartitionStorage damaged(int records, int payloadBytes) throws IOException {
         try (var storage = StreamsFixture.over(root).open()) {
             var writeSeq = 0L;
 
-            for (var index = 0; index < 64; index++) {
-                writeSeq = storage.append(OLD, 1L, new byte[256 * 1024]).unwrap().writeSeq();
+            for (var index = 0; index < records; index++) {
+                writeSeq = storage.append(OLD, 1L, new byte[payloadBytes]).unwrap().writeSeq();
             }
             storage.sync(writeSeq).await().unwrap();
         }
 
         try (var channel = FileChannel.open(largestFile(root.resolve("logs")), StandardOpenOption.WRITE)) {
-            channel.write(ByteBuffer.wrap(new byte[]{1, 2, 3}), 256 * 1024 + 1000L);
+            channel.write(ByteBuffer.wrap(new byte[]{1, 2, 3}), payloadBytes + 1000L);
         }
 
         return StreamsFixture.over(root).open();
+    }
+
+    private static List<Long> answeredOffsets(PartitionStorage storage, long fromOffset, int maxRecords) {
+        return storage.read(fromOffset, maxRecords, Integer.MAX_VALUE)
+                      .await()
+                      .unwrap()
+                      .records()
+                      .stream()
+                      .map(StoredRecord::offset)
+                      .toList();
+    }
+
+    private static void assertUnreadable(PartitionStorage storage, long fromOffset, int maxRecords) {
+        var cause = failureOf(storage.read(fromOffset, maxRecords, Integer.MAX_VALUE).await());
+
+        assertThat(cause).isInstanceOfSatisfying(PartitionStorageError.LogUnreadable.class, unreadable -> {
+            assertThat(unreadable.streamUid()).isEqualTo(StreamNames.uidText(UID));
+            assertThat(unreadable.partition()).isEqualTo(PARTITION);
+            assertThat(unreadable.fromOffset()).isEqualTo(fromOffset);
+            assertThat(unreadable.origin()).isInstanceOf(WalError.LogDamaged.class);
+        });
+    }
+
+    /// An index entry as the log writes it: offset, file position and the CRC of both.
+    private static byte[] indexEntry(long offset, long filePos) {
+        var entry = ByteBuffer.allocate(INDEX_ENTRY_BYTES).putLong(offset).putLong(filePos);
+        var crc = new CRC32();
+
+        crc.update(entry.array(), 0, 2 * Long.BYTES);
+
+        return entry.putInt((int) crc.getValue()).array();
+    }
+
+    private void overwriteIndexEntry(int slot, byte[] entry) throws IOException {
+        try (var files = Files.walk(root.resolve("logs"));
+             var channel = FileChannel.open(files.filter(path -> path.toString().endsWith(".idx")).findFirst().orElseThrow(),
+                                            StandardOpenOption.WRITE)) {
+            channel.write(ByteBuffer.wrap(entry), (long) slot * INDEX_ENTRY_BYTES);
+        }
     }
 
     private static Path largestFile(Path directory) throws IOException {
