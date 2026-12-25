@@ -107,7 +107,7 @@ publish_markers() {
     for ((i = 0; i < count; i++)); do
         idx=$((start_idx + i))
         marker="$(marker_for "$idx")"
-        payload="{\"key\":\"k-${idx}\",\"data\":\"${marker}\",\"timestamp\":$(now_epoch)}"
+        payload="{\"data\":\"${marker}\"}"
         if stream_publish "$STREAM_NAME" "$payload" >/dev/null 2>&1; then
             ok=$((ok + 1))
         fi

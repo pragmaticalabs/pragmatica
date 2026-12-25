@@ -2066,6 +2066,8 @@ public interface AetherNode extends ManageableNode {
                           Runnable streamReplicationShutdown,
                           // #1968: ends a backup-less leader's open backup-config-missing alert before the event layer stops.
                           Runnable backupCoordinatorStop,
+                          // #4585: cancels the pending retry of a failed core-partition ownership write; its scheduler is JVM-global.
+                          Runnable bootstrapStop,
                           // #903: the provider whose shared (unattributed) scope only node shutdown
                           // can close.
                           Option<SpiResourceProvider> spiResourceProvider,
@@ -2378,6 +2380,7 @@ public interface AetherNode extends ManageableNode {
                 return NodeStopSequence.inOrder("Stop prologue",
                                                 List.of(reactors::markStopping,
                                                         periodicTasks::cancel,
+                                                        bootstrapStop,
                                                         backupCoordinatorStop,
                                                         () -> startBackupFlush(backupFlushed)))
                                        .async();
@@ -4299,6 +4302,7 @@ public interface AetherNode extends ManageableNode {
                                   leaderTerm,
                                   streamReplicationShutdown,
                                   backupRestoreCoordinator::onNodeStopping,
+                                  bootstrapModule::stop,
                                   resourceProviderSetup.spiProvider(),
                                   replacementWiring.service(),
                                   upgradeWiring.service(),

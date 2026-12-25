@@ -1,0 +1,2 @@
+### Changed (2026-12-25 — #4570: forge tests take their ports from the shared allocator)
+- **Forge test clusters no longer bind fixed ports** (#4570). Each `forge-tests` cluster claims a block from `EmberPortAllocator` through `ForgePorts`, keeps it across restarts, and releases it when its test instance ends. The flake scan now also refuses a literal port base handed to `emberCluster`; `TEST_PORT_ALLOCATION.md` lists only what is still fixed.

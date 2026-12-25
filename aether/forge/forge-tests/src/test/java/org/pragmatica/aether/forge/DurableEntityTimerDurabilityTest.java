@@ -117,9 +117,8 @@ import static org.awaitility.Awaitility.await;
 class DurableEntityTimerDurabilityTest {
     private static final System.Logger LOG = System.getLogger(DurableEntityTimerDurabilityTest.class.getName());
 
-    private static final int BASE_PORT = 22000;
-    private static final int BASE_MGMT_PORT = 22100;
-    private static final int BASE_APP_HTTP_PORT = 22200;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final int NODES = 5;
     /// Mirrors [DurableEntityForgeTest]'s 3-of-5: fewer instances than nodes keeps the leader's hosting-set
     /// rule under test, and it is also what makes the handover gate's kill safe — three instances still fit
@@ -184,7 +183,12 @@ class DurableEntityTimerDurabilityTest {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
-        cluster = emberCluster(NODES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "det", Option.some(configProvider));
+        cluster = emberCluster(NODES,
+                               portBlock.cluster(),
+                               portBlock.mgmt(),
+                               portBlock.appHttp(),
+                               "det",
+                               Option.some(configProvider));
         // The restart gate's whole premise: a restart-stable per-node data dir turns the disk tier and the
         // entity log's backing per-partition WAL on. Without it a full-cluster restart would lose the log
         // and the gate would be measuring the harness rather than the entity.
@@ -639,7 +643,7 @@ class DurableEntityTimerDurabilityTest {
                       .stream()
                       .filter(node -> node.id()
                                           .equals(nodeId))
-                      .map(node -> BASE_APP_HTTP_PORT + (node.mgmtPort() - BASE_MGMT_PORT))
+                      .map(node -> portBlock.appHttp() + (node.mgmtPort() - portBlock.mgmt()))
                       .findFirst()
                       .orElseThrow(() -> new AssertionError("No node with id " + nodeId));
     }

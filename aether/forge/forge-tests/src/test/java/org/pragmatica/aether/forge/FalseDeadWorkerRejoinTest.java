@@ -57,7 +57,13 @@ class FalseDeadWorkerRejoinTest {
     private static final TimeSpan DEAD_MARGIN = TimeSpan.timeSpan(10).seconds();
     private static final TimeSpan REMOVAL_FIRST_COMMUNITY = TimeSpan.timeSpan(360).seconds();
 
-    private final EmberCluster cluster = EmberCluster.emberCluster(3, 33400, 33500, 33600, "false-dead");
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
+    private final EmberCluster cluster = EmberCluster.emberCluster(3,
+                                                                   portBlock.cluster(),
+                                                                   portBlock.mgmt(),
+                                                                   portBlock.appHttp(),
+                                                                   "false-dead");
 
     @AfterEach
     void stop() {
