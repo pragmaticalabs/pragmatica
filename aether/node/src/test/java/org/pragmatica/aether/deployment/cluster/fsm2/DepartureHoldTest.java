@@ -5,6 +5,7 @@
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
 import java.util.List;
+import java.util.Set;
 
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
@@ -14,7 +15,6 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
-import org.pragmatica.aether.slice.kvstore.CommunityState;
 import org.pragmatica.consensus.NodeId;
 import org.junit.jupiter.api.Test;
 
@@ -27,28 +27,25 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DepartureHoldTest {
     private static final long JUST_BEFORE_THE_BOUND_MS = 16_000L;
     private static final long PAST_THE_BOUND_MS = 6_000L;
+    private static final String COMMUNITY = "c1";
     private final NodeId dead = node("worker-1");
     private final NodeId survivor = node("worker-2");
     private final SliceDesiredKey replacement = new SliceDesiredKey(survivor, ORDERS);
     private final SliceObservedKey row = new SliceObservedKey(dead, ORDERS);
 
     private MbWorld world() {
-        var w = MbWorld.world(CORE_1);
-
-        w.admit(dead, 0x11L);
-        w.admit(survivor, 0x22L);
-
-        return w.community("c1", 5, CommunityState.ACTIVE)
-                .directive(dead, Fixtures.worker("c1"))
-                .directive(survivor, Fixtures.worker("c1"))
-                .target(ORDERS, 1, "WORKERS_ONLY")
-                .instance(dead, ORDERS, SliceGoal.ACTIVE, SliceObservedState.ACTIVE, gen(1L), 0x11L)
-                .activate();
+        return MbWorld.world(CORE_1)
+                      .workers(COMMUNITY, 5, Set.of(dead, survivor), dead, survivor)
+                      .target(ORDERS, 1, "WORKERS_ONLY")
+                      .instance(dead, ORDERS, SliceGoal.ACTIVE, SliceObservedState.ACTIVE, gen(1L), MbWorld.tokenOf(dead))
+                      .activate()
+                      .announce(COMMUNITY, survivor, survivor, dead);
     }
 
-    private static void pass(MbWorld w, long ms) {
+    /// `ms` pass while the surviving worker's announcements keep flowing, so that it stays placeable.
+    private void pass(MbWorld w, long ms) {
         w.h.drain();
-        w.h.advance(ms);
+        w.evolve(COMMUNITY, survivor, Set.of(survivor), List.of(survivor), ms);
         w.h.drain();
     }
 
