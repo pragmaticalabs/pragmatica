@@ -48,7 +48,7 @@ class ClusterConfigParseTextTest {
             version = "1.0.0"
 
             [cluster.core]
-            max_unavailable = "%s"
+            max = "%s"
 
             [source.local]
             type = "forge"
@@ -57,7 +57,7 @@ class ClusterConfigParseTextTest {
             count = 3
             """.formatted(PLANTED)));
 
-        assertThat(cause.clientMessage()).contains("max_unavailable: expected integer").doesNotContain(PLANTED);
+        assertThat(cause.clientMessage()).contains("cluster.core.max: expected integer").doesNotContain(PLANTED);
     }
 
     @Test
