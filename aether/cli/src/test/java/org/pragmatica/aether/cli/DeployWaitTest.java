@@ -25,8 +25,8 @@ import picocli.CommandLine;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// #4577: `aether deploy --wait` exits 0 only when the node reports the deployment complete. Each test runs the real
-/// command against a listener that answers the deploy request and then the given status documents in order, the last
+/// #4577: `aether deploy --wait` and `aether blueprints deploy --wait` exit 0 only when the node reports the deployment
+/// complete, and 1 when it records it as failed. Each test runs the real command against a listener that answers the deploy request and then the given status documents in order, the last
 /// one for ever.
 class DeployWaitTest {
     private static final String COORDINATES = "org.example:shop:1.0.0";
@@ -140,6 +140,54 @@ class DeployWaitTest {
     @Test
     void deployWait_withoutCoordinates_isRefused() throws Exception {
         assertThat(execute("deploy", "--wait")).isEqualTo(ExitCode.USAGE);
+        assertThat(requests).isEmpty();
+    }
+
+    @Test
+    void blueprintsDeployWait_reportedFailed_exitsOneWithTheReason() throws Exception {
+        statuses.add(status("FAILED", "slice refused to start", 1_700_000_000_000L));
+
+        assertThat(execute("blueprints", "deploy", "--wait", "--timeout", "5", COORDINATES)).isEqualTo(ExitCode.ERROR);
+        assertThat(errorText()).contains("FAILED", "slice refused to start", "org.example:shop-api:1.0.0");
+    }
+
+    @Test
+    void blueprintsDeployWait_reportedComplete_exitsZero() throws Exception {
+        statuses.add(IN_PROGRESS);
+        statuses.add(DEPLOYED);
+
+        assertThat(execute("blueprints", "deploy", "--wait", COORDINATES)).isEqualTo(ExitCode.SUCCESS);
+        assertThat(requests).hasSize(3);
+    }
+
+    @Test
+    void blueprintsDeployWait_neverComplete_exitsTimeout() throws Exception {
+        statuses.add(IN_PROGRESS);
+
+        assertThat(execute("blueprints", "deploy", "--wait", "--timeout", "1", COORDINATES)).isEqualTo(ExitCode.TIMEOUT);
+        assertThat(errorText()).contains("IN_PROGRESS", "did not complete within 1s");
+    }
+
+    @Test
+    void deployWait_timeoutNotPositive_isRefusedBeforeAnythingIsSent() throws Exception {
+        assertTimeoutRefused("deploy", "0");
+        assertTimeoutRefused("deploy", "-1");
+    }
+
+    @Test
+    void blueprintsDeployWait_timeoutNotPositive_isRefusedBeforeAnythingIsSent() throws Exception {
+        assertTimeoutRefused("blueprints deploy", "0");
+        assertTimeoutRefused("blueprints deploy", "-1");
+    }
+
+    private void assertTimeoutRefused(String command, String seconds) throws Exception {
+        statuses.clear();
+        statuses.add(DEPLOYED);
+        var args = Stream.concat(Stream.of(command.split(" ")), Stream.of("--wait", "--timeout", seconds, COORDINATES))
+                         .toArray(String[]::new);
+
+        assertThat(execute(args)).isEqualTo(ExitCode.USAGE);
+        assertThat(errorText()).contains("--timeout must be a positive number of seconds");
         assertThat(requests).isEmpty();
     }
 
