@@ -31,6 +31,7 @@ import java.util.zip.ZipEntry;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.deployment.cluster.BlueprintService;
+import org.pragmatica.aether.deployment.cluster.PublishedBlueprint;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.MethodName;
@@ -102,6 +103,7 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -114,6 +116,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
 import static org.pragmatica.aether.deployment.cluster.fsm2.LcSupport.node;
 import static org.pragmatica.aether.deployment.cluster.fsm2.LcSupport.publish;
+import static org.pragmatica.aether.update.DeploymentError.SliceOwnershipConflict.sliceOwnershipConflict;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
@@ -1935,31 +1938,35 @@ class RebuildEquivalenceTest {
         assertTarget(h, BILLING, 1, Option.none());
     }
 
-    /// C-4395-OWNER am10: the clock that stamped OTHER is an hour ahead of the node that publishes 1.0.0. The new leader judges by the stored
-    /// times alone, so they must say what the live judgement said.
+    /// The clock that stamped OTHER is an hour ahead of the node that publishes 1.0.0. The service refuses by the rule of the engine and stores
+    /// nothing, so a new leader finds no record it could judge otherwise.
     @Test
     void publish_refusedByAnOwnerStampedAheadOfTheClock_staysRefusedByANewLeader(@TempDir Path dir) throws IOException {
         var h = otherRunsOnAnOwnerlessTarget(world(), System.currentTimeMillis() + ONE_HOUR_MS);
 
-        publishThroughTheService(h, sliceJar(dir));
+        publishThroughTheService(h, sliceJar(dir)).onSuccess(_ -> Assertions.fail("the service admitted a slice that OTHER holds"))
+                                .onFailure(cause -> assertThat(cause).isEqualTo(sliceOwnershipConflict(app("1.0.0"),
+                                                                                                       Map.of(BILLING.base(), OTHER))));
         play(h, 1, othersThanOrdersV1());
-        assertRefusedForOther(h);
+        assertThat(h.store.get(new AppBlueprintKey(app("1.0.0")))).as("nothing is stored").isEqualTo(Option.none());
         changeLeader(h, Order.SORTED);
-        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("control: the apply of 1.0.0 is open").isTrue();
+        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0")))).as("no apply is open").isEqualTo(Option.none());
         play(h, SETTLED, List.of(BILLING, BILLING_NEXT));
         assertTarget(h, BILLING, 1, Option.none());
     }
 
-    private static void publishThroughTheService(FsmHarness h, Path jar) {
+    private static Result<PublishedBlueprint> publishThroughTheService(FsmHarness h, Path jar) {
         Repository repository = artifact -> Result.lift(Causes::fromThrowable, () -> jar.toUri().toURL())
                                                   .flatMap(url -> Location.location(artifact, url))
                                                   .async();
 
-        BlueprintService.blueprintService(new PublishingNode(h), h.store, repository, true)
-                        .publish(BILLING_NEXT_DSL)
-                        .await()
-                        .onFailure(cause -> assertThat(cause.message()).isNull());
+        var published = BlueprintService.blueprintService(new PublishingNode(h), h.store, repository, true)
+                                        .publish(BILLING_NEXT_DSL)
+                                        .await();
+
         h.drain();
+
+        return published;
     }
 
     private static Path sliceJar(Path dir) throws IOException {
