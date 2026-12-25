@@ -20,7 +20,6 @@ import org.pragmatica.aether.ember.EmberCluster;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.http.HttpOperations;
 import org.pragmatica.http.HttpResult;
@@ -120,7 +119,6 @@ class Fsm2E15RelaunchTest {
     /// Five FSM2 cores, echo x 3 placed, then a non-leader core hosting an instance silenced until it drains itself (exit 2).
     private NodeId haltOnQuorumLoss(String prefix, int basePort) {
         cluster = emberCluster(5, basePort, basePort + 100, basePort + 200, prefix);
-        cluster.withDeploymentEngine(DeploymentEngine.FSM2);
         cluster.withComputeProviderDecorator(Fsm2EngineMarkerMixedClusterTest.BlockedProvisioning::new);
         LifecycleAwait.settled("E15 cluster start", cluster, cluster.start());
         awaitTrue("a leader",
