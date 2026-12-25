@@ -146,8 +146,9 @@ We neither claim it works nor hide that it is the open frontier. Until #367 prod
   ordering is a timing margin, not a no-double-active guarantee.
 - **The slices of a crashed worker are placed again after 17 s at the defaults, not at once (#3374).** The Dead verdict
   says only that the core does not hear from the worker, so the leader keeps the slots of that worker empty until the
-  stop bound has passed since it took the departure. A new leader waits the full bound again. The slots of a worker
-  found stale are filled again about 17 s later in the same way (#4678). Other instances of the
+  stop bound has passed since the departure record was committed; a commit that is delayed delays them too (#4678). A new
+  leader waits the full bound again. The slots of a worker found stale are filled again in the same way. Until then the
+  worker itself is admitted again only if it is known to be the same process and still has its directive. Other instances of the
   slice keep serving; a slice whose only instance ran there is unavailable until then. Not held, or not covered:
   - **A paused worker process.** The bound holds for a process that runs. One paused for longer (a stopped VM, a long
     stop of the whole process) can continue its slices after they have been placed elsewhere, until its fence runs.
@@ -173,7 +174,7 @@ We neither claim it works nor hide that it is the open frontier. Until #367 prod
     not guaranteed. If the leader changes to such a core before the departure is recorded, and the worker's community has
     no live governor to report it, the worker's directive and its slice rows stay. The operator's forced clear of the
     node ends it.
-  `[mechanism: Holds starts the wait when the leader takes the departure and placement writes no goal for a held slot; pinned in-JVM by DepartureHoldTest]`
+  `[mechanism: Holds keeps the slots from the departure on, starts the wait when the departure record commits, and placement writes no goal for a held slot; pinned in-JVM by DepartureHoldTest]`
 - **A community with silent members is not demoted (#4451).** The deployment engine counts every roster
   member as live until that member departs, so a community whose members the core has observed absent
   stays ACTIVE. New placements still require the member to be in the READY view. The legacy engine dropped
