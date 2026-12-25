@@ -57,7 +57,6 @@ public final class SwimHealthContext {
     private final Predicate<NodeId> transportConnected;
     private final SwimHealthState stopped;
     private final SwimHealthState closed;
-    private final SwimHealthState starting;
 
     public SwimHealthContext(Fsm<SwimHealthState, SwimHealthEvents> fsm,
                              MessageRouter router,
@@ -184,7 +183,6 @@ public final class SwimHealthContext {
         this.transportConnected = transportConnected;
         this.stopped = new SwimHealthState.Stopped(this, false);
         this.closed = new SwimHealthState.Stopped(this, true);
-        this.starting = new SwimHealthState.Starting(this);
     }
 
     public long nowMs() {
@@ -208,8 +206,8 @@ public final class SwimHealthContext {
         return closed;
     }
 
-    public SwimHealthState starting() {
-        return starting;
+    public SwimHealthState starting(long start) {
+        return new SwimHealthState.Starting(this, start);
     }
 
     public MessageRouter router() {

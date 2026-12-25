@@ -134,8 +134,8 @@ class SwimHintEpochMonitorTest {
                                              new InetSocketAddress("127.0.0.1", 9101))
                                .unwrap();
 
-        ctx.dispatch(new SwimHealthEvents.StartRequested());
-        ctx.dispatch(new SwimHealthEvents.ProtocolReady(swim, new StubTransport(), GossipEncryptor.none()));
+        ctx.dispatch(new SwimHealthEvents.StartRequested(1L));
+        ctx.dispatch(new SwimHealthEvents.ProtocolReady(1L, swim, new StubTransport(), GossipEncryptor.none()));
 
         return detector;
     }

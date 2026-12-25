@@ -83,10 +83,10 @@ class CoreSwimHealthDetectorAssignedAnnounceTest {
         var transport = new RecordingTransport();
 
         detector.setOperatorWarningSink(OperatorWarningSink.handingOffTo(warnings::add));
-        ctx.dispatch(new SwimHealthEvents.StartRequested());
+        ctx.dispatch(new SwimHealthEvents.StartRequested(1L));
         swim = SwimTestProtocols.swimProtocol(SwimConfig.DEFAULT, transport, noopListener(), SELF, new InetSocketAddress("127.0.0.1", 9101))
                            .unwrap();
-        ctx.dispatch(new SwimHealthEvents.ProtocolReady(swim, transport, GossipEncryptor.none()));
+        ctx.dispatch(new SwimHealthEvents.ProtocolReady(1L, swim, transport, GossipEncryptor.none()));
     }
 
     @AfterEach

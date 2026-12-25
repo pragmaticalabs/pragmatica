@@ -92,8 +92,8 @@ class CoreSwimHealthDetectorGossipChannelTest {
     private void start() {
         var context = detector.contextForTest();
 
-        context.dispatch(new SwimHealthEvents.StartRequested());
-        context.dispatch(new SwimHealthEvents.ProtocolReady(swim, new StubTransport(), GossipEncryptor.none()));
+        context.dispatch(new SwimHealthEvents.StartRequested(1L));
+        context.dispatch(new SwimHealthEvents.ProtocolReady(1L, swim, new StubTransport(), GossipEncryptor.none()));
     }
 
     private void peerSays(byte value) {

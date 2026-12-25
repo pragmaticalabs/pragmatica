@@ -14,6 +14,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -194,6 +195,8 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
     /// successful bind. Production never replaces it.
     private volatile Supplier<Result<Unit>> afterBind = Result::unitResult;
     private final AtomicInteger transportCreations = new AtomicInteger();
+    /// One id per start() call. The start's own events carry it, so a result that settles late acts on no newer start.
+    private final AtomicLong startIds = new AtomicLong();
 
     private record AnnounceJoinCall(NodeInfo self,
                                     String clusterName,
@@ -404,7 +407,7 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
     }
 
     private Promise<Unit> refuseClosedStart() {
-        context.dispatch(new SwimHealthEvents.StartRequested());
+        context.dispatch(new SwimHealthEvents.StartRequested(startIds.incrementAndGet()));
         log.info("SWIM start refused: the detector is closed (stop() preceded start()); nothing bound");
 
         return Promise.success(Unit.unit());
@@ -422,33 +425,43 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
 
     @SuppressWarnings({"JBCT-RET-01", "JBCT-EX-01"})
     private Promise<Unit> startOpen(Option<SharedUdpPort> sharedUdpPort, GossipEncryptor gossipEncryptor) {
-        context.dispatch(new SwimHealthEvents.StartRequested());
+        var start = startIds.incrementAndGet();
+
+        context.dispatch(new SwimHealthEvents.StartRequested(start));
         var selfAddress = new InetSocketAddress(findSelfHost(), findSelfPort());
 
         return createTransport(sharedUdpPort, gossipEncryptor).onSuccess(this::observeDecryption)
                               .onSuccessRun(transportCreations::incrementAndGet)
-                              .flatMap(transport -> createAndStartProtocol(transport, selfAddress, gossipEncryptor))
+                              .flatMap(transport -> createAndStartProtocol(start,
+                                                                           transport,
+                                                                           selfAddress,
+                                                                           gossipEncryptor))
                               .onSuccess(context::dispatch)
                               .mapToUnit()
-                              .fold(this::startFailed, Result::success)
+                              .fold(cause -> startFailed(start, cause),
+                                    Result::success)
                               .async();
     }
 
-    /// FER (degrade forward): a start that fails once `stop()` has run is absorbed as the no-op success a refused start is, and
+    /// FER (degrade forward): a start that fails once `stop()` has ended it is absorbed as the no-op success a refused start is, and
     /// logged. A node stop stops the detector before it closes the shared UDP socket (#3899), so a start still in flight can find the
     /// socket gone; reported as a failure it would run `failNode` (production: `Runtime.halt(2)`) under a graceful stop.
-    /// Guarantee earned: a failure caused by the node's stop fails nobody. Mechanism: the stop leaves the detector in `Stopped`
-    /// before the socket goes, and only [SwimHealthEvents.StartFailed] below or a stop leaves `Starting` for it.
-    private Result<Unit> startFailed(Cause cause) {
-        if (lifecycleState() instanceof SwimHealthState.Stopped) {
-            log.info("SWIM start abandoned: stop() ran while it was in flight ({})", cause.message());
+    /// Guarantee earned: a failure caused by the node's stop fails nobody, a newer start included. Mechanism: the stop takes the
+    /// detector out of this start's `Starting` before the socket goes, and `Starting` with this start's id is never entered again.
+    private Result<Unit> startFailed(long start, Cause cause) {
+        if (!isInFlight(start)) {
+            log.info("SWIM start abandoned: it was no longer the start in flight when it failed ({})", cause.message());
 
             return Result.unitResult();
         }
 
-        context.dispatch(new SwimHealthEvents.StartFailed());
+        context.dispatch(new SwimHealthEvents.StartFailed(start));
 
         return cause.result();
+    }
+
+    private boolean isInFlight(long start) {
+        return lifecycleState() instanceof SwimHealthState.Starting(_, var current) && current == start;
     }
 
     @Contract
@@ -824,7 +837,8 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
     }
 
     @SuppressWarnings({"JBCT-RET-01", "JBCT-EX-01"})
-    private Result<SwimHealthEvents.ProtocolReady> createAndStartProtocol(SwimTransport transport,
+    private Result<SwimHealthEvents.ProtocolReady> createAndStartProtocol(long start,
+                                                                          SwimTransport transport,
                                                                           InetSocketAddress selfAddress,
                                                                           GossipEncryptor encryptor) {
         return transport.start((sender, message) -> deliverToProtocol(sender, message))
@@ -840,11 +854,12 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
                                                              context.isBootingSupplier(),
                                                              context.transportConnected()))
                         .flatMap(SwimProtocol::start)
-                        .map(protocol -> seedAndWrap(protocol, transport, encryptor))
+                        .map(protocol -> seedAndWrap(start, protocol, transport, encryptor))
                         .onFailure(_ -> transport.stop());
     }
 
-    private SwimHealthEvents.ProtocolReady seedAndWrap(SwimProtocol protocol,
+    private SwimHealthEvents.ProtocolReady seedAndWrap(long start,
+                                                       SwimProtocol protocol,
                                                        SwimTransport transport,
                                                        GossipEncryptor encryptor) {
         // Register observation listeners + transport-observation emitters BEFORE seeding members.
@@ -869,7 +884,7 @@ public final class CoreSwimHealthDetector implements SwimMembershipListener {
                                                                     call.bootToken(),
                                                                     call.seeds()));
 
-        return new SwimHealthEvents.ProtocolReady(protocol, transport, encryptor);
+        return new SwimHealthEvents.ProtocolReady(start, protocol, transport, encryptor);
     }
 
     private void seedMembers(SwimProtocol protocol) {
