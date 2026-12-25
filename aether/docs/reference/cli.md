@@ -51,9 +51,11 @@ Interactive CLI for managing Aether clusters.
 | Option | Description | Default |
 |--------|-------------|---------|
 | `-c, --connect, --endpoint <host:port>` | Node address to connect to | `AETHER_ENDPOINT`, else the active cluster context, else `localhost:8080` |
-| `--config <path>` | Path to aether.toml config file | |
+| `--config <path>` | Path to aether.toml config file; a blank value is a usage error | |
 | `--api-key <key>` | API key for authenticated access | `AETHER_API_KEY` env, else the active context's `api_key_env` |
 | `-k, --tls-skip-verify` | Skip TLS certificate verification (insecure) | off |
+| `--request-timeout <seconds>` | Per-request timeout; `0` disables. At the start of a REPL session it holds for every line that does not give its own | 130 |
+| `--no-color` | No colour in help and usage errors (`NO_COLOR` does the same) | off |
 | `-h, --help` | Show help | |
 | `-V, --version` | Show version | |
 
@@ -1083,6 +1085,8 @@ aether> nodes
 aether> exit
 ```
 
+A session takes the connection options (`--connect`, `--config`, `--api-key`, `-k`), `--request-timeout` and `--no-color`.
+
 Each line stands on its own: its `--api-key` and the cluster its `--cluster` names end with the line. A session
 started without `--connect`/`--config`/`AETHER_ENDPOINT` follows the active cluster context, so the lines after `cluster use <name>`
 or `cluster bootstrap` target that cluster with its key. A session started with `--connect`, `--config` or
@@ -1635,8 +1639,8 @@ commands have no replacement.
 > events. The error names the form to retype, including the `system:<name>:1.0.0` spelling for a
 > system stream. `aether stream list` shows the catalog address of every stream.
 
-Exit codes: `0` success, `1` error, `2` validation, `3` user-cancelled, `4` not-found,
-`5` conflict, `6` gone.
+Exit codes: `0` success, `1` error, `2` validation, `3` not-found, `5` conflict, `6` gone,
+`8` user-cancelled (the CLI-wide table under [Exit Codes](#exit-codes)).
 
 ### `aether stream list [--namespace <ns>]`
 
@@ -2170,7 +2174,7 @@ aether cluster clear-placement stable --reason "old-worker is drained and its in
 
 The clear closes the operation and nothing else: the previous worker and the replacement are NOT removed, drained or terminated, and the next
 reconcile pass recomputes the community from what is there. Exit codes: 0 cleared, 3 the community has no operation, 1 any other refusal (the
-operation is not parked, or the node is not the leader) or failure, 64 a missing or blank `--reason`.
+operation is not parked, or the node is not the leader) or failure, 2 a missing or blank `--reason`.
 
 ### `aether cluster drain-attest`
 
@@ -2189,7 +2193,7 @@ aether cluster drain-attest core-1 --confirm-gone
 The cluster refuses (nothing ended) while it shows that process live, or cannot tell which process the node runs (for example right after a leader change);
 a node that restarted, so that the leader has recorded a different process for it, is accepted without stopping it. If the process in fact still runs,
 the next drain may push at the same time. Exit codes: 0 ended, 3 the node has no open drain, 1 any other refusal (the process is shown live or not known,
-the drain changed while it was checked, or the node is not the leader) or failure, 64 a missing `--confirm-gone`.
+the drain changed while it was checked, or the node is not the leader) or failure, 2 a missing `--confirm-gone`.
 
 ### `aether cluster node-ids reserve`
 
@@ -2466,7 +2470,7 @@ aether cluster upgrade --version <version> [--wait] [--wait-timeout-minutes <N>]
 | Option | Description |
 |--------|-------------|
 | `--version` | Target version in X.Y.Z format |
-| `--wait` | Block until the run ends. Exit code `0` completed (with a warning on stderr when the run did not see every node upgraded), `1` aborted or paused (the reason is printed), `2` timed out (the run continues on the cluster) |
+| `--wait` | Block until the run ends. Exit code `0` completed (with a warning on stderr when the run did not see every node upgraded), `1` aborted or paused (the reason is printed), `7` timed out (the run continues on the cluster) |
 | `--wait-timeout-minutes` | Timeout for `--wait`, in minutes (default 180) |
 | `-o json` | Output raw JSON (`-o=<format>`; `--json` never existed — corrected 2026-08-09) |
 
@@ -2584,6 +2588,18 @@ aether cluster destroy --cluster=my-cluster --yes
 | `--keep-resources` | Skip cloud resource termination — remove the registry entry only |
 | `-q`, `--no-color`, `-o <format>`, `--field <field>` | Standard output controls |
 
+> **No bootstrap ledger (#4531).** What a cluster rented at its provider is recorded in the ledger of the machine that
+> bootstrapped it. Where there is none (a local or hand-registered cluster, or another machine), or it records nothing and names no Hetzner source, `destroy` looks for and
+> deletes nothing at the provider, says so, **keeps** the registry entry and exits `4` (`ExitCode.CLEANUP_FAILED`). Its
+> servers, if it rented any, carry the label `aether-cluster=<name>`: from a repository checkout, with `HCLOUD_TOKEN` set,
+> `tools/cloud-reaper.sh --cluster <name> --strict-cluster` lists them (Hetzner) and adding `--destroy` deletes them.
+> Without `--strict-cluster` the reaper also takes resources that carry `aether-node-id` and no cluster label, whichever
+> cluster they belong to. A cluster that answers is drained and shut down before this refusal; one that does not is
+> refused earlier with exit code `1`. To remove the entry, run `destroy` with `--keep-resources`, adding
+> `--force-undrained` when the cluster does not answer. With `--force-undrained` and without `--keep-resources`, against
+> a cluster that does not confirm its name and has no ledger, nothing is deleted, the entry is kept and the exit code
+> is `1`.
+
 Destroy takes every slice below its `minAvailable` floor by definition (it drains and shuts down every node without undeploying), so it sends `force=true` on every drain and shutdown request. The operator-drain slice floor (`aether nodes drain`, #1720) therefore never refuses it, and each node's breach is reported as a `slice-floor-breached-by-force` operator warning.
 
 The management API refuses a drain or a shutdown of the current leader or of the node handling the request (409; there is no way to stop a leader through it), so `destroy` cannot drain the leader. It reports that node as held (`leader held (<id>)` in the outcome line), sends it no shutdown, and does not treat the refusal as a failure: the teardown goes ahead and the leader's instance is deleted with the rest by the cloud cleanup, as for a node held for quorum. Any other refusal still stops the destroy unless `--force-undrained` is given.
@@ -2611,8 +2627,6 @@ Draining a whole cluster necessarily hits the disruption budget below the quorum
 **Losing the management endpoint (#1876).** `destroy` sends the node endpoint lookup, every drain, departure poll and shutdown through one management endpoint. When a request there gets no HTTP answer (connection refused, timeout, reset), it moves to the next node address recorded at bootstrap, prints which one it now uses, and stays there. `destroy` uses an address, the recorded endpoint included, only after the node there has answered with the cluster's own name. An address that does not answer, or answers with no name or another, is skipped; when none is left, `destroy` refuses before any drain or cloud deletion and lists what each address answered. A cluster whose committed configuration is missing or carries another name is therefore not drained: repair it, or accept an undrained teardown with `--force-undrained`. An HTTP answer to a request, including an error, is never retried on another node. A drain or shutdown that may already have been accepted before the failure, and is then refused, is judged by the node's lifecycle state. A draining node is waited for as drained; a node already gone is reported `departed`, not `drained`, and needs no shutdown; a shutdown of a node still draining is reported unconfirmed, as a failure, because an earlier drain leaves the same state. With no recorded addresses there is no other endpoint; the node serving the requests is then drained last, and `destroy` warns when it cannot tell which one that is. **Recovery** when no recorded address answers: the failed operations are listed, nothing is deleted and the registry entry is kept; re-run once the cluster answers, or accept an undrained teardown with `--force-undrained`.
 
 **What `--force-undrained` deletes.** If the cluster cannot confirm its name and list its nodes, `destroy` drains and shuts down nothing, says so, and goes on to cloud cleanup. That deletes the VMs the bootstrap ledger records and, on Hetzner, every other VM labelled `aether-cluster=<name>`: workers and healed nodes are never in the ledger. Before deleting by label, `destroy` lists each VM by name and address and marks the ones not in the cleanup ledger. **Limit: two clusters with the same name in one cloud account cannot be told apart by the label, so destroying one deletes the labelled VMs of both.** In that case, with no ledger under that name, this machine has no record of the cluster's servers and the provider is not asked: `destroy` says nothing was deleted, keeps the registry entry and exits non-zero. If the cluster was renamed, rename its `[clusters.<name>]` section in `~/.aether/clusters.toml` back to the old name (ledgers are kept by name in `~/.aether/clusters/`) and re-run. Check the provider console for its servers before `--keep-resources`: only if they are already gone, remove the entry with `--force-undrained --keep-resources`.
-
-**Limit: no ledger, cluster answering (#4531).** When the cluster does confirm its name and this machine has no bootstrap ledger for it (a hand-registered cluster, or one bootstrapped from another machine), `destroy` drains and shuts down its nodes, deletes no cloud resources, removes the registry entry and exits `0`. Find the servers in the provider console or with `tools/cloud-reaper.sh --cluster <name>`.
 
 **Limit: the address in use is not re-checked.** The name is checked before an address is first used, not before each request, so a node reassigned during a destroy can get a command if it accepts the API key. The name check itself sends the API key.
 
@@ -2935,9 +2949,16 @@ newly-violated partition — see `aether alerts active`.
 | Code | Meaning |
 |------|---------|
 | 0 | Success |
-| 1 | General error |
-| 2 | Invalid arguments |
-| 3 | Connection failed |
+| 1 | Error, an unreachable node included |
+| 2 | Usage: the command line was refused, by the parser or by the command's own validation |
+| 3 | Not found |
+| 4 | Cleanup failed or was not done |
+| 5 | Conflict |
+| 6 | Gone |
+| 7 | Timeout |
+| 8 | Cancelled: a confirmation was not given |
+
+One table for every command (#3942); no command returns another number.
 
 ## App HTTP Security Configuration
 
