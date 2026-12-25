@@ -231,7 +231,7 @@ test_reactivate_nodes() {
         echo "$running" | grep -qx "$drained_1" && still_running="$drained_1"
         echo "$running" | grep -qx "$drained_2" && still_running="${still_running} ${drained_2}"
         [ -z "$still_running" ] && break
-        sleep 3
+        sleep 3  # sleep-ok: poll interval of a loop with a deadline, waiting for the drained nodes to stop
     done
     if [ -n "$still_running" ]; then
         log_info "Drained node(s) still running after 120s: ${still_running} (drain grace longer than expected — proceeding)"

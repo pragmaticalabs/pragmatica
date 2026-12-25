@@ -3,7 +3,7 @@
 aether/aether-config/src/main/java/org/pragmatica/aether/config/ConfigLoader.java | 99 | node config (aether.toml); to move to ConfigKey handles
 aether/aether-config/src/main/java/org/pragmatica/aether/config/SharedTierConfig.java | 10 | [storage.<instance>.shared] sections of the node config
 aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/CloudCredentialSchema.java | 1 | [cloud.credentials] section of a parsed config
-aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/ClusterBootstrapConfigParser.java | 53 | cluster config parser
+aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/ClusterBootstrapConfigParser.java | 52 | cluster config parser
 aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/ClusterBootstrapConfigValidator.java | 6 | cluster config validation
 aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/CommunityPlacementParser.java | 5 | cluster config, community placement
 aether/aether-config/src/main/java/org/pragmatica/aether/config/cluster/CommunityPolicyParser.java | 6 | cluster config, community policy
