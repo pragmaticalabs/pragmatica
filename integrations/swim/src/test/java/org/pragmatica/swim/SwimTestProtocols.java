@@ -142,25 +142,13 @@ public final class SwimTestProtocols {
                                                          InetSocketAddress selfAddress,
                                                          Supplier<OwnerLifetime> lifetimes,
                                                          TimeSource timeSource) {
-        return swimProtocolOnTimeSource(config, transport, listener, selfId, selfAddress, id -> false, lifetimes, timeSource);
-    }
-
-    /// As above, with `transportConnected` as the node's view of its live transport links.
-    static Result<SwimProtocol> swimProtocolOnTimeSource(SwimConfig config,
-                                                         SwimTransport transport,
-                                                         SwimMembershipListener listener,
-                                                         NodeId selfId,
-                                                         InetSocketAddress selfAddress,
-                                                         Predicate<NodeId> transportConnected,
-                                                         Supplier<OwnerLifetime> lifetimes,
-                                                         TimeSource timeSource) {
         return Result.success(new SwimProtocol(config,
                                                transport,
                                                listener,
                                                selfId,
                                                selfAddress,
                                                () -> false,
-                                               transportConnected,
+                                               id -> false,
                                                SerialExecutor.quiescingSerialExecutor(),
                                                lifetimes,
                                                timeSource));
