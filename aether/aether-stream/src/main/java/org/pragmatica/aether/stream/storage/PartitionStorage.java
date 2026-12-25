@@ -52,7 +52,7 @@ public interface PartitionStorage extends AutoCloseable {
     Promise<Long> reclaimBefore(long floorOffset);
     /// Discards every record, sealed ones included, and begins the log again at `lowOffset`; resolves with the next offset, which is
     /// `lowOffset`. `lastEpoch` is the epoch of the record before it, none when the caller does not know one; `restartAt(0,
-    /// none())` is a full discard. A write not yet synced is not confirmed any more, and the cut generation moves on.
+    /// none(), orderedBy)` is a full discard. A write not yet synced is not confirmed any more, and the cut generation moves on.
     ///
     /// The caller does not append until the Promise has resolved. [AhsePartitionStorage] keeps the new start across a reopen; after
     /// a failure once the discard has begun it refuses appends, reads, seals, cuts and reclaims with
@@ -66,8 +66,7 @@ public interface PartitionStorage extends AutoCloseable {
     /// 2. committed retention has passed everything this copy holds; or
     /// 3. a full catch-up replaces the copy, after its removal from the in-sync set has been applied.
     ///
-    /// In all three the copy is outside the applied in-sync set, answers no probe and stays outside until the catch-up is done; a
-    /// node that merely reopens may never order it.
+    /// In all three the copy is outside the applied in-sync set, answers no probe and stays outside until the catch-up is done.
     ///
     /// The log is marked [LogMark.CatchUpUnfinished] with `orderedBy` from this call on, durably before the first byte goes, and
     /// across a reopen, until [#catchUpFinished]. While [#mark] answers a mark this copy is no ISR member and answers no probe: what
@@ -77,7 +76,8 @@ public interface PartitionStorage extends AutoCloseable {
     /// Why this log does not count as a copy of the partition, none when it does. A mark this build cannot read is a mark.
     Option<LogMark> mark();
     /// Removes the mark, durably on every durable tier before the Promise resolves: the caller has filled the log again from the
-    /// partition's records. A log without a mark succeeds too. No other member removes a mark.
+    /// partition's records. A log without a mark succeeds too. No other member removes a mark;
+    /// [#restartAt] replaces one, also one this build cannot read, with its own.
     ///
     /// [PartitionStorageError.MarkUnrecognized] refuses to remove a mark this build cannot read. After any other failure [#mark]
     /// still answers it, but a tier may hold the removal already, so a reopen may find the log without a mark.
