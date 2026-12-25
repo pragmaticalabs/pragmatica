@@ -1,4 +1,4 @@
-package conduit.persistence;
+package conduit.io.persistence;
 
 import java.util.List;
 

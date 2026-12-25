@@ -1,4 +1,4 @@
-package conduit.shared;
+package conduit.io.persistence;
 
 import org.pragmatica.aether.resource.db.PgSqlConnector;
 import org.pragmatica.lang.Option;
@@ -12,6 +12,7 @@ import conduit.persistence.ArticlePersistence;
 import conduit.persistence.ArticlePersistenceFactory;
 import conduit.persistence.TagPersistence;
 import conduit.persistence.TagPersistenceFactory;
+import conduit.shared.Views;
 import conduit.view.ArticleView;
 
 

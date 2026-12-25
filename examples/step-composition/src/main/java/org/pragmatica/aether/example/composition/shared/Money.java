@@ -7,6 +7,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Verify;
+import org.pragmatica.lang.parse.Number;
 import org.pragmatica.lang.utils.Causes;
 
 
@@ -32,7 +33,7 @@ public record Money(BigDecimal value) {
     }
 
     private static Result<BigDecimal> parseAmount(String raw) {
-        return Result.lift(_ -> INVALID_AMOUNT.apply(raw), () -> new BigDecimal(raw));
+        return Number.parseBigDecimal(raw).mapError(_ -> INVALID_AMOUNT.apply(raw));
     }
 
     @Override
