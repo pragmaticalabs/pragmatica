@@ -406,8 +406,7 @@ public interface ScheduledTaskManager {
         }
 
         private static boolean supersedes(ScheduledTaskStateValue row, ScheduledTaskStateValue own) {
-            return row.fireSeq() > own.fireSeq()
-                   || row.fireSeq() == own.fireSeq() && row.lateResolutions() > own.lateResolutions();
+            return row.fireSeq() > own.fireSeq() || row.fireSeq() == own.fireSeq() && row.lateResolutions() > own.lateResolutions();
         }
 
         /// One fire in flight: when it started, whether the operator was told a tick was skipped for it, and how it ended.
@@ -533,7 +532,8 @@ public interface ScheduledTaskManager {
         private static ScheduledTaskStateValue withMissingAnswer(ScheduledTaskStateValue own,
                                                                  ScheduledClaimStore.LateResolved late,
                                                                  UnaryOperator<ScheduledTaskStateValue> resolution) {
-            return own.lateResolutions() < late.resolved().lateResolutions()
+            return own.lateResolutions() < late.resolved()
+                                               .lateResolutions()
                    ? resolution.apply(own)
                    : own;
         }

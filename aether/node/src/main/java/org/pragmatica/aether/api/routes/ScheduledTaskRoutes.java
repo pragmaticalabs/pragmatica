@@ -350,9 +350,7 @@ public final class ScheduledTaskRoutes implements RouteSource {
 
     private Promise<ScheduledTaskInjectResponse> injectUnderClaim(ScheduledTask task, ScheduledTaskInjectRequest req) {
         var stateKey = injectStateKeyFor(task);
-        var previousExecutionMs = stateRegistry.stateFor(stateKey)
-                                               .map(ScheduledTaskStateValue::lastExecutionAt)
-                                               .or(0L);
+        var previousExecutionMs = stateRegistry.stateFor(stateKey).map(ScheduledTaskStateValue::lastExecutionAt).or(0L);
         var firedAt = System.currentTimeMillis();
 
         return invoker.invokeAwaitingCompletion(task.artifact(),
