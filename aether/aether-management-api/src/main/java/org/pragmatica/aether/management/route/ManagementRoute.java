@@ -81,6 +81,7 @@ public enum ManagementRoute {
     CLUSTER_OWNERSHIP_GET(GET, "/ownership", List.of("domain"), LOCAL),
     CLUSTER_STATUS(GET, "/cluster/status", List.of(), LEADER),
     CLUSTER_CONFIG_APPLY(POST, "/cluster/config", List.of(), taskGroup(DEPLOYMENT)),
+    CLUSTER_CONFIG_PREVIEW(POST, "/cluster/config/preview", List.of(), taskGroup(DEPLOYMENT)),
     CLUSTER_SCALE(POST, "/cluster/scale", List.of(), LEADER),
     // #1715: reserve `<source>-<role>-<n>` node ids from the committed per-(source, role) high-water; the leader commits the advance.
     CLUSTER_NODE_IDS_RESERVE(POST, "/cluster/node-ids/reserve", List.of(), LEADER),

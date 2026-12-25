@@ -20,6 +20,8 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.api.ManagementApiResponses.ApplyConfigRequest;
 import org.pragmatica.aether.api.ManagementServerError;
 import org.pragmatica.aether.api.ManagementApiResponses.ApplyConfigResponse;
+import org.pragmatica.aether.api.ManagementApiResponses.ApplyOutcome;
+import org.pragmatica.aether.api.ManagementApiResponses.DryRunResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.ScaleRequest;
 import org.pragmatica.aether.api.ManagementApiResponses.UpgradeRequest;
 import org.pragmatica.aether.config.cluster.ApplyRoute;
@@ -150,6 +152,122 @@ class ClusterConfigRoutesApplyTest {
             var result = apply(store, new ApplyConfigRequest(OPERATOR_TOML, 5, Option.none()));
 
             result.onFailure(cause -> fail(cause.message()));
+        }
+    }
+
+    /// #4480: a preview is its own request. It answers what an apply of the same request would do and stores nothing.
+    @Nested
+    class Preview {
+        @Test
+        void handlePreviewConfig_nothingStored_storesNothing() {
+            var store = new TestKVStore();
+            var answer = previewSucceeds(store, new ApplyConfigRequest(OPERATOR_TOML, 0, Option.none()));
+
+            assertThat(answer.outcome()).isEqualTo(ApplyOutcome.WOULD_STORE);
+            assertThat(answer.fromVersion()).isZero();
+            assertThat(answer.toVersion()).isEqualTo(1);
+            assertThat(store.get(ClusterConfigKey.CURRENT).isPresent()).isFalse();
+        }
+
+        @Test
+        void handlePreviewConfig_selfWrittenSeed_leavesTheSeed() {
+            var seed = bootstrapSeed();
+            var store = storeWith(seed);
+            var answer = previewSucceeds(store, new ApplyConfigRequest(OPERATOR_TOML, 1, Option.none()));
+
+            assertThat(answer.outcome()).isEqualTo(ApplyOutcome.WOULD_STORE);
+            assertThat(answer.toVersion()).isEqualTo(2);
+            assertThat(committedConfig(store)).isEqualTo(seed);
+        }
+
+        @Test
+        void handlePreviewConfig_realChanges_showsThePlanAndLeavesTheConfig() {
+            var committed = committedOperatorConfig(7);
+            var store = storeWith(committed);
+            // Removing no pool and adding no source: a pure count change needs the route an apply would send.
+            var answer = preview(store, new ApplyConfigRequest(SCALED_TOML, 7, Option.some(ApplyRoute.LEADER)));
+
+            assertThat(committedConfig(store)).isEqualTo(committed);
+            answer.onFailure(cause -> fail(cause.message()));
+            var plan = answer.map(DryRunResponse.class::cast).unwrap();
+
+            assertThat(plan.outcome()).isEqualTo(ApplyOutcome.WOULD_STORE);
+            assertThat(plan.fromVersion()).isEqualTo(7);
+            assertThat(plan.toVersion()).isEqualTo(8);
+            assertThat(plan.plannedChanges()).isNotEmpty();
+            assertThat(plan.changeCount()).isEqualTo(plan.plannedChanges().size());
+        }
+
+        @Test
+        void handlePreviewConfig_noDifference_answersUnchanged() {
+            var committed = committedOperatorConfig(7);
+            var store = storeWith(committed);
+            var answer = previewSucceeds(store, new ApplyConfigRequest(OPERATOR_TOML, 7, Option.none()));
+
+            assertThat(answer.outcome()).isEqualTo(ApplyOutcome.UNCHANGED);
+            assertThat(answer.toVersion()).isEqualTo(7);
+            assertThat(committedConfig(store)).isEqualTo(committed);
+        }
+
+        @Test
+        void handleApplyConfig_noDifference_answersUnchanged() {
+            var store = storeWith(committedOperatorConfig(7));
+            var answer = apply(store, new ApplyConfigRequest(OPERATOR_TOML, 7, Option.none()));
+
+            answer.onFailure(cause -> fail(cause.message()));
+            assertThat(answer.map(DryRunResponse.class::cast).unwrap().outcome()).isEqualTo(ApplyOutcome.UNCHANGED);
+        }
+
+        @Test
+        void handlePreviewConfig_refusedChange_answersTheRefusal() {
+            var committed = committedOperatorConfig(7);
+            var store = storeWith(committed);
+            var answer = preview(store, new ApplyConfigRequest(RENAMED_TOML, 7, Option.none()));
+
+            assertThat(answer.isFailure()).isTrue();
+            assertThat(committedConfig(store)).isEqualTo(committed);
+        }
+
+        @Test
+        void handlePreviewConfig_staleVersion_answersTheRefusal() {
+            var committed = committedOperatorConfig(7);
+            var store = storeWith(committed);
+            var answer = preview(store, new ApplyConfigRequest(SCALED_TOML, 6, Option.none()));
+
+            assertThat(answer.isFailure()).isTrue();
+            assertThat(committedConfig(store)).isEqualTo(committed);
+        }
+
+        /// The refusal an apply gives inside the store step, which a preview never reaches.
+        @Test
+        void handlePreviewConfig_unresolvableEventReplication_answersTheRefusal() {
+            var store = new TestKVStore();
+            var answer = preview(store, new ApplyConfigRequest(EVENTS_ABOVE_CORE_COUNT, 0, Option.none()));
+
+            assertThat(answer.isFailure()).isTrue();
+        }
+
+        private static final String EVENTS_ABOVE_CORE_COUNT = OPERATOR_TOML
+                                                            + """
+
+            [replication.cluster_events]
+            confirmation_factor = 5
+            """;
+
+        private static Result<Object> preview(TestKVStore store, ApplyConfigRequest request) {
+            var applier = ClusterConfigApplier.clusterConfigApplier(topologyManager(AUTO_HEAL_ON,
+                                                                                    NO_EXPLICIT_COMMUNITIES));
+
+            return ClusterConfigRoutes.clusterConfigRoutes(() -> nodeWith(store),
+                                                           applier)
+                                      .handlePreviewConfig(request)
+                                      .await();
+        }
+
+        private static DryRunResponse previewSucceeds(TestKVStore store, ApplyConfigRequest request) {
+            return preview(store, request).onFailure(cause -> fail(cause.message()))
+                          .map(DryRunResponse.class::cast)
+                          .unwrap();
         }
     }
 

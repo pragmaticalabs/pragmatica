@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.stream.Collectors;
 
 import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.cli.ExitCode;
@@ -26,7 +27,10 @@ import tools.jackson.databind.JsonNode;
 
 import static org.pragmatica.aether.management.route.ManagementRoute.CLUSTER_CONFIG_APPLY;
 import static org.pragmatica.aether.management.route.ManagementRoute.CLUSTER_CONFIG_GET;
+import static org.pragmatica.aether.management.route.ManagementRoute.CLUSTER_CONFIG_PREVIEW;
+import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
+import static org.pragmatica.lang.Option.some;
 import static org.pragmatica.lang.Result.success;
 
 
@@ -36,7 +40,7 @@ class ClusterApplyCommand implements Callable<Integer> {
     @Parameters(index = "0", description = "Path to aether-cluster.toml config file")
     private Path configFile;
 
-    @CommandLine.Option(names = "--dry-run", description = "Show planned changes without executing")
+    @CommandLine.Option(names = "--dry-run", description = "Ask the server what applying the file would do; nothing is stored")
     private boolean dryRun;
 
     @CommandLine.ParentCommand
@@ -84,21 +88,60 @@ class ClusterApplyCommand implements Callable<Integer> {
                                                  .asLong(0));
     }
 
+    /// A dry run is the preview request (#4480) with the body an apply would send, so the server answers for that apply.
     private Result<Integer> sendApplyRequest(String tomlContent, long expectedVersion) {
-        return buildApplyJson(tomlContent,
-                              dryRun
-                              ? 0
-                              : expectedVersion).flatMap(jsonBody -> ClusterHttpClient.post(CLUSTER_CONFIG_APPLY,
-                                                                                            jsonBody))
-                             .map(this::printResult);
+        return buildApplyJson(tomlContent, expectedVersion).flatMap(this::postRequest)
+                             .flatMap(this::printResult);
     }
 
-    private int printResult(String json) {
-        return OutputFormatter.printAction(json,
-                                           parent.outputOptions(),
-                                           dryRun
-                                           ? "Dry-run complete."
-                                           : "Applied successfully.");
+    private Result<String> postRequest(String jsonBody) {
+        return ClusterHttpClient.post(dryRun
+                                      ? CLUSTER_CONFIG_PREVIEW
+                                      : CLUSTER_CONFIG_APPLY,
+                                      jsonBody);
+    }
+
+    private Result<Integer> printResult(String json) {
+        return CliJson.mapper()
+                      .readTree(json)
+                      .map(response -> report(json, response));
+    }
+
+    private int report(String json, JsonNode response) {
+        return describe(response).map(message -> OutputFormatter.printAction(json,
+                                                                             parent.outputOptions(),
+                                                                             message))
+                       .or(() -> reportUnknown(json));
+    }
+
+    /// The message comes from the `outcome` the server answered with, never from the flags this command was run with.
+    private static Option<String> describe(JsonNode response) {
+        return switch (response.path("outcome")
+                               .asString("")) {
+            case "STORED" -> some("Configuration stored as version " + response.path("configVersion").asLong() + ".");
+            case "UNCHANGED" -> some("Nothing to change: the server found no difference from the stored configuration. Nothing was stored.");
+            case "WOULD_STORE" -> some(describePreview(response));
+            default -> none();
+        };
+    }
+
+    private static String describePreview(JsonNode response) {
+        var header = "Dry run: nothing was stored. A real apply would store version " + response.path("toVersion")
+                                                                                                .asLong()
+                   + ":";
+
+        return response.path("plannedChanges")
+                       .valueStream()
+                       .map(change -> "  " + change.asString())
+                       .collect(Collectors.joining(System.lineSeparator(),
+                                                   header + System.lineSeparator(),
+                                                   ""));
+    }
+
+    private static int reportUnknown(String json) {
+        System.err.println("Error: the server did not report what it did: " + json);
+
+        return ExitCode.ERROR;
     }
 
     /// R-WIRE (TS PR0): serialised by `JsonMapper`, so the cluster stores exactly the text read from the file.
