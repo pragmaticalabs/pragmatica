@@ -700,7 +700,7 @@ class AhsePartitionStorageRestartTest {
             var sealed = storage.seal(0L, 0L).await();
 
             assertAll(() -> assertThat(failureOf(sealed)).isInstanceOf(WalError.LogDamaged.class),
-                      () -> assertThat(storage.bounds().sealedOffset()).isEqualTo(0L),
+                      () -> assertThat(storage.bounds().sealedOffset()).as("past record 0").isEqualTo(1L),
                       () -> assertThat(Arrays.equals(Files.readAllBytes(file), bytes)).as("the log's bytes").isTrue(),
                       () -> assertThat(answeredOffsets(storage, 0L, 1)).containsExactly(0L),
                       () -> assertThat(answeredOffsets(storage, 2L, 2)).containsExactly(2L, 3L));
