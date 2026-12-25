@@ -4,12 +4,14 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Snapshot;
 import org.pragmatica.aether.deployment.membership.committed.Input;
@@ -82,6 +84,7 @@ public sealed interface Lifecycle {
         m.absentSince = PMap.empty(m.scans);
         Liveness.refresh(m, ctx);
         Liveness.joinSelf(m, ctx);
+        logActivation(m, ctx);
         m.auditDue = true;
         schedule(m,
                  ctx,
@@ -103,6 +106,24 @@ public sealed interface Lifecycle {
         Reconcile.request(m, ctx);
 
         return Warnings.clean(m, ctx);
+    }
+
+    /// #4509: the views an activation starts from, one line per `Rebuild`: a core that is counted but departed waits for its join.
+    @Contract
+    private static void logActivation(ClusterModel m, Ctx ctx) {
+        ctx.emit(new ClusterEffect.Log("cluster FSM activated, incarnation " + m.incarnation
+                                      + ": counted cores " + ids(m.seams.countedCores())
+                                      + ", ready " + m.seams.ready().map(Lifecycle::ids).or("unknown")
+                                      + ", departed " + ids(m.departed.toList())
+                                      + ", joined " + ids(m.joined.toList())));
+    }
+
+    private static String ids(Collection<NodeId> nodes) {
+        return nodes.stream()
+                    .map(NodeId::id)
+                    .sorted()
+                    .toList()
+                    .toString();
     }
 
     /// C17r (#2937): one synthesised removal input per id in local membership's current DEAD set, `NodeRemoved` for a core and
