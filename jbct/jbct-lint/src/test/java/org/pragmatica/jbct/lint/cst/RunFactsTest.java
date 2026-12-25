@@ -31,6 +31,33 @@ import static org.junit.jupiter.api.Assertions.fail;
 class RunFactsTest {
     private static final String BUSINESS = "[lint]\nmode = \"business\"\n";
     private static final String ROOTED = BUSINESS + "[project]\nbasePackage = \"com.example\"\n";
+    private static final String QUALIFIER = """
+        package com.example.db;
+        import org.pragmatica.aether.resource.db.SqlConnector;
+        import org.pragmatica.aether.slice.annotation.ResourceQualifier;
+        @ResourceQualifier(type = SqlConnector.class, config = "database.orders")
+        public @interface OrdersDb {}
+        """;
+    private static final String QUALIFIED_SLICE = """
+        package com.example.orders;
+        import com.example.db.OrdersDb;
+        import org.pragmatica.aether.resource.db.SqlConnector;
+        import org.pragmatica.aether.slice.annotation.Slice;
+        @Slice
+        interface Orders {
+            String find(String id);
+            static Orders orders(@OrdersDb SqlConnector db) {
+                var load = Load.load(db);
+                return id -> load.toString();
+            }
+            interface Load {
+                String run();
+                static Load load(SqlConnector db) {
+                    return () -> db.query();
+                }
+            }
+        }
+        """;
     private static final String REGISTER = """
         package com.example.register;
         import org.pragmatica.lang.UseCase;
@@ -132,6 +159,24 @@ class RunFactsTest {
         source(module, "main", "com.example.register", "Register.java", REGISTER);
         source(module, "main", "com.example.checkout", "Checkout.java", CHECKOUT);
         return module;
+    }
+
+    /// C-2527-SLICE: the run collects the qualifiers its own sources declare and hands them to every file, so a slice
+    /// using one of another file is read like a platform one.
+    @Test
+    void run_qualifierDeclaredInAnotherFile_isHonoured() throws IOException {
+        var module = module("qualified", ROOTED);
+
+        source(module, "main", "com.example.db", "OrdersDb.java", QUALIFIER);
+        source(module, "main", "com.example.orders", "Orders.java", QUALIFIED_SLICE);
+
+        var found = probed(plan(module), new Probe(), StructureRules.ALL).findings()
+                                                                         .stream()
+                                                                         .filter(finding -> finding.ruleId()
+                                                                                                   .equals("JBCT-IO-01"))
+                                                                         .toList();
+
+        assertEquals(List.of(), found);
     }
 
     /// I4: every row of the registry prints its line, in registry order, whatever it judged.

@@ -7,6 +7,7 @@ import org.pragmatica.jbct.config.JbctMode;
 import org.pragmatica.jbct.lint.Diagnostic;
 import org.pragmatica.jbct.lint.DiagnosticSeverity;
 import org.pragmatica.jbct.lint.LintContext;
+import org.pragmatica.jbct.parser.Java25Parser;
 import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.Test;
@@ -408,6 +409,158 @@ class IoReferenceRuleTest {
 
         assertEquals(List.of(), lines(declared, source));
         assertEquals(List.of(8), lines(rooted("com.acme"), source));
+    }
+
+    /// `SLICE` with one more line of imports: the parameter is on line 9, the body on line 10.
+    private static List<Integer> slice(LintContext context, String imports, String parameter, String body) {
+        return lines(context,
+                     SLICE.formatted(parameter, body)
+                          .replace("@Slice\n", imports + "\n@Slice\n"));
+    }
+
+    private static List<Integer> slice(String imports, String parameter, String body) {
+        return slice(rooted("com.acme"), imports, parameter, body);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"import org.pragmatica.lang.Option;", "import org.pragmatica.lang.*;"})
+    void sliceFactoryResourceParameter_wrappedByALibraryFactory_isFlagged(String imported) {
+        assertEquals(List.of(10),
+                     slice(imported,
+                           "@Sql SqlConnector db",
+                           "var held = Option.option(db); return id -> held.map(c -> c.query(id)).toString();"));
+    }
+
+    @Test
+    void sliceFactoryResourceParameter_wrappedByALibraryFactoryWrittenInFull_isFlagged() {
+        assertEquals(List.of(9),
+                     slice("@Sql SqlConnector db",
+                           "var held = org.pragmatica.lang.Option.option(db); return id -> held.toString();"));
+    }
+
+    @Test
+    void sliceFactoryResourceParameter_handedToAnInstanceMethodNamedLikeItsReceiver_isFlagged() {
+        assertEquals(List.of(9), slice("@Sql SqlConnector db", "return holder.holder(db);"));
+        assertEquals(List.of(9), slice("@Sql SqlConnector db", "return Load.load(1).load(db);"));
+    }
+
+    @Test
+    void sliceFactoryResourceParameter_insideAnArgumentExpression_isFlagged() {
+        assertEquals(List.of(9), slice("@Sql SqlConnector db", "var load = Load.load(wrap(db)); return id -> id;"));
+        assertEquals(List.of(9), slice("@Sql SqlConnector db", "var load = Load.load(x -> db); return id -> id;"));
+        assertEquals(List.of(9), slice("@Sql SqlConnector db", "var load = Load.load((db)); return id -> id;"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"import com.acme.other.LoadRows;",
+                            "import java.util.*;",
+                            "import com.acme.other.*;"})
+    void sliceFactoryResourceParameter_handedToAStepFactoryOfTheProject_isClean(String imported) {
+        assertEquals(List.of(),
+                     slice(imported,
+                           "@Sql SqlConnector db",
+                           "var rows = LoadRows.loadRows(db); return id -> rows.toString();"));
+    }
+
+    @Test
+    void sliceFactoryResourceParameter_handedToAStepFactoryWrittenInFullOrWithTypeArguments_isClean() {
+        assertEquals(List.of(),
+                     slice("@Sql SqlConnector db",
+                           "var rows = com.acme.other.LoadRows.loadRows(db); return id -> rows.toString();"));
+        assertEquals(List.of(),
+                     slice("@Sql SqlConnector db", "var load = Load.<String>load(db); return id -> load.toString();"));
+    }
+
+    @Test
+    void sliceFactoryResourceParameter_handedToTheFactorysOwnOverload_isClean() {
+        assertEquals(List.of(), slice("@Sql SqlConnector db", "return orders(db, 1);"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"import static com.acme.orders.LoadRows.loadRows;",
+                            "import static com.acme.orders.LoadRows.*;"})
+    void sliceFactoryResourceParameter_handedToAStaticallyImportedStepFactory_isClean(String imported) {
+        assertEquals(List.of(),
+                     slice(imported, "@Sql SqlConnector db", "var load = loadRows(db); return id -> load.toString();"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"import static org.pragmatica.lang.Option.option;",
+                            "import static org.pragmatica.lang.Option.*;"})
+    void sliceFactoryResourceParameter_handedToAStaticallyImportedLibraryFactory_isFlagged(String imported) {
+        assertEquals(List.of(10),
+                     slice(imported, "@Sql SqlConnector db", "var held = option(db); return id -> held.toString();"));
+    }
+
+    @Test
+    void sliceFactoryResourceParameter_declaredQualifierOnAnyCatalogType_callIsFlagged() {
+        var declared = rooted("com.acme").withResourceQualifiers(Set.of("com.acme.orders.OrdersDb"));
+
+        assertEquals(List.of(10),
+                     slice(declared,
+                           "import org.jooq.DSLContext;",
+                           "@OrdersDb DSLContext dsl",
+                           "return id -> dsl.fetch(id).toString();"));
+    }
+
+    @Test
+    void sliceFactoryResourceParameter_callAfterGreaterThan_isFlagged() {
+        assertEquals(List.of(9), slice("@Sql SqlConnector db", "return id -> String.valueOf(1 > db.count(id));"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"import com.acme.db.Databases; // @Databases.OrdersDb",
+                            "import com.acme.db.*; // @Databases.OrdersDb",
+                            "import com.acme.db.Databases.OrdersDb; // @OrdersDb"})
+    void sliceFactoryResourceParameter_nestedQualifierOfAnotherFile_isHonoured(String importAndUse) {
+        var declared = rooted("com.acme").withResourceQualifiers(Set.of("com.acme.db.Databases.OrdersDb"));
+        var use = importAndUse.substring(importAndUse.indexOf("// ") + 3);
+
+        assertEquals(List.of(),
+                     slice(declared,
+                           importAndUse,
+                           use + " SqlConnector db",
+                           "var load = Load.load(db); return id -> load.toString();"));
+    }
+
+    @Test
+    void declaredIn_nestedAnnotation_keepsTheOuterType() {
+        var source = """
+            package com.acme.db;
+            import org.pragmatica.aether.slice.annotation.ResourceQualifier;
+            public interface Databases {
+                @ResourceQualifier(type = String.class, config = "orders")
+                @interface OrdersDb {}
+            }
+            """;
+        var declared = new Java25Parser().parse(source)
+                                         .map(root -> ResourceQualifiers.declaredIn(root).toList())
+                                         .or(List.of());
+
+        assertEquals(List.of("com.acme.db.Databases.OrdersDb"), declared);
+    }
+
+    @Test
+    void sliceFactoryResourceParameter_nestedQualifierOfThisFile_isHonoured() {
+        var declared = rooted("com.acme").withResourceQualifiers(Set.of("com.acme.orders.Orders.OrdersDb"));
+        var source = SLICE.formatted("@OrdersDb SqlConnector db", "var load = Load.load(db); return id -> id;")
+                          .replace("    String find(String id);\n", "    @interface OrdersDb {}\n");
+
+        assertEquals(List.of(), lines(declared, source));
+    }
+
+    /// A qualifier the run does not see (declared in a dependency) is flagged; the workaround silences the factory.
+    @Test
+    void sliceFactoryResourceParameter_qualifierOfADependency_isFlagged_unlessTheFactorySuppresses() {
+        var imported = "import com.acme.shared.OrdersDb;";
+        var source = SLICE.formatted("@OrdersDb SqlConnector db", "var load = Load.load(db); return id -> id;")
+                          .replace("@Slice\n", imported + "\n@Slice\n");
+
+        assertEquals(List.of(9), lines(rooted("com.acme"), source));
+        assertEquals(List.of(),
+                     lines(rooted("com.acme"),
+                           source.replace("    static Orders orders(",
+                                          "    @SuppressWarnings(\"JBCT-IO-01\")\n    static Orders orders(")));
     }
 
     @Test
