@@ -1062,6 +1062,8 @@ the same absent-or-list rule; see the same section.
 
 > **`"applied"` means accepted, not deployed.** This response is written before allocation runs, and it is never updated with the outcome. `targetInstances`/`activeInstances`/`failedInstances` are a live snapshot of the deployment map taken at response time — typically all-zero for a fresh publish, since nothing has had time to activate yet. `statusUrl` points directly at [`GET /api/v1/blueprints/status/{id}`](#get-apiv1blueprintsstatusid); poll it for progress. If a blueprint stays `PENDING` past its expected time, fetch [`GET /api/v1/events`](#get-apiv1events) and match `details.artifact` yourself for `DEPLOYMENT_FAILED` to see the per-node failure reason (`details.reason`) and when it happened — under the default `ALL_OR_NOTHING` mode a failure rolls back the whole blueprint and removes it from the KV store entirely, but `statusUrl` now answers with the durable terminal outcome (`FAILED`/`ROLLED_BACK`, `cause`, `failingSlices`) rather than `404` (#759 Phase 2); the event feed is still the timeline of what happened on which node, not a replacement for that summary.
 
+**Known limit:** Wait for a publish to answer before starting a rolling update of the same application. Otherwise a slice both contain can go to the rolling update while the publish is rolled back, or can end up stopped; complete or roll back the rolling update, then publish again to repair it.
+
 ### GET /api/v1/blueprints
 
 List all published blueprints.
@@ -1272,6 +1274,8 @@ operator undid or baselined; see [Republish over an undo or baseline](#republish
   ]
 }
 ```
+
+**Known limit:** Wait for a publish to answer before starting a rolling update of the same application. Otherwise a slice both contain can go to the rolling update while the publish is rolled back, or can end up stopped; complete or roll back the rolling update, then publish again to repair it.
 
 #1564 — **`warnings` lists every deploy-time warning**, each by its TOML `field`, the `rule` (the warning's
 code) and the `message`; like `rejectedStreamBindings` it is omitted when empty. A warning never blocks
@@ -3178,6 +3182,8 @@ Start a new deployment.
 **Response:** Same as `GET /api/v1/deploy/{id}`.
 
 **Errors:** `500` when a slice of the blueprint belongs to an active rollout whose record cannot be read; the message names that rollout and ends with `end it with: rollback <id>`. Roll it back first.
+
+**Known limit:** Wait for a publish to answer before starting a rolling update of the same application. Otherwise a slice both contain can go to the rolling update while the publish is rolled back, or can end up stopped; complete or roll back the rolling update, then publish again to repair it.
 
 ### POST /api/v1/deploy/promote/{id}
 

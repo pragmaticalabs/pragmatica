@@ -11,7 +11,7 @@
   RollbackManagerAutoRollbackSafetyTest]
 - Two publishes at the same moment can both pass the check and both be stored; the cluster then deploys only the first and raises
   `blueprint-rejected` for the other. [verified: CrossBlueprintDependencyTest]
-- A new leader applies the same rule to what it reads from the store: the committed target names the owner, and where there is none, the blueprint
+- A new leader applies the same rule to what it reads from the store: the committed target names the owner, and where there is no target, the blueprint
   whose deployment opened first is the owner. It closes the deployment of a refused blueprint as failed with cause `blueprint-rejected`; the refused
   blueprint deploys nothing and declares no route, and removing it changes nothing of the owner's. Before, two blueprints that declared the same slice
   both claimed it after a leader change. [verified: CrossBlueprintDependencyTest]
@@ -19,7 +19,8 @@
   is open, and removes the apply record and the outcome of an ended one. [verified: CrossBlueprintDependencyTest]
 - No version of a blueprint is deleted while any version of it is being rolled out; the request is refused with 409.
   [verified: CrossBlueprintDependencyTest]
-- A publish that is under way when a rollout of another version starts no longer sends its slice target again. Before, it took a slice from the version rolled out,
-  and the end of its own apply then removed the target, which stopped the slice. [verified: CrossBlueprintDependencyTest]
+- A publish that is under way when a rollout of another version starts does not send its slice target again, so that the re-sent target cannot
+  replace the version being rolled out. [verified: CrossBlueprintDependencyTest]
+- A version that is only registered keeps no slice target when a deployment is rolled back to it. [verified: CrossBlueprintDependencyTest]
 - **Every slice target names its owning blueprint; recreate a cluster from before this change**, because its stored
   targets may name none.
