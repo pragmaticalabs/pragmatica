@@ -32,6 +32,7 @@ import org.pragmatica.consensus.topology.GenerationSnapshotSource;
 import org.pragmatica.consensus.topology.MembershipView;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.consensus.topology.TopologyObserver;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -130,7 +131,15 @@ class ClusterTopologyManagerAutoHealSourceTest {
     private final List<String> events = new CopyOnWriteArrayList<>();
     private final List<String> warningTexts = new CopyOnWriteArrayList<>();
     private final AtomicReference<Option<ClusterConfigValue>> committedConfig = new AtomicReference<>(Option.none());
+    private final AtomicReference<Option<Cause>> providerFailure = new AtomicReference<>(Option.none());
     private ClusterTopologyManager manager;
+
+    /// A provider's refusal whose log text says more than its client text.
+    private record ProviderRefused(String message, String clientMessage) implements Cause {
+        static ProviderRefused providerRefused(String message, String clientMessage) {
+            return new ProviderRefused(message, clientMessage);
+        }
+    }
 
     @BeforeEach
     void setUp() {
@@ -281,10 +290,23 @@ class ClusterTopologyManagerAutoHealSourceTest {
     }
 
     @Test
+    void providerRefusesTheReplacement_theRecordedFailureIsTheClientText() {
+        placeNode(FROM_SECOND, SECOND);
+        providerFailure.set(Option.some(ProviderRefused.providerRefused("refused: planted-config-value", "refused by the provider")));
+
+        heal(Option.some(FROM_SECOND));
+
+        assertThat(requests).as("the provider was asked").isNotEmpty();
+        assertThat(manager.lastProvisionFailure().map(ClusterTopologyManager.LastProvisionFailure::cause).or(""))
+            .contains("refused by the provider")
+            .doesNotContain("planted-config-value");
+    }
+
+    @Test
     void committedConfigurationHasAWrongTypedValue_theReplacementReasonNeverQuotesIt() {
         committedConfig.set(configHolding(TWO_CLOUD_SOURCES_TOML.replace("count = 2", "count = \"planted-config-value\"")));
 
-        assertThat(manager.sourceOfSourcelessNode(NodeRole.CORE).fold(org.pragmatica.lang.Cause::message, _ -> "<resolved>"))
+        assertThat(manager.sourceOfSourcelessNode(NodeRole.CORE).fold(Cause::message, _ -> "<resolved>"))
             .contains("does not parse")
             .doesNotContain("planted-config-value");
     }
@@ -416,6 +438,10 @@ class ClusterTopologyManagerAutoHealSourceTest {
             public Promise<InstanceInfo> createFrom(ProvisionRequest request) {
                 requests.add(request);
 
+                return providerFailure.get().map(Cause::<InstanceInfo>promise).or(() -> created(request));
+            }
+
+            private Promise<InstanceInfo> created(ProvisionRequest request) {
                 return Promise.success(new InstanceInfo(InstanceId.instanceId("native-" + requests.size()).unwrap(),
                                                         InstanceStatus.RUNNING,
                                                         List.of("127.0.0.1"),
