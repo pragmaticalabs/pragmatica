@@ -23,6 +23,7 @@ import org.pragmatica.aether.api.routes.NodeLifecycleRoutes;
 import org.pragmatica.aether.config.ApiKeyEntry;
 import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.aether.config.TimeoutsConfig.ForwardingTimeouts;
+import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
 import org.pragmatica.aether.http.AppHttpServer;
 import org.pragmatica.aether.http.HttpRouteRegistry;
 import org.pragmatica.aether.http.forward.HttpForwarder;
@@ -43,8 +44,11 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.TopologyEntry;
 import org.pragmatica.aether.slice.stream.StreamNamespacesService;
+import org.pragmatica.aether.stream.StreamPartitionManager;
+import org.pragmatica.aether.stream.StreamReadRouter;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupCoordinator;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupRegistry;
+import org.pragmatica.aether.stream.forward.StreamReadForwardMetrics;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
@@ -122,11 +126,11 @@ class ManagementRouteExactDispatchTest {
     private final TestKVStore store = new TestKVStore();
     private final ManageableNode node = mock(ManageableNode.class);
     private final MavenProtocolHandler maven = mock(MavenProtocolHandler.class);
-    private final List<ManagementServerImpl> servers = new ArrayList<>();
+    private final StreamPartitionManager partitionManager = StreamPartitionManager.streamPartitionManager(64 * 1024 * 1024);
 
     @AfterEach
-    void forget() {
-        servers.clear();
+    void closeStreams() {
+        partitionManager.close();
     }
 
     @Test
@@ -310,6 +314,15 @@ class ManagementRouteExactDispatchTest {
 
     private ManagementServerImpl server(Fn1<Result<ManagementRouter>, RouteSource[]> routerAssembly) {
         var appHttpServer = mock(AppHttpServer.class);
+        var topology = mock(ClusterTopologyManager.class);
+
+        when(topology.isAutoHealEnabled()).thenReturn(true);
+        when(node.streamReadRouter()).thenReturn(StreamReadRouter.streamReadRouter(partitionManager,
+                                                                                   Option.none(),
+                                                                                   Option.none(),
+                                                                                   SELF,
+                                                                                   (_, _) -> Option.none(),
+                                                                                   StreamReadForwardMetrics.NOOP));
 
         when(appHttpServer.httpRoutePublisher()).thenReturn(Option.none());
         when(node.self()).thenReturn(SELF);
@@ -318,7 +331,7 @@ class ManagementRouteExactDispatchTest {
         when(node.appHttpServer()).thenReturn(appHttpServer);
         when(node.httpRouteRegistry()).thenReturn(HttpRouteRegistry.httpRouteRegistry());
         when(node.taskGroupOwnerResolver()).thenReturn(HttpForwarder.UNASSIGNED_RESOLVER);
-        when(node.clusterTopologyManager()).thenReturn(Option.none());
+        when(node.clusterTopologyManager()).thenReturn(Option.some(topology));
         when(node.consumerGroupCoordinator()).thenReturn(ConsumerGroupCoordinator.noOp());
         when(node.consumerGroupRegistry()).thenReturn(ConsumerGroupRegistry.consumerGroupRegistry());
         when(node.streamNamespacesService()).thenReturn(StreamNamespacesService.inMemory());
@@ -359,8 +372,6 @@ class ManagementRouteExactDispatchTest {
                                               NodeLifecycleRoutes.SliceFloor.sliceFloor((_, _) -> List.of(),
                                                                                         OperatorWarningSink.logOnly()),
                                               routerAssembly);
-
-        servers.add(server);
 
         return server;
     }
