@@ -16,6 +16,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NetCodecs;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Functions;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -171,8 +172,10 @@ class QuicClusterStopOnceTest {
     }
 
     private static DatagramSocket silentSocket() {
-        return Result.lift(HeldPort::udp).fold(cause -> fail("bind: " + cause.message()),
-                                               socket -> socket);
+        Functions.ThrowingFn0<DatagramSocket> bind = HeldPort::udp;
+
+        return Result.lift(bind).fold(cause -> fail("bind: " + cause.message()),
+                                      socket -> socket);
     }
 
     /// A bound socket that never answers: the dial stays pending and owns one datagram channel.
