@@ -80,6 +80,28 @@ final class StreamsKvHarness {
         return accepted;
     }
 
+    /// One leader transaction that first writes `record` under the absent `recordKey`, then makes the [#step] under [#KEY].
+    boolean stepAfterRecord(StructuredKey recordKey, Object record, Option<Object> expected, Object replacement) {
+        var first = new KVCommand.Mutation<StructuredKey, Object>(recordKey, Option.none(), Option.option(record));
+        var second = new KVCommand.Mutation<StructuredKey, Object>(KEY, expected, Option.option(replacement));
+        var transaction = new KVCommand.LeaderTransaction<StructuredKey, Object>(KEY,
+                                                                                  "rec-" + sequence++,
+                                                                                  LEADER,
+                                                                                  List.of(),
+                                                                                  List.of(first, second));
+
+        return ((KVCommand.TransactionResult) store.process(store.createBatch(List.of(transaction))).getFirst()).accepted();
+    }
+
+    /// Commits `value` under the absent `key` in a leader transaction of its own.
+    boolean commit(StructuredKey key, Object value) {
+        return transact(List.of(), key, Option.none(), value);
+    }
+
+    Option<Object> stored(StructuredKey key) {
+        return store.get(key);
+    }
+
     /// Whether the side key of the LAST leader transaction with a side key was written.
     boolean sidePresent;
 
