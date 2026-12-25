@@ -1381,7 +1381,9 @@ aether scheduled-tasks trigger scheduling.cleanup com.example:my-slice:1.0.0 cle
 
 # Synchronously inject a task execution (dev-mode only — requires AETHER_INSECURE_DEV_MODE=true
 # on the target node). Returns previousExecutionMs + currentExecutionMs so integration tests
-# can assert strict monotonic advancement. Unblocks 08-resources scheduled-task assertions
+# can assert strict monotonic advancement, and outcome: "ran, outcome recorded", or
+# "ran, outcome not recorded" (the task ran but no state entry holds the run, so
+# currentExecutionMs is only the start of the run; injecting again runs it again). Unblocks 08-resources scheduled-task assertions
 # (RC1-blocker #16 in aether/docs/.internal/audits/integration-test-audit-2026-05-21.md §2.2).
 aether scheduled-tasks inject \
     --section scheduling.cleanup \
@@ -1577,6 +1579,11 @@ aether schema retry orders_db
 # Baseline at version 3
 aether schema baseline orders_db -v 3
 ```
+
+`undo` and `baseline` answer `409` when another write (a republish, an operator) changed the schema record after they read
+it; the stored record is kept and scripts already run stay applied. A migration record can stay `MIGRATING` when its status
+writes are not made (#4334): see the status-code contract of the Schema Management routes in the
+[Management API reference](management-api.md).
 
 ---
 
@@ -2732,7 +2739,7 @@ aether cluster revoke-key <keyId> [--immediate]
 | `--immediate` | Skip grace period, revoke immediately |
 
 The grace period never reaches past the expiry of the key. A repeated revocation takes the earlier of the end in the record it reads and the
-requested end. A revocation decided on a copy that is behind can replace a newer record.
+requested end. The store refuses a revocation that would move the end of validity later than the record held.
 
 ### `aether cluster list-keys`
 

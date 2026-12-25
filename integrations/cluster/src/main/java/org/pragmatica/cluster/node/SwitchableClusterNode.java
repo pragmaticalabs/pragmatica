@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.pragmatica.consensus.Command;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.rabia.CorrelationId;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -56,6 +57,12 @@ public final class SwitchableClusterNode<C extends Command> implements ClusterNo
     public Promise<Unit> stop() {
         return delegate.get()
                        .stop();
+    }
+
+    @Override
+    public SubmissionIds submissionIds() {
+        return delegate.get()
+                       .submissionIds();
     }
 
     @Override

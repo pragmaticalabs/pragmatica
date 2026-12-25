@@ -268,7 +268,11 @@ public final class Fsm2System {
                                                        nodeConfig.timings(),
                                                        translator.localOpCounter());
         var node = NodeFsmInterpreter.nodeFsmInterpreter(new NodeFsmInterpreter.Parts(NodeFsm.nodeFsm(nodeConfig,
-                                                                                                      System::currentTimeMillis),
+                                                                                                      System::currentTimeMillis,
+                                                                                                      () -> c.cluster()
+                                                                                                             .get()
+                                                                                                             .submissionIds()
+                                                                                                             .next()),
                                                                                       submitter,
                                                                                       snapshotter,
                                                                                       c.loaded(),

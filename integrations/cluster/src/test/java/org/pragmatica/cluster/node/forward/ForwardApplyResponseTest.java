@@ -9,17 +9,22 @@ import java.util.stream.Stream;
 
 import io.netty.buffer.Unpooled;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.cluster.state.kvstore.KvstoreCodecs;
+import org.pragmatica.cluster.state.kvstore.StaleSubmission;
+import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.ConsensusCodecs;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.rabia.CommittedOutcome;
 import org.pragmatica.consensus.rabia.RabiaCodecs;
+import org.pragmatica.consensus.rabia.SubmissionOutcome;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
+import org.pragmatica.utility.ULID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -27,8 +32,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// through the wire format.
 class ForwardApplyResponseTest {
     private static final NodeId CORE = NodeId.nodeId("core-1").unwrap();
+
+    private record Key(String name) implements StructuredKey {}
+
     private static final SliceCodec CODEC = SliceCodec.sliceCodec(FrameworkCodecs.frameworkCodecs(),
-                                                                  Stream.of(ConsensusCodecs.CODECS, RabiaCodecs.CODECS, ForwardCodecs.CODECS)
+                                                                  Stream.of(ConsensusCodecs.CODECS, RabiaCodecs.CODECS, KvstoreCodecs.CODECS, ForwardCodecs.CODECS)
                                                                         .<SliceCodec.TypeCodec<?>> flatMap(List::stream)
                                                                         .toList());
 
@@ -59,6 +67,15 @@ class ForwardApplyResponseTest {
         assertThat(ConsensusError.confirmsApplied(answerTo(unknown))).isFalse();
     }
 
+    /// Invariant: the refusal of the state machine arrives as the same refusal, with the stamp the worker has to mint above (#4334).
+    @Test
+    void staleSubmission_arrivesTyped_andConfirmsNothing() {
+        var refusal = StaleSubmission.staleSubmission(new Key("k"), ULID.ulidAbove(ULID.NIL, 5_000L), 7L);
+
+        assertThat(answerTo(refusal)).isEqualTo(refusal);
+        assertThat(ConsensusError.confirmsApplied(answerTo(refusal))).isFalse();
+    }
+
     /// Invariant: a plain error text is never read as applied, not even the text of an "already committed" cause.
     @Test
     void errorText_isNeverReadAsApplied() {
@@ -77,7 +94,7 @@ class ForwardApplyResponseTest {
     }
 
     private static Result<List<String>> answerWithOnly(CommittedOutcome outcome) {
-        return overTheWire(new ForwardApplyResponse<>(CORE, 1L, List.of("a"), Option.none(), Option.some(outcome), Option.none())).answer();
+        return overTheWire(new ForwardApplyResponse<>(CORE, 1L, List.of("a"), Option.none(), Option.some(new SubmissionOutcome(outcome, Option.none())), Option.none())).answer();
     }
 
     private static Cause answerTo(Cause cause) {

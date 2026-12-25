@@ -26,17 +26,22 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.ApiKeyKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyAuditValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ApiKeyValue;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite.Decision;
+import org.pragmatica.cluster.state.kvstore.EnsureWrite;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.routing.RouteSource;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.utils.SharedScheduler;
 
 import org.slf4j.Logger;
@@ -184,15 +189,19 @@ public final class ApiKeyRoutes implements RouteSource {
                                                                                                    audit)));
     }
 
-    /// Whether the store took the write, read from the result that carries the write's own id.
     private static Promise<Boolean> isAccepted(ManageableNode node,
                                                KVCommand.FencedWrite<AetherKey, AetherValue> write) {
         return node.<Object> apply(List.of(write))
-                   .map(results -> results.stream()
-                                          .filter(KVCommand.TransactionResult.class::isInstance)
-                                          .map(KVCommand.TransactionResult.class::cast)
-                                          .anyMatch(result -> result.transactionId()
-                                                                    .equals(write.transactionId()) && result.accepted()));
+                   .map(results -> isTaken(write, results));
+    }
+
+    /// Whether the store took the write, read from the result that carries the write's own id.
+    private static boolean isTaken(KVCommand.FencedWrite<AetherKey, AetherValue> write, List<Object> results) {
+        return results.stream()
+                      .filter(KVCommand.TransactionResult.class::isInstance)
+                      .map(KVCommand.TransactionResult.class::cast)
+                      .anyMatch(result -> result.transactionId()
+                                                .equals(write.transactionId()) && result.accepted());
     }
 
     /// Every credential this node ACCEPTS, from both of its two sources, each record naming which.
@@ -264,7 +273,6 @@ public final class ApiKeyRoutes implements RouteSource {
     ///
     /// The operator's route is the file: remove the declaration and restart the node. The message
     /// says so, because an error an operator cannot act on is a dead end.
-    @SuppressWarnings("unchecked")
     Promise<Object> handleRevokeKey(String keyId, RevokeKeyRequest request) {
         var origin = RequestOrigin.current();
         var node = nodeSupplier.get();
@@ -280,22 +288,85 @@ public final class ApiKeyRoutes implements RouteSource {
         }
 
         var value = (ApiKeyValue) existing.unwrap();
-        var gracePeriod = request.immediate()
-                          ? 0
-                          : request.gracePeriodMs();
-        var revoked = value.withRevoked(gracePeriod);
-        var write = keyWrite(key,
+
+        log.info("Revoking API key: keyId={}, immediate={}, gracePeriodMs={}",
+                 keyId,
+                 request.immediate(),
+                 request.appliedGraceMs());
+
+        return DecidedWrite.<AetherKey, ApiKeyValue, Revocation> decidedWrite(node::apply,
+                                                                              List.of(key),
+                                                                              ApiKeyValue.class,
+                                                                              held -> revocationOver(keyId,
+                                                                                                     request,
+                                                                                                     held.getFirst()))
+                           .submit(revocation(request, value))
+                           .mapError(cause -> revocationFailure(keyId, cause))
+                           .flatMap(outcome -> revocationAnswer(node, key, keyId, outcome, origin));
+    }
+
+    /// How a revocation's write ended.
+    private sealed interface Revocation {
+        /// The store took this request's write.
+        record Written(ApiKeyValue revoked) implements Revocation {}
+
+        /// The store's fence refused this request's write.
+        record Refused() implements Revocation {}
+
+        /// The key read back after a stale submission already ends no later than asked, so nothing more was written.
+        record AlreadyEnded(ApiKeyValue held) implements Revocation {}
+    }
+
+    /// The decision taken again from the committed key after a stale submission (#4334). [DecidedWrite] bounds the submissions.
+    private static Decision<AetherKey, Revocation> revocationOver(String keyId,
+                                                                  RevokeKeyRequest request,
+                                                                  Option<ApiKeyValue> held) {
+        return held.fold(() -> new Decision.GiveUp<>(new KeyNotFoundError(keyId)),
+                         value -> revocationOver(request, value));
+    }
+
+    private static Decision<AetherKey, Revocation> revocationOver(RevokeKeyRequest request, ApiKeyValue held) {
+        return endsNoLater(held, request.appliedGraceMs())
+               ? new Decision.Done<>(new Revocation.AlreadyEnded(held))
+               : revocation(request, held);
+    }
+
+    /// An expired key, or a revocation whose grace runs out within `graceMs` from now.
+    private static boolean endsNoLater(ApiKeyValue held, long graceMs) {
+        return ! held.isActive() && (!held.isRevoked() || held.revokedAt() + held.gracePeriodMs() - System.currentTimeMillis() <= graceMs);
+    }
+
+    private static Decision.Write<AetherKey, Revocation> revocation(RevokeKeyRequest request, ApiKeyValue value) {
+        var revoked = value.withRevoked(request.appliedGraceMs());
+        var write = keyWrite(ApiKeyKey.apiKeyKey(value.keyId()),
                              revoked,
-                             keyId + "-" + System.currentTimeMillis(),
-                             ApiKeyAuditValue.apiKeyAuditValue(keyId,
+                             value.keyId() + "-" + System.currentTimeMillis(),
+                             ApiKeyAuditValue.apiKeyAuditValue(value.keyId(),
                                                                ApiKeyAuditValue.ACTION_REVOKED,
                                                                request.operatorHint()));
 
-        log.info("Revoking API key: keyId={}, immediate={}, gracePeriodMs={}", keyId, request.immediate(), gracePeriod);
+        return new Decision.Write<>(List.of(write),
+                                    results -> isTaken(write, results)
+                                               ? new Revocation.Written(revoked)
+                                               : new Revocation.Refused());
+    }
 
-        return isAccepted(node, write).flatMap(accepted -> accepted
-                                                           ? revokedNow(keyId, revoked, origin)
-                                                           : heldState(node, key, keyId));
+    private static Cause revocationFailure(String keyId, Cause cause) {
+        return cause instanceof EnsureWrite.NotSettled
+               ? new RevocationRefusedError(keyId)
+               : cause;
+    }
+
+    private Promise<Object> revocationAnswer(ManageableNode node,
+                                             ApiKeyKey key,
+                                             String keyId,
+                                             Revocation outcome,
+                                             RequestOrigin origin) {
+        return switch (outcome) {
+            case Revocation.Written written -> revokedNow(keyId, written.revoked(), origin);
+            case Revocation.Refused _ -> heldState(node, key, keyId);
+            case Revocation.AlreadyEnded ended -> endedState(keyId, ended.held());
+        };
     }
 
     private Promise<Object> revokedNow(String keyId, ApiKeyValue revoked, RequestOrigin origin) {
@@ -310,10 +381,12 @@ public final class ApiKeyRoutes implements RouteSource {
         return node.kvStore()
                    .getTyped(key, ApiKeyValue.class)
                    .filter(held -> !held.isActive())
-                   .map(held -> Promise.<Object> success(new RevokeKeyResponse(keyId,
-                                                                               held.status(),
-                                                                               held.gracePeriodMs())))
+                   .map(held -> endedState(keyId, held))
                    .or(() -> new RevocationRefusedError(keyId).promise());
+    }
+
+    private static Promise<Object> endedState(String keyId, ApiKeyValue held) {
+        return Promise.success(new RevokeKeyResponse(keyId, held.status(), held.gracePeriodMs()));
     }
 
     /// The event names the key by id only; the hash never leaves the KV entry.
@@ -406,7 +479,13 @@ public final class ApiKeyRoutes implements RouteSource {
 
     record CreateKeyResponse(String keyId, String status) {}
 
-    record RevokeKeyRequest(boolean immediate, long gracePeriodMs, String operatorHint) {}
+    record RevokeKeyRequest(boolean immediate, long gracePeriodMs, String operatorHint) {
+        long appliedGraceMs() {
+            return immediate
+                   ? 0
+                   : gracePeriodMs;
+        }
+    }
 
     record RevokeKeyResponse(String keyId, String status, long gracePeriodMs) {}
 

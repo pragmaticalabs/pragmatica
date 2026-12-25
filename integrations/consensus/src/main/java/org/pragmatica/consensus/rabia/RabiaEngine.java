@@ -1210,6 +1210,7 @@ public class RabiaEngine<C extends Command> {
                                                                     new LinkedBlockingQueue<>(),
                                                                     new ThreadPoolExecutor.DiscardPolicy());
 
+    private final SubmissionIds submissionIds;
     private final ConcurrentNavigableMap<Id, Batch<C>> pendingBatches = new ConcurrentSkipListMap<>();
     /// #1117: LOCAL `System.nanoTime()` at which each batch in `pendingBatches` first arrived here, whether submitted
     /// by this node or learned from a peer. `Batch.timestamp` is the ORIGINATOR's `nanoTime`, whose origin differs per
@@ -1460,6 +1461,24 @@ public class RabiaEngine<C extends Command> {
     /// Default no-op consumer used by legacy constructors that do not wire a
     /// `consensusEventListener`. Marked `@Contract` because the void return is intentional
     /// (sink semantics).
+    /// An engine that takes its submission ids from `submissionIds`; everything else as in the constructor without it.
+    public RabiaEngine(TopologyManager topologyManager,
+                       ClusterNetwork network,
+                       StateMachine<C> stateMachine,
+                       ProtocolConfig config,
+                       SubmissionIds submissionIds) {
+        this(topologyManager,
+             network,
+             stateMachine,
+             config,
+             ConsensusMetrics.noop(),
+             false,
+             RabiaPersistence.inMemory(),
+             DEFAULT_PHASE_STALL_CHECK,
+             RabiaEngine::ignoreConsensusEvent,
+             submissionIds);
+    }
+
     @Contract
     private static void ignoreConsensusEvent(ConsensusEvent event) {}
 
@@ -1486,6 +1505,30 @@ public class RabiaEngine<C extends Command> {
                        RabiaPersistence<C> persistence,
                        TimeSpan phaseStallCheck,
                        Consumer<ConsensusEvent> consensusEventListener) {
+        this(topologyManager,
+             network,
+             stateMachine,
+             config,
+             metrics,
+             activationGated,
+             persistence,
+             phaseStallCheck,
+             consensusEventListener,
+             SubmissionIds.submissionIds(config.submissionClock()));
+    }
+
+    /// `submissionIds` is the node's one source of submission ids; everything on the node that submits takes it from [#submissionIds()].
+    public RabiaEngine(TopologyManager topologyManager,
+                       ClusterNetwork network,
+                       StateMachine<C> stateMachine,
+                       ProtocolConfig config,
+                       ConsensusMetrics metrics,
+                       boolean activationGated,
+                       RabiaPersistence<C> persistence,
+                       TimeSpan phaseStallCheck,
+                       Consumer<ConsensusEvent> consensusEventListener,
+                       SubmissionIds submissionIds) {
+        this.submissionIds = submissionIds;
         this.self = topologyManager.self().id();
         this.topologyManager = topologyManager;
         this.network = network;
@@ -2311,7 +2354,11 @@ public class RabiaEngine<C extends Command> {
     /// Submits `commands` once, under a submission id of its own. A caller that may retry mints the id itself and uses
     /// [#apply(CorrelationId, List)].
     public <R> Promise<List<R>> apply(List<C> commands) {
-        return apply(CorrelationId.randomCorrelationId(), commands);
+        return apply(submissionIds.next(), commands);
+    }
+
+    public SubmissionIds submissionIds() {
+        return submissionIds;
     }
 
     /// Submits `commands` under the caller's `submissionId` (#4333). A retry (same id, same commands) joins the attempt that
@@ -2394,7 +2441,7 @@ public class RabiaEngine<C extends Command> {
     @Contract
     @MessageReceiver
     public void handleSubmit(SubmitCommands<C> submitCommands) {
-        submitCommands(CorrelationId.randomCorrelationId(),
+        submitCommands(submissionIds.next(),
                        submitCommands.commands(),
                        _ -> {},
                        _ -> {});
@@ -2469,19 +2516,16 @@ public class RabiaEngine<C extends Command> {
     /// The answer waits for the state machine's pending notifications, as a commit's answer does: a caller that treats
     /// "applied" as success then reads its own write in every subscriber's view. When the state machine fails that wait (its
     /// delivery has stopped) the caller gets that cause instead: the write may never become visible here.
-    private void answerCommitted(Id batchId, CommittedOutcome outcome, Consumer<Cause> onRejected) {
-        var delivered = Promise.<Unit> promise()
-                               .onSuccessRun(() -> onRejected.accept(committedCause(batchId, outcome)))
-                               .onFailure(onRejected);
-
-        stateMachine.completeAfterDelivery(delivered, Unit.unit());
+    private void answerCommitted(Id batchId, SubmissionOutcome outcome, Consumer<Cause> onRejected) {
+        submissionIds.raiseTo(outcome);
+        failAfterDelivery(outcome.cause(self, batchId.id()),
+                          onRejected);
     }
 
-    private Cause committedCause(Id batchId, CommittedOutcome outcome) {
-        return switch (outcome) {
-            case APPLIED -> new ConsensusError.AlreadyCommitted(self, batchId.id(), outcome);
-            case UNKNOWN -> new ConsensusError.CommittedOutcomeUnknown(self, batchId.id());
-        };
+    private void failAfterDelivery(Cause cause, Consumer<Cause> onRejected) {
+        var delivered = Promise.<Unit> promise().onSuccessRun(() -> onRejected.accept(cause)).onFailure(onRejected);
+
+        stateMachine.completeAfterDelivery(delivered, Unit.unit());
     }
 
     /// A retry of a submission that is still pending here merges into its batch and keeps its place in the queue.
@@ -2797,6 +2841,7 @@ public class RabiaEngine<C extends Command> {
     }
 
     private void doHandleNewBatch(Batch<C> incoming) {
+        submissionIds.raiseTo(incoming.correlationIds());
         // #2011: a NewBatch trailing its slot's Decision must not put the committed batch back in the queue.
         committedLedger.unseen(incoming).onPresent(this::admitRemoteBatch);
     }
@@ -2821,7 +2866,7 @@ public class RabiaEngine<C extends Command> {
                                                                                proposed.id(),
                                                                                committed,
                                                                                committedLedger.outcomeOf(proposed)
-                                                                                              .or(CommittedOutcome.UNKNOWN))));
+                                                                                              .or(SubmissionOutcome.unknown()))));
         learnProposedBatch(proposed);
     }
 
@@ -3387,6 +3432,7 @@ public class RabiaEngine<C extends Command> {
         }
 
         syncResponses.put(response.sender(), response);
+        response.state().pendingBatches().forEach(batch -> submissionIds.raiseTo(batch.correlationIds()));
         if (!adoptIfThresholdMet()) {
             log.trace("Node {} received {} responses {}, not enough to proceed (live responders = {})",
                       self,
@@ -4309,6 +4355,8 @@ public class RabiaEngine<C extends Command> {
     /// NOTE: All nodes MUST process proposals regardless of active/dormant state.
     /// Rabia is leaderless — every node participates in every round.
     private void handlePropose(Propose<C> propose) {
+        // #4334: before any return, so a proposal put aside or refused still raises the mint floor.
+        submissionIds.raiseTo(propose.value().correlationIds());
         if (deferIfNewerEpoch(propose.sender(), propose.epoch(), propose)) {
             return;
         }
@@ -4756,20 +4804,30 @@ public class RabiaEngine<C extends Command> {
     @SuppressWarnings("unchecked")
     private void commitChanges(PhaseData<C> phaseData, Decision<C> decision) {
         log.trace("Node {} applies decision {}", self, decision);
-        var results = stateMachine.processCommitted(decision.value(),
-                                                    decision.phase().successor().value());
+        Result<List<Object>> outcome = stateMachine.applyCommitted(decision.value(),
+                                                                   decision.phase().successor().value());
+        var kept = outcome.fold(SubmissionOutcome::notApplied, _ -> SubmissionOutcome.applied());
         var decided = decision.value().correlationIds();
 
         stripSatisfied(decision.value().id(),
                        decided);
         committedLedger.record(decision.value().id(),
                                decided,
-                               CommittedOutcome.APPLIED);
+                               kept);
+        submissionIds.raiseTo(kept);
         for (var correlationId : decided) {
             Option.option(correlationMap.remove(PendingAnswer.pendingAnswer(decision.value().id(),
-                                                                            correlationId))).onPresent(promise -> stateMachine.completeAfterDelivery(promise,
-                                                                                                                                                     results));
+                                                                            correlationId))).onPresent(promise -> answerDecided(promise,
+                                                                                                                                outcome));
         }
+    }
+
+    /// The caller waiting on a decided slot gets the results of the applied batch, or the refusal that kept all of it from being applied
+    /// (#4334). Both wait for the pending notifications.
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private void answerDecided(Promise waiting, Result<List<Object>> outcome) {
+        outcome.onSuccess(results -> stateMachine.completeAfterDelivery(waiting, results))
+               .onFailure(refusal -> failAfterDelivery(refusal, waiting::fail));
     }
 
     /// Removes `satisfied` from the pending batch `batchId`; the batch leaves the queue only when no correlation id is left.
@@ -4826,6 +4884,9 @@ public class RabiaEngine<C extends Command> {
         }
 
         log.trace("Node {} received decision {}", self, decision);
+        // #4334: every applied batch passes here first, this node's own decisions included, so the mint floor is above its stamps
+        // before the store changes; a buffered or past decision raises it too.
+        submissionIds.raiseTo(decision.value().correlationIds());
         if ((decision.stateValue() != StateValue.V0 && decision.stateValue() != StateValue.V1) || (decision.stateValue() == StateValue.V1 && decision.value()
                                                                                                                                                      .commands()
                                                                                                                                                      .isEmpty() && decision.reconfiguration()

@@ -21,6 +21,8 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.StreamRegistryHolderValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.StreamRegistryValue;
 import org.pragmatica.cluster.node.ClusterNode;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite.Decision;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
@@ -166,14 +168,38 @@ public final class KvBackedStreamRegistry implements StreamRegistry {
             return StreamRegistryError.General.ALREADY_REGISTERED.result();
         }
 
-        return cluster.apply(registerCommands(entry,
-                                              cluster.self(),
-                                              System.currentTimeMillis()))
-                      .await(registerTimeout)
-                      .onFailure(cause -> log.warn("Stream registry register({}) consensus apply failed: {}",
-                                                   entry.address().asString(),
-                                                   cause.message()))
-                      .map(_ -> entry.withRefCount(1));
+        return DecidedWrite.<AetherKey, StreamRegistryValue, StreamRegistryEntry> decidedWrite(commands -> cluster.<Object> apply(commands),
+                                                                                               List.of(StreamRegistryKey.streamRegistryKey(entry.address())),
+                                                                                               StreamRegistryValue.class,
+                                                                                               held -> registerDecision(entry,
+                                                                                                                        held.getFirst()))
+                           .submit(registration(entry))
+                           .await(registerTimeout)
+                           .onFailure(cause -> log.warn("Stream registry register({}) consensus apply failed: {}",
+                                                        entry.address().asString(),
+                                                        cause.message()));
+    }
+
+    private Decision.Write<AetherKey, StreamRegistryEntry> registration(StreamRegistryEntry entry) {
+        return new Decision.Write<>(registerCommands(entry, cluster.self(), System.currentTimeMillis()),
+                                    _ -> entry.withRefCount(1));
+    }
+
+    /// #4334: the registration was refused as older than a newer write. A committed record is another node's registration and is never
+    /// written over, also when this node's mirror does not show it yet; only a record without a holder is, as in the first submission.
+    private Decision<AetherKey, StreamRegistryEntry> registerDecision(StreamRegistryEntry entry,
+                                                                      Option<StreamRegistryValue> held) {
+        return held.map(StreamRegistryValue::entry)
+                   .filter(registered -> !isLeftover(registered))
+                   .fold(() -> registration(entry),
+                         registered -> new Decision.GiveUp<>(new StreamRegistryError.RegisteredMeanwhile(registered)));
+    }
+
+    /// The record of a deleted stream: the mirror shows this very record, and no holder. A registration commits its holder with its record,
+    /// so a mirror that is behind shows neither.
+    private boolean isLeftover(StreamRegistryEntry registered) {
+        return visibleEntry(registered.address()).isEmpty() && rawEntry(registered.address()).filter(registered::equals)
+                                                                       .isPresent();
     }
 
     @Override

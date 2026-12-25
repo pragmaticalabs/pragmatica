@@ -41,6 +41,7 @@ import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.SubmissionRefusal;
 import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.http.routing.Handler;
 import org.pragmatica.http.routing.RequestContext;
@@ -587,7 +588,9 @@ class HttpRoutePublisherImpl implements HttpRoutePublisher {
     /// One submission, attempted up to `1 + CONSENSUS_MAX_RETRIES` times (#4333): every attempt carries the same submission
     /// id and the same commands, so an attempt that timed out and commits late cannot overwrite a later write.
     private Promise<Unit> applyWithRetry(List<KVCommand<AetherKey>> commands) {
-        return attemptApply(CorrelationId.randomCorrelationId(), commands, 0);
+        return attemptApply(cluster.submissionIds().next(),
+                            commands,
+                            0);
     }
 
     private Promise<Unit> attemptApply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands, int attempt) {
@@ -598,14 +601,19 @@ class HttpRoutePublisherImpl implements HttpRoutePublisher {
                                                   Promise::success));
     }
 
-    /// The results are not used here, so a cause that confirms the submission was applied is success. Any other cause,
-    /// an unknown outcome included, is retried.
+    /// The results are not used here, so a cause that confirms the submission was applied is success. A [SubmissionRefusal] is
+    /// the outcome itself (#4334): the same submission is refused every time. Any other cause, an unknown outcome included, is
+    /// retried.
     private Promise<Unit> afterFailedAttempt(Cause cause,
                                              CorrelationId submissionId,
                                              List<KVCommand<AetherKey>> commands,
                                              int attempt) {
-        return ConsensusError.confirmsApplied(cause)
-               ? Promise.unitPromise()
+        if (ConsensusError.confirmsApplied(cause)) {
+            return Promise.unitPromise();
+        }
+
+        return cause instanceof SubmissionRefusal
+               ? cause.promise()
                : retryApply(submissionId, commands, attempt);
     }
 

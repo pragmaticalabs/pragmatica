@@ -31,6 +31,7 @@ import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.lang.Option;
+import org.pragmatica.consensus.rabia.SubmissionIds;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.cluster.replica.ClientFixtures.incarnation;
@@ -63,7 +64,7 @@ class ReplicaFeedClientRelayTest {
         Worker(Mesh mesh, String name, ReplicaFeedLimits serverLimits) {
             id = NodeId.nodeId(name).unwrap();
             store = ClientFixtures.store();
-            applier = ReplicaApplier.replicaApplier(store, ReplicaClientLimits.DEFAULT.bufferBytes());
+            applier = ReplicaApplier.replicaApplier(store, ReplicaClientLimits.DEFAULT.bufferBytes(), SubmissionIds.submissionIds());
             readiness = ReplicaReadiness.replicaReadiness(mesh.nanos::get, applier::position, () -> true, () -> true, _ -> {}, ReplicaClientLimits.DEFAULT);
             client = ReplicaFeedClient.replicaFeedClient(id,
                                                          applier,

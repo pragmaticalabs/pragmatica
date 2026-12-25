@@ -14,6 +14,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.DhtPartitionOwnershipKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DhtPartitionOwnershipValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.StaleSubmission;
 import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.hlc.HlcClock;
@@ -25,6 +26,7 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.testing.PollUntil;
 import org.pragmatica.testlogging.LogCapture;
+import org.pragmatica.utility.ULID;
 import org.pragmatica.utility.react.ReactExecutor;
 
 import java.time.Duration;
@@ -557,6 +559,26 @@ class BootstrapRetryTimerTest {
         }
 
         assertThat(cluster.coreWrites()).as("the earlier mint and a full cap after the clear").isEqualTo(BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS + 1L);
+    }
+
+    /// A refused write (#4334) is decided again at once, within a bound; past the bound the timer takes it over (#4585), so a quiet
+    /// cluster still gets the record.
+    @Test
+    void refusedPastTheResubmissionBound_isRetriedOnTheTimer() {
+        var refused = 4;
+        var module = module();
+
+        cluster.failCoreWrites(refused,
+                               StaleSubmission.staleSubmission(DhtPartitionOwnershipKey.dhtPartitionOwnershipKey(BootstrapModule.CORE_PARTITION_ID),
+                                                               ULID.ulid(),
+                                                               1L));
+        module.onLeaderGained();
+        assertThat(cluster.coreWrites()).as("the first write and its bounded repeats").isEqualTo((long) refused);
+        assertThat(scheduler.pending()).as("the retry that takes over").hasSize(1);
+
+        scheduler.fireNext();
+
+        assertThat(committedCoreIncarnation()).isEqualTo(Option.some(INCARNATION));
     }
 
     /// Runs `step` with its core write left unanswered.

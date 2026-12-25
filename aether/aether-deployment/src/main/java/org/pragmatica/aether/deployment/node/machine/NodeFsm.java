@@ -9,7 +9,10 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.consensus.SubmissionRefusal;
 import org.pragmatica.consensus.rabia.CorrelationId;
+
+import static org.pragmatica.lang.Option.some;
 
 
 /// The node deployment state machine as a pure function (spec R-3.1.1): `step(model, input)` returns the next model and
@@ -23,8 +26,9 @@ public record NodeFsm(NodeFsmConfig config, LongSupplier wallClock, Supplier<Cor
     private static final String INPUTS_TOTAL = "aether_deployment_fsm_inputs_total";
     private static final String SUBMISSIONS_TOTAL = "aether_deployment_fsm_submissions_total";
 
-    public static NodeFsm nodeFsm(NodeFsmConfig config, LongSupplier wallClock) {
-        return new NodeFsm(config, wallClock, CorrelationId::randomCorrelationId);
+    /// `submissionIds` is the source of the cluster node the submissions go to (#4334): its ids are above every stamp that refused that node.
+    public static NodeFsm nodeFsm(NodeFsmConfig config, LongSupplier wallClock, Supplier<CorrelationId> submissionIds) {
+        return new NodeFsm(config, wallClock, submissionIds);
     }
 
     public long now() {
@@ -147,7 +151,27 @@ public record NodeFsm(NodeFsmConfig config, LongSupplier wallClock, Supplier<Cor
                : t.instance(artifact)
                   .write()
                   .fold(() -> Transition.transition(t.model()).ignoring(),
-                        write -> settledFor(t, artifact, write, settled));
+                        write -> settledFor(remembering(t, artifact, write, settled),
+                                            artifact,
+                                            write,
+                                            settled));
+    }
+
+    /// A refused submission is refused every time (#4334): no id from before the refusal is used again, and the write's list is not
+    /// sent again. The write is judged as after any failure: the applied mirror first, then the next attempt, whose probes submit a
+    /// batch built from the mirror.
+    private static Transition remembering(Transition t,
+                                          Artifact artifact,
+                                          InFlight write,
+                                          NodeFsmInput.WriteSettled settled) {
+        return isRefusal(settled.outcome())
+               ? t.update(artifact,
+                          rec -> rec.withWrite(some(write.withRefused(settled.correlation()))))
+               : t;
+    }
+
+    private static boolean isRefusal(NodeFsmInput.WriteOutcome outcome) {
+        return outcome instanceof NodeFsmInput.WriteOutcome.Failed failed && failed.cause() instanceof SubmissionRefusal;
     }
 
     /// The attempt's own settlement is judged; a probe resubmission's is metric-only (spec R-3.4.4): `Accepted` does nothing and

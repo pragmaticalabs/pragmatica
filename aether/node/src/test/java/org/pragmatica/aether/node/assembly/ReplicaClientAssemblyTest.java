@@ -320,7 +320,7 @@ class ReplicaClientAssemblyTest {
         var limits = org.pragmatica.cluster.replica.ReplicaClientLimits.DEFAULT;
         var core = NodeId.nodeId("core-1").unwrap();
         var client = org.pragmatica.cluster.replica.ReplicaFeedClient.replicaFeedClient(NodeId.nodeId("worker-1").unwrap(),
-                                                                                         org.pragmatica.cluster.replica.ReplicaApplier.replicaApplier(store, limits.bufferBytes()),
+                                                                                         org.pragmatica.cluster.replica.ReplicaApplier.replicaApplier(store, limits.bufferBytes(), org.pragmatica.consensus.rabia.SubmissionIds.submissionIds()),
                                                                                          readiness(true),
                                                                                          (_, _) -> {},
                                                                                          () -> followingACore

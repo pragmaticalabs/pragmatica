@@ -30,6 +30,7 @@ import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.VoteRound
 import org.pragmatica.consensus.rabia.RabiaProtocolMessage.Synchronous.VoteRound2;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
@@ -191,10 +192,10 @@ class LinearizableBarrierSlotBoundTest {
         }
 
         @Override
-        public <R> List<R> processCommitted(Batch<KVCommand<AetherKey>> batch, long nextSlot) {
+        public <R> Result<List<R>> applyCommitted(Batch<KVCommand<AetherKey>> batch, long nextSlot) {
             appliedBatches.incrementAndGet();
 
-            return super.processCommitted(batch, nextSlot);
+            return super.applyCommitted(batch, nextSlot);
         }
     }
 

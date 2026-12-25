@@ -26,6 +26,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DhtPartitionOwnershipValu
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.SubmissionRefusal;
 import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.Cause;
@@ -169,6 +170,9 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
     static final long NO_TERM = -1L;
     private static final int SEED_CORE_MIN = 3;
     private static final int SEED_CORE_MAX = 15;
+    /// How many new submissions may follow a refused core-ownership write (#4334). One is normally enough, because the refusal raises the
+    /// floor of this node's submission ids; past the bound a write that newer ones overtake every time goes to the retry timer.
+    private static final int MAX_RESUBMISSIONS = 3;
 
     @Contract
     @Override
@@ -277,7 +281,7 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
         var commandCount = batch.size();
 
         clusterNode.apply(List.copyOf(batch))
-                   .withFailure(cause -> onCoreWriteFailed(term, countedIn, cause))
+                   .withFailure(cause -> onCoreWriteFailed(term, countedIn, cause, MAX_RESUBMISSIONS))
                    .withSuccess(_ -> onLeaderChangeBootstrapCommitted(term, hasCore, provisional, commandCount));
     }
 
@@ -311,15 +315,16 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
             return;
         }
 
-        cluster.onPresent(clusterNode -> applyCoreBootstrapRetry(clusterNode, coreMembers, term));
+        cluster.onPresent(clusterNode -> applyCoreBootstrapRetry(clusterNode, coreMembers, term, MAX_RESUBMISSIONS));
     }
 
     @Contract
     private void applyCoreBootstrapRetry(ClusterNode<KVCommand<AetherKey>> clusterNode,
                                          Set<NodeId> coreMembers,
-                                         long term) {
+                                         long term,
+                                         int resubmissionsLeft) {
         planCoreBootstrap(coreMembers, term).filter(this::withinProvisionalCap)
-                         .onPresent(plan -> writeCoreBootstrap(clusterNode, plan, term));
+                         .onPresent(plan -> writeCoreBootstrap(clusterNode, plan, term, resubmissionsLeft));
     }
 
     private Option<CoreBootstrapPlan> planCoreBootstrap(Set<NodeId> coreMembers, long term) {
@@ -478,15 +483,40 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
         }
     }
 
+    /// A refused write (#4334) applied nothing and is decided again at once, within a bound. Every other failure, and a refusal past the
+    /// bound, is retried on the timer (#4585). Either way the failed mint gives its place under the provisional cap back.
     @Contract
-    private void onCoreWriteFailed(long term, Option<AtomicInteger> countedIn, Cause cause) {
+    private void onCoreWriteFailed(long term, Option<AtomicInteger> countedIn, Cause cause, int resubmissionsLeft) {
         countedIn.onPresent(AtomicInteger::decrementAndGet);
         if (!retryTimer.isCurrent(term)) {
             return;
         }
 
+        if (cause instanceof SubmissionRefusal && resubmissionsLeft > 0) {
+            log.info("Core DhtPartitionOwnership bootstrap is decided again: {}", cause.message());
+            react.get().react("bootstrap-resubmit", () -> decideCoreAgain(term, resubmissionsLeft - 1));
+
+            return;
+        }
+
         failureLog.failed(cause);
         scheduleCoreRetry(term);
+    }
+
+    /// The members, the epoch and the record are all read again, so a record that is right as it stands is left alone; the refused
+    /// command is never sent again. The term is read again too: the leadership can end, or the module stop, before this reaction runs.
+    @Contract
+    private void decideCoreAgain(long term, int resubmissionsLeft) {
+        if (!retryTimer.isCurrent(term) || !isLeaderSupplier.getAsBoolean()) {
+            log.info("Refused core DhtPartitionOwnership bootstrap is not decided again: this node no longer leads");
+
+            return;
+        }
+
+        cluster.onPresent(clusterNode -> applyCoreBootstrapRetry(clusterNode,
+                                                                 coreMembersSupplier.get(),
+                                                                 term,
+                                                                 resubmissionsLeft));
     }
 
     @Contract
@@ -613,7 +643,10 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
     }
 
     @Contract
-    private void writeCoreBootstrap(ClusterNode<KVCommand<AetherKey>> clusterNode, CoreBootstrapPlan plan, long term) {
+    private void writeCoreBootstrap(ClusterNode<KVCommand<AetherKey>> clusterNode,
+                                    CoreBootstrapPlan plan,
+                                    long term,
+                                    int resubmissionsLeft) {
         var capturedEpoch = leaderEpochSupplier.get();
 
         if (leaderEpochChanged(capturedEpoch)) {
@@ -633,7 +666,7 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
         var countedIn = countProvisionalMint(plan.provisional());
 
         clusterNode.apply(List.of(plan.command()))
-                   .withFailure(cause -> onCoreWriteFailed(term, countedIn, cause))
+                   .withFailure(cause -> onCoreWriteFailed(term, countedIn, cause, resubmissionsLeft))
                    .withSuccess(_ -> onCoreBootstrapCommitted(term,
                                                               plan.provisional()));
     }

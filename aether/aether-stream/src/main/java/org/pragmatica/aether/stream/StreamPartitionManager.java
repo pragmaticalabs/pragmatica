@@ -85,6 +85,9 @@ import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.utility.warning.OperatorWarnings;
 import org.pragmatica.cluster.node.ClusterNode;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite;
+import org.pragmatica.cluster.state.kvstore.DecidedWrite.Decision;
+import org.pragmatica.cluster.state.kvstore.EnsureWrite;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
@@ -2199,14 +2202,17 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// #1278 (ruling C): the destroyed life stops being this node's applied life at once, not when the asynchronous
     /// removal comes back, so a create that follows proposes a NEW life instead of adopting the one being removed.
     public Result<Unit> destroyStream(String streamName) {
-        entries.appliedConfigs().remove(streamName);
+        var applied = option(entries.appliedConfigs().remove(streamName));
 
         return option(streams.remove(streamName)).toResult(new StreamError.StreamNotFound(streamName))
-                     .flatMap(entry -> destroyEntry(streamName, entry));
+                     .flatMap(entry -> destroyEntry(streamName, applied, entry));
     }
 
-    private Result<Unit> destroyEntry(String streamName, StreamEntry entry) {
-        return closeAndRelease(entry).onSuccess(_ -> publishStreamConfigRemoval(streamName, some(entry.config())));
+    private Result<Unit> destroyEntry(String streamName, Option<StreamConfig> applied, StreamEntry entry) {
+        return closeAndRelease(entry).onSuccess(_ -> publishStreamConfigRemoval(streamName,
+                                                                                some(applied.or(entry.config())
+                                                                                            .incarnation()),
+                                                                                some(entry.config())));
     }
 
     /// #2627: the Remove joins the name's commit lane ([#inLane]), so it is submitted only after an in-flight
@@ -2214,8 +2220,8 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// longer commit first and leave that `Put` to re-hydrate a ghost stream. A `createStream` that follows queues
     /// behind this Remove the same way. `held` is the config of the entry this node dropped, none when it held no ring.
     @Contract
-    private void publishStreamConfigRemoval(String streamName, Option<StreamConfig> held) {
-        clusterNode.onPresent(node -> inLane(streamName, () -> applyRemoveCommand(node, streamName, held)));
+    private void publishStreamConfigRemoval(String streamName, Option<Long> destroyedLife, Option<StreamConfig> held) {
+        clusterNode.onPresent(node -> inLane(streamName, () -> applyRemoveCommand(node, streamName, destroyedLife, held)));
     }
 
     /// #3796: a destroy at a node that holds no ring for the stream. The caller has established, from the catalog, that the stream
@@ -2223,7 +2229,9 @@ public final class StreamPartitionManager implements AutoCloseable {
     /// down ([#onStreamConfigRemove], which also drops the applied life). Without a cluster node (minimal runtime) no removal is
     /// submitted, as in [#destroyStream].
     public Result<Unit> destroyUnmaterialized(String streamName) {
-        publishStreamConfigRemoval(streamName, none());
+        publishStreamConfigRemoval(streamName,
+                                   option(entries.appliedConfigs().get(streamName)).map(StreamConfig::incarnation),
+                                   none());
 
         return Result.unitResult();
     }
@@ -2300,12 +2308,39 @@ public final class StreamPartitionManager implements AutoCloseable {
                                          StreamConfig config,
                                          Fn2<Result<Unit>, StreamConfig, StreamConfig> rule) {
         return inLane(config.name(),
-                      () -> node.<Object> apply(putCommand(config))).await(COMMIT_TIMEOUT)
+                      () -> ensureLife(node, config).submit()).await(COMMIT_TIMEOUT)
                      .onFailure(cause -> log.debug("Failed to publish stream config for {}: {}",
                                                    config.name(),
                                                    cause.message()))
                      .mapError(_ -> StreamError.General.STREAM_CONFIG_COMMIT_FAILED)
-                     .flatMap(results -> proposalOutcome(config, results, rule));
+                     .flatMap(outcome -> createOutcome(config, outcome, rule));
+    }
+
+    /// #4334: another node's newer write of the config can commit first, and the applier then refuses this proposal as older before
+    /// the life fence judges it. The committed config is read instead: the wanted value is this proposal's own life.
+    private static EnsureWrite<AetherKey, StreamConfigValue> ensureLife(ClusterNode<KVCommand<AetherKey>> node,
+                                                                        StreamConfig config) {
+        return EnsureWrite.ensureWrite(commands -> node.<Object> apply(commands),
+                                       StreamConfigKey.streamConfigKey(config.name()),
+                                       () -> putCommand(config).getFirst(),
+                                       StreamConfigValue.class,
+                                       held -> held.config()
+                                                   .incarnation() == config.incarnation());
+    }
+
+    /// Another life committed first is a duplicate create, as when the life fence refuses this one; a fixed setting it changes is named
+    /// first, by the same `rule`. After a newer removal nothing is there, so [EnsureWrite] submits the life again.
+    private Result<Unit> createOutcome(StreamConfig config,
+                                       EnsureWrite.Outcome<StreamConfigValue> outcome,
+                                       Fn2<Result<Unit>, StreamConfig, StreamConfig> rule) {
+        return switch (outcome) {
+            case EnsureWrite.Outcome.Applied<StreamConfigValue> applied -> proposalOutcome(config,
+                                                                                           applied.results(),
+                                                                                           rule);
+            case EnsureWrite.Outcome.AlreadyHeld<StreamConfigValue>_ -> appliedLifeOutcome(config, rule);
+            case EnsureWrite.Outcome.Superseded<StreamConfigValue> superseded -> rule.apply(superseded.value().config(),
+                                                                                            config).flatMap(_ -> StreamError.General.STREAM_ALREADY_EXISTS.result());
+        };
     }
 
     /// #1278 (ruling B) and #2627: the consensus round resolving does not mean THIS proposal committed — the KV applier
@@ -2423,9 +2458,9 @@ public final class StreamPartitionManager implements AutoCloseable {
     private Promise<List<Object>> applyPutCommandAsync(ClusterNode<KVCommand<AetherKey>> node, StreamConfig config) {
         return node.<Object> apply(putCommand(config))
                    .onSuccess(results -> warnIfSettingRefused(config, results))
-                   .onFailure(cause -> log.debug("Async stream config publish for {} not yet committed: {}",
-                                                 config.name(),
-                                                 cause.message()));
+                   .onFailure(cause -> log.warn("Async stream config publish for {} not yet committed: {}",
+                                                config.name(),
+                                                cause.message()));
     }
 
     /// Recovery: FER -- the publish goes on into the committed stream, whose settings stand; the accept gate
@@ -2558,14 +2593,85 @@ public final class StreamPartitionManager implements AutoCloseable {
         abstract Result<Unit> republished();
     }
 
+    /// #4334: a newer write of the config, or of a checkpoint pointer removed with it, can commit first, and the applier then refuses the
+    /// whole removal as older. The committed config is read, and the removal is made again from it only while it holds the destroyed life
+    /// ([#removalDecision]). A node that never applied the config takes that life from the committed state before it submits.
     private Promise<Unit> applyRemoveCommand(ClusterNode<KVCommand<AetherKey>> node,
                                              String streamName,
+                                             Option<Long> destroyedLife,
                                              Option<StreamConfig> held) {
-        return node.apply(removeCommands(streamName, held))
-                   .onFailure(cause -> log.warn("Failed to publish stream config removal for {}: {}",
-                                                streamName,
-                                                cause.message()))
-                   .mapToUnit();
+        var known = committedConfigSource.committedConfig(streamName).orElse(held);
+
+        return destroyedLife.fold(() -> removeCommittedLife(node, streamName, known),
+                                  life -> submitRemoval(node,
+                                                        streamName,
+                                                        some(life),
+                                                        known))
+                            .onFailure(cause -> log.warn("Stream '{}' can still exist, its config removal did not commit: {}."
+                                                        + " To finish the removal, destroy it again",
+                                                         streamName,
+                                                         cause.message()));
+    }
+
+    /// The read is ordered by consensus, so it holds every config committed before it, also when this node's mirror is behind.
+    private Promise<Unit> removeCommittedLife(ClusterNode<KVCommand<AetherKey>> node,
+                                              String streamName,
+                                              Option<StreamConfig> known) {
+        return node.<Object> apply(List.of(new KVCommand.Get<>(StreamConfigKey.streamConfigKey(streamName))))
+                   .map(StreamPartitionManager::readConfig)
+                   .flatMap(committed -> submitRemoval(node,
+                                                       streamName,
+                                                       committed.map(StreamConfig::incarnation),
+                                                       committed.orElse(known)));
+    }
+
+    /// An answer that holds no config is "none committed": the removal still goes out, and a config that refuses it is left.
+    private static Option<StreamConfig> readConfig(List<Object> answers) {
+        return Option.from(answers.stream()
+                                  .filter(Option.class::isInstance)
+                                  .flatMap(answer -> ((Option<?>) answer).stream())
+                                  .filter(StreamConfigValue.class::isInstance)
+                                  .map(StreamConfigValue.class::cast)
+                                  .map(StreamConfigValue::config)
+                                  .findFirst());
+    }
+
+    private Promise<Unit> submitRemoval(ClusterNode<KVCommand<AetherKey>> node,
+                                        String streamName,
+                                        Option<Long> destroyedLife,
+                                        Option<StreamConfig> held) {
+        return DecidedWrite.<AetherKey, StreamConfigValue, Unit> decidedWrite(commands -> node.<Object> apply(commands),
+                                                                              List.of(StreamConfigKey.streamConfigKey(streamName)),
+                                                                              StreamConfigValue.class,
+                                                                              committed -> removalDecision(streamName,
+                                                                                                           destroyedLife,
+                                                                                                           committed.getFirst()))
+                           .submit(removal(streamName, held));
+    }
+
+    private Decision.Write<AetherKey, Unit> removal(String streamName, Option<StreamConfig> held) {
+        return new Decision.Write<>(removeCommands(streamName, held), _ -> unit());
+    }
+
+    /// Nothing there, or another life: the destroyed life is gone. The destroyed life again: a newer write won, so it is removed again, with
+    /// the pointers of the config as it is committed now. No destroyed life: none was committed before the removal, so this one is newer.
+    private Decision<AetherKey, Unit> removalDecision(String streamName,
+                                                      Option<Long> destroyedLife,
+                                                      Option<StreamConfigValue> committed) {
+        return committed.map(StreamConfigValue::config)
+                        .fold(() -> new Decision.Done<>(unit()),
+                              config -> destroyedLife.filter(life -> life == config.incarnation())
+                                                     .fold(() -> otherLifeLeft(streamName),
+                                                           _ -> removal(streamName,
+                                                                        some(config))));
+    }
+
+    /// The caller of the destroy was already answered, so the config that stays is only visible here.
+    private static Decision<AetherKey, Unit> otherLifeLeft(String streamName) {
+        log.info("Stream config removal for {}: the committed config holds another life than the destroyed one and stays",
+                 streamName);
+
+        return new Decision.Done<>(unit());
     }
 
     /// #1657: the checkpoint pointers of an entity log are removed in the batch that removes its config. A pointer is fenced to the
@@ -2596,16 +2702,14 @@ public final class StreamPartitionManager implements AutoCloseable {
                                                                                                             partition));
     }
 
-    /// The committed count, else the count of the entry this node dropped. With neither the config removal still goes out and the
+    /// The count of the committed config, else of the entry this node dropped. With neither the config removal still goes out and the
     /// pointers stay, named by the WARN.
-    private int partitionsToRemove(String streamName, Option<StreamConfig> held) {
-        return committedConfigSource.committedConfig(streamName)
-                                    .orElse(held)
-                                    .map(StreamConfig::partitions)
-                                    .onEmpty(() -> log.warn("Stream '{}' is removed but its partition count is not known on this node:"
-                                                           + " its checkpoint pointers stay",
-                                                            streamName))
-                                    .or(0);
+    private static int partitionsToRemove(String streamName, Option<StreamConfig> held) {
+        return held.map(StreamConfig::partitions)
+                   .onEmpty(() -> log.warn("Stream '{}' is removed but its partition count is not known on this node:"
+                                          + " its checkpoint pointers stay",
+                                           streamName))
+                   .or(0);
     }
 
     /// Test-only seam (#2972): called with the stream name at the start of [#onStreamConfigPut], before the stream is

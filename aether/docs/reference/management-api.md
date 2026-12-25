@@ -4123,6 +4123,11 @@ on a copy that is behind does not replace a newer record. When it is refused and
 `ACTIVE`, the answer reports that record's `status` and `gracePeriodMs`, and no audit entry is written. When the record
 still reads `ACTIVE`, the answer is `409 Conflict`: the key was not revoked.
 
+A revocation that reaches the store after a newer write of the key is refused whole and decided again from the committed
+record, at most 3 submissions in all. A record that is no longer `ACTIVE` and ends no later than asked is then the
+answer, with nothing written and no event. When every submission is refused this way, the answer is the same
+`409 Conflict`.
+
 **RBAC:** ADMIN
 
 **Only `source: "cluster"` keys can be revoked here.** Revocation commits a `REVOKED` record
@@ -5240,9 +5245,19 @@ All three fields are required. The `(section, artifact, method)` triple identifi
   "artifact": "com.example:my-slice:1.0.0",
   "method": "cleanup",
   "previousExecutionMs": 1710345600000,
-  "currentExecutionMs": 1710345605123
+  "currentExecutionMs": 1710345605123,
+  "outcome": "ran, outcome recorded"
 }
 ```
+
+`outcome` says whether the run was recorded in the task's state. It has two values, and both come with a successful response, because the task has run:
+
+| `outcome` | Meaning |
+|-----------|---------|
+| `ran, outcome recorded` | The task ran and its state entry holds the run. |
+| `ran, outcome not recorded` | The task ran and writing its state entry failed. No state entry holds this run; `currentExecutionMs` is when the run started. The node logs the cause at WARN. Calling `/inject` again runs the task again. |
+
+The statements below about what the state endpoints show after the call apply to `ran, outcome recorded`.
 
 `previousExecutionMs` is `0` when no prior state entry exists; otherwise it equals the `lastExecutionAt` value visible via `/api/v1/scheduled-tasks/state/{section}/{artifact}/{methodName}` immediately before the injection. `currentExecutionMs > previousExecutionMs` is guaranteed on success — tests may assert strict monotonic advancement without polling.
 
@@ -5651,6 +5666,7 @@ the database baseline already ran.
 > | `undo` against a target version with no matching `U<version>__*.sql` script in the artifact (#543) | `422 Unprocessable Entity` | ``Undo script not available for datasource '<name>' at version <version>`` — publish a blueprint revision carrying the missing script, or choose a target version the artifact can actually undo to |
 > | `undo` against a version whose recorded checksum no longer matches the script content (#543) | `422 Unprocessable Entity` | ``Checksum mismatch for datasource '<name>' at version <version>: expected <expected> but found <actual>`` — the migration script was edited after being applied; restore its original content, or baseline past the drifted version |
 > | `baseline` against a datasource with versioned migrations already applied past the requested version (#543) | `409 Conflict` | ``Baseline conflict for datasource '<name>': versioned migrations already applied up to version <existingVersion>`` — undo to the target version instead, or baseline at (or above) `<existingVersion>` |
+> | The schema record was changed by another write (a republish, an operator) after `undo` or `baseline` read it (`SchemaRecordMoved`, #1736) | `409 Conflict` | ``Schema record for datasource '<name>' was changed by another write (<stage>); the stored record was left as it is, check the schema status before trying again`` — `<stage>` says how far the operation got (after the database step it ends `the database undo already ran` or `the database baseline already ran`; those scripts stay applied). Read the schema status; repeat the operation if it is still wanted |
 > | A concurrent attempt already holds the in-process fence or the cluster-wide migration lock for the datasource (#543) | `409 Conflict` | ``Failed to acquire migration lock for datasource '<name>'`` — no operator action; retry once the in-flight attempt finishes and releases the lock |
 > | The schema version record declares a migration set but carries no artifact coordinates (#543) | `422 Unprocessable Entity` | ``Migration artifact unresolved for datasource '<name>' at version <version>: <declaredMigration>`` — publish a blueprint revision recording the artifact coordinates, or re-run baseline against the datasource's actual state |
 > | The resolved artifact holds no migration scripts for a datasource that declared them (#543) | `422 Unprocessable Entity` | ``Migration set unavailable for datasource '<name>' from artifact '<coords>' at version <version>`` — publish a blueprint revision whose artifact actually carries the declared migration scripts |
@@ -5668,6 +5684,14 @@ the database baseline already ran.
 > repository's current code, so they cannot yet surface through any route; a genuinely unmapped
 > failure, or either of these two should one day be wired up, still answers `500`.
 > [design intent — unverified]**
+>
+> **Limit (#4334): a migration record can stay `MIGRATING`.** A status write that the cluster refuses (as older than a
+> recorded write, for one) is submitted again from a fresh read, at most three submissions in all. When `COMPLETED` is not
+> recorded because all of them are refused or no core leader is committed, the record is written back to `PENDING` to be
+> dispatched again. If that write, or the `PENDING`/`FAILED` write after a failed attempt, is not made either, the record
+> stays `MIGRATING` and nothing in that leader's term dispatches it. A leader activation (a leader change, or the acting
+> leader resuming after a suspension) resets it to `PENDING` if its migration lock is absent or expired at that moment. The
+> leader reports such a record as the `schema-migration-stalled` operator event, which names what to do.
 >
 > **Two variants, `DatasourceOwnershipConflict` and `RepublishWouldReapply` (#834), are deliberately absent from this table** —
 > they are publish-time blueprint-validation checks (the first compares datasource *names* across blueprints, the second compares
@@ -6236,7 +6260,8 @@ Outcomes, by status:
 | Outcome | Status | Body |
 |---|---|---|
 | Created — config and catalog entry both committed | `200` | `{"name", "partitions", "status": "created"}` |
-| Already in the catalog (idempotent repeat, naming no partition count or the existing one) | `200` | `{"name", "partitions": <the existing count>, "status": "exists"}` |
+| Already in the catalog, or registered by another node while this create ran (idempotent repeat): the body names no partition count or the existing one, and declares no retention or the committed one | `200` | `{"name", "partitions": <the existing count>, "status": "exists"}` |
+| Already in the catalog, or registered by another node while this create ran, and the body declares a retention that differs from the committed one. The declaration is compared as a whole: naming only some of `maxAge`, `maxBytes`, `maxCount` differs from a committed retention that declares others | `409` | names both retentions; change retention through the stream declaration |
 | `partitions` differs from the existing stream's, whether the catalog holds it or only the engine does (a publish created it) | `409` | names `partitions` and both counts; nothing is registered. A body without `partitions` takes the existing count |
 | `name` missing | `400` | `Missing stream name` |
 | `name` is not a catalog address (a bare name such as `my-stream`) | `400` | names the `namespace:stream:version` form to retype — a bare name has no catalog address, so nothing could list, read or delete the stream it would mint |
@@ -6522,9 +6547,12 @@ POST /api/v1/streams/{namespace}/{stream}/{version}
 
 **Auth:** OPERATOR_AND_ABOVE. Materializes the stream under the address's engine key and registers
 an `OPERATOR` catalog entry (`aether stream create`). Idempotent: an already-registered address
-reports `"exists"`. Optional body `{"partitions": <int>}`: a count other than the existing stream's is refused with
+reports `"exists"` unless the body is refused as described here, and a create that loses to another node's registration of the
+same address is answered the same way. Optional body `{"partitions": <int>}`: a count other than the existing stream's is refused with
 `409 Conflict` naming both, also when the engine holds the stream and the catalog does not yet (a publish created it), and
-nothing is registered; a body without it takes the existing count. An address whose engine key carries a
+nothing is registered; a body without it takes the existing count. A body that declares a retention (`maxAge`, `maxBytes`,
+`maxCount`) differing from the one an already-registered address committed is refused with `409 Conflict` naming both; a body
+naming none of the three declares nothing. An address whose engine key carries a
 reserved stream-kind prefix — a `topic` or `entity` namespace — is refused with `400 Bad Request`
 before anything is materialized or registered; see
 [Reserved stream-name prefixes](#reserved-stream-name-prefixes-400). A `system`-namespace address
