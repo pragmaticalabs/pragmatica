@@ -119,10 +119,5 @@ class PinnedSessionBoundTest {
         public DatabaseConnectorConfig config() {
             return config;
         }
-
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.success(true);
-        }
     }
 }

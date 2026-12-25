@@ -121,21 +121,24 @@ public final class StorageFactory {
     private static final org.pragmatica.lang.io.TimeSpan DHT_MARKER_TIMEOUT = timeSpan(30).seconds();
 
     /// #1052: delay between marker-check attempts that could not complete: 1 s, doubling, capped at
-    /// 30 s, jittered. It starts fast because a joining node's ring usually converges within seconds. The
-    /// 30 s cap keeps a node that has waited out a long convergence at most one cap behind the ring once
-    /// it answers. Jitter spreads replacements that joined together.
+    /// 5 s, jittered. It starts fast because a joining node's ring usually converges within seconds.
+    /// #4664: nothing wakes the retry when the marker becomes readable, so the cap is how long a node can
+    /// stay not-ready after that. It is 5 s because an attempt is one barrier and one small read, cheap enough to repeat
+    /// that often. Jitter spreads replacements that joined together.
     ///
     /// No give-up bound, deliberately. Giving up could only mean exiting, and exiting is not safer than
     /// waiting: the tier stays gated (#858 C1/#874) and the node stays not-ready, so a node that never
     /// verifies serves nothing DHT-backed and says so on `/health/ready`. Exiting would only take a
     /// node out of a cluster that is already short (#1052's docker repro). The one outcome that
     /// warrants stopping is a definite refusal, and that is a [Cause.Terminal] cause, not a count.
-    private static final BackoffStrategy DHT_MARKER_RETRY_BACKOFF = BackoffStrategy.exponential()
-                                                                                   .initialDelay(timeSpan(1).seconds())
-                                                                                   .maxDelay(timeSpan(30).seconds())
-                                                                                   .factor(2.0)
-                                                                                   .withJitter();
+    static final BackoffStrategy DHT_MARKER_RETRY_BACKOFF = BackoffStrategy.exponential()
+                                                                           .initialDelay(timeSpan(1).seconds())
+                                                                           .maxDelay(timeSpan(5).seconds())
+                                                                           .factor(2.0)
+                                                                           .withJitter();
 
+    /// #4664: a waiting check logs its first failed attempt and then every this many at WARN.
+    private static final int MARKER_ATTEMPTS_PER_WARN = 12;
     /// #1052: the stop signal for callers that own no node lifecycle (tests, [#verifyKvMarker]'s
     /// two-argument entry point). `AetherNode` passes its `PeriodicTasks` cancellation instead.
     private static final BooleanSupplier NEVER_STOPPED = () -> false;
@@ -2119,13 +2122,14 @@ public final class StorageFactory {
                : attemptAndReport(kv, check, attemptTimeout, pass, attempt, withinInfoWindow);
     }
 
-    /// #1052: one WARN per failed attempt (INFO for a namespace not yet in a remote backup while
-    /// [#MARKER_NOT_BACKED_UP_INFO_WINDOW] lasts), naming the instance and the attempt number (1-based, counted per
-    /// [#verifyKvMarker] call -- core `Retry` does not hand its attempt index to the operation). The rate is bounded by
-    /// [#DHT_MARKER_RETRY_BACKOFF]: at most one line per 30 s per instance once the backoff has reached its cap. core
-    /// `Retry` logs per-attempt progress only at DEBUG (#718), which would leave a node that is not ready silent at the
-    /// default level. Emitted through this class's SLF4J logger (onto log4j2 in the node), not `System.Logger` (#1077), so
-    /// it reaches the node's appenders and `StorageFactoryKvMarkerRetryTest` can capture it.
+    /// #1052: a failed attempt is logged with the instance and the attempt number (1-based, counted per
+    /// [#verifyKvMarker] call -- core `Retry` does not hand its attempt index to the operation): WARN for the first and for
+    /// every [#MARKER_ATTEMPTS_PER_WARN]th, DEBUG for the others (#4664), about one WARN a minute per instance at the
+    /// backoff cap (an INFO line per attempt for a namespace not yet in a remote backup while
+    /// [#MARKER_NOT_BACKED_UP_INFO_WINDOW] lasts). core `Retry` logs per-attempt progress only at DEBUG (#718), which would
+    /// leave a node that is not ready silent at the default level. Emitted through this class's SLF4J logger (onto log4j2 in
+    /// the node), not `System.Logger` (#1077), so it reaches the node's appenders and `StorageFactoryKvMarkerRetryTest` can
+    /// capture it.
     private static Promise<Unit> attemptAndReport(EncryptionMarkerKv kv,
                                                   EncryptionMarkerCheck check,
                                                   org.pragmatica.lang.io.TimeSpan attemptTimeout,
@@ -2171,11 +2175,7 @@ public final class StorageFactory {
     }
 
     private static void warnMarkerAttemptFailed(EncryptionMarkerCheck check, int attempt, Cause cause) {
-        log.warn("DHT encryption-marker check attempt {} for instance '{}' did not complete: {} "
-                + "(operations on its DHT tier stay gated and the node stays not-ready until the check completes)",
-                 attempt,
-                 check.instanceName(),
-                 cause.message());
+        logMarkerAttemptFailed(check, attempt, cause);
         if (!cause.isTerminal()) {
             check.degrade()
                  .degraded(OperatorWarningCode.STORAGE_DHT_MARKER_UNVERIFIED,
@@ -2183,6 +2183,17 @@ public final class StorageFactory {
                            check.instanceName(),
                            attempt,
                            cause);
+        }
+    }
+
+    private static void logMarkerAttemptFailed(EncryptionMarkerCheck check, int attempt, Cause cause) {
+        var line = "DHT encryption-marker check attempt {} for instance '{}' did not complete: {} "
+                 + "(operations on its DHT tier stay gated and the node stays not-ready until the check completes)";
+
+        if (attempt == 1 || attempt % MARKER_ATTEMPTS_PER_WARN == 0) {
+            log.warn(line, attempt, check.instanceName(), cause.message());
+        } else {
+            log.debug(line, attempt, check.instanceName(), cause.message());
         }
     }
 

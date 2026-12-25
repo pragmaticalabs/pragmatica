@@ -8,6 +8,7 @@ import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.utils.Time;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -189,7 +190,7 @@ class ClosedNodeAnswersTest {
     /// The production start of a drain: the departure push closes the storage before anything else.
     private void depart(NodeId id) {
         members.get(id).rebalancer()
-               .pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + timeSpan(1).seconds().nanos()),
+               .pushOnDeparture(DepartureWindow.departureWindow(Time.nanos() + timeSpan(1).seconds().nanos()),
                                 DeparturePushes.tuningFor(timeSpan(500).millis()),
                                 () -> Set.of(id),
                                 (_, _) -> {});

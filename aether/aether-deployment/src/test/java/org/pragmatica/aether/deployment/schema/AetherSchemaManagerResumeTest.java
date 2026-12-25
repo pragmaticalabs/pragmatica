@@ -430,11 +430,6 @@ class AetherSchemaManagerResumeTest {
         }
 
         @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.success(true);
-        }
-
-        @Override
         public Promise<Integer> update(String sql, Object... params) {
             return applyUpdate(sql.strip(), params);
         }
