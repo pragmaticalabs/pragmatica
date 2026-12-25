@@ -99,4 +99,19 @@ class KafkaErrorTest {
         assertThat(cause.source().isPresent()).isTrue();
         assertThat(cause.message()).doesNotContain("big");
     }
+
+    @Test
+    void message_retriable_namesTheClientClassWithoutItsText() {
+        assertThat(KafkaError.fromOperation(new TimeoutException("secret-value")).message()).isEqualTo("Kafka operation failed, retriable: TimeoutException");
+    }
+
+    @Test
+    void message_outcomeUnknown_namesTheClientClassWithoutItsText() {
+        assertThat(KafkaError.fromSend(new DisconnectException("secret-value")).message()).isEqualTo("Kafka produce outcome unknown: DisconnectException");
+    }
+
+    @Test
+    void message_fatal_namesTheClientClassWithoutItsText() {
+        assertThat(KafkaError.fromSend(new AuthenticationException("secret-value")).message()).isEqualTo("Kafka operation failed, fatal: AuthenticationException");
+    }
 }

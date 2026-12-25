@@ -1,0 +1,2 @@
+### Fixed (2026-12-25 — #4690: a failed Kafka operation did not say what failed)
+- **`KafkaError.message()` now ends with the class of the client's exception** (for example `Kafka produce outcome unknown: TimeoutException`), so a caller that only logs the message learns what happened. The exception's text is left out, because it can quote configuration values; it stays in `source()`. [verified: `KafkaErrorTest`]
