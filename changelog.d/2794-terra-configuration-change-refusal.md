@@ -1,0 +1,2 @@
+### Changed (2026-12-24 — #2794: Terra refuses configuration change delivery and names the alternative)
+- **`ctx.config().watched(...)` now fails on Terra** (#2794). It used to succeed and hand back a value that never changed. It now returns a refusal naming the alternative, restart the instance after a configuration change; a slice that relies on `Watched`/`Live` fails at construction. Plain reads are unchanged. The compile-time refusal of configuration callbacks names the same alternative.

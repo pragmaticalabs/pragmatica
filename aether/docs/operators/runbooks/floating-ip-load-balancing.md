@@ -268,7 +268,8 @@ the windows above, not when it shows some successes.
 - `/health/live` and `/health/ready` are on the **management** port (8080), not the app port, and
   are per node.
 - **#1869:** `/health/ready` stays `UP` while a node drains, even though its app port answers 503
-  for up to the 30 s drain grace. Until #1869 is fixed, do not use `/health/ready` to decide whether a
+  for up to the drain grace (30 s, or 5 s on a worker that lost every core). Until #1869 is fixed, do not
+  use `/health/ready` to decide whether a
   node can take traffic. Use the leader's view instead: `GET /api/v1/nodes/lifecycle`
   (SYNCING / READY / DRAINING). That view is the one the cluster itself uses to move IPs.
 - An external monitor probing a pool IP measures the holder of that moment. Pair it with the

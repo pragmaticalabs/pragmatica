@@ -2388,7 +2388,9 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
                                      "actualRole",
                                      event.actualRole(),
                                      "requiredRole",
-                                     event.requiredRole())));
+                                     event.requiredRole(),
+                                     "requestId",
+                                     event.requestId())));
     }
 
     @Contract
@@ -2401,7 +2403,9 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
                                                      "transition",
                                                      event.transition(),
                                                      "requestedBy",
-                                                     event.requestedBy())));
+                                                     event.requestedBy(),
+                                                     "requestId",
+                                                     event.requestId())));
     }
 
     @Contract
@@ -2416,7 +2420,9 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
                                       "action",
                                       event.action(),
                                       "requestedBy",
-                                      event.requestedBy())));
+                                      event.requestedBy(),
+                                      "requestId",
+                                      event.requestId())));
     }
 
     @Contract
@@ -2424,7 +2430,12 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
         emit(new BlueprintDeployed(hlcClock.now(),
                                    Severity.INFO,
                                    "Blueprint deployed: " + event.artifactCoords(),
-                                   Map.of("artifactCoords", event.artifactCoords(), "requestedBy", event.requestedBy())));
+                                   Map.of("artifactCoords",
+                                          event.artifactCoords(),
+                                          "requestedBy",
+                                          event.requestedBy(),
+                                          "requestId",
+                                          event.requestId())));
     }
 
     @Contract
@@ -2925,7 +2936,12 @@ public final class ClusterEventAggregator implements ObservedSliceListener {
         emit(new BlueprintDeleted(hlcClock.now(),
                                   Severity.INFO,
                                   "Blueprint deleted: " + event.artifactId(),
-                                  Map.of("artifactId", event.artifactId(), "requestedBy", event.requestedBy())));
+                                  Map.of("artifactId",
+                                         event.artifactId(),
+                                         "requestedBy",
+                                         event.requestedBy(),
+                                         "requestId",
+                                         event.requestId())));
     }
 
     /// #1777 R1b: every node derives this from the committed change record, so it goes through the owner-gated [#emit]
