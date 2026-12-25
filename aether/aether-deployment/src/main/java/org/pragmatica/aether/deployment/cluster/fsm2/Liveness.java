@@ -77,14 +77,22 @@ public sealed interface Liveness {
     /// #4509: the active leader is joined by its own activation. It never receives its own ping, so no answer resolves its window ([#onAnswer]), and
     /// without this a leader recorded as DEPARTED holds itself departed for the whole window. It needs no listing: this process runs the FSM. The
     /// result is that of a completed window, so a committed membership departure still stands, and a removal input still ends the join.
+    /// The join is that of the running process: the admissions come from a token source that knows the peers only, so the leader's own boot token is
+    /// learned from its settings first. Without it a record of the leader's previous process would read as its own.
     static ClusterModel joinSelf(ClusterModel m, Ctx ctx) {
-        return windowCompleted(m, ctx, ctx.self());
+        return windowCompleted(withProcess(m,
+                                           ctx,
+                                           ctx.self(),
+                                           ctx.settings().process().bootToken()),
+                               ctx,
+                               ctx.self());
     }
 
+    /// Token `0` is an unknown process (C8): it teaches nothing, so it never replaces a known one.
     private static ClusterModel withProcess(ClusterModel m, Ctx ctx, NodeId node, long token) {
-        return m.admissions.get(node)
-                           .or(Admission.UNKNOWN)
-                           .token() == token
+        return token == 0L || m.admissions.get(node)
+                                          .or(Admission.UNKNOWN)
+                                          .token() == token
                ? m
                : Joins.onProcessKnown(m, ctx, node, token);
     }
