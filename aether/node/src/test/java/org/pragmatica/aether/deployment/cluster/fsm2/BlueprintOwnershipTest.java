@@ -307,6 +307,7 @@ class BlueprintOwnershipTest {
         deploy(h, FOREIGN, "attempt-9", ORDERS);
         assertThat(h.warns("blueprint-rejected")).hasSize(1);
         assertOwner(h, V1);
+
         // Neither a republish without the slice nor a delete after it removes this target (#4505), so the removal is committed here.
         h.clearLog();
         h.seedRemove(TARGET);
@@ -431,7 +432,8 @@ class BlueprintOwnershipTest {
 
     /// The new leader ends the apply of a refused blueprint as the refusal of the publish does: an apply must not stay open for ever.
     private static void assertRefusedApplyFailed(FsmHarness h) {
-        var outcome = (DeploymentOutcomeValue) h.store.get(new DeploymentOutcomeKey(blueprintId(FOREIGN))).unwrap();
+        var outcome = (DeploymentOutcomeValue) h.store.get(new DeploymentOutcomeKey(blueprintId(FOREIGN)))
+                                                      .unwrap();
 
         assertThat(applyIsOpen(h, FOREIGN)).as("the apply of the refused blueprint has ended").isFalse();
         assertThat(outcome.status()).isEqualTo(DeploymentOutcomeStatus.FAILED);
@@ -518,8 +520,7 @@ class BlueprintOwnershipTest {
         assertRefusedAndIndexed(h);
         h.advance(h.settings.timing().applyDeadline() + h.settings.timing().tick() * 2);
         assertRefusedApplyFailed(h);
-        assertThat(h.submits(SubmitKind.ROLLBACK)).as("a refused publish changes no target, so nothing is rolled back")
-                  .isEmpty();
+        assertThat(h.submits(SubmitKind.ROLLBACK)).as("a refused publish changes no target, so nothing is rolled back").isEmpty();
         assertOwner(h, V1);
     }
 
@@ -611,16 +612,14 @@ class BlueprintOwnershipTest {
         h.holdKinds = Set.of();
         ticks(h, 20);
         assertThat(target(h).flatMap(SliceTargetValue::owningBlueprint)
-                         .filter(owner -> !h.model().blueprints
-                                            .containsKey(owner))).as("no target names a deleted version")
+                         .filter(owner -> !h.model().blueprints.containsKey(owner))).as("no target names a deleted version")
                   .isEqualTo(Option.none());
     }
 
     // Red when: a target that names no owner counts as the target of a deleted owner, so a running application loses its slice.
     @ParameterizedTest(name = "deleted {0}, still declared by {1}")
     @CsvSource({V1 + "," + V2, V2 + "," + V1})
-    void targetWithoutAnOwner_stillDeclaredByABlueprint_staysWhenAnotherVersionIsDeleted(String deleted,
-                                                                                         String declaring) {
+    void targetWithoutAnOwner_stillDeclaredByABlueprint_staysWhenAnotherVersionIsDeleted(String deleted, String declaring) {
         var h = running();
         var ownerless = SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, Option.none());
 
