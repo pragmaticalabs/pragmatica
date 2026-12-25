@@ -4015,7 +4015,13 @@ command:
 
 ### POST /api/v1/cluster/keys
 
-Create or update an API key entry. Used by `aether cluster rotate-key` to push new keys.
+Create an API key entry. Used by `aether cluster rotate-key` to push new keys and by bootstrap to store the admin
+key.
+
+An id that exists is not replaced. Sending the same create again is safe: when the record held under the id is
+`ACTIVE` with the same `keyHash` and `authorizationRole`, the answer is the normal success and nothing is written (no
+second audit entry). With any other record under the id (another hash, another role, revoked or expired) the request
+is refused with `409 Conflict` and nothing is written.
 
 **RBAC:** ADMIN
 
@@ -4033,8 +4039,8 @@ Create or update an API key entry. Used by `aether cluster rotate-key` to push n
 **Response:**
 ```json
 {
-  "status": "stored",
-  "keyId": "ak_1a2b3c4d"
+  "keyId": "ak_1a2b3c4d",
+  "status": "ACTIVE"
 }
 ```
 
@@ -4109,9 +4115,13 @@ with no `source` field comes from an older node and is treated as `cluster`.
 
 Revoke an API key. The key remains valid during its grace period, but never past its `expiresAt`. Validity is computed
 from the stored record, and a revocation takes the earlier of the end in the record it reads and the requested end. A
-revocation decided on a copy that is behind can replace a newer record. A repeated revocation keeps the first
-`revokedAt` of the record it reads, and `gracePeriodMs` is counted from there, so it can differ from the grace period
-the request asked for.
+repeated revocation keeps the first `revokedAt` of the record it reads, and `gracePeriodMs` is counted from there, so
+it can differ from the grace period the request asked for. The answer carries the stored `gracePeriodMs`.
+
+The store refuses a revocation that would move the end of validity later than the record held, so a revocation decided
+on a copy that is behind does not replace a newer record. When it is refused and the record held is no longer
+`ACTIVE`, the answer reports that record's `status` and `gracePeriodMs`, and no audit entry is written. When the record
+still reads `ACTIVE`, the answer is `409 Conflict`: the key was not revoked.
 
 **RBAC:** ADMIN
 
