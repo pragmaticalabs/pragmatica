@@ -1435,6 +1435,94 @@ class SliceProcessorTest {
                                                            + ", has no codec on a node; a call that crosses nodes fails");
     }
 
+    /// Compile a slice whose one method is `signature`, with no record around the types it names.
+    private Compilation compileSignature(String signature) {
+        var slice = JavaFileObjects.forSourceString("test.SignatureService",
+                                                    """
+            package test;
+
+            import org.pragmatica.aether.slice.annotation.Slice;
+            import org.pragmatica.lang.Promise;
+
+            @Slice
+            public interface SignatureService {
+                %s;
+                interface Open {}
+
+                static SignatureService signatureService() {
+                    return null;
+                }
+            }
+            """.formatted(signature));
+        var sources = commonSources();
+
+        sources.add(slice);
+
+        return javac().withProcessors(new SliceProcessor())
+                    .compile(sources);
+    }
+
+    private static long codecWarnings(Compilation compilation) {
+        return compilation.warnings()
+                          .stream()
+                          .filter(warning -> warning.getMessage(null).contains("has no codec on a node"))
+                          .count();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"java.util.Deque<String>", "java.util.Queue<String>", "java.nio.file.Path",
+                            "java.io.InputStream", "java.net.InetAddress", "java.util.Map.Entry<String, String>"})
+    void codecClosure_warns_whenComponentIsAJdkOpenTypeWithoutCodec(String component) {
+        var type = component.replaceAll("<.*", "");
+
+        assertClosureWarning("record Holder(" + component + " value) {}", type, "Holder.value");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"java.util.Deque<String>", "java.nio.file.Path", "java.io.InputStream", "java.io.File",
+                            "String[]"})
+    void codecClosure_warns_whenASignatureNamesAPlatformTypeWithoutCodec(String type) {
+        assertWarning(compileSignature("Promise<String> take(" + type + " value)"),
+                      type.replaceAll("<.*", ""),
+                      "method 'take' parameter 'value'");
+    }
+
+    @Test
+    void codecClosure_warns_whenASignatureReturnsAJdkOpenTypeWithoutCodec() {
+        assertWarning(compileSignature("Promise<java.nio.file.Path> take(String value)"),
+                      "java.nio.file.Path",
+                      "method 'take' return");
+    }
+
+    @Test
+    void codecClosure_warns_whenASignatureNamesAnArrayOfTheSlicesOwnType() {
+        assertWarning(compileSignature("record Item() {}\n    Promise<String> take(Item[] value)"),
+                      "test.SignatureService.Item[]",
+                      "method 'take' parameter 'value'");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Object", "Number", "CharSequence", "Comparable<String>", "java.util.Collection<String>",
+                            "Iterable<String>", "java.net.SocketAddress", "java.net.InetSocketAddress",
+                            "org.pragmatica.lang.Cause"})
+    void codecClosure_isSilent_whenAValueOfTheComponentTypeCanCross(String component) {
+        var compilation = compileClosureSlice("record Holder(" + component + " value) {}");
+
+        assertCompilation(compilation).succeeded();
+        assertThat(codecWarnings(compilation)).isZero();
+    }
+
+    /// The node supplies these, or refuses the slice when it loads it: documented in `slice-api.md`.
+    @ParameterizedTest
+    @ValueSource(strings = {"Open", "java.net.InetSocketAddress", "java.util.Collection<String>",
+                            "org.pragmatica.lang.Cause"})
+    void codecClosure_isSilent_whenASignatureNamesATypeTheNodeMaySupply(String type) {
+        var compilation = compileSignature("Promise<String> take(" + type + " value)");
+
+        assertCompilation(compilation).succeeded();
+        assertThat(codecWarnings(compilation)).isZero();
+    }
+
     private String factorySource(Compilation compilation) throws IOException {
         return compilation.generatedSourceFile("test.ClosureServiceFactory")
                           .orElseThrow()

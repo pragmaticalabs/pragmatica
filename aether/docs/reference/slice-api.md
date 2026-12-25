@@ -108,7 +108,8 @@ A slice signature and the records it reaches travel between nodes, so each type 
 | Identifiers and locale | `java.util.UUID`, `java.net.URI`, `java.util.Locale`, `java.util.Currency` |
 | Containers | `java.util.List`, `Set`, `Map`, `org.pragmatica.lang.Option`, `Result`, `Unit` |
 
-A `Locale` that its language tag cannot carry is refused by the sending node.
+The sending node refuses a `Locale` that its language tag cannot carry, and a `URI` whose string does not read back
+equal (such as a relativized `b:c`).
 
 These have no codec on purpose. Declare the replacement:
 
@@ -119,7 +120,17 @@ These have no codec on purpose. Declare the replacement:
 | `java.net.URL` (its `equals` resolves host names) | `java.net.URI` |
 | `java.net.InetAddress` | `String` |
 
-The build warns for a reachable type without a codec and names the type and the path to it.
+The build warns for a type without a codec that a signature names or reaches, and names the type and the path to it.
+It does not warn for:
+
+- `Object`, an unbounded `?` and a method's own type variable;
+- `Patch<T>`, which is not covered and has no codec;
+- an interface or abstract class that a supported type implements, such as `Number`, `CharSequence` or `Collection`: a
+  value crosses only if its class is supported;
+- interfaces and abstract classes from `org.pragmatica` packages, such as `Cause`;
+- your own types, and `org.pragmatica` ones, that a signature names directly: the slice fails to load if the node has no
+  codec for a concrete class, and an interface or abstract class is not checked;
+- `SecurityContext` and `Principal` parameters, which do not travel.
 
 Declare a collection as `List`, `Set` or `Map`. A subtype (`ArrayList`, `TreeMap`, `SortedSet`, your own subclass) is
 written by the interface's codec and read back as its value, so a call that crosses nodes fails. The build warns and

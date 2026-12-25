@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.pragmatica.jbct.platform.PlatformTypes;
 import org.pragmatica.jbct.slice.generator.source.Code;
@@ -63,6 +64,13 @@ final class CodecOverrideGenerator {
     private static final int MAX_REPORTED_STEPS = 5;
     private static final String STEP_SEPARATOR = " -> ";
     private static final String PATCH = "org.pragmatica.lang.Patch";
+    private static final String OBJECT = "java.lang.Object";
+
+    private static final String OWN_PACKAGES = "org.pragmatica.";
+
+    // JDK types whose codec the node supplies through `@CodecFor` (aether's `NodeCodecs`) and the framework registry, the
+    // one this processor reads, does not hold. A type missing here is warned about although a call would succeed.
+    private static final Set<String> NODE_CODECS = Set.of("java.net.InetSocketAddress");
 
     // These JDK types are left without a codec on purpose (#4459), so the warning names what to declare instead.
     private static final Map<String, String> REPLACEMENTS = Map.of("java.util.Date",
@@ -659,13 +667,36 @@ final class CodecOverrideGenerator {
     }
 
     private void followUnregistered(Reach reach, TypeElement te, TypeRef name, Walk walk) {
-        if (isAbstract(te)) {
-            if (!reach.isNamedBySignature() && !isSuppliable(te)) {
-                warnNoCodec(reach, name, walk);
-            }
-        } else if (!"java.lang.Object".equals(te.getQualifiedName().toString())) {
+        if (!isLeftUnwarned(reach, te)) {
             warnNoCodec(reach, name, walk);
         }
+    }
+
+    /// Never warned about: `Object` and the types the node supplies. Nor is an interface or abstract class that a
+    /// supported class implements (`Number`, `CharSequence`, `Collection`: the value is written by its own class), one
+    /// from `org.pragmatica` (the node registers the implementations of `Cause`, for one), or one of the application's
+    /// that a signature names. Every other one is, a JDK one also where a signature names it.
+    /// `slice-api.md` states this list to users.
+    private boolean isLeftUnwarned(Reach reach, TypeElement te) {
+        var fqn = te.getQualifiedName().toString();
+
+        return OBJECT.equals(fqn) || NODE_CODECS.contains(fqn) || isAbstract(te)
+                                                                  && (hasSupportedSubtype(te) || fqn.startsWith(OWN_PACKAGES) || reach.isNamedBySignature() && !PlatformTypes.isPlatformClass(fqn));
+    }
+
+    private boolean hasSupportedSubtype(TypeElement te) {
+        var open = types.erasure(te.asType());
+
+        return Stream.concat(RuntimeCodecs.registered().stream(),
+                             NODE_CODECS.stream())
+                     .anyMatch(supported -> isSubtype(supported, open));
+    }
+
+    private boolean isSubtype(String supported, TypeMirror open) {
+        return Option.option(elements.getTypeElement(supported))
+                     .map(element -> types.isAssignable(types.erasure(element.asType()),
+                                                        open))
+                     .or(false);
     }
 
     /// #4474: a subtype of a registered type (`ArrayList`, `TreeMap`, `SortedSet`, `class Items extends
@@ -685,13 +716,6 @@ final class CodecOverrideGenerator {
                                                                                                                                                                             readAs,
                                                                                                                                                                             readAs));
         }
-    }
-
-    /// Whether the node may hold a codec for an implementation of this open type: a platform or runtime type.
-    private boolean isSuppliable(TypeElement te) {
-        var fqn = te.getQualifiedName().toString();
-
-        return PlatformTypes.isPlatformClass(fqn) || fqn.startsWith("org.pragmatica.");
     }
 
     /// A type above `type` that the runtime registers a codec for, if there is one.
@@ -764,11 +788,11 @@ final class CodecOverrideGenerator {
         return true;
     }
 
-    /// Once per slice and type. A type the collectors of the named types already placed is not warned about.
+    /// Once per slice and type.
     private void warnNoCodec(Reach reach, TypeRef name, Walk walk) {
         var type = types.erasure(reach.type()).toString();
 
-        if (!walk.seen().contains(name) && walk.warned().add(type)) {
+        if (!isPlacedForTheNode(reach, name, walk) && walk.warned().add(type)) {
             processingEnv.getMessager()
                          .printMessage(Diagnostic.Kind.WARNING,
                                        "Slice %s: %s, reached via %s, has no codec on a node; a call that crosses nodes fails.%s".formatted(walk.model()
@@ -777,6 +801,17 @@ final class CodecOverrideGenerator {
                                                                                                                                             reach.location(),
                                                                                                                                             replacementHint(type)));
         }
+    }
+
+    /// A type of the application or of `org.pragmatica` that the collectors of the named types placed has a generated
+    /// codec or is on the startup checklist for the node to supply. A platform type or an array has only a registered
+    /// codec, wherever it is named, so naming it in a signature does not silence the warning.
+    private static boolean isPlacedForTheNode(Reach reach, TypeRef name, Walk walk) {
+        return walk.seen()
+                   .contains(name)
+               && reach.type() instanceof DeclaredType declared
+               && declared.asElement() instanceof TypeElement te
+               && !PlatformTypes.isPlatformClass(te.getQualifiedName().toString());
     }
 
     private static String replacementHint(String type) {
