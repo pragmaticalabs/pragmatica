@@ -22,6 +22,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.dht.DHTRebalancerTest.Reply;
 import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
+import org.pragmatica.dht.DHTRebalancerTest.TimedSend;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
@@ -46,8 +47,8 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #3256: a departure push reports a key at risk unless this run has evidence that a node which is not leaving holds a copy. The ring
-/// naming an owner is no evidence. RF 2 over five nodes; the key's walk is LOCAL, A, B, C, so A is the ring's other replica (never
-/// asked for its copy) and B is the node that gains the key. Only LOCAL stores it.
+/// naming an owner is no evidence. RF 2 over five nodes; the key's walk is LOCAL, A, B, C, so A is the ring's other replica (paged
+/// after B, its answer never owed) and B is the node that gains the key. Only LOCAL stores it.
 class DepartureRiskByHoldingsTest {
     private static final DHTConfig RF2 = new DHTConfig(2, 1, 1, DHTConfig.DEFAULT_TIMEOUT);
     private static final long WINDOW_MS = 600;
@@ -141,7 +142,53 @@ class DepartureRiskByHoldingsTest {
         assertThat(run.report().soleCopyAtRisk()).isEqualTo(1);
     }
 
+    /// The former replica A stays silent, so the second part lasts until the attempts deadline. B is probed without waiting for it: B is
+    /// told to leave at that probe, and there is still time to page and probe C (#4457).
+    @Test
+    @Timeout(20)
+    void holderStartsLeavingDuringTheExitProbe_formerReplicaSilent_nextNodeHoldsTheKeyBeforeTheDeadline() {
+        var shape = shape("r-silent-former");
+        var leaving = new AtomicReference<Set<NodeId>>(Set.of());
+        var network = ScriptedNetwork.scripted((_, sent) -> sent.target().equals(PEER_A) ? Reply.DROP : Reply.ACK);
+        network.probesAnswer(_ -> ackAndLeave(leaving, PEER_B));
+        var earliestDeadline = System.nanoTime() + ms(WINDOW_MS).nanos();
+        var run = push(shape.node(), network, leaving::get);
+
+        assertThat(sentTo(network.sends(), PEER_A)).as("the former replica is paged and stays silent").isNotEmpty();
+        assertThat(sentTo(network.sends(), PEER_C)).as("the next staying node is paged before the deadline")
+                                                   .isNotEmpty()
+                                                   .allMatch(sent -> sent.atNanos() < earliestDeadline);
+        assertThat(sentTo(network.probes(), PEER_C)).as("and probed before the deadline")
+                                                    .isNotEmpty()
+                                                    .allMatch(sent -> sent.atNanos() < earliestDeadline);
+        assertThat(run.report().soleCopyAtRisk()).isZero();
+        assertThat(run.report().owed()).isZero();
+    }
+
+    /// No holder is lost and the former replica A is silent: the run waits for the second part until the attempts deadline, reports
+    /// nothing for it, and does not probe B again (#4457).
+    @Test
+    @Timeout(20)
+    void formerReplicaSilent_runEndsAtTheDeadline_holderProbedOnce() {
+        var shape = shape("r-one-probe");
+        var network = ScriptedNetwork.scripted((_, sent) -> sent.target().equals(PEER_A) ? Reply.DROP : Reply.ACK);
+        var earliestDeadline = System.nanoTime() + ms(WINDOW_MS).nanos();
+        var run = push(shape.node(), network, Set::of);
+        var ended = System.nanoTime();
+
+        assertThat(ended).as("the second part holds the close until the deadline").isGreaterThanOrEqualTo(earliestDeadline);
+        assertThat(network.probes()).as("B is probed once, before the deadline")
+                                    .singleElement()
+                                    .matches(probe -> probe.target().equals(PEER_B) && probe.atNanos() < earliestDeadline);
+        assertThat(run.report().owed()).isZero();
+        assertThat(run.report().dataAtRisk()).isFalse();
+    }
+
     // --- fixtures ---
+    private static List<TimedSend> sentTo(List<TimedSend> sends, NodeId target) {
+        return sends.stream().filter(sent -> sent.target().equals(target)).toList();
+    }
+
     private static void assertAtRiskAndNamed(Reply reply) {
         var shape = shape("r-" + reply.kind() + reply.draining());
         var run = push(shape.node(), ScriptedNetwork.scripted((_, _) -> reply), Set::of);
