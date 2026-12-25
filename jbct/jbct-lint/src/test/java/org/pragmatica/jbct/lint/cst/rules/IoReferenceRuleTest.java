@@ -421,4 +421,76 @@ class IoReferenceRuleTest {
             }
             """).stream().distinct().toList());
     }
+
+    @Test
+    void pgSqlOnAPersistenceInterface_isMetadata_topLevelAndNested() {
+        assertEquals(List.of(), lines(rooted("com.acme"), """
+            package com.acme.orders;
+            import org.pragmatica.aether.resource.db.PgSql;
+            @PgSql
+            interface OrderRows {
+                String find(String id);
+            }
+            """));
+        assertEquals(List.of(), lines(rooted("com.acme"), """
+            package com.acme.orders;
+            import org.pragmatica.aether.resource.db.PgSql;
+            interface Orders {
+                @PgSql
+                interface OrderRows {
+                    String find(String id);
+                }
+            }
+            """));
+    }
+
+    @Test
+    void pgSqlMetadata_coversTheAnnotationOnly_andInterfacesOnly() {
+        assertEquals(List.of(6), lines(rooted("com.acme"), """
+            package com.acme.orders;
+            import org.pragmatica.aether.resource.db.PgSql;
+            import org.pragmatica.aether.resource.db.SqlConnector;
+            @PgSql
+            interface OrderRows {
+                SqlConnector raw();
+            }
+            """));
+        assertEquals(List.of(3), lines(rooted("com.acme"), """
+            package com.acme.orders;
+            import org.pragmatica.aether.resource.db.PgSql;
+            @PgSql
+            record OrderRows(String id) {}
+            """));
+    }
+
+    @Test
+    void resourceQualifierOnAnAnnotationDeclaration_isMetadata() {
+        assertEquals(List.of(), lines(rooted("com.acme"), """
+            package com.acme.orders;
+            import org.pragmatica.aether.resource.db.SqlConnector;
+            import org.pragmatica.aether.slice.annotation.ResourceQualifier;
+            @ResourceQualifier(type = SqlConnector.class, config = "database.orders")
+            @interface OrdersDb {}
+            """));
+    }
+
+    @Test
+    void resourceQualifierMetadata_coversTheAnnotationOnly_andAnnotationDeclarationsOnly() {
+        assertEquals(List.of(6), lines(rooted("com.acme"), """
+            package com.acme.orders;
+            import org.pragmatica.aether.resource.db.SqlConnector;
+            import org.pragmatica.aether.slice.annotation.ResourceQualifier;
+            @ResourceQualifier(type = SqlConnector.class, config = "database.orders")
+            @interface OrdersDb {
+                Class<?> TYPE = SqlConnector.class;
+            }
+            """));
+        assertEquals(List.of(4), lines(rooted("com.acme"), """
+            package com.acme.orders;
+            import org.pragmatica.aether.resource.db.SqlConnector;
+            import org.pragmatica.aether.slice.annotation.ResourceQualifier;
+            @ResourceQualifier(type = SqlConnector.class, config = "database.orders")
+            interface OrdersDb {}
+            """));
+    }
 }
