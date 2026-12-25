@@ -4,6 +4,8 @@
 package org.pragmatica.aether.config;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.pragmatica.lang.Cause;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -27,6 +29,16 @@ class TimingKeysLoadRefusalTest {
                                                                                 .contains("max_lifecycle_retries")
                                                                                 .contains("removed in rc6")
                                                                                 .contains("transition_retry_delay");
+    }
+
+    /// Red when: a `[dht.replication]` cooldown key loads again (nothing paces replication by it), or its refusal names no substitute.
+    @ParameterizedTest
+    @ValueSource(strings = {"cooldown_delay = \"10s\"", "cooldown_delay_ms = 10000", "cooldown_rate = 10000"})
+    void replicationCooldownKey_isRefused_namingTheRepairInterval(String line) {
+        assertThat(load("dht.replication", line)).contains("[dht.replication]")
+                                                 .contains(line.substring(0, line.indexOf(' ')))
+                                                 .contains("removed in rc6")
+                                                 .contains("[timeouts.dht] anti_entropy_interval");
     }
 
     /// The refusal message, or `loaded` when the document loads.

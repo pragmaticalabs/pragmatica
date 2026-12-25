@@ -103,9 +103,6 @@ final class NodeLayerModel {
         cluster|{name,genesis_voters}|LIVE|STRING|
         cluster.ports|{management,cluster}|LIVE|INT|
         cluster.ports|management_protocol|LIVE|TOKEN|"h1"
-        dht.replication|cooldown_delay|LIVE|TIME_SPAN|
-        dht.replication|cooldown_delay_ms|LIVE|LONG|
-        dht.replication|cooldown_rate|LIVE|INT|
         durable-entity|read-linearization|LIVE|TOKEN|"no-op-round"
         membership|split_timeout|LIVE|TIME_SPAN|
         streaming|{publish_forward_timeout,read_forward_timeout,isr_lag_max,promotion_escape_after}|LIVE|TIME_SPAN|
@@ -198,6 +195,8 @@ final class NodeLayerModel {
         # --- removed ---
         # GUESS: note text for target_rf (names the cluster's [replication] section; ConfigLoaderTest pins it).
         dht.replication|target_rf|REMOVED|NONE|the DHT replication factor and confirmation factor come from the cluster's [replication] section (replication_factor, confirmation_factor)
+        # #4685: no reader.
+        dht.replication|{cooldown_delay,cooldown_delay_ms,cooldown_rate}|REMOVED|NONE|the node has no replication cooldown; the period of DHT repair is [timeouts.dht] anti_entropy_interval
         worker||REMOVED|NONE|worker nodes were folded into the node layer
         worker.swim||REMOVED|NONE|worker membership uses the cluster SWIM settings
         # The 24 [timeouts.*] keys that ConfigLoader parses and no main code reads (re-verified S1a4).

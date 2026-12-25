@@ -224,18 +224,6 @@ class MalformedValueLoadRefusalTest {
     }
 
     @Test
-    void unparseableDurationWithAMillisecondsSibling_isRefusedNotDefaulted() {
-        assertRefusedWithAllowed(ConfigLoader.loadFromString("""
-            [cluster]
-            environment = "docker"
-            nodes = 3
-
-            [dht.replication]
-            cooldown_delay = "soon"
-            """), "dht.replication.cooldown_delay", "soon", "a duration such as 30s");
-    }
-
-    @Test
     void unparseableByteSize_isRefusedNamingKeyAndValue() {
         assertRefused(ConfigLoader.loadFromString("""
             [cluster]

@@ -214,7 +214,6 @@ class ClusterTimeoutsAbsenceOrderingTest {
                                 base.slice(),
                                 base.appHttp(),
                                 base.backup(),
-                                base.dhtReplication(),
                                 timeouts,
                                 base.storage(),
                                 base.cloud(),

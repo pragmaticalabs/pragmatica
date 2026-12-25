@@ -23,7 +23,6 @@ public record AetherConfig(ClusterConfig cluster,
                            SliceConfig slice,
                            AppHttpConfig appHttp,
                            BackupConfig backup,
-                           DhtReplicationConfig dhtReplication,
                            TimeoutsConfig timeouts,
                            Map<String, StorageConfig> storage,
                            Option<CloudConfig> cloud,
@@ -40,7 +39,6 @@ public record AetherConfig(ClusterConfig cluster,
                                                     SliceConfig slice,
                                                     AppHttpConfig appHttp,
                                                     BackupConfig backup,
-                                                    DhtReplicationConfig dhtReplication,
                                                     TimeoutsConfig timeouts) {
         return success(new AetherConfig(cluster,
                                         node,
@@ -50,7 +48,6 @@ public record AetherConfig(ClusterConfig cluster,
                                         slice,
                                         appHttp,
                                         backup,
-                                        dhtReplication,
                                         timeouts,
                                         Map.of(),
                                         none(),
@@ -71,7 +68,6 @@ public record AetherConfig(ClusterConfig cluster,
                             SliceConfig.sliceConfig(),
                             AppHttpConfig.appHttpConfig(),
                             BackupConfig.backupConfig(env),
-                            DhtReplicationConfig.dhtReplicationConfig(),
                             TimeoutsConfig.timeoutsConfig()).unwrap();
     }
 
@@ -96,7 +92,6 @@ public record AetherConfig(ClusterConfig cluster,
                                 slice,
                                 appHttp,
                                 backup,
-                                dhtReplication,
                                 timeouts,
                                 storage,
                                 cloud,
@@ -116,7 +111,6 @@ public record AetherConfig(ClusterConfig cluster,
                                 slice,
                                 appHttp,
                                 backup,
-                                dhtReplication,
                                 timeouts,
                                 storage,
                                 cloud,
@@ -136,7 +130,6 @@ public record AetherConfig(ClusterConfig cluster,
                                 slice,
                                 appHttp,
                                 backup,
-                                dhtReplication,
                                 timeouts,
                                 storage,
                                 some(cloud),
@@ -156,7 +149,6 @@ public record AetherConfig(ClusterConfig cluster,
                                 slice,
                                 appHttp,
                                 backup,
-                                dhtReplication,
                                 timeouts,
                                 storage,
                                 cloud,
@@ -176,7 +168,6 @@ public record AetherConfig(ClusterConfig cluster,
                                 slice,
                                 appHttp,
                                 backup,
-                                dhtReplication,
                                 timeouts,
                                 storage,
                                 cloud,
@@ -196,7 +187,6 @@ public record AetherConfig(ClusterConfig cluster,
                                 slice,
                                 appHttp,
                                 backup,
-                                dhtReplication,
                                 timeouts,
                                 storage,
                                 cloud,
@@ -216,7 +206,6 @@ public record AetherConfig(ClusterConfig cluster,
                                 slice,
                                 appHttp,
                                 backup,
-                                dhtReplication,
                                 timeouts,
                                 storage,
                                 cloud,
@@ -262,7 +251,6 @@ public record AetherConfig(ClusterConfig cluster,
         private SliceConfig sliceConfig;
         private AppHttpConfig appHttpConfig;
         private BackupConfig backupConfig;
-        private DhtReplicationConfig dhtReplicationConfig;
         private TimeoutsConfig timeoutsConfig;
         private Integer coreMax;
         private Integer maxNodes;
@@ -347,12 +335,6 @@ public record AetherConfig(ClusterConfig cluster,
             return this;
         }
 
-        public Builder dhtReplication(DhtReplicationConfig dhtReplicationConfig) {
-            this.dhtReplicationConfig = dhtReplicationConfig;
-
-            return this;
-        }
-
         public Builder timeouts(TimeoutsConfig timeoutsConfig) {
             this.timeoutsConfig = timeoutsConfig;
 
@@ -424,7 +406,6 @@ public record AetherConfig(ClusterConfig cluster,
             var finalSlice = sliceFor();
             var finalAppHttp = appHttpFor();
             var finalBackup = backupFor();
-            var finalDhtReplication = dhtReplicationFor();
             var finalTimeouts = timeoutsFor();
             var config = AetherConfig.aetherConfig(clusterConfig,
                                                    nodeConfig,
@@ -434,7 +415,6 @@ public record AetherConfig(ClusterConfig cluster,
                                                    finalSlice,
                                                    finalAppHttp,
                                                    finalBackup,
-                                                   finalDhtReplication,
                                                    finalTimeouts).unwrap();
             var finalStorage = storageFor();
             var withStorage = finalStorage.isEmpty()
@@ -498,10 +478,6 @@ public record AetherConfig(ClusterConfig cluster,
 
         private BackupConfig backupFor() {
             return option(backupConfig).or(BackupConfig.backupConfig(environment));
-        }
-
-        private DhtReplicationConfig dhtReplicationFor() {
-            return option(dhtReplicationConfig).or(DhtReplicationConfig.dhtReplicationConfig());
         }
 
         private TimeoutsConfig timeoutsFor() {

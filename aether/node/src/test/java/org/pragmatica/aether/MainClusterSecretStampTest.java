@@ -12,7 +12,6 @@ import org.pragmatica.aether.config.AetherConfig;
 import org.pragmatica.aether.config.AppHttpConfig;
 import org.pragmatica.aether.config.BackupConfig;
 import org.pragmatica.aether.config.ClusterConfig;
-import org.pragmatica.aether.config.DhtReplicationConfig;
 import org.pragmatica.aether.config.Environment;
 import org.pragmatica.aether.config.NodeConfig;
 import org.pragmatica.aether.config.SliceConfig;
@@ -188,7 +187,6 @@ class MainClusterSecretStampTest {
                                                      SliceConfig.sliceConfig(),
                                                      AppHttpConfig.appHttpConfig(),
                                                      BackupConfig.backupConfig(Environment.DOCKER),
-                                                     DhtReplicationConfig.dhtReplicationConfig(),
                                                      TimeoutsConfig.timeoutsConfig()).unwrap());
     }
 

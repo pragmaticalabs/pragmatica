@@ -227,7 +227,6 @@ public final class ConfigLoader {
         populateSliceConfig(doc, builder);
         populateAppHttpConfig(doc, builder, env);
         populateBackupConfig(doc, builder, environment, environmentExplicit, env);
-        populateDhtReplicationConfig(doc, builder);
         populateTimeoutsConfig(doc, builder);
         populateStorageConfig(doc, builder);
         populateStorageEncryptionConfig(doc, builder);
@@ -809,24 +808,6 @@ public final class ConfigLoader {
 
     private static Option<String> envValue(org.pragmatica.lang.Functions.Fn1<String, String> env, String name) {
         return Option.option(env.apply(name)).filter(value -> !value.isBlank());
-    }
-
-    private static void populateDhtReplicationConfig(TomlDocument doc, AetherConfig.Builder builder) {
-        var hasDelay = doc.getString("dht.replication", "cooldown_delay").isPresent() || doc.getLong("dht.replication",
-                                                                                                     "cooldown_delay_ms")
-                                                                                            .isPresent();
-        var hasRate = doc.getInt("dht.replication", "cooldown_rate").isPresent();
-
-        if (hasDelay || hasRate) {
-            var delay = parseTimeSpanOrMs(doc,
-                                          "dht.replication",
-                                          "cooldown_delay",
-                                          "cooldown_delay_ms",
-                                          DhtReplicationConfig.DEFAULT_COOLDOWN_DELAY);
-            var rate = doc.getInt("dht.replication", "cooldown_rate").or(DhtReplicationConfig.DEFAULT_COOLDOWN_RATE);
-
-            builder.dhtReplication(DhtReplicationConfig.dhtReplicationConfig(delay, rate));
-        }
     }
 
     @SuppressWarnings("JBCT-SEQ-01")
@@ -1413,27 +1394,6 @@ public final class ConfigLoader {
                                                                            "timeouts.storage_maintenance",
                                                                            "interval",
                                                                            d.interval()));
-    }
-
-    private static TimeSpan parseTimeSpanOrMs(TomlDocument doc,
-                                              String section,
-                                              String stringKey,
-                                              String msKey,
-                                              TimeSpan defaultValue) {
-        var fromString = doc.getParsed(section,
-                                       stringKey,
-                                       "a duration such as 30s",
-                                       v -> org.pragmatica.lang.parse.TimeSpan.timeSpan(v)
-                                                                              .option())
-                            .map(ts -> TimeSpan.fromDuration(ts.duration()));
-
-        if (fromString.isPresent()) {
-            return fromString.unwrap();
-        }
-
-        return doc.getLong(section, msKey)
-                  .map(ms -> timeSpan(ms).millis())
-                  .or(defaultValue);
     }
 
     private static Map<String, ApiKeyEntry> resolveApiKeys(TomlDocument doc) {
