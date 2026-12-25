@@ -221,7 +221,7 @@ class PromiseAwaitInterruptionTest {
                            .start(() -> seen.set(promise.await(timeSpan(Long.MAX_VALUE).nanos())));
 
         // Resolved only once the waiter is parked, or has given up.
-        while (waiter.getState() != Thread.State.TIMED_WAITING && waiter.isAlive()) {
+        while (waiter.getState() != Thread.State.TIMED_WAITING && waiter.getState() != Thread.State.WAITING && waiter.isAlive()) {
             Thread.onSpinWait();
         }
 
