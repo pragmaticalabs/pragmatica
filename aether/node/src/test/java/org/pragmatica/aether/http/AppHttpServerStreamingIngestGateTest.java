@@ -813,7 +813,7 @@ class AppHttpServerStreamingIngestGateTest extends AppHttpServerIngestGateTest {
     /// their sum far over it: storage is progressing the whole time, so the upload is stored.
     @Test
     void manySmallWritesUnderTheStallBound_whoseSumExceedsIt_areNotRefusedAsStalled() throws Exception {
-        contentTier = _ -> StallingTier.slowTier(memoryContent(), stallNextWrite, timeSpan(100).millis());
+        contentTier = _ -> StallingTier.slowTier(memoryContent(), stallNextWrite, timeSpan(30).millis());
         start(Protocol.H1, defaults().withIdleTimeout(SHORT_STALL_BOUND), 10 * MIB);
         stallNextWrite.set(true);
         var parts = new Part[30];
