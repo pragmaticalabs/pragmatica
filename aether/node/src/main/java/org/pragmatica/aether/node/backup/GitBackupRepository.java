@@ -577,13 +577,14 @@ public record GitBackupRepository(Path dir,
         return REJECTION_STATUS.matcher(output).find();
     }
 
-    /// Run git and succeed with its output only on exit 0.
+    /// Run git and succeed with its output only on exit 0. A failure names the git command without its arguments, which can hold
+    /// the remote URL.
     private Result<String> git(String... args) {
         var command = List.of(args);
 
         return run(command).flatMap(result -> result.exitCode() == 0
                                               ? success(result.text())
-                                              : BackupRepositoryError.GitFailed.FACTORY.apply(String.join(" ", command),
+                                              : BackupRepositoryError.GitFailed.FACTORY.apply(command.getFirst(),
                                                                                               result.exitCode(),
                                                                                               result.text().strip())
                                                                                        .result());

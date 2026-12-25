@@ -372,12 +372,20 @@ public record BackupEntryCodec(SliceCodec codec) {
         public static BackupDocument backupDocument(BackupHeader header, Map<AetherKey, AetherValue> entries) {
             return new BackupDocument(header, Map.copyOf(entries));
         }
+
+        /// Counts the entries: a printed document holds no stored value.
+        @Override
+        public String toString() {
+            return "BackupDocument[header=" + header + ", entries=" + entries.size() + "]";
+        }
     }
 
-    /// Every way a document can fail to encode or decode. Line numbers are 1-based document lines.
+    /// Every way a document can fail to encode or decode. Line numbers are 1-based document lines. A refusal of a line names its
+    /// number, the reason and at most the key in its printed form, never the text of the line.
     public sealed interface BackupError extends Cause {
         enum General implements BackupError {
-            MISSING_DOCUMENT("No backup document was supplied");
+            MISSING_DOCUMENT("No backup document was supplied"),
+            VALUE_NOT_BASE64("the text is not Base64");
             private final String message;
             General(String message) {
                 this.message = message;
@@ -413,8 +421,8 @@ public record BackupEntryCodec(SliceCodec codec) {
                                                                                                MissingHeaderLine::new);
         }
 
-        record MalformedHeaderValue(int lineNumber, String line, String message) implements BackupError {
-            static final Fn2<MalformedHeaderValue, Integer, String> FACTORY = Causes.forTwoValues("Line %d: malformed header value in '%s'",
+        record MalformedHeaderValue(int lineNumber, String field, String message) implements BackupError {
+            static final Fn2<MalformedHeaderValue, Integer, String> FACTORY = Causes.forTwoValues("Line %d: malformed value of header field '%s'",
                                                                                                   MalformedHeaderValue::new);
         }
 
@@ -423,9 +431,9 @@ public record BackupEntryCodec(SliceCodec codec) {
                                                                                              UnsupportedFormatVersion::new);
         }
 
-        record ChecksumMismatch(String declared, String computed, String message) implements BackupError {
-            static final Fn2<ChecksumMismatch, String, String> FACTORY = Causes.forTwoValues("Checksum mismatch: header declares %s, document hashes to %s",
-                                                                                             ChecksumMismatch::new);
+        record ChecksumMismatch(String computed, String message) implements BackupError {
+            static final Fn1<ChecksumMismatch, String> FACTORY = Causes.forOneValue("Checksum mismatch: the document hashes to %s, which is not the checksum its header declares",
+                                                                                    ChecksumMismatch::new);
         }
 
         record EntryCountMismatch(int declared, int found, String message) implements BackupError {
@@ -433,14 +441,14 @@ public record BackupEntryCodec(SliceCodec codec) {
                                                                                                  EntryCountMismatch::new);
         }
 
-        record MalformedEntry(int lineNumber, String line, String message) implements BackupError {
-            static final Fn2<MalformedEntry, Integer, String> FACTORY = Causes.forTwoValues("Line %d: malformed entry '%s'",
+        record MalformedEntry(int lineNumber, String reason, String message) implements BackupError {
+            static final Fn2<MalformedEntry, Integer, String> FACTORY = Causes.forTwoValues("Line %d: malformed entry: %s",
                                                                                             MalformedEntry::new);
         }
 
-        record UnrecognisedKey(int lineNumber, String key, String message) implements BackupError {
-            static final Fn2<UnrecognisedKey, Integer, String> FACTORY = Causes.forTwoValues("Line %d: '%s' is not a backed-up key type",
-                                                                                             UnrecognisedKey::new);
+        record UnrecognisedKey(int lineNumber, String message) implements BackupError {
+            static final Fn1<UnrecognisedKey, Integer> FACTORY = Causes.forOneValue("Line %d: the key is not of a backed-up key type",
+                                                                                    UnrecognisedKey::new);
         }
 
         record AmbiguousKey(int lineNumber, String key, String message) implements BackupError {
@@ -471,6 +479,12 @@ public record BackupEntryCodec(SliceCodec codec) {
         record ValueTypeMismatch(int lineNumber, String key, String valueType, String message) implements BackupError {
             static final Fn3<ValueTypeMismatch, Integer, String, String> FACTORY = Causes.forThreeValues("Line %d: key '%s' does not hold a %s",
                                                                                                          ValueTypeMismatch::new);
+        }
+
+        /// Names the type of the failure, not its text: that text may quote the value.
+        record ValueUndecodable(String failure, String message) implements BackupError {
+            static final Fn1<ValueUndecodable, String> FACTORY = Causes.forOneValue("the bytes do not decode (%s)",
+                                                                                    ValueUndecodable::new);
         }
 
         record NotAKvValue(String decodedType, String message) implements BackupError {
@@ -623,9 +637,7 @@ public record BackupEntryCodec(SliceCodec codec) {
         return parsed.checksum()
                      .equals(computed)
                ? success(parsed)
-               : BackupError.ChecksumMismatch.FACTORY.apply(parsed.checksum(),
-                                                            computed)
-                                                     .result();
+               : BackupError.ChecksumMismatch.FACTORY.apply(computed).result();
     }
 
     /// The decoded state must render back to exactly the document it came from.
@@ -679,13 +691,12 @@ public record BackupEntryCodec(SliceCodec codec) {
 
     private static Result<Integer> parseFormatVersion(String raw, int lineNumber) {
         return Number.parseInt(raw)
-                     .mapError(_ -> BackupError.MalformedHeaderValue.FACTORY.apply(lineNumber, MAGIC + raw))
+                     .mapError(_ -> BackupError.MalformedHeaderValue.FACTORY.apply(lineNumber, MAGIC))
                      .filter(BackupError.UnsupportedFormatVersion.FACTORY, version -> version == FORMAT_VERSION);
     }
 
     private static Result<Long> parseLong(String raw, int lineNumber, String field) {
-        return Number.parseLong(raw).mapError(_ -> BackupError.MalformedHeaderValue.FACTORY.apply(lineNumber,
-                                                                                                  field + raw));
+        return Number.parseLong(raw).mapError(_ -> BackupError.MalformedHeaderValue.FACTORY.apply(lineNumber, field));
     }
 
     private static Result<String> parseLineage(String raw, int lineNumber) {
@@ -693,13 +704,13 @@ public record BackupEntryCodec(SliceCodec codec) {
     }
 
     private static Result<String> parseEscaped(String raw, int lineNumber, String field) {
-        return unescape(raw).toResult(BackupError.MalformedHeaderValue.FACTORY.apply(lineNumber, field + raw));
+        return unescape(raw).toResult(BackupError.MalformedHeaderValue.FACTORY.apply(lineNumber, field));
     }
 
     private static Result<Integer> parseEntryCount(String raw, int lineNumber) {
         return Number.parseInt(raw)
-                     .mapError(_ -> BackupError.MalformedHeaderValue.FACTORY.apply(lineNumber, ENTRIES + raw))
-                     .filter(_ -> BackupError.MalformedHeaderValue.FACTORY.apply(lineNumber, ENTRIES + raw),
+                     .mapError(_ -> BackupError.MalformedHeaderValue.FACTORY.apply(lineNumber, ENTRIES))
+                     .filter(_ -> BackupError.MalformedHeaderValue.FACTORY.apply(lineNumber, ENTRIES),
                              Verify.Is::nonNegative);
     }
 
@@ -752,11 +763,11 @@ public record BackupEntryCodec(SliceCodec codec) {
         var separator = line.indexOf(SEPARATOR);
 
         if (separator <= 0) {
-            return BackupError.MalformedEntry.FACTORY.apply(lineNumber, printedKey(line)).result();
+            return BackupError.MalformedEntry.FACTORY.apply(lineNumber, "no value and key columns").result();
         }
 
         return unescape(line.substring(separator + 1)).toResult(BackupError.MalformedEntry.FACTORY.apply(lineNumber,
-                                                                                                         printedKey(line)))
+                                                                                                         "invalid escape in the key"))
                        .flatMap(key -> decodeKeyAndValue(lineNumber,
                                                          key,
                                                          line.substring(0, separator)));
@@ -772,7 +783,7 @@ public record BackupEntryCodec(SliceCodec codec) {
         return isHeldBy(key, value)
                ? success(NumberedEntry.numberedEntry(lineNumber, key, value))
                : BackupError.ValueTypeMismatch.FACTORY.apply(lineNumber,
-                                                             printedKey(key.asString()),
+                                                             namedKey(key.asString()),
                                                              value.getClass().getSimpleName())
                                                       .result();
     }
@@ -780,39 +791,53 @@ public record BackupEntryCodec(SliceCodec codec) {
     private static Result<AetherKey> decodeKey(int lineNumber, String key) {
         return singleCandidate(lineNumber,
                                key,
-                               parseCandidates(key)).filter(BackupError.NonCanonicalKey.FACTORY.apply(lineNumber,
-                                                                                                      printedKey(key)),
+                               parseCandidates(key)).filter(_ -> BackupError.NonCanonicalKey.FACTORY.apply(lineNumber,
+                                                                                                           namedKey(key)),
                                                             parsed -> parsed.asString()
                                                                             .equals(key))
-                              .filter(BackupError.KeyNotBackedUp.FACTORY.apply(lineNumber,
-                                                                               printedKey(key)),
+                              .filter(_ -> BackupError.KeyNotBackedUp.FACTORY.apply(lineNumber,
+                                                                                    namedKey(key)),
                                       BackupEntryCodec::isBackedUp);
     }
 
     private static Result<AetherKey> singleCandidate(int lineNumber, String key, List<ClusterStateKey> candidates) {
         return switch (candidates.size()) {
-            case 0 -> BackupError.UnrecognisedKey.FACTORY.apply(lineNumber, printedKey(key)).result();
+            case 0 -> BackupError.UnrecognisedKey.FACTORY.apply(lineNumber).result();
             case 1 -> success(candidates.getFirst());
-            default -> BackupError.AmbiguousKey.FACTORY.apply(lineNumber, printedKey(key)).result();
+            default -> BackupError.AmbiguousKey.FACTORY.apply(lineNumber, namedKey(key)).result();
         };
     }
 
     private Result<AetherValue> decodeValue(int lineNumber, String key, String encodedValue) {
         return Text.decodeBase64(encodedValue)
+                   .mapError(_ -> BackupError.General.VALUE_NOT_BASE64)
                    .flatMap(this::readValue)
                    .mapError(cause -> BackupError.ValueDecodingFailed.FACTORY.apply(lineNumber,
-                                                                                    printedKey(key),
+                                                                                    namedKey(key),
                                                                                     cause))
-                   .filter(BackupError.ValueNotCanonical.FACTORY.apply(lineNumber,
-                                                                       printedKey(key)),
+                   .filter(_ -> BackupError.ValueNotCanonical.FACTORY.apply(lineNumber,
+                                                                            namedKey(key)),
                            this::isCanonical)
                    .map(EncodedValue::value);
     }
 
     private Result<EncodedValue> readValue(byte[] bytes) {
-        return Result.lift(() -> codec.<Object> decode(bytes))
+        return Result.lift(BackupEntryCodec::undecodable,
+                           () -> codec.<Object> decode(bytes))
                      .flatMap(BackupEntryCodec::asAetherValue)
                      .map(value -> EncodedValue.encodedValue(value, bytes));
+    }
+
+    private static Cause undecodable(Throwable failure) {
+        return BackupError.ValueUndecodable.FACTORY.apply(failure.getClass().getSimpleName());
+    }
+
+    /// The name of a key in a refusal of its line. A text that is no key, or that holds a separator, may be a piece of another
+    /// entry, so it is not printed.
+    private static String namedKey(String key) {
+        return key.contains(SEPARATOR) || parseCandidates(key).isEmpty()
+               ? "<unreadable>"
+               : printedKey(key);
     }
 
     private static Result<AetherValue> asAetherValue(Object decoded) {
@@ -838,7 +863,7 @@ public record BackupEntryCodec(SliceCodec codec) {
             checked.add(map.putIfAbsent(entry.key(), entry.value()) == null
                         ? success(entry)
                         : BackupError.DuplicateKey.FACTORY.apply(entry.lineNumber(),
-                                                                 printedKey(entry.key().asString()))
+                                                                 namedKey(entry.key().asString()))
                                                           .result());
         }
 

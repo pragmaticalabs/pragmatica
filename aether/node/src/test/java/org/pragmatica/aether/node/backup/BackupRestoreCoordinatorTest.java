@@ -1228,6 +1228,12 @@ class BackupRestoreCoordinatorTest {
         }
 
         @Test
+        void theRemote_isPrintedWithoutTheUserPartOfItsUrl() {
+            assertThat(BackupRestoreCoordinator.printedRemote("https://ops:planted-content@backup.example/r.git")).isEqualTo("remote https://backup.example/r.git");
+            assertThat(BackupRestoreCoordinator.printedRemote("/srv/backup@1.git")).isEqualTo("remote /srv/backup@1.git");
+        }
+
+        @Test
         void documentUndecodable_underAMarker_namesTheStep_andTheMarkedAdvice() {
             var remote = bareRemote(temp.resolve("remote.git"));
 

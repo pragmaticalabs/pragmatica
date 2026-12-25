@@ -1358,11 +1358,16 @@ public final class BackupRestoreCoordinator {
              + ")";
     }
 
+    /// The remote without the user part of its URL.
+    static String printedRemote(String remote) {
+        return "remote " + remote.replaceFirst("://[^/]*@", "://");
+    }
+
     private String sourceDescription() {
         return source.map(present -> present.service()
                                             .repository())
                      .map(repository -> repository.remote()
-                                                  .map(remote -> "remote " + remote)
+                                                  .map(BackupRestoreCoordinator::printedRemote)
                                                   .or(() -> "local repository " + repository.dir()))
                      .or("no backup configured");
     }

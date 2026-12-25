@@ -1652,13 +1652,10 @@ public sealed interface AetherValue {
             return new ConfigValue(key, value, System.currentTimeMillis());
         }
 
-        /// Names the key in its printed form ([PrintedKey]); the component keeps the key itself.
+        /// Names the key in its printed form ([PrintedKey]) and leaves the value out; the components keep both.
         @Override
         public String toString() {
-            return "ConfigValue[key=" + PrintedKey.printedKey(key)
-                 + ", value=" + value
-                 + ", updatedAt=" + updatedAt
-                 + "]";
+            return "ConfigValue[key=" + PrintedKey.printedKey(key) + ", updatedAt=" + updatedAt + "]";
         }
     }
 
@@ -1727,6 +1724,15 @@ public sealed interface AetherValue {
                                   int previousKeyId,
                                   String previousKey,
                                   long rotatedAt) implements AetherValue, VersionFenced {
+        /// Names the key ids, not the keys.
+        @Override
+        public String toString() {
+            return "GossipKeyRotationValue[currentKeyId=" + currentKeyId
+                 + ", previousKeyId=" + previousKeyId
+                 + ", rotatedAt=" + rotatedAt
+                 + "]";
+        }
+
         @Override
         public long fenceVersion() {
             return currentKeyId;
