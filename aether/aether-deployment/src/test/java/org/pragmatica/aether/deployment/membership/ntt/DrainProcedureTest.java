@@ -10,6 +10,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 
+import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -98,6 +99,49 @@ class DrainProcedureTest {
                 procedure.initiate(reason);
                 assertThat(procedure.isCoreAbsenceDrain()).as("reason %s", reason).isFalse();
             }
+        }
+    }
+
+    /// #3374: a worker cut off from the core must stop soon even when a request never ends, because the core may already be
+    /// re-placing its slices. The factory gets the 30 s default, so the reason alone decides which grace runs.
+    @Nested
+    class GraceByReason {
+        private static final TimeSpan DEFAULT_GRACE = timeSpan(30).seconds();
+
+        @Test
+        @Timeout(20)
+        void coreAbsence_withWorkThatNeverEnds_exitsAtTheShortGrace_notBefore() {
+            var exits = new AtomicInteger(0);
+            var procedure = procedureWithWorkInFlight(exits);
+            var start = System.nanoTime();
+
+            procedure.initiate(DrainReason.CORE_ABSENCE);
+            await().atMost(12, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).as("exits within the short grace").isEqualTo(1));
+
+            assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)).as("the grace is given in full").isGreaterThanOrEqualTo(5_000L);
+        }
+
+        @Test
+        @Timeout(20)
+        void everyOtherReason_withWorkThatNeverEnds_isStillDrainingPastTheShortGrace() throws InterruptedException {
+            var exits = new AtomicInteger(0);
+            var others = Arrays.stream(DrainReason.values())
+                               .filter(reason -> reason != DrainReason.CORE_ABSENCE)
+                               .toList();
+
+            others.forEach(reason -> procedureWithWorkInFlight(exits).initiate(reason));
+            Thread.sleep(8_000L);
+
+            assertThat(others).isNotEmpty();
+            assertThat(exits.get()).as("exits of %s", others).isZero();
+        }
+
+        private static DrainProcedure procedureWithWorkInFlight(AtomicInteger exits) {
+            var tracker = InFlightRequestTracker.inFlightRequestTracker();
+
+            tracker.enter();
+
+            return DrainProcedure.drainProcedure(tracker, () -> {}, exits::incrementAndGet, DEFAULT_GRACE);
         }
     }
 

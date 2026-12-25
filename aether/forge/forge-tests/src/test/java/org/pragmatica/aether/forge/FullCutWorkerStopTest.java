@@ -66,6 +66,8 @@ class FullCutWorkerStopTest {
     /// The bound under test, from the cut: coreAbsence + one ping interval (last ping before the cut) + one tick = 7 s, plus a
     /// 3 s margin for scheduler jitter on a loaded host.
     private static final Duration FENCE_BOUND = CORE_ABSENCE.duration().plusSeconds(2 + 3);
+    /// The core-absence drain grace, stated here as a number so the test does not follow a change of the constant.
+    private static final Duration DRAIN_GRACE = Duration.ofSeconds(5);
     /// A timeout, not a bound: how long the test waits for the fence before it gives up (a missing fence fails here).
     private static final Duration STOP_WAIT_TIMEOUT = Duration.ofSeconds(120);
     private static final String FENCE_CODE = "core-absence-fence";
@@ -86,17 +88,57 @@ class FullCutWorkerStopTest {
         deploySliceOnWorker(id);
         var cutAt = cutEveryLink(id);
 
-        await().alias("the worker fenced itself")
-             .atMost(STOP_WAIT_TIMEOUT)
-             .pollInterval(Duration.ofMillis(20))
-             .until(() -> fenceRaised(events));
-        var delay = Duration.ofNanos(System.nanoTime() - cutAt);
+        awaitFence(events);
+        var fencedAt = System.nanoTime();
+        var delay = Duration.ofNanos(fencedAt - cutAt);
         var coresDeadAtStop = cores().stream().filter(node -> isDead(node, id)).count();
 
         log.info("FULL-CUT-STOP path={} delayMs={} coresDeadAtStop={}", FENCE_CODE, delay.toMillis(), coresDeadAtStop);
         assertThat(delay).as("the fence fired within coreAbsence + ping interval + tick + margin of the cut")
                   .isLessThanOrEqualTo(FENCE_BOUND);
+        awaitGone(id);
+        log.info("FULL-CUT-DRAIN work=none drainMs={}", Duration.ofNanos(System.nanoTime() - fencedAt).toMillis());
         assertNothingKeepsRunningOn(id);
+    }
+
+    /// #3374: a request that never ends cannot keep the cut-off worker running past the core-absence drain grace. The request is a
+    /// stand-in: an entry taken on the worker's own in-flight tracker and never given back, not a real HTTP request.
+    @Test
+    void workerCutOffWithARequestThatNeverEnds_exitsWithinTheShortDrainGrace() {
+        var id = bootWorker();
+        var worker = cluster.getNode(id.id()).unwrap();
+        var events = worker.eventAggregator();
+
+        assertThat(worker.inFlightRequestTracker().tryEnter()).as("the worker accepted the request that never ends").isTrue();
+        var cutAt = cutEveryLink(id);
+
+        awaitFence(events);
+        var fencedAt = System.nanoTime();
+
+        awaitGone(id);
+        var goneAt = System.nanoTime();
+        var drain = Duration.ofNanos(goneAt - fencedAt);
+
+        log.info("FULL-CUT-DRAIN work=never-ending drainMs={} stopMs={}", drain.toMillis(), Duration.ofNanos(goneAt - cutAt).toMillis());
+        assertThat(drain).as("the request held the drain open").isGreaterThan(Duration.ofSeconds(3));
+        assertThat(Duration.ofNanos(goneAt - cutAt)).as("stopped within coreAbsence + ping interval + tick + drain grace + margin of the cut")
+                  .isLessThanOrEqualTo(FENCE_BOUND.plus(DRAIN_GRACE));
+        assertNothingKeepsRunningOn(id);
+    }
+
+    private static void awaitFence(ClusterEventAggregator events) {
+        await().alias("the worker fenced itself")
+             .atMost(STOP_WAIT_TIMEOUT)
+             .pollInterval(Duration.ofMillis(20))
+             .until(() -> fenceRaised(events));
+    }
+
+    /// The node leaves the registry when its drain ends (`jvmExit`), before the slower node stop that records the exit code.
+    private void awaitGone(NodeId id) {
+        await().alias("the drain of the worker ended")
+             .atMost(STOP_WAIT_TIMEOUT)
+             .pollInterval(Duration.ofMillis(20))
+             .until(() -> cluster.getNode(id.id()).isEmpty());
     }
 
     /// Admits two peer workers (a WORKERS_ONLY slice needs at least its minimum of 2 instances placeable), targets the echo

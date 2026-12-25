@@ -19,6 +19,7 @@ import org.pragmatica.aether.api.AlertManager;
 import org.pragmatica.aether.config.TimeoutsConfig;
 import org.pragmatica.aether.config.WorkerConfig;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
+import org.pragmatica.aether.deployment.membership.ntt.DrainProcedure;
 import org.pragmatica.aether.deployment.membership.ntt.LeaderReconciler;
 import org.pragmatica.aether.deployment.membership.ntt.QuorumLossDetector;
 import org.pragmatica.aether.deployment.membership.ntt.QuorumLossIntent;
@@ -97,6 +98,37 @@ class DrainAssemblyTriggerWiringTest {
         fixture.assertExitedAndSettled();
         fixture.assertNoDhtPush();
         assertThat(drain.coreAbsenceDetector().isFenced()).isTrue();
+        drain.coreAbsenceDetector().stop();
+    }
+
+    /// #3374: the reason the listener hands over decides the grace, so CORE_ABSENCE changed to any other reason here exits only at 30 s.
+    @Test
+    void coreAbsenceEvent_withWorkThatNeverEnds_exitsAtTheShortGrace() {
+        var fixture = new Fixture();
+        var collector = Mockito.mock(ClusterSyncCollector.class);
+        var drain = fixture.quorumLossDrain(Mockito.mock(QuorumLossDetector.class), collector);
+        var pingObserver = ArgumentCaptor.forClass(Runnable.class);
+
+        fixture.infrastructure.inFlightTrackerForDrain().enter();
+        Mockito.verify(collector).setCorePingObserver(pingObserver.capture());
+        pingObserver.getValue().run();
+
+        await().atMost(12, TimeUnit.SECONDS).untilAsserted(() -> assertThat(fixture.exits.get()).isEqualTo(1));
+        drain.coreAbsenceDetector().stop();
+    }
+
+    @Test
+    void quorumLossIntent_withWorkThatNeverEnds_isStillDrainingPastTheShortGrace() throws InterruptedException {
+        var fixture = new Fixture();
+        var detector = Mockito.mock(QuorumLossDetector.class);
+        var drain = fixture.quorumLossDrain(detector, Mockito.mock(ClusterSyncCollector.class));
+
+        fixture.infrastructure.inFlightTrackerForDrain().enter();
+        captured(detector).accept(new QuorumLossIntent(0L, 1, 2));
+        Thread.sleep(8_000L);
+
+        assertThat(fixture.infrastructure.drainProcedure().state()).isEqualTo(DrainProcedure.DrainState.DRAINING);
+        assertThat(fixture.exits.get()).isZero();
         drain.coreAbsenceDetector().stop();
     }
 
