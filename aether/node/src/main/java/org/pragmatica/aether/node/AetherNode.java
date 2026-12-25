@@ -2379,11 +2379,20 @@ public interface AetherNode extends ManageableNode {
                 // #1968: the coordinator's stop comes while the cluster-event layer can still carry the recovery of a backup-config-missing alert.
                 return NodeStopSequence.inOrder("Stop prologue",
                                                 List.of(reactors::markStopping,
+                                                        this::closeDhtReads,
                                                         periodicTasks::cancel,
                                                         bootstrapStop,
                                                         backupCoordinatorStop,
                                                         () -> startBackupFlush(backupFlushed)))
                                        .async();
+            }
+
+            /// #4457: from here on a DHT read of this node's store is refused, a peer's and its own. Peers count this node a member until
+            /// SWIM and the network stop, several steps later, and would go on taking its answers while its copies fall behind. A stop that
+            /// follows a drain finds the reads closed already; the earlier deadline stands.
+            @Contract
+            private void closeDhtReads() {
+                dhtNode.onPresent(dht -> dht.closeToReadsAt(System.nanoTime()));
             }
 
             /// Know 3b01e624f1: a GRACEFUL stop flushes the KV backup first (bounded); the components' step waits for it. Know 6ee3dc3f0d: every
