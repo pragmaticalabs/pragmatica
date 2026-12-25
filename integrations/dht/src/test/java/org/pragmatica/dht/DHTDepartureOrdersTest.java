@@ -171,7 +171,8 @@ class DHTDepartureOrdersTest {
     /// write was acknowledged by `leaving` and `current`, and `stale` missed it.
     ///
     /// `leaving` could not deliver the key to `newcomer`. `current`, the other holder, is leaving next: the cluster sends it no
-    /// more reads, a catch-up still asks it, and its answers to `newcomer` are lost. So the newcomer hears from `stale` alone.
+    /// more reads, a catch-up still asks it, and its answers to `newcomer` are lost. So the newcomer hears from `stale` alone. The
+    /// reader has no connection to `current` either, or the fallback probe of a false "absent" would find the write there.
     private static final class Scenario {
         private static final DHTConfig RF3 = new DHTConfig(3, 2, 2, timeSpan(2).seconds());
         private static final byte[] KEY = "newest-key-of-a-leaving-node".getBytes(StandardCharsets.UTF_8);
@@ -192,6 +193,7 @@ class DHTDepartureOrdersTest {
         private final NodeId reader;
         private final Map<NodeId, Member> members = new LinkedHashMap<>();
         private final Set<Link> cuts = ConcurrentHashMap.newKeySet();
+        private final Set<Link> dead = ConcurrentHashMap.newKeySet();
         private final Set<NodeId> leavingNext = ConcurrentHashMap.newKeySet();
         private final Set<NodeId> halted = ConcurrentHashMap.newKeySet();
         private final AtomicLong roundClock = new AtomicLong();
@@ -210,6 +212,7 @@ class DHTDepartureOrdersTest {
             writeMissedByTheStaleReplica(missed);
             cuts.add(new Link(leaving, newcomer));
             cuts.add(new Link(current, newcomer));
+            dead.add(new Link(reader, current));
             leavingNext.add(current);
         }
 
@@ -366,8 +369,8 @@ class DHTDepartureOrdersTest {
             }
         }
 
-        /// The network as `self` sees it. A cut link loses the message in silence; a halted node refuses it, so a read ends at
-        /// once instead of after the operation timeout.
+        /// The network as `self` sees it. A cut link loses the message in silence; a dead link or a halted node refuses it, so
+        /// a read ends at once instead of after the operation timeout.
         private final class Links implements DHTNetwork {
             private final NodeId self;
 
@@ -377,7 +380,7 @@ class DHTDepartureOrdersTest {
 
             @Override
             public Promise<WriteOutcome> send(NodeId target, ProtocolMessage message) {
-                if (halted.contains(target) || halted.contains(self)) {
+                if (halted.contains(target) || halted.contains(self) || dead.contains(new Link(self, target))) {
                     return Promise.success(new WriteOutcome.ConnectionDead(target));
                 }
 
