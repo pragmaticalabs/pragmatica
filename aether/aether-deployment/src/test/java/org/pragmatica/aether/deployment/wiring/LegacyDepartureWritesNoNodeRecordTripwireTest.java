@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.wiring;
 
+import java.util.ConcurrentModificationException;
 import java.util.List;
 import java.util.Set;
 
@@ -80,7 +81,8 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
     }
 
     /// A worker that left in a commanded drain it had acknowledged (`SELF_SHUTDOWN`, #3374) commits its departure row, and its ACTIVE record
-    /// is not written.
+    /// is not written. Such a departure has no hold, so C17b removes the row as soon as it is committed: the control reads that removal,
+    /// which carries the committed row, and not the store.
     @Test
     void commandedWorkerLeave_ofANodeWithAnActiveRecord_writesTheDepartureRowButNoNodeRecord() {
         try (var rig = new ClusterRig()) {
@@ -91,7 +93,7 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
             rig.settle();
             rig.interpreter.deliver(new ClusterInput.Flush());
             rig.settle();
-            assertDepartedWithoutRecord(rig, WORKER, DepartureCause.SELF_SHUTDOWN);
+            assertRetiredWithoutRecord(rig, WORKER, DepartureCause.SELF_SHUTDOWN);
         }
     }
 
@@ -147,6 +149,19 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
     private static void assertDepartedWithoutRecord(ClusterRig rig, NodeId node, DepartureCause cause) {
         await().untilAsserted(() -> assertThat(departureOf(rig, node).flatMap(NodeDepartureValue::cause)).as("control: the legacy departure committed")
                                               .isEqualTo(some(cause)));
+        assertRecordUntouched(rig, node);
+    }
+
+    private static void assertRetiredWithoutRecord(ClusterRig rig, NodeId node, DepartureCause cause) {
+        await().ignoreException(ConcurrentModificationException.class)
+             .untilAsserted(() -> assertThat(retiredDepartures(rig, node)).as("control: the legacy departure committed, and C17b removes it")
+                                            .contains(some(cause)));
+        await().untilAsserted(() -> assertThat(departureOf(rig, node)).as("the departure row is retired")
+                                              .isEqualTo(none()));
+        assertRecordUntouched(rig, node);
+    }
+
+    private static void assertRecordUntouched(ClusterRig rig, NodeId node) {
         // A write of the record that follows the departure would come from a later pass.
         ticks(rig);
         rig.interpreter.deliver(new ClusterInput.Flush());
@@ -188,6 +203,24 @@ class LegacyDepartureWritesNoNodeRecordTripwireTest {
     private static Option<NodeDepartureValue> departureOf(ClusterRig rig, NodeId node) {
         return rig.store.get(NodeDepartureKey.nodeDepartureKey(node))
                         .map(NodeDepartureValue.class::cast);
+    }
+
+    /// The causes of the committed departure rows of `node` that a transaction removes: a removal expects the row as committed.
+    private static List<Option<DepartureCause>> retiredDepartures(ClusterRig rig, NodeId node) {
+        return rig.cluster.applied.stream()
+                                  .flatMap(List::stream)
+                                  .filter(KVCommand.LeaderTransaction.class::isInstance)
+                                  .<KVCommand.LeaderTransaction<?, ?>> map(KVCommand.LeaderTransaction.class::cast)
+                                  .<KVCommand.Mutation<?, ?>> flatMap(transaction -> transaction.mutations()
+                                                                                                .stream())
+                                  .filter(mutation -> mutation.key()
+                                                              .equals(NodeDepartureKey.nodeDepartureKey(node)))
+                                  .filter(mutation -> mutation.replacement()
+                                                              .isEmpty())
+                                  .map(mutation -> mutation.expected()
+                                                           .map(NodeDepartureValue.class::cast)
+                                                           .flatMap(NodeDepartureValue::cause))
+                                  .toList();
     }
 
     private static Option<NodePhase> phaseOf(ClusterRig rig, NodeId node) {
