@@ -32,13 +32,13 @@ class DHTNonOwnerReadTest {
         var node = dhtNode(SELF, memoryStorageEngine(), ring, CONFIG);
         var key = keyWhere(candidate -> !owns(ring, candidate));
 
-        node.putLocal(key, bytes("stray")).await();
+        node.putLocalVersioned(key, bytes("stray"), 7L).await();
 
         var get = getFrom(node, key);
 
         assertThat(get.readiness()).isEqualTo(Readiness.CATCHING_UP);
         assertThat(get.value().map(value -> new String(value, StandardCharsets.UTF_8))).as("the fallback probe needs the entry").isEqualTo(Option.some("stray"));
-        assertThat(get.version()).isPositive();
+        assertThat(get.version()).isEqualTo(7L);
 
         var exists = existsFrom(node, key);
 
