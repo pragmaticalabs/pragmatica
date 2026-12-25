@@ -73,6 +73,12 @@ class KafkaBridgeBrokerTest {
         assertThat(failures).as("failed sends of %d", sends.size()).isEmpty();
     }
 
+    /// Waits for the send before the caller issues the next one; [#assertAllSent] reports its outcome.
+    private static Promise<SendReceipt> settled(Promise<SendReceipt> send) {
+        send.await();
+        return send;
+    }
+
     private static Option<String> sendFailure(int index, Promise<SendReceipt> send) {
         return send.await()
                    .fold(cause -> Option.some("send " + index + ": " + withOrigin(cause)), _ -> Option.none());
@@ -161,7 +167,7 @@ class KafkaBridgeBrokerTest {
         var sends = new ArrayList<Promise<SendReceipt>>();
 
         for (var i = 0; i < 4; i++) {
-            sends.add(producer.send(record(topic, 1, "v" + i)));
+            sends.add(settled(producer.send(record(topic, 1, "v" + i))));
         }
 
         assertAllSent(sends);
@@ -191,7 +197,7 @@ class KafkaBridgeBrokerTest {
         var sends = new ArrayList<Promise<SendReceipt>>();
 
         for (var i = 0; i < 5; i++) {
-            sends.add(producer.send(record(topic, 0, "v" + i)));
+            sends.add(settled(producer.send(record(topic, 0, "v" + i))));
         }
 
         assertAllSent(sends);
