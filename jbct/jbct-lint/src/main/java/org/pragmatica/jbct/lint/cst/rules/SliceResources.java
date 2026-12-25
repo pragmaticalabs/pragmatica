@@ -15,8 +15,9 @@ import static org.pragmatica.jbct.parser.CstNodes.*;
 
 
 /// The resource-qualified parameters of the slice factories of one file (C-2527-SLICE): the static methods of a
-/// `@Slice` interface named after it. `declarations` are the source spans of those parameters. `misuses` are the places
-/// in the factory body that name such a parameter, when its type is an I/O type, other than to hand it on as a bare
+/// `@Slice` interface named after it, and the annotations that only describe a declaration: `@PgSql` on a persistence
+/// interface, `@ResourceQualifier` on an annotation declaration. `declarations` are the source spans of those parameters
+/// and annotations; the rest of an annotated declaration stays judged. `misuses` are the places in the factory body that name such a parameter, when its type is an I/O type, other than to hand it on as a bare
 /// argument to a `Type.type(...)` factory or to another overload of the slice factory.
 record SliceResources(List<Span> declarations, List<Misuse> misuses) {
     /// The `@ResourceQualifier` annotations of the platform.
@@ -26,6 +27,7 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
                                                        "org.pragmatica.aether.resource.http.Http",
                                                        "org.pragmatica.aether.resource.token.Jwt",
                                                        "org.pragmatica.aether.resource.notification.Notify");
+    private static final String PG_SQL = "org.pragmatica.aether.resource.db.PgSql";
     private static final String RESOURCE_PACKAGE = "org.pragmatica.aether.resource.";
     private static final Set<String> BEFORE_A_VALUE = Set.of("return", "yield", "else", "throw");
     private static final String ON_DEMAND = ".*";
@@ -43,6 +45,13 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
     record Misuse(String name, int offset) {
         static Misuse misuse(String name, int offset) {
             return new Misuse(name, offset);
+        }
+    }
+
+    /// An annotation of a type declaration, with the `TypeKind` it is written on.
+    record Marked(Cursor type, Cursor annotation) {
+        static Marked marked(Cursor type, Cursor annotation) {
+            return new Marked(type, annotation);
         }
     }
 
@@ -83,13 +92,42 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
                                .flatMap(factory -> resourcesOf(root, factory, imported, declared))
                                .toList();
 
-        return new SliceResources(resources.stream()
-                                           .map(SliceResources::spanOf)
-                                           .toList(),
+        return new SliceResources(Stream.concat(resources.stream().map(SliceResources::spanOf),
+                                                metadata(root, imported))
+                                        .toList(),
                                   resources.stream()
                                            .filter(resource -> isIoTyped(resource, imported, code))
                                            .flatMap(resource -> misusesOf(resource, code))
                                            .toList());
+    }
+
+    private static Stream<Span> metadata(Cursor root, ImportedNames imported) {
+        return Stream.concat(marked(root, RuleKind.INTERFACE_DECL, PG_SQL, imported),
+                             marked(root, RuleKind.ANNOTATION_DECL, ResourceQualifiers.QUALIFIED_MARKER, imported))
+                     .map(found -> Span.span(found.annotation().spanStart(),
+                                             found.annotation().spanEnd()));
+    }
+
+    /// The annotations naming `annotation` on the type declarations of `kind`.
+    static Stream<Marked> marked(Cursor root, RuleKind kind, String annotation, ImportedNames imported) {
+        return findAll(root, RuleKind.TYPE_KIND).stream()
+                      .filter(type -> !childrenByRule(type, kind).isEmpty())
+                      .flatMap(type -> annotationsOn(root, type).map(written -> Marked.marked(type, written)))
+                      .filter(found -> names(root, found.annotation(), imported).anyMatch(annotation::equals));
+    }
+
+    /// The annotations of a type are children of the node that holds its `TypeKind`, siblings of it.
+    private static Stream<Cursor> annotationsOn(Cursor root, Cursor type) {
+        return findAncestorPath(root, type).stream()
+                               .filter(path -> path.size() > 1)
+                               .flatMap(path -> childrenByRule(path.get(path.size() - 2),
+                                                               RuleKind.ANNOTATION).stream());
+    }
+
+    /// The qualified names `annotation` may stand for.
+    private static Stream<String> names(Cursor root, Cursor annotation, ImportedNames imported) {
+        return findFirst(annotation, RuleKind.QUALIFIED_NAME).stream()
+                        .flatMap(name -> candidates(root, tokenText(name), imported));
     }
 
     private static Stream<Factory> factoriesOf(Cursor root, Cursor type, List<String> slices) {
@@ -125,8 +163,7 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
 
     private static boolean isQualified(Cursor root, Cursor parameter, ImportedNames imported, Set<String> declared) {
         return findAll(parameter, RuleKind.ANNOTATION).stream()
-                      .flatMap(annotation -> findFirst(annotation, RuleKind.QUALIFIED_NAME).stream())
-                      .flatMap(name -> candidates(root, tokenText(name), imported))
+                      .flatMap(annotation -> names(root, annotation, imported))
                       .anyMatch(name -> PLATFORM.contains(name) || declared.contains(name));
     }
 
