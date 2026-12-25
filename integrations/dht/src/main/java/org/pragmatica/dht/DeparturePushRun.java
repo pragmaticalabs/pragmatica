@@ -1562,10 +1562,8 @@ final class DeparturePushRun {
     /// \* - the exit (clean): Claim (claimExit: no live page of the first part, the key Safe in the last observation), then afterReread
     /// \*   re-reads the inventory and re-plans with V and L observed afresh, and the key is Safe through a probe there (probeTargets,
     /// \*   probe), and the second part has ended (closeIfClean, closeAfterSecondPart): no page of d is left. A first-part page that
-    /// \*   re-plan registered does not hold the close (closeUnder drops it). The model takes the probe and the close in one step; in
-    /// \*   the code the second part may lie between them, and a holder that closes its store in that time is not seen unless it
-    /// \*   refuses a page or the drain set names it. That equals a close right after the probe, with the holder closing next: it
-    /// \*   stored the copy before its close, so its own push carries the key;
+    /// \*   re-plan registered does not hold the close (closeUnder drops it). "a holder lost
+    /// \*   after a clean probe" covers a holder closing its store between its probe and the exit;
     /// \* - the deadline with nothing it could still send (`stuck`, closeUnder from onDeadline): no live page, the observation
     /// \*   current, no refusal still to re-plan, and no deliverer in it but refused ones, so the key stays owed until the attempts
     /// \*   deadline closes the run with it owed;
