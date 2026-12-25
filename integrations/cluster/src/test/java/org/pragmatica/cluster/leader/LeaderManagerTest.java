@@ -1,8 +1,10 @@
 package org.pragmatica.consensus.leader;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.consensus.leader.LeaderNotification.LeaderChange;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionDefaults;
 import org.pragmatica.consensus.leader.fsm.LeaderElectionFsm;
@@ -15,10 +17,11 @@ import org.pragmatica.consensus.topology.TransportObservation.PeerJoined;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageReceiver;
 import org.pragmatica.messaging.MessageRouter;
+import org.pragmatica.testing.ControlledTime;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -26,7 +29,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.consensus.leader.LeaderNotification.leaderChange;
 import static org.pragmatica.consensus.topology.TransportObservation.ObservationSource.QUIC;
@@ -111,13 +113,18 @@ class LeaderManagerTest {
 
     @Nested
     class ConsensusElectionMode {
+        @RegisterExtension
+        final ControlledTime time = ControlledTime.controlledTime();
+
+        private final List<LeaderManager> managers = new CopyOnWriteArrayList<>();
+
         // Bounded deadlines for condition polls; far above the nominal 3s KvSync grace + 2-3s staircase delay
         // (and above a 9s grace stall), so a stalled host cannot turn a late-but-correct outcome into a failure.
-        private static final Duration ELECTION_DEADLINE = Duration.ofSeconds(30);
-        private static final Duration NOTIFICATION_DEADLINE = Duration.ofSeconds(30);
+        private static final TimeSpan ELECTION_DEADLINE = TimeSpan.timeSpan(30).seconds();
+        private static final TimeSpan NOTIFICATION_DEADLINE = TimeSpan.timeSpan(30).seconds();
         // Observation window for stale-timer proposals after a fenced decision point: KvSync grace (3s) +
         // base election delay (2s) + rank stagger + margin. A window is only an extra net; the fence is the event.
-        private static final Duration NO_PROPOSAL_WINDOW = Duration.ofMillis(6_500);
+        private static final TimeSpan NO_PROPOSAL_WINDOW = TimeSpan.timeSpan(6_500).millis();
 
         private final MessageRouter.MutableRouter router = MessageRouter.mutable();
         private final Watcher<LeaderNotification> watcher = new Watcher<>(new CopyOnWriteArrayList<>());
@@ -139,13 +146,19 @@ class LeaderManagerTest {
             };
 
             leaderManager = LeaderManager.leaderManager(self, router, proposalHandler);
+            managers.add(leaderManager);
             router.addRoute(PeerJoined.class, leaderManager::peerJoined);
             router.addRoute(PeerDisconnected.class, leaderManager::peerDisconnected);
             router.addRoute(ClusterStateNotification.class, leaderManager::watchClusterState);
         }
 
+        @AfterEach
+        void stopManagers() {
+            managers.forEach(LeaderManager::stop);
+        }
+
         @Test
-        void onTopologyChange_nodesAddedThenQuorum_submitsProposal() throws InterruptedException {
+        void onTopologyChange_nodesAddedThenQuorum_submitsProposal() {
             // Create LeaderManager with node-a as self (min node submits proposals)
             var minNode = nodes.getFirst();
             var localRouter = MessageRouter.mutable();
@@ -155,6 +168,7 @@ class LeaderManagerTest {
                 return Promise.unitPromise();
             };
             var localLeaderManager = LeaderManager.leaderManager(minNode, localRouter, handler);
+            managers.add(localLeaderManager);
             localRouter.addRoute(PeerJoined.class, localLeaderManager::peerJoined);
             localRouter.addRoute(ClusterStateNotification.class, localLeaderManager::watchClusterState);
 
@@ -176,8 +190,7 @@ class LeaderManagerTest {
             // The cold-boot self-proposal gate (AwaitingKvSync) defers the first proposal by
             // [`LeaderElectionDefaults#DEFAULT_KV_SYNC_GRACE_DELAY`] (3s); the test runs without
             // a peer KV-sync, so it falls through via the timeout path.
-            await("leader proposal submitted").atMost(ELECTION_DEADLINE)
-                   .until(() -> !localProposals.isEmpty());
+            time.until(() -> !localProposals.isEmpty(), ELECTION_DEADLINE);
 
             // Proposal should have been submitted by min node
             assertThat(localProposals).hasSize(1);
@@ -185,7 +198,7 @@ class LeaderManagerTest {
         }
 
         @Test
-        void onLeaderCommitted_sendsAsyncNotification() throws InterruptedException {
+        void onLeaderCommitted_sendsAsyncNotification() {
             // Setup: simulate cluster formation
             var list = new ArrayList<NodeId>();
             for (var nodeId : nodes) {
@@ -203,8 +216,7 @@ class LeaderManagerTest {
             leaderManager.onLeaderCommitted(expectedLeader);
 
             // Wait for async notification (routeAsync uses Promise.async)
-            await("async leader notification observed").atMost(NOTIFICATION_DEADLINE)
-                   .until(() -> !watcher.collected().isEmpty());
+            time.until(() -> !watcher.collected().isEmpty(), NOTIFICATION_DEADLINE);
 
             // Now notification should be present
             assertThat(watcher.collected()).hasSize(1);
@@ -214,7 +226,7 @@ class LeaderManagerTest {
         }
 
         @Test
-        void onLeaderCommitted_skipsNotificationWhenLeaderUnchanged() throws InterruptedException {
+        void onLeaderCommitted_skipsNotificationWhenLeaderUnchanged() {
             // Setup cluster
             var list = new ArrayList<NodeId>();
             for (var nodeId : nodes) {
@@ -226,8 +238,7 @@ class LeaderManagerTest {
 
             // First commit
             leaderManager.onLeaderCommitted(nodes.getFirst());
-            await("async leader notification observed").atMost(NOTIFICATION_DEADLINE)
-                   .until(() -> !watcher.collected().isEmpty());
+            time.until(() -> !watcher.collected().isEmpty(), NOTIFICATION_DEADLINE);
 
             // Second commit with same leader (should skip notification)
             leaderManager.onLeaderCommitted(nodes.getFirst());
@@ -237,10 +248,9 @@ class LeaderManagerTest {
             // duplicate has had its chance to notify.
             var otherLeader = nodes.getLast();
             leaderManager.onLeaderCommitted(otherLeader);
-            await("async notification for the fencing commit").atMost(NOTIFICATION_DEADLINE)
-                   .until(() -> watcher.collected().stream()
+            time.until(() -> watcher.collected().stream()
                                        .anyMatch(n -> n instanceof LeaderChange lc
-                                                      && lc.leaderId().equals(Option.some(otherLeader))));
+                                                      && lc.leaderId().equals(Option.some(otherLeader))), NOTIFICATION_DEADLINE);
 
             // Exactly one notification for the first leader (duplicate skipped), one for the fence
             assertThat(watcher.collected()).hasSize(2);
@@ -251,7 +261,7 @@ class LeaderManagerTest {
         }
 
         @Test
-        void triggerElection_nonMinNode_proposesLexFirstCandidate() throws InterruptedException {
+        void triggerElection_nonMinNode_proposesLexFirstCandidate() {
             // Initial-election proposers are no longer restricted to the lex-first node.
             // All nodes propose the same `pool.getFirst()` candidate; Rabia phase resolution
             // dedupes naturally. This test validates that a non-min node (node-b) DOES submit,
@@ -264,6 +274,7 @@ class LeaderManagerTest {
             };
             // self=node-b (rank 1), expectedCluster=[node-a, node-b, node-c]
             var localManager = LeaderManager.leaderManager(self, localRouter, handler, nodes);
+            managers.add(localManager);
             localRouter.addRoute(PeerJoined.class, localManager::peerJoined);
             localRouter.addRoute(ClusterStateNotification.class, localManager::watchClusterState);
 
@@ -281,8 +292,7 @@ class LeaderManagerTest {
             localManager.triggerElection();
 
             // Wait for KvSync grace (3s) + stagger delay (rank 1 = 2s base + 1s rank).
-            await("leader proposal submitted").atMost(ELECTION_DEADLINE)
-                   .until(() -> !localProposals.isEmpty());
+            time.until(() -> !localProposals.isEmpty(), ELECTION_DEADLINE);
 
             var expectedCandidate = nodes.stream().sorted().toList().getFirst();
             assertThat(localProposals).isNotEmpty()
@@ -292,7 +302,7 @@ class LeaderManagerTest {
         }
 
         @Test
-        void triggerElection_recovers_afterQuorumFlapping() throws InterruptedException {
+        void triggerElection_recovers_afterQuorumFlapping() {
             // Create manager for min node (node-a)
             var minNode = nodes.getFirst();
             var localRouter = MessageRouter.mutable();
@@ -302,6 +312,7 @@ class LeaderManagerTest {
                 return Promise.unitPromise();
             };
             var localManager = LeaderManager.leaderManager(minNode, localRouter, handler, nodes);
+            managers.add(localManager);
             localRouter.addRoute(PeerJoined.class, localManager::peerJoined);
             localRouter.addRoute(ClusterStateNotification.class, localManager::watchClusterState);
 
@@ -314,21 +325,20 @@ class LeaderManagerTest {
 
             // Simulate rapid quorum flapping: ESTABLISHED -> DISAPPEARED -> ESTABLISHED -> DISAPPEARED -> ESTABLISHED
             localRouter.route(ClusterStateNotification.active());
-            Thread.sleep(100);
+            time.advance(TimeSpan.timeSpan(100).millis());
             localRouter.route(ClusterStateNotification.passive());
-            Thread.sleep(100);
+            time.advance(TimeSpan.timeSpan(100).millis());
             localRouter.route(ClusterStateNotification.active());
-            Thread.sleep(100);
+            time.advance(TimeSpan.timeSpan(100).millis());
             localRouter.route(ClusterStateNotification.passive());
-            Thread.sleep(100);
+            time.advance(TimeSpan.timeSpan(100).millis());
             localRouter.route(ClusterStateNotification.active());
 
             // Simulate AetherNode triggering election after consensus sync
             localManager.triggerElection();
 
             // Wait for proposal (KvSync grace 3s + BASE_ELECTION_DELAY 2s + margin).
-            await("leader proposal submitted").atMost(ELECTION_DEADLINE)
-                   .until(() -> !localProposals.isEmpty());
+            time.until(() -> !localProposals.isEmpty(), ELECTION_DEADLINE);
 
             // Despite flapping, proposals should eventually be submitted
             assertThat(localProposals).isNotEmpty();
@@ -346,6 +356,7 @@ class LeaderManagerTest {
                 return Promise.unitPromise();
             };
             var localManager = LeaderManager.leaderManager(minNode, localRouter, handler, nodes);
+            managers.add(localManager);
             localRouter.addRoute(PeerJoined.class, localManager::peerJoined);
             localRouter.addRoute(ClusterStateNotification.class, localManager::watchClusterState);
 
@@ -364,8 +375,7 @@ class LeaderManagerTest {
             // before the AwaitingKvSync grace window expires; LeaderCommitted is handled in
             // AwaitingKvSync (transitioning straight to Led without entering Electing).
             localManager.onLeaderCommitted(minNode);
-            await("min node adopted as leader").atMost(ELECTION_DEADLINE)
-                   .until(() -> localManager.leader().equals(Option.some(minNode)));
+            time.until(() -> localManager.leader().equals(Option.some(minNode)), ELECTION_DEADLINE);
 
             // Record proposal count after initial election (after the leader-commit takes hold)
             var proposalsAfterInitial = localProposals.size();
@@ -377,8 +387,7 @@ class LeaderManagerTest {
             // Wait for re-election proposal. Path: QuorumLost → AwaitingKvSync (grace 3s) →
             // Electing → propose (base 2s + rank 0 + jitter). Cap generously to absorb staircase
             // + KvSync grace + retry tick under CI load.
-            await("re-election proposal submitted").atMost(ELECTION_DEADLINE)
-                   .until(() -> localProposals.size() > proposalsAfterInitial);
+            time.until(() -> localProposals.size() > proposalsAfterInitial, ELECTION_DEADLINE);
 
             // Min node should submit a new proposal for re-election
             assertThat(localProposals.size()).isGreaterThan(proposalsAfterInitial);
@@ -386,7 +395,7 @@ class LeaderManagerTest {
         }
 
         @Test
-        void triggerElection_afterAdoptingExistingLeader_doesNotSubmitProposal() throws InterruptedException {
+        void triggerElection_afterAdoptingExistingLeader_doesNotSubmitProposal() {
             // Bug Z scenario: a newly-provisioned CTM node joins an established cluster and
             // would normally be the min-rank candidate (e.g., "aether-core-node-1-xyz" sorts
             // before existing "node-1"). Before triggering election, AetherNode reads the
@@ -416,6 +425,7 @@ class LeaderManagerTest {
                                                              LeaderElectionDefaults.DEFAULT_LEADER_PING_FRESH_FN);
             var view = wiring.start().view();
             var localManager = LeaderManager.FsmBackedLeaderManager.fsmBackedLeaderManager(wiring, false);
+            managers.add(localManager);
             localRouter.addRoute(PeerJoined.class, localManager::peerJoined);
             localRouter.addRoute(ClusterStateNotification.class, localManager::watchClusterState);
 
@@ -439,21 +449,18 @@ class LeaderManagerTest {
 
             // Positive fence: the adopt path ran (FSM holds Led(existingLeader)). The dispatch is
             // synchronous, so this proves the decision point was reached, independent of host speed.
-            await("adopted leader held in Led").atMost(ELECTION_DEADLINE)
-                   .until(() -> isLedBy(view, existingLeader));
+            time.until(() -> isLedBy(view, existingLeader), ELECTION_DEADLINE);
 
             // The min node must NOT submit a proposal because a leader was already adopted.
             // Without the adoption fix, hasEverHadLeader=false and min-rank would propose itself,
             // causing leader churn. The window catches a stale grace/election timer proposing late.
-            await("no proposal while Led").during(NO_PROPOSAL_WINDOW)
-                   .atMost(ELECTION_DEADLINE)
-                   .until(() -> localProposals.isEmpty() && isLedBy(view, existingLeader));
+            time.never(() -> !localProposals.isEmpty() || !isLedBy(view, existingLeader), NO_PROPOSAL_WINDOW);
             assertThat(localProposals).isEmpty();
             assertThat(localManager.leader()).isEqualTo(Option.some(existingLeader));
         }
 
         @Test
-        void onLeaderCommitted_adoptsUnconditionally_whenLeaderNotInTopology() throws InterruptedException {
+        void onLeaderCommitted_adoptsUnconditionally_whenLeaderNotInTopology() {
             // FIX 1 (B5-facet-2): a committed leader NOT yet in the local transport topology is
             // adopted UNCONDITIONALLY — a committed LeaderKey is a consensus-validated decision and
             // transport presence must not veto it. This OVERTURNS the prior "drop stale commit"
@@ -469,6 +476,7 @@ class LeaderManagerTest {
             };
             localRouter.addRoute(LeaderChange.class, localWatcher::watch);
             var localManager = LeaderManager.leaderManager(minNode, localRouter, handler);
+            managers.add(localManager);
             localRouter.addRoute(PeerJoined.class, localManager::peerJoined);
             localRouter.addRoute(ClusterStateNotification.class, localManager::watchClusterState);
 
@@ -481,8 +489,7 @@ class LeaderManagerTest {
             var committed = nodes.getLast();
             localManager.onLeaderCommitted(committed);
 
-            await("async leader notification observed").atMost(NOTIFICATION_DEADLINE)
-                   .until(() -> localManager.leader().equals(Option.some(committed)));
+            time.until(() -> localManager.leader().equals(Option.some(committed)), NOTIFICATION_DEADLINE);
 
             assertThat(localManager.leader())
                     .as("committed leader adopted unconditionally despite absence from topology (FIX 1)")
@@ -504,6 +511,7 @@ class LeaderManagerTest {
             };
             localRouter.addRoute(LeaderChange.class, localWatcher::watch);
             var localManager = LeaderManager.leaderManager(follower, localRouter, handler, nodes);
+            managers.add(localManager);
             localRouter.addRoute(PeerJoined.class, localManager::peerJoined);
             localRouter.addRoute(PeerDisconnected.class, localManager::peerDisconnected);
             localRouter.addRoute(ClusterStateNotification.class, localManager::watchClusterState);
@@ -516,8 +524,7 @@ class LeaderManagerTest {
             localRouter.route(ClusterStateNotification.active());
 
             localManager.onLeaderCommitted(leaderNode);
-            await("leader node adopted").atMost(ELECTION_DEADLINE)
-                   .until(() -> localManager.leader().equals(Option.some(leaderNode)));
+            time.until(() -> localManager.leader().equals(Option.some(leaderNode)), ELECTION_DEADLINE);
             localWatcher.collected().clear();
             localProposals.clear();
 
@@ -530,11 +537,10 @@ class LeaderManagerTest {
             // ReElecting state passes through AwaitingKvSync only on the cold-boot path; here
             // we reach it from Led, which short-circuits the grace and uses the proposal-retry
             // tick (~500ms + jitter). Cap at ELECTION_DEADLINE to absorb a host stall.
-            await("re-election after leader removal").atMost(ELECTION_DEADLINE)
-                   .until(() -> localManager.leader().isEmpty()
+            time.until(() -> localManager.leader().isEmpty()
                                 && localWatcher.collected().stream()
                                                .anyMatch(n -> n instanceof LeaderChange lc && lc.leaderId().isEmpty())
-                                && !localProposals.isEmpty());
+                                && !localProposals.isEmpty(), ELECTION_DEADLINE);
 
             assertThat(localManager.leader()).isEqualTo(Option.none());
             assertThat(localWatcher.collected())
@@ -549,6 +555,7 @@ class LeaderManagerTest {
             var localRouter = MessageRouter.mutable();
             LeaderManager.LeaderProposalHandler handler = (candidate, viewSequence) -> Promise.unitPromise();
             var localManager = LeaderManager.leaderManager(self, localRouter, handler);
+            managers.add(localManager);
             localRouter.addRoute(PeerJoined.class, localManager::peerJoined);
             localRouter.addRoute(ClusterStateNotification.class, localManager::watchClusterState);
 
@@ -563,7 +570,7 @@ class LeaderManagerTest {
         }
 
         @Test
-        void quorumEstablished_consensusAlreadyReady_autoAdvancesToElecting() throws InterruptedException {
+        void quorumEstablished_consensusAlreadyReady_autoAdvancesToElecting() {
             // AetherNode flow: by the time quorum establishes, the consensus engine may already
             // be active (its readiness is independent of leader election). Per the SSOT design,
             // QuorumWaiting.onEntry queries the injected `consensusReadySupplier` directly and
@@ -583,6 +590,7 @@ class LeaderManagerTest {
             var consensusReady = new java.util.concurrent.atomic.AtomicBoolean(true);
             var localManager = LeaderManager.leaderManager(minNode, localRouter, handler, nodes,
                                                            () -> 0L, consensusReady::get);
+            managers.add(localManager);
             localRouter.addRoute(PeerJoined.class, localManager::peerJoined);
             localRouter.addRoute(ClusterStateNotification.class, localManager::watchClusterState);
 
@@ -598,15 +606,14 @@ class LeaderManagerTest {
             localRouter.route(ClusterStateNotification.active());
 
             // Wait past KvSync grace (3s) + staggered initial delay (base 2s + rank 0) + margin.
-            await("leader proposal submitted").atMost(ELECTION_DEADLINE)
-                   .until(() -> !localProposals.isEmpty());
+            time.until(() -> !localProposals.isEmpty(), ELECTION_DEADLINE);
 
             assertThat(localProposals).isNotEmpty();
             assertThat(localProposals.getFirst().candidate()).isEqualTo(minNode);
         }
 
         @Test
-        void onQuorumDisappeared_sendsImmediateNotification() throws InterruptedException {
+        void onQuorumDisappeared_sendsImmediateNotification() {
             // Setup cluster
             var list = new ArrayList<NodeId>();
             for (var nodeId : nodes) {
@@ -618,8 +625,7 @@ class LeaderManagerTest {
 
             // Commit leader and wait for async notification to complete
             leaderManager.onLeaderCommitted(nodes.getFirst());
-            await("async leader notification observed").atMost(NOTIFICATION_DEADLINE)
-                   .until(() -> !watcher.collected().isEmpty());
+            time.until(() -> !watcher.collected().isEmpty(), NOTIFICATION_DEADLINE);
 
             // Clear watcher to check quorum disappearance
             watcher.collected().clear();
