@@ -389,8 +389,7 @@ final class JsonCodecEmitter {
         lines.add("");
         lines.add("        /// The value object as its factory judges the bare value.");
         lines.add("        static org.pragmatica.lang.Result<" + type + "> parse(" + SPI + "JsonReader in) {");
-        lines.add("            return " + definition.factoryCall(type,
-                                                                 readScalar((JsonType.Scalar) component.type()))
+        lines.add("            return " + definition.factoryCall(type, readScalar((JsonType.Scalar) component.type()))
                  + ";");
         lines.add("        }");
         lines.add("");
@@ -905,7 +904,7 @@ final class JsonCodecEmitter {
     private String readKey(JsonType key) {
         return switch (key) {
             case JsonType.EnumRef ref -> codecName(ref.element()) + ".VALUES[Math.max(0, in.readEnumKey(" + codecName(ref.element()) + ".CONSTANTS))]";
-            case JsonType.RecordRef ref -> "in.accept(" + analyzer.records().get(typeName(ref.element())).factoryCall(typeName(ref.element()), "in.readKey()") + ", \"" + ref.element().getSimpleName() + "\")";
+            case JsonType.RecordRef ref -> "in.accept(" + typeName(ref.element()) + "." + analyzer.records().get(typeName(ref.element())).factoryName() + "(in.readKey()), \"" + ref.element().getSimpleName() + "\")";
             default -> "in.readKey()";
         };
     }

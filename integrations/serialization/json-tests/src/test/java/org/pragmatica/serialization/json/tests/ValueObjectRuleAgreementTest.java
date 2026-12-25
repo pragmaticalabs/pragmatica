@@ -43,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -62,9 +63,14 @@ class ValueObjectRuleAgreementTest {
 
     private static final Currency USD = Currency.currency("USD").unwrap();
     private static final Money PRICE = Money.money(new BigDecimal("10.50"), USD).unwrap();
-    private static final ValueObjectFixtures.Priced PRICED = new ValueObjectFixtures.Priced(PRICE, USD, Map.of(ValueObjectFixtures.Total.total("net"), PRICE));
+    private static final ValueObjectFixtures.Priced PRICED = new ValueObjectFixtures.Priced(PRICE, USD, Map.of("net", PRICE));
 
     private static final Fixture PRICED_FIXTURE = new Fixture("Priced", PRICED, false);
+
+    private static final ValueObjectFixtures.Total NET = ValueObjectFixtures.Total.total("net");
+    private static final ValueObjectFixtures.Labels LABELS = new ValueObjectFixtures.Labels(NET, List.of(NET));
+    private static final Fixture LABELS_FIXTURE = new Fixture("Labels", LABELS, false);
+    private static final String LABELS_DOCUMENT = "{\"label\":{\"value\":\"net\"},\"more\":[{\"value\":\"net\"}]}";
 
     static Stream<Fixture> fixtures() {
         return Stream.of(new Fixture("Email", new ValueObjectFixtures.Email("a@b.c"), true),
@@ -72,9 +78,9 @@ class ValueObjectRuleAgreementTest {
                          new Fixture("Flag", new ValueObjectFixtures.Flag(true), true),
                          new Fixture("Amount", new ValueObjectFixtures.Amount(new BigDecimal("12.50")), true),
                          new Fixture("Local", new ValueObjectFixtures.Local("x"), true),
-                         new Fixture("Total", new ValueObjectFixtures.Total("x"), true),
+                         new Fixture("Total", NET, false),
                          PRICED_FIXTURE,
-                         new Fixture("TotalTags", new ValueObjectFixtures.TotalTags(List.of("a")), false),
+                         LABELS_FIXTURE,
                          new Fixture("TwoParts", new ValueObjectFixtures.TwoParts("a", "b"), false),
                          new Fixture("Tags", new ValueObjectFixtures.Tags(List.of("a", "b")), false),
                          new Fixture("WrongName", new ValueObjectFixtures.WrongName("x"), false),
@@ -106,6 +112,43 @@ class ValueObjectRuleAgreementTest {
         assertEquals(new String(jackson, StandardCharsets.UTF_8), new String(generated, StandardCharsets.UTF_8));
         assertEquals(fixture.sample(), codec.decode(jackson).unwrap());
         assertEquals(fixture.sample(), Baseline.MAPPER.readBytes(generated, fixture.sample().getClass()).unwrap());
+    }
+
+    @Test
+    void recordWithATotalFactory_nestedInABody_staysAnObject_onBothSides() throws Exception {
+        assertEquals(LABELS_DOCUMENT, new String(codec(LABELS_FIXTURE).encode(LABELS), StandardCharsets.UTF_8));
+        assertEquals(LABELS_DOCUMENT, new String(Baseline.MAPPER.writeAsBytes(LABELS).unwrap(), StandardCharsets.UTF_8));
+    }
+
+    /// A document stored in a `json` or `jsonb` column before this rule was written still reads.
+    @Test
+    void recordWithATotalFactory_inAStoredDocument_stillReads_onBothSides() throws Exception {
+        var stored = LABELS_DOCUMENT.getBytes(StandardCharsets.UTF_8);
+
+        assertEquals(LABELS, codec(LABELS_FIXTURE).decode(stored).unwrap());
+        assertEquals(LABELS, Baseline.MAPPER.readBytes(stored, ValueObjectFixtures.Labels.class).unwrap());
+    }
+
+    @Test
+    void coreCurrency_asAWholeDocument_isTheObjectOfItsCode_onBothSides() throws Exception {
+        var document = "{\"value\":\"USD\"}".getBytes(StandardCharsets.UTF_8);
+
+        assertArrayEquals(document, currencyCodec().encode(USD));
+        assertArrayEquals(document, Baseline.MAPPER.writeAsBytes(USD).unwrap());
+        assertEquals(USD, currencyCodec().decode(document).unwrap());
+        assertEquals(USD, Baseline.MAPPER.readBytes(document, Currency.class).unwrap());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"ZZZ\"", "\"\"", "null"})
+    void unknownCurrencyCode_isAFailedRead_onBothSides(String code) throws Exception {
+        var nested = ("{\"price\":{\"amount\":1,\"currency\":\"USD\"},\"currency\":" + code + ",\"byLabel\":{}}").getBytes(StandardCharsets.UTF_8);
+        var document = ("{\"value\":" + code + "}").getBytes(StandardCharsets.UTF_8);
+
+        assertRefused(codec(PRICED_FIXTURE).decode(nested), "");
+        assertRefused(Baseline.MAPPER.readBytes(nested, ValueObjectFixtures.Priced.class), "");
+        assertRefused(currencyCodec().decode(document), "");
+        assertRefused(Baseline.MAPPER.readBytes(document, Currency.class), "");
     }
 
     @Test
@@ -193,12 +236,21 @@ class ValueObjectRuleAgreementTest {
                                      .isPresent());
     }
 
-    @SuppressWarnings("unchecked")
     private static JsonTypeCodec<Object> codec(Fixture fixture) throws Exception {
+        return codec(fixture, fixture.sample().getClass());
+    }
+
+    // Core Currency cannot carry `@Json`: its codec is the one in the holder that uses it.
+    private static JsonTypeCodec<Object> currencyCodec() throws Exception {
+        return codec(PRICED_FIXTURE, Currency.class);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static JsonTypeCodec<Object> codec(Fixture fixture, Class<?> type) throws Exception {
         var holder = Class.forName(ValueObjectFixtures.class.getPackageName() + ".ValueObjectFixtures_" + fixture.name() + "Json");
         var codecs = (Map<Class<?>, JsonTypeCodec<?>>) holder.getField("CODECS").get(null);
 
-        return (JsonTypeCodec<Object>) codecs.get(fixture.sample().getClass());
+        return (JsonTypeCodec<Object>) codecs.get(type);
     }
 
     private static Class<?> generatedCodecInterface(Fixture fixture) throws Exception {

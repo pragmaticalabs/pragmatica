@@ -65,7 +65,7 @@ public interface ValueObjectFixtures {
         }
     }
 
-    /// A factory that cannot fail makes a value object too.
+    /// A factory that cannot fail makes no value object: the record stays an object wherever it is.
     @Json
     record Total(String value) {
         public static Total total(String value) {
@@ -73,17 +73,12 @@ public interface ValueObjectFixtures {
         }
     }
 
-    /// Core `Currency`, over the JDK's: nested it is the bare code, inside `Money` as well.
     @Json
-    record Priced(Money price, Currency currency, Map<Total, Money> byLabel) {}
+    record Labels(Total label, List<Total> more) {}
 
-    /// A total factory over a component that is no scalar makes no value object.
+    /// Core `Currency` is a value object by name: nested it is the bare code, inside `Money` as well.
     @Json
-    record TotalTags(List<String> value) {
-        public static TotalTags totalTags(List<String> value) {
-            return new TotalTags(value);
-        }
-    }
+    record Priced(Money price, Currency currency, Map<String, Money> byLabel) {}
 
     @Json
     record TwoParts(String first, String second) {

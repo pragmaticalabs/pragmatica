@@ -44,6 +44,7 @@ import org.pragmatica.lang.NullReturn;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.vo.Currency;
 import org.pragmatica.lang.vo.Money;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
@@ -84,10 +85,10 @@ import static org.pragmatica.lang.Option.some;
 /// `JsonType.RecordDefinition#isValueObject`), so both write one wire form: a non-generic record with a
 /// single component of a supported scalar kind (int, long, double and boolean, primitive or boxed; String,
 /// BigDecimal, Instant, UUID, LocalDate, Currency) and a static, non-private factory named after the type in
-/// lower camel case, taking exactly that component and returning `Result` of the type, or the type itself when
-/// construction cannot fail (core `Currency` over the JDK's). A record carrying a
-/// Jackson annotation (on itself, a member, a parameter or a supertype) keeps the shape its annotations ask
-/// for, as the generator leaves it to Jackson. As map keys, value objects over a String are their bare string.
+/// lower camel case, taking exactly that component and returning `Result` of the type. Core [Currency] is a
+/// value object by name: its factory over the JDK's currency cannot fail and returns the type itself. Any other
+/// record whose factory cannot fail stays an object. A record carrying a Jackson annotation (on itself, a member, a
+/// parameter or a supertype) keeps the shape its annotations ask for, as the generator leaves it to Jackson. As map keys, value objects over a String are their bare string.
 ///
 /// The rule lives in [#valueObjectFactory] alone; `ValueObjectRuleAgreementTest` (json-tests) pins it to the
 /// generator's.
@@ -161,9 +162,13 @@ public class ValueObjectModule extends SimpleModule {
                                  .filter(method -> !Modifier.isPrivate(method.getModifiers()))
                                  .filter(method -> Arrays.equals(method.getParameterTypes(),
                                                                  new Class<?>[]{componentType(type)}))
-                                 .filter(method -> method.getReturnType() == type || returnsResultOf(method, type))
+                                 .filter(method -> returnsResultOf(method, type) || isCurrencyFactory(method))
                                  .filter(ValueObjectModule::callable)
                                  .findFirst());
+    }
+
+    private static boolean isCurrencyFactory(Method method) {
+        return method.getDeclaringClass() == Currency.class && method.getReturnType() == Currency.class;
     }
 
     private static boolean returnsResultOf(Method method, Class<?> type) {
@@ -314,8 +319,8 @@ public class ValueObjectModule extends SimpleModule {
 
     /// The JSON members of a [Money] before its factory has judged them; a missing or null member arrives as null, which
     /// the factory refuses.
-    record MoneyForm(BigDecimal amount, org.pragmatica.lang.vo.Currency currency) {
-        static MoneyForm moneyForm(BigDecimal amount, org.pragmatica.lang.vo.Currency currency) {
+    record MoneyForm(BigDecimal amount, Currency currency) {
+        static MoneyForm moneyForm(BigDecimal amount, Currency currency) {
             return new MoneyForm(amount, currency);
         }
 

@@ -17,7 +17,6 @@ package org.pragmatica.serialization.json.codegen;
 
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.TypeElement;
-import javax.lang.model.type.DeclaredType;
 import java.util.List;
 
 import org.pragmatica.lang.Option;
@@ -61,11 +60,10 @@ sealed interface JsonType {
     record Component(String name, String wireName, JsonType type) {}
 
     /// `factory` is the JBCT construction path (`static Result<T> t(...)` over the components, in order), when
-    /// the record has one. A record of one scalar may also have a total factory (`static T t(...)`: it has no
-    /// invariant of its own, as core `Currency` over the JDK's). A value object is a single-component record over a scalar that has
-    /// one; nested (a component, an element, a map key or value) it travels unwrapped, as its bare component
-    /// (owner ruling 2026-10-17), while as a whole document it is the object of its one component, like any
-    /// record (owner ruling 2026-10-18).
+    /// the record has one. Core `Currency` alone has one that returns the type itself: over the JDK's currency it
+    /// cannot fail. A value object is a single-component record over a scalar that has one; nested (a component, an
+    /// element, a map key or value) it travels unwrapped, as its bare component (owner ruling 2026-10-17), while as a
+    /// whole document it is the object of its one component, like any record (owner ruling 2026-10-18).
     ///
     /// The value-object rule has exactly one counterpart, on the Jackson side:
     /// `org.pragmatica.json.ValueObjectModule#valueObjectFactory`. The two are pinned together by
@@ -86,21 +84,19 @@ sealed interface JsonType {
                           .or("");
         }
 
-        /// The source expression that builds the record through its factory; always a `Result`, the one a total factory
-        /// cannot fail included.
+        /// The source expression that builds the record through its factory, as a `Result` for core `Currency` too.
         String factoryCall(String typeName, String arguments) {
             var call = typeName + "." + factoryName() + "(" + arguments + ")";
 
-            return isTotalFactory()
+            return isCoreCurrency(element)
                    ? "org.pragmatica.lang.Result.success(" + call + ")"
                    : call;
         }
 
-        private boolean isTotalFactory() {
-            return factory.map(ExecutableElement::getReturnType)
-                          .filter(returned -> returned instanceof DeclaredType declared && declared.asElement()
-                                                                                                   .equals(element))
-                          .isPresent();
+        /// Core `Currency`, the one value object whose factory returns the type itself.
+        static boolean isCoreCurrency(TypeElement element) {
+            return element.getQualifiedName()
+                          .contentEquals("org.pragmatica.lang.vo.Currency");
         }
     }
 
