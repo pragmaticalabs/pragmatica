@@ -114,7 +114,7 @@ public sealed interface Outcomes {
     /// attempt keeps the mark (#4049, `Blueprints.supersededJudgment`). The mark is scoped to
     /// the attempts it judged ([ArtifactJudgmentValue#judgedAttempts]): an apply of any other attempt (a republish) is never rolled back
     /// by it, whichever of the publish batch and the judgment removal commits first. A rollback in flight or a rolling update (B-055) is
-    /// respected by [#rollback].
+    /// respected as in `rollbackFor`.
     private static ClusterModel rollbackMarked(ClusterModel m, Ctx ctx) {
         if (ctx.settings().atomicity() != DeploymentAtomicity.ALL_OR_NOTHING) {
             return m;
@@ -139,11 +139,12 @@ public sealed interface Outcomes {
 
     /// Rolls back the apply `attempt` of `id` once per declared artifact whose mark judged that attempt.
     private static ClusterModel rollbackJudged(ClusterModel m, Ctx ctx, BlueprintId id, String attempt) {
-        markedArtifacts(m, id, attempt).forEach(artifact -> rollback(m,
-                                                                     ctx,
-                                                                     id,
-                                                                     List.of(artifact.asString()),
-                                                                     MARKED_CAUSE));
+        markedArtifacts(m, id, attempt).filter(artifact -> !m.routings.containsKey(artifact.base()))
+                       .forEach(artifact -> rollback(m,
+                                                     ctx,
+                                                     id,
+                                                     List.of(artifact.asString()),
+                                                     MARKED_CAUSE));
 
         return m;
     }
@@ -320,8 +321,12 @@ public sealed interface Outcomes {
 
     // -- rollback (R-4.1.6, NT-25, NT-26) ---------------------------------------------------------------------------
     /// A fatal failure of `artifact` under ALL_OR_NOTHING: each open apply that declares it is rolled back in one
-    /// attempt-fenced transaction, unless a slice of the blueprint is in a rolling update ([#rollback]).
+    /// attempt-fenced transaction, unless the artifact is in a rolling update (B-055).
     static ClusterModel rollbackFor(ClusterModel m, Ctx ctx, Artifact artifact, String cause) {
+        if (m.routings.containsKey(artifact.base())) {
+            return m;
+        }
+
         openApplies(m, artifact).forEach(id -> rollback(m,
                                                         ctx,
                                                         id,
@@ -331,10 +336,8 @@ public sealed interface Outcomes {
         return m;
     }
 
-    /// B-055: nothing is rolled back while any slice the blueprint declares is in a rolling update, whatever slice failed and whichever caller
-    /// asks: the rollout needs the blueprint record. The apply stays open, so the tick asks again once the rollout has ended.
     private static ClusterModel rollback(ClusterModel m, Ctx ctx, BlueprintId id, List<String> failing, String cause) {
-        if (rollbackInFlight(m, id) || inRollingUpdate(m, id)) {
+        if (rollbackInFlight(m, id)) {
             return m;
         }
 
@@ -375,10 +378,6 @@ public sealed interface Outcomes {
                       TxDraft.draft(SubmitKind.ROLLBACK, new AppBlueprintKey(id), mutations).withGuards(witnesses));
 
         return m;
-    }
-
-    private static boolean inRollingUpdate(ClusterModel m, BlueprintId id) {
-        return declaredArtifacts(m, id).anyMatch(artifact -> m.routings.containsKey(artifact.base()));
     }
 
     /// #4395: the committed row of the version the rollback of `id` restores, if that version was published again after `restored` was recorded.
