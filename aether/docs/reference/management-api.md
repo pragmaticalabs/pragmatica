@@ -2876,7 +2876,7 @@ and global (`*/*`) scopes.
 
 ### POST /api/v1/observability/config
 
-Set a whole config snapshot at a scope (ADMIN). Absent boolean fields are `false` (facet off).
+Set a whole config snapshot at a scope (ADMIN). Every field is required; a `false` turns that facet off.
 
 **Request:**
 ```json
@@ -4041,8 +4041,6 @@ is refused with `409 Conflict` and nothing is written.
 {
   "keyId": "ak_1a2b3c4d",
   "keyHash": "<SHA-256 hex>",
-  "status": "ACTIVE",
-  "expiresAt": -1,
   "gracePeriodMs": 300000
 }
 ```
@@ -4151,9 +4149,12 @@ a supported way to apply it.
 **Request:**
 ```json
 {
-  "immediate": false
+  "immediate": false,
+  "gracePeriodMs": 300000
 }
 ```
+
+Both fields are required; `gracePeriodMs` is ignored when `immediate` is `true`.
 
 **Response:**
 ```json
