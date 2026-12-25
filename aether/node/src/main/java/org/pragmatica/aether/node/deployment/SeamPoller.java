@@ -93,6 +93,9 @@ public final class SeamPoller {
     public interface Sink {
         boolean seamsRefreshed(Seams seams);
         boolean processKnown(NodeId node, long token);
+        /// Whether the active FSM still waits for the answer of `node`: the join of that core is open.
+        boolean awaitsAnswer(NodeId node);
+        boolean coreAnswered(NodeId node, long token);
         /// The incarnation of the FSM that is Active now, 0 while none is.
         long activeIncarnation();
     }
@@ -174,6 +177,24 @@ public final class SeamPoller {
     @Contract
     public void afterMembershipInput() {
         poll();
+    }
+
+    /// #4509: a core answered this node's ping. The answer joins the core at once, so a sample is taken and enqueued ahead of it: the views the join
+    /// is stepped under then include what the pong reported (its readiness is recorded before this call). Exception: a later sample that is
+    /// enqueued before the FSM took this one replaces it and stands behind the answer. Nothing is sampled for an answer the FSM does not wait for.
+    ///
+    /// The order is the opposite of [#afterMembershipInput]: a sample must not overtake a removal, and an answer must not overtake its sample.
+    @Contract
+    public void coreAnswered(NodeId node, long token) {
+        if (sink.awaitsAnswer(node)) {
+            sampleThenAnswer(node, token);
+        }
+    }
+
+    @Contract
+    private synchronized void sampleThenAnswer(NodeId node, long token) {
+        poll();
+        sink.coreAnswered(node, token);
     }
 
     /// One sample and, if it or the active incarnation changed, its delivery.

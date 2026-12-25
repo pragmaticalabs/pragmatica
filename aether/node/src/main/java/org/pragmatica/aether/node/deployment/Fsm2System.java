@@ -17,6 +17,8 @@ import org.pragmatica.aether.config.TimeoutsConfig;
 import org.pragmatica.aether.deployment.cluster.fsm2.AbsenceBounds;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterFsm;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
+import org.pragmatica.aether.deployment.cluster.fsm2.Liveness;
 import org.pragmatica.aether.deployment.cluster.fsm2.Seams;
 import org.pragmatica.aether.deployment.cluster.fsm2.Settings;
 import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
@@ -340,6 +342,16 @@ public final class Fsm2System {
             }
 
             @Override
+            public boolean awaitsAnswer(NodeId node) {
+                return cluster.state() instanceof ClusterState.Active active && Liveness.isPending(active.model(), node);
+            }
+
+            @Override
+            public boolean coreAnswered(NodeId node, long token) {
+                return cluster.coreAnswered(node, token);
+            }
+
+            @Override
             public long activeIncarnation() {
                 return cluster.activeIncarnation();
             }
@@ -511,10 +523,10 @@ public final class Fsm2System {
     }
 
     /// CI-15d (#4509): a core answered this node's ping (a metrics pong) with its boot `token`. The cluster FSM takes it only while it is the
-    /// leader's and the core's join is still open ([ClusterFsmInterpreter#coreAnswered]).
+    /// leader's and the core's join is still open ([ClusterFsmInterpreter#coreAnswered]), behind a fresh sample ([SeamPoller#coreAnswered]).
     @Contract
     public void onCoreAnswered(NodeId answered, long token) {
-        cluster.coreAnswered(answered, token);
+        seams.coreAnswered(answered, token);
     }
 
     // -- B14: the state restore ---------------------------------------------------------------------------------------

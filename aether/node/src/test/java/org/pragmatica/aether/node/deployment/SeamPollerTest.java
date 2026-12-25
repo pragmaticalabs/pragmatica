@@ -44,6 +44,7 @@ class SeamPollerTest {
     private final AtomicReference<Option<Set<NodeId>>> localAlive = new AtomicReference<>(Option.none());
     private final AtomicReference<Map<NodeId, String>> memberSources = new AtomicReference<>(Map.of());
     private final AtomicLong activeIncarnation = new AtomicLong();
+    private final AtomicReference<Set<NodeId>> awaited = new AtomicReference<>(Set.of());
     private final ManualClock clock = new ManualClock();
     private final SeamPoller.Sink sink = new SeamPoller.Sink() {
         @Override
@@ -57,6 +58,18 @@ class SeamPollerTest {
         @Override
         public boolean processKnown(NodeId node, long token) {
             log.add("ProcessKnown:" + node.id() + ":" + token);
+
+            return true;
+        }
+
+        @Override
+        public boolean awaitsAnswer(NodeId node) {
+            return awaited.get().contains(node);
+        }
+
+        @Override
+        public boolean coreAnswered(NodeId node, long token) {
+            log.add("CoreAnswered:" + node.id() + ":" + token);
 
             return true;
         }
@@ -171,6 +184,16 @@ class SeamPollerTest {
             }
 
             @Override
+            public boolean awaitsAnswer(NodeId node) {
+                return sink.awaitsAnswer(node);
+            }
+
+            @Override
+            public boolean coreAnswered(NodeId node, long token) {
+                return sink.coreAnswered(node, token);
+            }
+
+            @Override
             public long activeIncarnation() {
                 return sink.activeIncarnation();
             }
@@ -244,6 +267,32 @@ class SeamPollerTest {
         inputs.onNodeRemoved(new MembershipDecision.NodeRemoved(PEER, List.of(SELF), 2L, HlcTimestamp.ZERO));
 
         assertThat(order).containsExactly("deliver:NodeJoined", "sample", "deliver:NodeRemoved", "sample");
+    }
+
+    /// #4509. Red when: the answer of a core is enqueued ahead of the sample taken for it, or without one.
+    @Test
+    void aCoreAnswer_isDeliveredBehindTheSampleTakenForIt() {
+        var poller = poller();
+
+        poller.poll();
+        awaited.set(Set.of(PEER));
+        counted.set(Set.of(SELF, PEER, OTHER));
+        poller.coreAnswered(PEER, 7L);
+
+        assertThat(log).containsExactly("SeamsRefreshed", "SeamsRefreshed", "CoreAnswered:core-2:7");
+        assertThat(refreshed.get(1).countedCores()).as("sampled at the answer").contains(OTHER);
+    }
+
+    /// #4509. Red when: every pong of a core that is already joined samples the views.
+    @Test
+    void aCoreAnswer_nobodyWaitsFor_samplesNothing() {
+        var poller = poller();
+
+        poller.poll();
+        counted.set(Set.of(SELF, PEER, OTHER));
+        poller.coreAnswered(PEER, 7L);
+
+        assertThat(log).containsExactly("SeamsRefreshed");
     }
 
     /// A sample and its delivery are one step: a slow sample cannot be delivered behind the newer one taken while it was running.
