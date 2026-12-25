@@ -648,7 +648,7 @@ public final class ClusterBootstrapConfigValidator {
     }
 
     /// The prefix is found anywhere in the name: a source's `node_config` holds the same section below its own.
-    private static String withoutApiKey(String section) {
+    static String withoutApiKey(String section) {
         var start = section.indexOf(ConfigLoader.API_KEY_SECTION_PREFIX);
 
         return start < 0

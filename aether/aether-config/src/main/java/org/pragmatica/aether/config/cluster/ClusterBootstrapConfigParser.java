@@ -3,7 +3,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.config.cluster;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -284,14 +283,17 @@ public final class ClusterBootstrapConfigParser {
                                                             SourceType type) {
         return Result.all(parseProvider(doc, section),
                           parseReplacementCeiling(doc, section),
-                          parseCapacityProfile(doc, section))
-                     .map((provider, ceiling, capacity) -> assembleSourceProfile(doc,
-                                                                                 name,
-                                                                                 section,
-                                                                                 type,
-                                                                                 provider,
-                                                                                 ceiling,
-                                                                                 capacity))
+                          parseCapacityProfile(doc, section),
+                          parseFirewallRules(doc,
+                                             name.value()))
+                     .map((provider, ceiling, capacity, firewallRules) -> assembleSourceProfile(doc,
+                                                                                                name,
+                                                                                                section,
+                                                                                                type,
+                                                                                                provider,
+                                                                                                ceiling,
+                                                                                                capacity,
+                                                                                                firewallRules))
                      .flatMap(profile -> validateBackupPath(section, profile));
     }
 
@@ -510,7 +512,8 @@ public final class ClusterBootstrapConfigParser {
                                                        SourceType type,
                                                        Option<CloudProviderName> provider,
                                                        Option<TimeSpan> replacementCeiling,
-                                                       CapacityProfile capacity) {
+                                                       CapacityProfile capacity,
+                                                       List<FirewallRule> firewallRules) {
         var credentials = doc.getString(section, "credentials");
         var region = doc.getString(section, "region");
         var zone = doc.getString(section, "zone");
@@ -523,7 +526,6 @@ public final class ClusterBootstrapConfigParser {
         var loadBalancerEndpoint = doc.getString(section, "load_balancer_endpoint");
         var databases = parseDatabases(doc, section);
         var roles = parseRoles(doc, name.value(), type);
-        var firewallRules = parseFirewallRules(doc, name.value());
         var nodeConfig = parseNodeConfig(doc, name.value());
 
         return SourceProfile.sourceProfile(name,
@@ -660,21 +662,19 @@ public final class ClusterBootstrapConfigParser {
     /// so every wizard-generated firewall block parsed to zero rules while the file plainly contained
     /// them. That is a second inertness layer beneath #574: even once the rules were applied, the
     /// ones the wizard produced never reached [SourceProfile].
-    private static List<FirewallRule> parseFirewallRules(TomlDocument doc, String sourceName) {
+    private static Result<List<FirewallRule>> parseFirewallRules(TomlDocument doc, String sourceName) {
         var firewallSection = SOURCE_PREFIX + sourceName + FIREWALL_SUFFIX;
-        var inline = inlineFirewallRules(doc, firewallSection);
+        var ingressKey = firewallSection + ".allow_ingress";
+        var inline = inlineFirewallTables(doc, firewallSection);
 
-        if (!inline.isEmpty()) {
-            return inline;
-        }
-
-        return doc.getTableArray(firewallSection + ".allow_ingress")
-                  .map(ClusterBootstrapConfigParser::parseFirewallList)
-                  .or(List.of());
+        return parseFirewallList(ingressKey,
+                                 inline.isEmpty()
+                                 ? doc.getTableArray(ingressKey).or(List.of())
+                                 : inline);
     }
 
     @SuppressWarnings("unchecked")
-    private static List<FirewallRule> inlineFirewallRules(TomlDocument doc, String firewallSection) {
+    private static List<Map<String, Object>> inlineFirewallTables(TomlDocument doc, String firewallSection) {
         if (!doc.hasSection(firewallSection)) {
             return List.of();
         }
@@ -683,45 +683,37 @@ public final class ClusterBootstrapConfigParser {
         var rawIngress = sectionData.get("allow_ingress");
 
         if (rawIngress instanceof List<?> list) {
-            return parseFirewallList((List<Map<String, Object>>) list);
+            return (List<Map<String, Object>>) list;
         }
 
         return List.of();
     }
 
-    private static List<FirewallRule> parseFirewallList(List<Map<String, Object>> tables) {
-        var rules = new ArrayList<FirewallRule>();
-
-        for (var table : tables) {
-            rules.add(parseOneFirewallRule(table));
-        }
-
-        return rules;
+    private static Result<List<FirewallRule>> parseFirewallList(String ingressKey, List<Map<String, Object>> tables) {
+        return Result.allOf(tables.stream().map(table -> parseOneFirewallRule(ingressKey, table)).toList());
     }
 
-    private static FirewallRule parseOneFirewallRule(Map<String, Object> table) {
-        var port = toIntValue(table.get("port"));
+    private static Result<FirewallRule> parseOneFirewallRule(String ingressKey, Map<String, Object> table) {
         var protocol = String.valueOf(table.getOrDefault("protocol", "tcp"));
         var sourceCidr = String.valueOf(table.getOrDefault("source_cidr", "0.0.0.0/0"));
         var description = option(table.get("description")).map(Object::toString);
 
-        return FirewallRule.firewallRule(port, protocol, sourceCidr, description);
+        return toIntValue(ingressKey + ".port", table.get("port")).map(port -> FirewallRule.firewallRule(port,
+                                                                                                         protocol,
+                                                                                                         sourceCidr,
+                                                                                                         description));
     }
 
-    private static int toIntValue(Object value) {
-        if (value instanceof Integer i) {
-            return i;
-        }
-
-        if (value instanceof Long l) {
-            return l.intValue();
-        }
-
-        if (value instanceof String s) {
-            return Integer.parseInt(s);
-        }
-
-        return 0;
+    /// The number parser's text quotes the value, so the refusal states the expectation itself.
+    private static Result<Integer> toIntValue(String key, Object value) {
+        return switch (value) {
+            case Integer i -> success(i);
+            case Long l -> success(l.intValue());
+            case String s -> Number.parseInt(s).mapError(_ -> ClusterConfigError.ParseFailed.quoting(key
+                                                                                                    + " must be an integer",
+                                                                                                     s));
+            case null, default -> success(0);
+        };
     }
 
     private static Map<String, RuntimeProfile> parseRuntimes(TomlDocument doc) {

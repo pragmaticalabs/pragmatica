@@ -220,8 +220,7 @@ public final class TemplateInheritanceResolver {
             return new ClusterConfigError.ParseFailed("Template '" + templateName
                                                      + "' not found for section '" + sectionName
                                                      + "' (REQ-5.3.3)",
-                                                      sectionName
-                                                     + "." + INHERIT_KEY
+                                                      inheritKeyOf(sectionName)
                                                      + " names a template that is not defined (REQ-5.3.3)").result();
         }
 
@@ -229,13 +228,17 @@ public final class TemplateInheritanceResolver {
             return new ClusterConfigError.ParseFailed("Cyclic template inheritance detected: '" + templateName
                                                      + "' in chain for '" + sectionName
                                                      + "' (REQ-5.3.1)",
-                                                      sectionName
-                                                     + "." + INHERIT_KEY
+                                                      inheritKeyOf(sectionName)
                                                      + " is part of a template inheritance cycle (REQ-5.3.1)").result();
         }
 
         return resolveTemplateChain(templateSection, doc, visited, depth + 1).map(base -> mergeSectionOverBase(base,
                                                                                                                sectionData));
+    }
+
+    /// `section.inherit` for a client text; the name of an API key section is the key itself, so it is left out.
+    private static String inheritKeyOf(String section) {
+        return ClusterBootstrapConfigValidator.withoutApiKey(section) + "." + INHERIT_KEY;
     }
 
     private static Result<Map<String, Object>> resolveTemplateChain(String templateSection,
@@ -261,8 +264,7 @@ public final class TemplateInheritanceResolver {
             return new ClusterConfigError.ParseFailed("Template '" + parentName
                                                      + "' not found for template '" + templateSection
                                                      + "' (REQ-5.3.3)",
-                                                      templateSection
-                                                     + "." + INHERIT_KEY
+                                                      inheritKeyOf(templateSection)
                                                      + " names a template that is not defined (REQ-5.3.3)").result();
         }
 
@@ -270,8 +272,7 @@ public final class TemplateInheritanceResolver {
             return new ClusterConfigError.ParseFailed("Cyclic template inheritance detected: '" + parentName
                                                      + "' in chain for '" + templateSection
                                                      + "' (REQ-5.3.1)",
-                                                      templateSection
-                                                     + "." + INHERIT_KEY
+                                                      inheritKeyOf(templateSection)
                                                      + " is part of a template inheritance cycle (REQ-5.3.1)").result();
         }
 
