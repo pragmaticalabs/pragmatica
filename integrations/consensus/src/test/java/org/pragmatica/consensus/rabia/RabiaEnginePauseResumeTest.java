@@ -46,6 +46,7 @@ import org.pragmatica.net.tcp.Server;
 import java.net.SocketAddress;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.pragmatica.consensus.net.WriteOutcome;
@@ -149,6 +150,24 @@ class RabiaEnginePauseResumeTest {
             assertThat(engine.currentPhaseForTesting())
                 .as("phase must be retained across resume (no fresh sync round)")
                 .isEqualTo(phaseDuringPause);
+        }
+
+        /// #4509: what the resume logs. Red when: the commands that waited out the pause are not counted, or batches are counted instead of commands.
+        @Test
+        void resume_countsPendingCommandsByKind() throws InterruptedException {
+            activateEngine();
+            engine.apply(List.of(new TestCommand("first"), new TestCommand("second")));
+            engine.apply(List.of(new TestCommand("third")));
+            settle();
+            engine.clusterState(ClusterStateNotification.passive());
+            settle();
+            assertThat(engine.isPaused()).isTrue();
+            assertThat(engine.pendingCommandKinds()).isEqualTo(Map.of("TestCommand", 3L));
+
+            engine.clusterState(ClusterStateNotification.active());
+            settle();
+            assertThat(engine.isActive()).isTrue();
+            assertThat(engine.pendingCommandKinds()).as("counting changes nothing").isEqualTo(Map.of("TestCommand", 3L));
         }
 
         @Test

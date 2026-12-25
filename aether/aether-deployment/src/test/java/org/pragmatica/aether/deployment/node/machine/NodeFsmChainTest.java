@@ -515,6 +515,32 @@ class NodeFsmChainTest {
             assertThat(h.effectsOf(NodeFsmEffect.Submit.class)).isEmpty();
         }
 
+        /// #4509. Red when: a cleanup leaves no line that names the node and the artifact, or a removal with nothing to clean up writes one.
+        @Test
+        @DisplayName("NT-65 a forced cleanup is logged with the node and the artifact")
+        void nt65_forcedCleanup_isLogged() {
+            var h = new NodeHarness();
+
+            h.establish().permit(ARTIFACT).goal(ARTIFACT, SliceGoal.LOADED, G1);
+            h.clearEffects().removeGoal(ARTIFACT);
+
+            assertThat(infoLines(h)).singleElement()
+                                    .asString()
+                                    .contains("FORCED_CLEANUP", ARTIFACT.asString(), NodeHarness.SELF.id());
+
+            h.clearEffects().removeGoal(ARTIFACT);
+
+            assertThat(infoLines(h)).as("nothing was loaded").isEmpty();
+        }
+
+        private static List<String> infoLines(NodeHarness h) {
+            return h.effectsOf(NodeFsmEffect.Log.class)
+                    .stream()
+                    .filter(line -> line.level() == NodeFsmEffect.Level.INFO)
+                    .map(NodeFsmEffect.Log::message)
+                    .toList();
+        }
+
         /// Red when: the committed LOADED row of the removed goal counts as the slice being there, so the new goal starts no chain.
         @Test
         @DisplayName("NT-65 a goal set again after its removal loads the slice again")
