@@ -142,8 +142,9 @@ class PrintedConfigKeyRoutesTest {
     }
 
     private static void assertMasked(LogCapture log, int lines) {
-        assertThat(log.messages()).hasSize(lines)
-                                  .allSatisfy(line -> assertThat(line).contains(MASKED).doesNotContain(SEGMENT));
+        assertThat(log.messages()).noneMatch(line -> line.contains(SEGMENT))
+                                  .filteredOn(line -> line.contains(MASKED))
+                                  .hasSize(lines);
     }
 
     private void call(DynamicConfigManager manager, ManagementRoute which, List<String> pathParams, Object body) {

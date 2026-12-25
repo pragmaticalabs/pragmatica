@@ -1,0 +1,2 @@
+### Security (2026-12-25 — secret segments in printed configuration keys)
+- **Printed configuration keys mask their secret segment.** A log line, event, audit line, refusal, problem answer or command-line message that names a key under `api-keys` prints `<redacted>` in place of the segment after it. Stored keys, lookups, replication, backups and configuration listeners use the key itself, unchanged `[verified: PrintedConfigKeyTest, PrintedConfigKeyRoutesTest, PrintedSectionNameTest, PrintedConfigErrorKeyTest, PrintedSectionRefusalTest]`.
