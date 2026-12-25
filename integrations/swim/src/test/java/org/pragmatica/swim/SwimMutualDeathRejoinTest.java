@@ -50,8 +50,9 @@ import static org.pragmatica.swim.SwimConfig.swimConfig;
 
 /// #4317: the end of an outage in which every core held every other one dead. A and B hold each other FAULTY, and both already exchange probes
 /// with C, which knows both ALIVE at an incarnation above the one either verdict was reached at. Neither is latched self-isolated any more, so
-/// the isolation ping ([SwimIsolationProbeTest]) does not run. The verdicts must clear by the probe rounds, not by the sweep of FAULTY members:
-/// the sweep comes three suspect timeouts after the FAULTY edge, which is later than the suspicion hold that has to outlast a stale verdict.
+/// the isolation ping ([SwimIsolationProbeTest]) does not run. The verdicts must clear by the probe that the end of the outage triggers (#4713:
+/// the link is up again, or the own isolation ends), not by the sweep of FAULTY members: the sweep comes three suspect timeouts after the FAULTY
+/// edge, which is later than the suspicion hold that has to outlast a stale verdict.
 ///
 /// Deterministic: the test fires each node's production tick by hand from the [FakeScheduler] [SwimProtocol#start] armed it on, and delivers each
 /// datagram itself. The tick, not a bare probe round, because the self-ALIVE a Ping carries is put there by the tick; without it a probe of a
@@ -95,19 +96,38 @@ class SwimMutualDeathRejoinTest {
     }
 
     @Test
-    void peersHoldingEachOtherDead_whileAThirdKnowsBothAlive_readmitEachOtherByProbing() {
+    void peersHoldingEachOtherDead_whileAThirdKnowsBothAlive_readmitEachOtherWhenTheirLinkIsUp() {
         holdDead(nodeA, NODE_B, ADDR_B);
         holdDead(nodeB, NODE_A, ADDR_A);
         assertThat(List.of(nodeA.selfIsolatedForTest(), nodeB.selfIsolatedForTest())).as("precondition: neither is latched self-isolated")
                                                                                      .containsOnly(false);
 
+        linkUpAtBothEnds();
         runRounds();
 
         assertThirdKnowsBothRefuted();
-        assertThat(stateAt(nodeA, NODE_B)).as("A's view of B after %d probe rounds", ROUNDS)
-                                          .isEqualTo(MemberState.ALIVE);
-        assertThat(stateAt(nodeB, NODE_A)).as("B's view of A after %d probe rounds", ROUNDS)
-                                          .isEqualTo(MemberState.ALIVE);
+        assertBothAliveToEachOther();
+    }
+
+    /// No link event: A and B hold everyone dead and are latched. C reaches them first, which ends their isolation while they still hold each
+    /// other dead. Only C ticks, so the isolation ping of A and B takes no part.
+    @Test
+    void peersHoldingEachOtherDead_readmitEachOtherWhenTheirIsolationEnds() {
+        List.of(nodeA, nodeB)
+            .forEach(node -> node.putMemberForTest(NODE_C, ADDR_C, MemberState.FAULTY));
+        holdDead(nodeA, NODE_B, ADDR_B);
+        holdDead(nodeB, NODE_A, ADDR_A);
+        List.of(nodeA, nodeB)
+            .forEach(node -> node.latchSelfIsolationForTest(() -> true));
+        assertThat(List.of(nodeA.selfIsolatedForTest(), nodeB.selfIsolatedForTest())).as("precondition: both are latched self-isolated")
+                                                                                     .containsOnly(true);
+
+        runRound(nodeC);
+        runRound(nodeC);
+
+        assertThat(List.of(nodeA.selfIsolatedForTest(), nodeB.selfIsolatedForTest())).as("the isolation of both has ended")
+                                                                                     .containsOnly(false);
+        assertBothAliveToEachOther();
     }
 
     /// Control: with the verdict on one side only, the other side still probes, and the same rounds clear it.
@@ -120,6 +140,19 @@ class SwimMutualDeathRejoinTest {
 
         assertThirdKnowsBothRefuted();
         assertThat(stateAt(nodeA, NODE_B)).as("A's view of B after %d probe rounds", ROUNDS)
+                                          .isEqualTo(MemberState.ALIVE);
+    }
+
+    private void linkUpAtBothEnds() {
+        nodeA.recordTransportHint(NODE_B, new TransportObservation.PeerReachable(NODE_B));
+        nodeB.recordTransportHint(NODE_A, new TransportObservation.PeerReachable(NODE_A));
+        deliverAll();
+    }
+
+    private void assertBothAliveToEachOther() {
+        assertThat(stateAt(nodeA, NODE_B)).as("A's view of B")
+                                          .isEqualTo(MemberState.ALIVE);
+        assertThat(stateAt(nodeB, NODE_A)).as("B's view of A")
                                           .isEqualTo(MemberState.ALIVE);
     }
 

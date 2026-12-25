@@ -35,6 +35,7 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.swim.SwimMember.MemberState;
 import org.pragmatica.swim.SwimMessage.Ack;
+import org.pragmatica.swim.SwimMessage.MembershipUpdate;
 import org.pragmatica.swim.SwimMessage.Ping;
 import org.pragmatica.swim.SwimMessage.PingReq;
 import org.pragmatica.swim.SwimProtocolTombstoneTest.RecordingListener;
@@ -52,6 +53,8 @@ import static org.pragmatica.swim.SwimConfig.swimConfig;
 /// Design behaviour (CTO-accepted): a verified isolation Ack does not unlatch by itself, because this node's own death
 /// record for the peer refuses the peer's ack; the latch clears through the notice exchange, so probing continues while
 /// latched. With every peer swept, the node asks one seed for the view (D4b).
+/// #4713: an unlatched node pings a FAULTY peer once per event, when its own isolation ends or the link to that peer is
+/// up again, and never between events.
 class SwimIsolationProbeTest {
     private static final NodeId SELF_ID = new NodeId("node-self");
     private static final NodeId NODE_A = new NodeId("node-a");
@@ -59,6 +62,8 @@ class SwimIsolationProbeTest {
     private static final InetSocketAddress SELF_ADDR = new InetSocketAddress("127.0.0.1", 9000);
     private static final InetSocketAddress ADDR_A = new InetSocketAddress("127.0.0.1", 9001);
     private static final InetSocketAddress ADDR_B = new InetSocketAddress("127.0.0.1", 9002);
+    private static final NodeId NODE_C = new NodeId("node-c");
+    private static final InetSocketAddress ADDR_C = new InetSocketAddress("127.0.0.1", 9003);
     private static final NodeInfo INFO_SELF = NodeInfo.nodeInfo(SELF_ID, new NodeAddress("127.0.0.1", 9000));
     private static final long SELF_TOKEN = 0x5E1FL;
     private static final long TOKEN_A = 0x3028AL;
@@ -168,6 +173,54 @@ class SwimIsolationProbeTest {
         protocol.probeRoundForTest();
 
         assertThat(transport.pingTargets()).as("an unlatched node never pings a FAULTY peer").isEmpty();
+    }
+
+    @Test
+    void healProbe_linkUp_onePingToThatFaultyPeerPerEvent() {
+        linkUp(NODE_A);
+        assertThat(transport.pingTargets()).as("the link to A is up: A is pinged, B is not").containsExactly(ADDR_A);
+
+        runProbeRounds();
+        assertThat(transport.pingTargets()).as("A never answers: no further Ping without an event").containsExactly(ADDR_A);
+
+        linkUp(NODE_A);
+        runProbeRounds();
+        assertThat(transport.pingTargets()).as("the next event, one more Ping").containsExactly(ADDR_A, ADDR_A);
+        assertThat(protocol.members().get(NODE_A).state()).as("the link alone does not readmit A").isEqualTo(MemberState.FAULTY);
+    }
+
+    @Test
+    void healProbe_isolationEnds_onePingToEachPeerStillFaulty() {
+        protocol.putMemberForTest(NODE_C, ADDR_C, MemberState.FAULTY);
+        assertThat(protocol.latchSelfIsolationForTest(() -> true)).as("precondition: latched").isTrue();
+
+        endIsolationByAPingFromC();
+
+        assertThat(protocol.selfIsolatedForTest()).as("C was heard: the isolation has ended").isFalse();
+        assertThat(transport.pingTargets()).as("one Ping to each peer still held FAULTY").containsExactlyInAnyOrder(ADDR_A, ADDR_B);
+
+        runProbeRounds();
+        assertThat(transport.pingTargets()).as("later rounds ping only C, the readmitted peer")
+                                           .filteredOn(target -> !target.equals(ADDR_C))
+                                           .containsExactlyInAnyOrder(ADDR_A, ADDR_B);
+    }
+
+    @Test
+    void healProbe_linkUpToAPeerNotFaulty_noPing() {
+        protocol.putMemberForTest(NODE_A, ADDR_A, MemberState.ALIVE);
+
+        linkUp(NODE_A);
+
+        assertThat(transport.pingTargets()).as("an ALIVE peer has its own probe rounds").isEmpty();
+    }
+
+    @Test
+    void healProbe_linkUpAfterStop_noPing() {
+        protocol.stop();
+
+        linkUp(NODE_A);
+
+        assertThat(transport.pingTargets()).as("a stopped node sends nothing").isEmpty();
     }
 
     @Test
@@ -415,5 +468,22 @@ class SwimIsolationProbeTest {
 
         assertThat(transport.pingTargets()).as("the regular probe to the probable peer only; NODE_B (FAULTY) gets none")
                                            .containsExactly(ADDR_A);
+    }
+
+    private void linkUp(NodeId peer) {
+        protocol.recordTransportHint(peer, new TransportObservation.PeerReachable(peer));
+    }
+
+    private void runProbeRounds() {
+        protocol.probeRoundForTest();
+        protocol.probeRoundForTest();
+        protocol.probeRoundForTest();
+    }
+
+    private void endIsolationByAPingFromC() {
+        protocol.onMessage(ADDR_C,
+                           new Ping(NODE_C,
+                                    1L,
+                                    List.of(MembershipUpdate.membershipUpdate(NODE_C, MemberState.ALIVE, 10L, ADDR_C))));
     }
 }

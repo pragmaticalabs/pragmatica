@@ -31,7 +31,8 @@ import org.pragmatica.lang.Cause;
 /// Variants:
 /// - [`PeerReachable`] — local transport reports the peer's connection
 ///   established or recovered. It retracts the transport's own
-///   [`HintOrigin#LINK_LOST`] hint for that peer while the link is connected, and never reports
+///   [`HintOrigin#LINK_LOST`] hint for that peer while the link is connected, has SWIM probe a
+///   peer it holds FAULTY once (#4713), and never reports
 ///   the peer alive.
 /// - [`PeerResponsive`] — ClusterSync received a pong from the peer. It retracts ClusterSync's own
 ///   [`HintOrigin#PEER_UNRESPONSIVE`] hint for that peer, and never reports the peer alive (#1061).
