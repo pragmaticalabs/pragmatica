@@ -1725,6 +1725,152 @@ class RebuildEquivalenceTest {
         assertThat(declaredRouteArtifacts(h)).as("the slices whose routes are declared").isEqualTo(Set.of(ORDERS_OLD));
     }
 
+    /// #4534: the first publish of the application (0.9.0) fails after 1.0.0 recorded it, and its rollback removes it. The rollback of 1.0.0 then
+    /// removes 1.0.0 like a first publish and does not deploy 0.9.0 again.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollback_recordedPreviousWasRemovedByItsRollback_deploysNothing(boolean takeover) {
+        var h = world();
+        var failed = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD, BILLING);
+
+        play(h, 3, List.of());
+        publishNext(h, "1.0.0", "a1", Option.some(failed), ORDERS);
+        awaitRolledBack(h, "0.9.0", List.of());
+        assertPublished(h, "0.9.0", false);
+        assertThat(outcomeOf(h, "1.0.0").status()).as("control: 1.0.0 is still open")
+                  .isEqualTo(DeploymentOutcomeStatus.IN_PROGRESS);
+        if (takeover) {
+            changeLeader(h, Order.SORTED);
+        }
+
+        awaitRolledBack(h, "1.0.0", List.of());
+        play(h, LONG_ENOUGH, List.of());
+        assertPublished(h, "0.9.0", false);
+        assertPublished(h, "1.0.0", false);
+        assertThat(versionOf(h, ORDERS)).as("the target of the failed 0.9.0").isEqualTo(Option.none());
+    }
+
+    /// #4534: 0.9.0 runs, 1.0.0 fails after 2.0.0 recorded it, and its rollback puts 0.9.0 back. The rollback of 2.0.0 then restores 0.9.0.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollback_recordedPreviousWasRolledBackToAnOlderVersion_restoresTheOlderVersion(boolean takeover) {
+        var h = world();
+        var good = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD);
+
+        play(h, SETTLED);
+        var failed = publishNext(h, "1.0.0", "a1", Option.some(good), ORDERS);
+
+        play(h, 3, List.of(ORDERS_OLD));
+        publishNext(h, "2.0.0", "a2", Option.some(failed), ORDERS_V2);
+        awaitRolledBack(h, "1.0.0", List.of(ORDERS_OLD));
+        assertThat(outcomeOf(h, "2.0.0").status()).as("control: 2.0.0 is still open")
+                  .isEqualTo(DeploymentOutcomeStatus.IN_PROGRESS);
+        if (takeover) {
+            changeLeader(h, Order.SORTED);
+        }
+
+        awaitRolledBack(h, "2.0.0", List.of(ORDERS_OLD));
+        play(h, LONG_ENOUGH, List.of(ORDERS_OLD));
+        assertPublished(h, "0.9.0", true);
+        assertPublished(h, "1.0.0", false);
+        assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
+    }
+
+    /// #4534: a chain of four, each recording the one before it. Two rollbacks in a row take 1.0.0 and 2.0.0 back, and the rollback of 3.0.0
+    /// restores 0.9.0, also when a new leader takes over between the first two.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rollback_chainOfFour_restoresTheOnlyVersionThatDidNotFail(boolean takeover) {
+        var h = world();
+        var good = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD);
+
+        play(h, SETTLED);
+        var second = publishNext(h, "1.0.0", "a1", Option.some(good), ORDERS);
+
+        play(h, 3, List.of(ORDERS_OLD));
+        var third = publishNext(h, "2.0.0", "a2", Option.some(second), ORDERS_V2);
+
+        play(h, 3, List.of(ORDERS_OLD));
+        publishNext(h, "3.0.0", "a3", Option.some(third), ORDERS_V3);
+        awaitRolledBack(h, "1.0.0", List.of(ORDERS_OLD));
+        assertThat(outcomeOf(h, "2.0.0").status()).as("control: 2.0.0 is still open")
+                  .isEqualTo(DeploymentOutcomeStatus.IN_PROGRESS);
+        if (takeover) {
+            changeLeader(h, Order.SORTED);
+        }
+
+        awaitRolledBack(h, "2.0.0", List.of(ORDERS_OLD));
+        awaitRolledBack(h, "3.0.0", List.of(ORDERS_OLD));
+        play(h, LONG_ENOUGH, List.of(ORDERS_OLD));
+        assertPublished(h, "0.9.0", true);
+        assertPublished(h, "1.0.0", false);
+        assertPublished(h, "2.0.0", false);
+        assertTarget(h, ORDERS_OLD, 1, Option.some(app("0.9.0")));
+    }
+
+    /// #4534: 1.0.0 closes while the rollback of 0.9.0 that rewrites its apply is in flight: that rollback is refused, and the next one leaves the
+    /// closed apply alone.
+    @Test
+    void rollback_anApplyItRewritesClosedMeanwhile_isRefusedAndDecidedAnew() {
+        var h = world();
+        var failed = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD, BILLING);
+
+        play(h, 3, List.of());
+        publishNext(h, "1.0.0", "a1", Option.some(failed), ORDERS);
+        var rollback = deadlineRollbackHeld(h);
+
+        h.seed(new DeploymentOutcomeKey(app("1.0.0")),
+               DeploymentOutcomeValue.succeeded(h.wallMs, outcomeOf(h, "1.0.0").outcomeVersion() + 1, "a1"));
+        h.seedRemove(new DeploymentApplyKey(app("1.0.0")));
+        h.drain();
+        h.holdKinds = Set.of();
+        settleRefused(h, refusedHeld(h, rollback));
+        awaitRolledBack(h, "0.9.0", List.of());
+        assertPublished(h, "0.9.0", false);
+        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("the closed apply of 1.0.0").isFalse();
+    }
+
+    /// #4534: 1.0.0 is published while the rollback that removes 0.9.0 is in flight, so that rollback cannot rewrite its apply. The apply still
+    /// names 0.9.0, and the rollback of 1.0.0 does not deploy it.
+    @Test
+    void rollback_anApplyOpenedWhileTheRollbackWasInFlight_doesNotRestoreTheRemovedVersion() {
+        var h = world();
+        var failed = publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD, BILLING);
+        var rollback = deadlineRollbackHeld(h);
+
+        h.holdKinds = Set.of(SubmitKind.TARGETS);
+        publishNext(h, "1.0.0", "a1", Option.some(failed), ORDERS);
+        h.holdKinds = Set.of();
+        assertThat(h.applyHeld(rollback.correlationId())).as("control: the rollback of 0.9.0 commits")
+                  .isInstanceOf(Settlement.Accepted.class);
+        h.settleHeld(rollback, new Settlement.Accepted());
+        awaitRolledBack(h, "1.0.0", List.of());
+        play(h, LONG_ENOUGH, List.of());
+        assertPublished(h, "0.9.0", false);
+    }
+
+    private static ClusterEffect.Submit deadlineRollbackHeld(FsmHarness h) {
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
+        for (var waited = 0L; waited <= 2 * h.settings.timing().applyDeadline() && h.held.isEmpty(); waited += h.settings.timing().tick()) {
+            play(h, 1, List.of());
+        }
+
+        return heldRollback(h);
+    }
+
+    private static void awaitRolledBack(FsmHarness h, String version, List<Artifact> starting) {
+        for (var waited = 0L; waited <= 2 * h.settings.timing().applyDeadline() && outcomeOf(h, version).status() != DeploymentOutcomeStatus.ROLLED_BACK; waited += h.settings.timing().tick()) {
+            play(h, 1, starting);
+        }
+
+        assertThat(outcomeOf(h, version).status()).as("control: " + version + " is rolled back")
+                  .isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+    }
+
+    private static void assertPublished(FsmHarness h, String version, boolean expected) {
+        assertThat(h.store.get(new AppBlueprintKey(app(version))).isPresent()).as(version + " is published").isEqualTo(expected);
+    }
+
     /// Version 0.9.0 with `artifacts`, the first of which declares one route.
     private static AppBlueprintValue withListRoute(FsmHarness h, String attempt, Artifact... artifacts) {
         var slices = Stream.of(artifacts).map(artifact -> slice(artifact, 1, 1, Set.of())).toArray(ResolvedSlice[]::new);

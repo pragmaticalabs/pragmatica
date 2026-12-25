@@ -141,6 +141,18 @@ class TargetRedriveTest {
         assertThat(target.targetInstances()).as("the count of the autoscaler").isEqualTo(5);
     }
 
+    /// #2141. Red when: the re-send sends the put of a blueprint that is only registered by now, so a slice nobody deploys gets a target.
+    @Test
+    void aPutWhoseOwnerIsOnlyRegisteredByNow_isNotSentAgain() {
+        var h = active();
+
+        refuseTheFirstBatch(h, blueprint(APP, false, ATTEMPT, slice(ORDERS, 3, 1, Set.of())));
+        publish(h, blueprint(APP, true, "attempt-2", slice(ORDERS, 3, 1, Set.of())));
+        h.advance(h.settings.timing().awaitedTarget() + 30_000L);
+        assertThat(h.submits(SubmitKind.TARGETS)).as("the refused batch only").hasSize(1);
+        assertThat(h.store.get(new SliceTargetKey(ORDERS.base())).isPresent()).as("the target of ORDERS").isFalse();
+    }
+
     private static void refuseTheFirstBatch(FsmHarness h, AppBlueprintValue value) {
         h.policy = FsmHarness.SettlePolicy.HOLD;
         publish(h, value);
