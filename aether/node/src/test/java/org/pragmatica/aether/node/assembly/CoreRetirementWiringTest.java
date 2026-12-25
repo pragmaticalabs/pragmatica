@@ -395,6 +395,62 @@ class CoreRetirementWiringTest {
         verify(topology, times(1)).drainNode(any(), any());
     }
 
+    /// #1055: a member that turns suspect and is removed while the first drain is pending leaves no suspect behind, but the later victims were
+    /// chosen while it still counted.
+    @Test
+    void retireExcludedCores_memberRemovedWhileTheFirstDrainIsPending_startsNoSecondDrain() {
+        var topology = topology();
+        var firstDrain = Promise.<Unit> promise();
+        var counted = everyCoreCounted();
+
+        when(topology.drainNode(any(), any())).thenReturn(firstDrain, Promise.unitPromise());
+        var pass = retireCounting(topology, counted);
+
+        verify(topology, times(1)).drainNode(any(), any());
+        counted.remove(VOTER_B);
+        firstDrain.succeed(Unit.unit());
+        pass.await();
+
+        verify(topology, times(1)).drainNode(any(), any());
+    }
+
+    /// #1055: a drained victim leaves the count because of its drain, so that alone does not end the pass.
+    @Test
+    void retireExcludedCores_onlyTheDrainedVictimsLeaveTheCount_drainsEveryVictimOfThePass() {
+        var topology = topology();
+        var counted = everyCoreCounted();
+
+        when(topology.drainNode(any(), any())).thenAnswer(call -> {
+            counted.remove(call.<NodeId> getArgument(0));
+            return Promise.unitPromise();
+        });
+        retireCounting(topology, counted).await();
+
+        assertThat(counted).as("control: every victim left the count").containsExactlyInAnyOrder(VOTER_A, VOTER_B);
+        verify(topology, times(3)).drainNode(any(), any());
+    }
+
+    private static Set<NodeId> everyCoreCounted() {
+        var counted = ConcurrentHashMap.<NodeId> newKeySet();
+
+        counted.addAll(Set.of(VOTER_A, VOTER_B, YOUNG, MATURE, HOSTING));
+        return counted;
+    }
+
+    /// A pass over a membership FSM that counts `counted` at each read, with nobody in doubt.
+    private static Promise<Unit> retireCounting(ClusterTopologyManager topology, Set<NodeId> counted) {
+        var fsm = mock(MembershipFsm.class);
+
+        when(fsm.coreCountedMembers()).thenAnswer(_ -> Set.copyOf(counted));
+        when(fsm.coreHealth()).thenAnswer(_ -> coreHealth(Map.of()));
+        return retire(topology,
+                      CoreRetirementWiringTest::reconcilerWhereEveryCoreIsPastTheGrace,
+                      true,
+                      DeploymentMap.deploymentMap(),
+                      SurplusRefusals.surplusRefusals((_, _) -> {}),
+                      fsm);
+    }
+
     /// #1055: a pass nothing interrupts drains every victim.
     @Test
     void retireExcludedCores_nothingBlocks_drainsEveryVictimOfThePass() {
