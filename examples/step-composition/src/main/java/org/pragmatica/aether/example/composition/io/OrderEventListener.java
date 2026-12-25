@@ -1,5 +1,7 @@
-package org.pragmatica.aether.example.composition;
+package org.pragmatica.aether.example.composition.io;
 
+import org.pragmatica.aether.example.composition.OnOrderEvent;
+import org.pragmatica.aether.example.composition.OrderPlacedEvent;
 import org.pragmatica.aether.resource.db.Sql;
 import org.pragmatica.aether.resource.db.SqlConnector;
 import org.pragmatica.lang.Promise;

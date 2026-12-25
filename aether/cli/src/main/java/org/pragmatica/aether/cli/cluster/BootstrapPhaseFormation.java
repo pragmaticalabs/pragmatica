@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.aether.cli.cluster.ClusterBootstrapOrchestrator.BootstrapContext;
 import org.pragmatica.aether.cli.cluster.ClusterBootstrapOrchestrator.BootstrapError;
@@ -33,7 +34,6 @@ import static org.pragmatica.lang.Option.option;
 sealed interface BootstrapPhaseFormation {
     record unused() implements BootstrapPhaseFormation {}
 
-    JsonMapper JSON = JsonMapper.defaultJsonMapper();
     long STORE_RETRY_BUDGET_MS = 60_000L;
     long STORE_RETRY_INTERVAL_MS = 2_000L;
 
@@ -235,7 +235,7 @@ sealed interface BootstrapPhaseFormation {
         var healthUrl = scheme + "://" + endpoint + "/api/v1/health";
 
         return ClusterBootstrapOrchestrator.httpGet(healthUrl, apiKey)
-                                           .flatMap(JSON::readTree)
+                                           .flatMap(CliJson.mapper()::readTree)
                                            .map(node -> healthMeetsFloor(node, quorumFloor))
                                            .or(false);
     }
@@ -247,7 +247,7 @@ sealed interface BootstrapPhaseFormation {
         var healthUrl = scheme + "://" + endpoint + "/api/v1/health";
 
         return ClusterBootstrapOrchestrator.httpGet(healthUrl, apiKey)
-                                           .flatMap(JSON::readTree)
+                                           .flatMap(CliJson.mapper()::readTree)
                                            .map(node -> node.path("nodeCount")
                                                             .asInt(0))
                                            .option();
