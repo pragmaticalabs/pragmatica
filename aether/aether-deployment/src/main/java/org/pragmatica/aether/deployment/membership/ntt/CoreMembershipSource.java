@@ -4,10 +4,13 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.membership.ntt;
 
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
+import org.pragmatica.aether.slice.generation.HealthHint;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 
@@ -21,14 +24,25 @@ import org.pragmatica.lang.Option;
 ///   membership state machine (Q7).
 /// - `memberAgeMs`: time since first reachability evidence for `id`; empty for an untracked id. Stays on local
 ///   reachability evidence (Q3).
+/// - `suspectedCores`: the counted CORE members under a live health downgrade now ([`#suspectedAmong`]). It expires with the hint, unlike
+///   the raw SUSPECT state, so a suspicion nothing renews stops blocking a surplus drain (#1055).
 ///
 /// The node assembly builds the production instance from the local membership state machine; L7 swaps that one object.
 public record CoreMembershipSource(Supplier<Set<NodeId>> coreMembers,
                                    Supplier<Set<NodeId>> allMembers,
-                                   Function<NodeId, Option<Long>> memberAgeMs) {
+                                   Function<NodeId, Option<Long>> memberAgeMs,
+                                   Supplier<Set<NodeId>> suspectedCores) {
     public static CoreMembershipSource coreMembershipSource(Supplier<Set<NodeId>> coreMembers,
                                                             Supplier<Set<NodeId>> allMembers,
-                                                            Function<NodeId, Option<Long>> memberAgeMs) {
-        return new CoreMembershipSource(coreMembers, allMembers, memberAgeMs);
+                                                            Function<NodeId, Option<Long>> memberAgeMs,
+                                                            Supplier<Set<NodeId>> suspectedCores) {
+        return new CoreMembershipSource(coreMembers, allMembers, memberAgeMs, suspectedCores);
+    }
+
+    /// The `cores` that `hints` downgrades. An unreadable hint counts as a downgrade, as everywhere else ([`HealthHint#UNKNOWN`]).
+    public static Set<NodeId> suspectedAmong(Set<NodeId> cores, Map<NodeId, HealthHint> hints) {
+        return cores.stream()
+                    .filter(id -> hints.getOrDefault(id, HealthHint.HEALTHY) != HealthHint.HEALTHY)
+                    .collect(Collectors.toUnmodifiableSet());
     }
 }

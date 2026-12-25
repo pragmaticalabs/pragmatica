@@ -856,6 +856,16 @@ public enum OperatorWarningCode {
     /// it again when there is something to do. INFO, published only after a published held event for the subject (#752 mechanism). Raised by
     /// the leader that held it.
     AUTO_HEAL_SCALING_RESUMED("auto-heal-scaling-resumed", "deployment", WarningLevel.INFO, AUTO_HEAL_SCALING_HELD),
+    /// A surplus core member has waited 2 minutes to be drained, because a replacement is in flight or a counted core member is suspected
+    /// (#1055): a drain cannot be undone, so none starts while the membership is still changing. The message names what blocks and the suspects.
+    /// Nothing caps the wait: a member that keeps flapping blocks for as long as it flaps, so the lever is that member. Subject is `core`. Raised
+    /// once per blocked episode, whichever of the two drain sites (the leader's surplus drain, the voter-excluded core retirement) waits.
+    /// Closed by [#SURPLUS_DRAIN_UNBLOCKED].
+    SURPLUS_DRAIN_BLOCKED("surplus-drain-blocked", "deployment", WarningLevel.WARNING),
+    /// The recovery of [#SURPLUS_DRAIN_BLOCKED], same subject: the drain goes on, nothing is left to drain, or the auto-heal hold stops the
+    /// drain instead ([#AUTO_HEAL_SCALING_HELD]). INFO, published only after a published blocked event for the subject (#752 mechanism). Raised
+    /// by the leader that raised the warning: a leader change in between leaves the blocked event open.
+    SURPLUS_DRAIN_UNBLOCKED("surplus-drain-unblocked", "deployment", WarningLevel.INFO, SURPLUS_DRAIN_BLOCKED),
     /// An upload was refused 429 because this node's `[app-http.upload] max_concurrent` was reached (#2410): the node is holding
     /// as many upload bodies as it allows. Subject is the node. Raised once, on the transition into saturation, per node, not
     /// per refused request; a refusal for one principal's own cap is a client error and raises nothing. Closed by

@@ -44,6 +44,7 @@ import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.deployment.membership.ntt.CoreMembershipSource;
 import org.pragmatica.aether.deployment.membership.ntt.LeaderReconciler;
+import org.pragmatica.aether.deployment.membership.ntt.SurplusDrainBlock;
 import org.pragmatica.aether.deployment.membership.ntt.PresenceSampler;
 import org.pragmatica.aether.deployment.membership.phase.ClusterPhaseView;
 import org.pragmatica.aether.environment.ClusterName;
@@ -859,7 +860,9 @@ public sealed interface TopologyAssembly {
                                                                              MembershipFsm::coreCountedMembers),
                                                          () -> fsmProjection(membershipFsm.get(),
                                                                              MembershipFsm::countedMembers),
-                                                         nodeId -> fsmMemberAgeMs(membershipFsm.get(), nodeId));
+                                                         nodeId -> fsmMemberAgeMs(membershipFsm.get(), nodeId),
+                                                         () -> fsmProjection(membershipFsm.get(),
+                                                                             TopologyAssembly::suspectedCores));
     }
 
     /// The record-backed [`CoreMembershipSource`] (membership W1 L8b, ruling C-L8-1), NOT wired: production callers 0, the
@@ -874,7 +877,9 @@ public sealed interface TopologyAssembly {
                                              Supplier<MembershipFsm> membershipFsm) {
         return CoreMembershipSource.coreMembershipSource(() -> RecordBackedMembership.coreMembers(records.get()),
                                                          () -> recordWinsUnion(records.get(), membershipFsm.get()),
-                                                         nodeId -> fsmMemberAgeMs(membershipFsm.get(), nodeId));
+                                                         nodeId -> fsmMemberAgeMs(membershipFsm.get(), nodeId),
+                                                         () -> fsmProjection(membershipFsm.get(),
+                                                                             TopologyAssembly::suspectedCores));
     }
 
     private static Set<NodeId> recordWinsUnion(Map<NodeId, NodeRecordValue> records, MembershipFsm membershipFsm) {
@@ -1013,7 +1018,39 @@ public sealed interface TopologyAssembly {
                                                            .isEmpty(),
                                         pastDrainGrace(reconciler));
 
-        return retireSurplusCores(victims, topology, refusals);
+        return retireSurplusCores(victims,
+                                  topology,
+                                  wanted -> surplusDrainBlocked(reconciler, membership, wanted),
+                                  refusals);
+    }
+
+    /// #1055: whether a replacement in flight or a suspected core stops the retirement drain this pass wants: the reconciler's own rule and
+    /// its own two sources, reached here because this path selects its victims outside the reconciler. The answer goes to the reconciler's
+    /// shared episode, so the two sites raise one operator warning. An unpublished reconciler vouches for nothing, so it blocks.
+    private static boolean surplusDrainBlocked(Supplier<LeaderReconciler> reconciler,
+                                               Supplier<MembershipFsm> membership,
+                                               boolean wanted) {
+        return Option.option(reconciler.get())
+                     .map(r -> surplusDrainBlocked(r, membership, wanted))
+                     .or(true);
+    }
+
+    private static boolean surplusDrainBlocked(LeaderReconciler reconciler,
+                                               Supplier<MembershipFsm> membership,
+                                               boolean wanted) {
+        var block = wanted
+                    ? SurplusDrainBlock.surplusDrainBlock(reconciler.inFlightProvisioningCount(),
+                                                          fsmProjection(membership.get(),
+                                                                        TopologyAssembly::suspectedCores))
+                    : Option.<SurplusDrainBlock> none();
+
+        reconciler.noteSurplusDrainBlock(ClusterTopologyManager.ScalingAsker.RETIREMENT, block);
+
+        return block.isPresent();
+    }
+
+    private static Set<NodeId> suspectedCores(MembershipFsm fsm) {
+        return CoreMembershipSource.suspectedAmong(fsm.coreCountedMembers(), fsm.healthHints());
     }
 
     /// #1055: the voter-excluded core retirement drains as `OVERPROVISION_SCALE_DOWN`, a surplus trim, so it obeys the same rule as
@@ -1042,11 +1079,13 @@ public sealed interface TopologyAssembly {
     /// reason that keeps the retirement refusal and the grace re-check).
     static Promise<Unit> retireSurplusCores(List<NodeId> victims,
                                             ClusterTopologyManager topology,
+                                            Predicate<Boolean> blocked,
                                             SurplusRefusals refusals) {
         return drainSurplusCores(victims,
                                  pending -> topology.scalingHeld(ClusterTopologyManager.coreSubject(),
                                                                  ClusterTopologyManager.ScalingAsker.RETIREMENT,
                                                                  pending),
+                                 blocked,
                                  node -> topology.drainNode(node, DrainReason.OVERPROVISION_SCALE_DOWN),
                                  refusals);
     }
@@ -1059,13 +1098,18 @@ public sealed interface TopologyAssembly {
     /// reconcile failed ([#retirementPass]); a leader change drops every answer, and the next evaluated pass answers for itself.
     /// #3626: a refused victim (the leader's own id among them) skips only itself; every victim after it is still tried, and the
     /// refusal is warned once per transition through `refusals`.
+    /// #1055: `blocked` is asked on every evaluated pass too, with "there is a victim the hold lets go", and AFTER the hold was asked with
+    /// the real victims: a blocked victim is still pending there, so blocking it does not close the hold's warning.
     static Promise<Unit> drainSurplusCores(List<NodeId> victims,
                                            Predicate<Boolean> coreHeld,
+                                           Predicate<Boolean> blocked,
                                            Function<NodeId, Promise<Unit>> drain,
                                            SurplusRefusals refusals) {
         var held = coreHeld.test(!victims.isEmpty());
+        var wanted = !victims.isEmpty() && !held;
+        var stopped = blocked.test(wanted);
 
-        if (victims.isEmpty() || held) {
+        if (!wanted || stopped) {
             refusals.retainOnly(List.of());
 
             return Promise.unitPromise();

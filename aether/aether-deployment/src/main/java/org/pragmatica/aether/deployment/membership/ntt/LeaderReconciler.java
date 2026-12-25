@@ -41,8 +41,10 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.utility.warning.OperatorWarningCode;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.utility.warning.OperatorWarnings;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.lang.utils.SharedScheduler;
@@ -54,6 +56,7 @@ import org.slf4j.LoggerFactory;
 
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
+import static org.pragmatica.lang.Unit.unit;
 import static org.pragmatica.lang.utils.OwnerLifetime.ownerLifetime;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
@@ -282,6 +285,10 @@ public final class LeaderReconciler {
 
     /// #3439: the surplus-drain candidates the drain choke point refuses, told once per transition — see [`DrainRefusals`].
     private final DrainRefusals drainRefusals = DrainRefusals.drainRefusals(this::warnDrainRefused);
+
+    /// #1055: the blocked episode of the core surplus drain, shared with the voter-excluded core retirement — see [`SurplusDrainBlocks`].
+    private final SurplusDrainBlocks surplusDrainBlocks = SurplusDrainBlocks.surplusDrainBlocks(log, this::warningSink);
+
     private final TimeSource timeSource;
     /// Every task of this reconciler is a one-shot scheduled through [`#lifetime`], over this seam.
     private final OwnerLifetime.Seam lifetimeSeam;
@@ -523,7 +530,8 @@ public final class LeaderReconciler {
         }
 
         var life = lifetime.get();
-
+        // #1055: a retirement answer that raced the previous `deactivate` must not date this term's episode.
+        surplusDrainBlocks.clear();
         probe(Window.ACTIVATE_BEFORE_LATCH);
         if (leaderTermSupplier.get() > 1L && mayAct(life)) {
             reachedFullMembership.set(true);
@@ -672,6 +680,7 @@ public final class LeaderReconciler {
         lastProvisioningDecision = null;
         reachedFullMembership.set(false);
         drainRefusals.clear();
+        surplusDrainBlocks.clear();
     }
 
     /// Operator WARN for M1-class leadership churn: each loss suffered while a core deficit exists is
@@ -890,6 +899,19 @@ public final class LeaderReconciler {
     /// Observability — number of in-flight provisioning records this leader is tracking.
     public int inFlightProvisioningCount() {
         return inFlightProvisioning.size();
+    }
+
+    private OperatorWarningSink warningSink() {
+        return ctm.operatorWarningSink();
+    }
+
+    /// #1055: `asker`'s answer for one pass of a surplus-drain site: what blocks the drain it wants, or none. Both sites answer here, so
+    /// one blocked episode raises one operator warning ([`SurplusDrainBlocks`]). A node that does not lead has no surplus to judge, so its
+    /// answer is dropped.
+    public Unit noteSurplusDrainBlock(ClusterTopologyManager.ScalingAsker asker, Option<SurplusDrainBlock> block) {
+        return isLeader.get()
+               ? surplusDrainBlocks.answer(asker, block, timeSource.nanoTime())
+               : unit();
     }
 
     /// Provisioning-stickiness fix — the set of in-flight provisioning ids this leader currently
@@ -1710,15 +1732,18 @@ public final class LeaderReconciler {
         if (mayAct(life)) {
             surplusHoldNoted.set(held);
         }
+        // #1055: judged AFTER the hold was asked with the real surplus, so a blocked surplus still answers "pending" there and does not
+        // close the hold's warning. Commanded drains and the provisioning of a replacement never reach this method, so nothing here gates them.
+        var blocked = surplusDrainBlocked(life, drainCount > 0 && !held);
         // #3439: the drain-refusal record lives while a surplus episode that asked is open. A pass with no surplus closes the episode and ends
-        // the record; a held pass (#3324) keeps the open episode's entries for the members that remain.
+        // the record; a held (#3324) or blocked (#1055) pass keeps the open episode's entries for the members that remain.
         if (drainCount == 0) {
             drainRefusals.clear();
 
             return Set.of();
         }
 
-        if (held) {
+        if (held || blocked) {
             drainRefusals.retainOnly(currentMembers);
 
             return Set.of();
@@ -1739,6 +1764,22 @@ public final class LeaderReconciler {
         }
 
         return victims;
+    }
+
+    /// #1055: whether a replacement in flight or a suspected core stops the surplus drain this pass wants. `wanted` is false when there is
+    /// nothing to drain or the auto-heal hold already stops it. Asked on every pass that judges a surplus, because the answer also ends a
+    /// blocked episode; a blocked surplus is asked again by the surplus follow-up ([`#armSurplusFollowUpIfNeeded`]).
+    private boolean surplusDrainBlocked(OwnerLifetime life, boolean wanted) {
+        var block = wanted
+                    ? SurplusDrainBlock.surplusDrainBlock(inFlightProvisioning.size(),
+                                                          coreMembership.suspectedCores().get())
+                    : Option.<SurplusDrainBlock> none();
+
+        if (mayAct(life)) {
+            noteSurplusDrainBlock(ClusterTopologyManager.ScalingAsker.RECONCILER, block);
+        }
+
+        return block.isPresent();
     }
 
     /// Victim selection (Approach 3 — slice-owner demotion + ephemeral preference, leader never).

@@ -8,10 +8,14 @@ import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 
 /// Test fixture: a [`CoreMembershipSource`] over a test's real [`MembershipFsm`], with the same projection the node
 /// assembly's production adapter (`TopologyAssembly.fsmBacked`) uses — core members from `coreCountedMembers`, all
-/// members from `countedMembers`, ages from `memberAgeMs`. Reconciler tests keep driving the FSM; only construction
+/// members from `countedMembers`, ages from `memberAgeMs`, suspected cores from `healthHints`. Reconciler tests keep driving the FSM; only construction
 /// goes through the seam (membership W1 L8a).
 public interface FsmCoreMembershipFixture {
     static CoreMembershipSource fsmCoreMembership(MembershipFsm fsm) {
-        return CoreMembershipSource.coreMembershipSource(fsm::coreCountedMembers, fsm::countedMembers, fsm::memberAgeMs);
+        return CoreMembershipSource.coreMembershipSource(fsm::coreCountedMembers,
+                                                         fsm::countedMembers,
+                                                         fsm::memberAgeMs,
+                                                         () -> CoreMembershipSource.suspectedAmong(fsm.coreCountedMembers(),
+                                                                                                   fsm.healthHints()));
     }
 }
