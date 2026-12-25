@@ -1671,6 +1671,70 @@ class ClusterTopologyManagerWorkerReconcileTest {
         assertThat(neverJoinedWarnings()).singleElement().asString().contains("--force");
     }
 
+    /// Two terminations that take longer than a pass waits: the next pass leaves the entry to the chain that still runs.
+    @Test
+    void reconcile_chainLongerThanAPass_staysTheOnlyOneOfItsEntry() throws InterruptedException {
+        seedTopology(entry("primary", "core", 3), entry("primary", "worker", 2));
+        lifecycleManager.neverJoined(workerInstance("primary", X), workerInstance("primary", "primary-worker-1"));
+        ctm.activate();
+        lifecycleManager.holdTerminations = true;
+        passAfter(PAST_THE_LIMIT_MS);
+        await().until(() -> lifecycleManager.terminationGates.size() == 1);
+        Thread.sleep(LONGER_THAN_ONE_STEP_MS);
+        await().until(() -> lifecycleManager.terminationGates.size() == 2);
+        var listings = lifecycleManager.listCalls();
+
+        settledPass();
+
+        assertThat(lifecycleManager.listCalls()).isEqualTo(listings);
+        assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(X, "primary-worker-1");
+    }
+
+    /// X is terminated as surplus and the joined worker dies before the answer: the created worker replaces the dead one, not X.
+    @Test
+    void reconcile_joinedWorkerDiesWhileTheSurplusOneIsTerminated_theCreatedOneIsNoReplacement() {
+        captureRetirementRequests();
+        seedOneWorker();
+        lifecycleManager.neverJoined(workerInstance("primary", X));
+        lifecycleManager.preExisting(workerInstance("primary", "primary-worker-rzzz-0"));
+        lifecycleManager.holdTerminations = true;
+        ctm.activate();
+        await().until(() -> lifecycleManager.terminationGates.size() == 1);
+        lifecycleManager.joined.clear();
+        lifecycleManager.vanish("primary-worker-rzzz-0");
+        lifecycleManager.holdTerminations = false;
+        lifecycleManager.terminationGates.getFirst().succeed(unit());
+        settledPass();
+        var created = lastCreated();
+
+        passAfter(PAST_THE_LIMIT_MS);
+
+        await().untilAsserted(() -> assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(X, created));
+    }
+
+    /// The slot of a lost replacement is filled by a worker nobody created here: the hold is over, also when that worker dies later.
+    @Test
+    void reconcile_heldSlotFilledByAnotherWorker_isHeldNoLonger() {
+        seedOneWorker();
+        ctm.activate();
+        passAfter(1_000);
+        lifecycleManager.vanish(lastCreated());
+        passAfter(1_000);
+        lifecycleManager.vanish(lastCreated());
+        passAfter(1_000);
+        assertThat(lifecycleManager.provisionedNodeIds()).as("CONTROL: the slot is held").hasSize(2);
+        var lost = lastCreated();
+        lifecycleManager.preExisting(workerInstance("primary", X));
+        passAfter(1_000);
+        assertSlotReopenedOnce(lost);
+        lifecycleManager.joined.clear();
+        lifecycleManager.vanish(X);
+
+        passAfter(1_000);
+
+        assertThat(lifecycleManager.provisionedNodeIds()).hasSize(3);
+    }
+
     /// Every worker of the slot dies early, the first one too: one replacement, then the slot is held.
     @Test
     void reconcile_workersThatDieEarly_areNotCreatedWithoutBound() {
