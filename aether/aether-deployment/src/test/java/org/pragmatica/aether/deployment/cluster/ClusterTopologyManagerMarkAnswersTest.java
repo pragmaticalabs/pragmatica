@@ -9,6 +9,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -77,6 +79,8 @@ class ClusterTopologyManagerMarkAnswersTest {
     /// five of it (9 s), which is longer than a test needs.
     private static final long PROVISIONING_WINDOW_MILLIS = 1800;
     private static final TimeSpan PATIENCE = timeSpan(15).seconds();
+    private static final String DRAIN = "test-drain";
+    private static final long DRAIN_LIMIT_SECONDS = 5;
     /// For a test that needs the re-check: it comes every 3 s, and a failed reap is retried every 100 ms.
     private static final long SHORT_WINDOW_MILLIS = 600;
     /// For a test that needs the whole bound of a refused reap: its retries take 3.6 s.
@@ -121,6 +125,8 @@ class ClusterTopologyManagerMarkAnswersTest {
     private final AtomicBoolean autoHealEnabled = new AtomicBoolean(true);
     private final AtomicReference<Option<String>> refusal = new AtomicReference<>(Option.none());
     private final List<OperatorWarning> events = new CopyOnWriteArrayList<>();
+    private final Semaphore drained = new Semaphore(0);
+    private final OperatorWarningSink sink = OperatorWarningSink.handingOffTo(this::deliver);
     private LogCapture log;
     private ClusterTopologyManager ctm;
 
@@ -139,7 +145,7 @@ class ClusterTopologyManagerMarkAnswersTest {
     private void manageWithin(long windowMillis) {
         ctm = newCtm(windowMillis);
         ctm.setRetirementRefusal(_ -> refusal.get());
-        ctm.setOperatorWarningSink(OperatorWarningSink.handingOffTo(events::add));
+        ctm.setOperatorWarningSink(sink);
         ctm.setHierarchyStateWriter(HierarchyStateWriter.hierarchyStateWriter(() -> Option.some(new LeaderValue(SELF, 1)),
                                                                               _ -> Option.none(),
                                                                               this::apply));
@@ -571,7 +577,7 @@ class ClusterTopologyManagerMarkAnswersTest {
         lost();
         awaitUntil(() -> eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED) == 1);
 
-        assertThat(events).filteredOn(event -> event.code() == OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)
+        assertThat(delivered()).filteredOn(event -> event.code() == OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)
                           .singleElement()
                           .extracting(OperatorWarning::message)
                           .asString()
@@ -1257,8 +1263,30 @@ class ClusterTopologyManagerMarkAnswersTest {
         return held;
     }
 
+    private void deliver(OperatorWarning warning) {
+        if (warning.subject().equals(DRAIN)) {
+            drained.release();
+        } else {
+            events.add(warning);
+        }
+    }
+
+    /// The events handed to the sink so far. The sink delivers on its own thread, in order, which the controlled clock does not wait for:
+    /// a marker goes in behind them and is awaited in real time.
+    private List<OperatorWarning> delivered() {
+        sink.accept(OperatorWarning.operatorWarning(OperatorWarningCode.INSTANCE_TERMINATION_CLEARED, DRAIN, DRAIN));
+
+        try {
+            assertThat(drained.tryAcquire(DRAIN_LIMIT_SECONDS, TimeUnit.SECONDS)).as("the event hand-off drained").isTrue();
+        } catch (InterruptedException e) {
+            throw new AssertionError("interrupted while the event hand-off drained", e);
+        }
+
+        return events;
+    }
+
     private long eventsOf(OperatorWarningCode code) {
-        return events.stream().filter(event -> event.code() == code && event.subject().equals(LOST.id())).count();
+        return delivered().stream().filter(event -> event.code() == code && event.subject().equals(LOST.id())).count();
     }
 
     private boolean warned(String fragment) {
