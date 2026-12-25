@@ -127,6 +127,21 @@ class ControlLoopCoverageRecoveryTest {
         assertThat(decision.loadFactor()).isEqualTo(1.0);
         assertThat(cluster.putBases()).describedAs("unchanged load after a coverage gap must not scale up; decision=%s", decision)
                                      .doesNotContain(HOT.base());
+
+        assertRaisedLoadIsWritten(ctx, cluster, seq + 1);
+    }
+
+    /// Control for the assertions that nothing is written: the same context does write a target once the load rises.
+    private static void assertRaisedLoadIsWritten(ControlLoopContext ctx,
+                                                  ControlLoopContextAttributionTest.CapturingClusterNode cluster,
+                                                  long firstSequence) {
+        for (long seq = firstSequence; seq < firstSequence + WINDOW; seq++) {
+            for (var producer : List.of(WORKER, OTHER, THIRD)) {
+                ctx.storeCommunitySnapshot(snapshot(producer, 1_000, ctx.nowMs(), seq));
+            }
+            ctx.runEvaluationCycle();
+        }
+        assertThat(cluster.putBases()).describedAs("control: a raised load is written").contains(HOT.base());
     }
 
     private static CommunityMetricsSnapshot snapshot(NodeId producer, long active, long timestampMs, long sequence) {
@@ -154,7 +169,7 @@ class ControlLoopCoverageRecoveryTest {
                                                  new ControlLoopContextAttributionTest.StubMetricsCollector(),
                                                  Option.none(),
                                                  cluster,
-                                                 FencedTargetWrites.fencedStore(SELF),
+                                                 FencedTargetWrites.fencedStore(SELF, TARGET_OWNER),
                                                  TimeSpan.timeSpan(5_000).millis(),
                                                  config,
                                                  _ -> {},
