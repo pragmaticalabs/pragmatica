@@ -759,7 +759,7 @@ check "$d" "K13 #4604: teardown reap with resources left (rc 2) keeps the entry 
 d=$(new_case); k_setup "$d"; echo "export REAPER_RC=2" >> "$d/setup.sh"
 run_in "$d" "$CLUSTER_LIB" _cloud_full_drain_recover
 check "$d" "K14 #4604: recovery reap with resources left (rc 2) fails: registry and state untouched, no bootstrap" \
-    eval '[ "$(rc_of "$d")" = 1 ] && [ ! -f "$d/aether-calls" ] && [ -d "$d/home/.aether/clusters/${TEST_CLUSTER}" ]'
+    eval '[ "$(rc_of "$d")" = 1 ] && [ ! -f "$d/aether-calls" ] && [ -d "$d/home/.aether/clusters/${TEST_CLUSTER}" ] && has "$d" "cleanup failed, not the drain: cluster '"'"'${TEST_CLUSTER}'"'"'" && has "$d" "(reaper rc=2)" && has_re "$d" "List what is left: with-hcloud [^ ]*reaper.sh --cluster ${TEST_CLUSTER} ; "'
 
 # K15-K17 run the real teardown() and on_exit() of run-tests.sh over the real cluster.sh helpers: the run's
 # exit status is what a caller of run-tests.sh sees.

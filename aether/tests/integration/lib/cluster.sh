@@ -3556,7 +3556,7 @@ _cloud_full_drain_recover() {
     # Only rc 0 shows the cluster gone. With anything left (rc 2) or unknown, the registry entry stays, so no
     # fresh bootstrap can take the name, and the recovery fails (#4604).
     if [ "$reap_rc" -ne 0 ]; then
-        log_fail "_cloud_full_drain_recover: cloud-reaper.sh --cluster ${cluster_name} --destroy --force failed (rc=${reap_rc}) — registry entry kept, no rebootstrap: ${reap_out}"
+        log_fail "_cloud_full_drain_recover: cleanup failed, not the drain: cluster '${cluster_name}' is not shown gone (reaper rc=${reap_rc}), its resources may still be billed. Registry entry kept, no rebootstrap. List what is left: with-hcloud ${reaper} --cluster ${cluster_name} ; reaper output: ${reap_out}"
         return 1
     fi
     log_info "_cloud_full_drain_recover: reap of '${cluster_name}' clean"
