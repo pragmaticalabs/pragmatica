@@ -652,6 +652,8 @@ public final class ConfigLoader {
 
     /// The environment variable carrying the HS256 secret; `AETHER_JWT_SECRET_FILE` is its file form.
     public static final String JWT_SECRET_ENV = "AETHER_JWT_SECRET";
+    /// Sections `app-http.api-keys.<key>`: the rest of such a section name is the API key itself, never to be echoed.
+    public static final String API_KEY_SECTION_PREFIX = "app-http.api-keys.";
 
     private static Option<JwtKeyMode> jwtKeyMode(TomlDocument doc) {
         return doc.getString("app-http", "jwt_algorithm")
@@ -1495,7 +1497,7 @@ public final class ConfigLoader {
 
     @SuppressWarnings("JBCT-PAT-01")
     private static Map<String, ApiKeyEntry> parseRichApiKeys(TomlDocument doc) {
-        var prefix = "app-http.api-keys.";
+        var prefix = API_KEY_SECTION_PREFIX;
         var result = new HashMap<String, ApiKeyEntry>();
 
         for (var sectionName : doc.sectionNames()) {

@@ -119,7 +119,7 @@ public interface ClusterTopologyManager extends TopologyManager {
         return Map.of();
     }
 
-    /// #336 observability — the most recent provisioning failure (`cause` message + the epoch-millis
+    /// #336 observability — the most recent provisioning failure (`cause` client text + the epoch-millis
     /// instant it was recorded), or empty when no provisioning failure has been recorded yet.
     record LastProvisionFailure(String cause, long atEpochMs) {}
 

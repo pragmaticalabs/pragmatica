@@ -136,6 +136,10 @@ public sealed interface NodeCodecs {
         types.add(NonBlankString.class);
         types.add(Uuid.class);
         types.add(IsoDateTime.class);
+        // Every type named by @CodecFor is on this list, so a node does not boot without a codec for it (#4459).
+        types.add(URI.class);
+        types.add(UUID.class);
+        types.add(OffsetDateTime.class);
 
         return types;
     }
