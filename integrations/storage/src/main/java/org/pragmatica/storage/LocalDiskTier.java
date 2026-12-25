@@ -773,7 +773,14 @@ public final class LocalDiskTier implements StorageTier {
             return Result.success(unit());
         }
 
-        return FileOps.size(path).flatMap(fileSize -> FileOps.delete(path).onSuccess(_ -> usedBytes.addAndGet(-fileSize)));
+        return FileOps.size(path).flatMap(fileSize -> FileOps.delete(path).onSuccess(_ -> recordDeleted(path, fileSize)));
+    }
+
+    private Unit recordDeleted(Path path, long fileSize) {
+        usedBytes.addAndGet(-fileSize);
+        log.debug("Deleted block file {} ({} bytes)", path, fileSize);
+
+        return unit();
     }
 
     private Path blockPath(BlockId id) {

@@ -3,6 +3,7 @@ package org.pragmatica.storage;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -14,12 +15,15 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.core.LogEvent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.testing.PollUntil.pollUntil;
@@ -31,6 +35,8 @@ class MountClaimTest {
     private static final TimeSpan NO_WAIT = TimeSpan.timeSpan(0).millis();
     /// Longer than the time limit of every test that uses it: a claim that waits it out fails its test.
     private static final TimeSpan LONG_WAIT = TimeSpan.timeSpan(120).seconds();
+
+    private static final TimeSpan WAIT = TimeSpan.timeSpan(30).seconds();
 
     @TempDir
     Path mount;
@@ -285,7 +291,7 @@ class MountClaimTest {
         return results;
     }
 
-    private static Cause failureOf(Result<MountClaim> result) {
+    private static Cause failureOf(Result<?> result) {
         var holder = new Cause[1];
         result.onFailure(cause -> holder[0] = cause);
         return holder[0];
@@ -341,6 +347,93 @@ class MountClaimTest {
         armed.tier().release();
 
         assertThat(MountClaim.claim(mount, "node-b").isSuccess()).as("the wrapper released the claim").isTrue();
+    }
+
+    /// #4748: a delete that is running when the tier is released still changes the mount, so the mount stays claimed until it ends.
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void release_whileADeleteIsRunning_keepsTheMountUntilItEnds() {
+        assertMountKeptForARunningDelete(claimedTier());
+    }
+
+    /// The same through the wrapper an encrypted instance releases.
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void release_throughTheEncryptingWrapper_whileADeleteIsRunning_keepsTheMountUntilItEnds() {
+        assertMountKeptForARunningDelete(EncryptingStorageTier.armLocalDisk(claimedTier(), mount, keyring()).unwrap().tier());
+    }
+
+    /// #4748: a put or a delete that comes after the release changes nothing on a mount another node may hold by then.
+    @Test
+    void release_laterPutAndDelete_areRefusedAndChangeNothing() {
+        var tier = claimedTier();
+        var stored = blockId("stored");
+        var late = blockId("late");
+
+        tier.put(stored, bytes("stored")).await(WAIT).unwrap();
+        tier.release();
+
+        assertThat(failureOf(tier.put(late, bytes("late")).await(WAIT))).isInstanceOf(WriterGate.Closed.class);
+        assertThat(failureOf(tier.delete(stored).await(WAIT))).isInstanceOf(WriterGate.Closed.class);
+        assertThat(tier.exists(late).await(WAIT).unwrap()).as("the late block was not written").isFalse();
+        assertThat(tier.exists(stored).await(WAIT).unwrap()).as("the stored block was not deleted").isTrue();
+    }
+
+    private LocalDiskTier claimedTier() {
+        return LocalDiskTier.localDiskTier(mount, 1024 * 1024).flatMap(tier -> tier.openClaiming("node-a", NO_WAIT)).unwrap();
+    }
+
+    /// The delete is held in the log line it ends with, which is written inside the operation.
+    private void assertMountKeptForARunningDelete(StorageTier tier) {
+        var id = blockId("held");
+        var deleting = new CountDownLatch(1);
+        var end = new CountDownLatch(1);
+
+        tier.put(id, bytes("held")).await(WAIT).unwrap();
+        try (var _ = LogCapture.capture(LocalDiskTier.class.getName(), Level.DEBUG, true, event -> holdDelete(event, deleting, end))) {
+            var deleter = Thread.ofPlatform().start(() -> tier.delete(id));
+
+            awaitLatch(deleting);
+            tier.release();
+            var whileRunning = MountClaim.claim(mount, "node-b");
+
+            end.countDown();
+            joinThread(deleter);
+            assertThat(failureOf(whileRunning)).as("the mount is held while the delete runs").isInstanceOf(MountClaim.Held.class);
+            assertThat(failureOf(whileRunning).message()).contains("block delete");
+            assertThat(MountClaim.claim(mount, "node-b").isSuccess()).as("the end of the delete gave the mount up").isTrue();
+        }
+    }
+
+    private static void holdDelete(LogEvent event, CountDownLatch deleting, CountDownLatch end) {
+        if (event.getMessage().getFormattedMessage().startsWith("Deleted block file")) {
+            deleting.countDown();
+            awaitLatch(end);
+        }
+    }
+
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void joinThread(Thread thread) {
+        try {
+            thread.join();
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static BlockId blockId(String content) {
+        return BlockId.blockId(bytes(content)).unwrap();
+    }
+
+    private static byte[] bytes(String content) {
+        return content.getBytes(StandardCharsets.UTF_8);
     }
 
     @Test
