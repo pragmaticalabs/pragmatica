@@ -992,7 +992,7 @@ class ClusterTopologyManagerMarkAnswersTest {
         ctm.setRetirementRefusal(_ -> verdictAfter(heldVerdict));
         ctm.activate();
         var verdict = holdNext(heldVerdict);
-        Thread.startVirtualThread(this::lost);
+        onCountedTask(this::lost);
         awaitUntil(() -> heldVerdict.get().isEmpty());
         rejoinedAs("i-2");
         verdict.succeed(Unit.unit());
@@ -1234,6 +1234,11 @@ class ClusterTopologyManagerMarkAnswersTest {
         assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED)).as("UNCONFIRMED events: %s", events.delivered()).isZero();
         assertThat(eventsOf(OperatorWarningCode.INSTANCE_TERMINATION_CONFIRMED)).as("CONFIRMED events: %s", events.delivered()).isZero();
         assertThat(marks).as("committed marks").isEmpty();
+    }
+
+    /// A library task, which the controlled clock counts and waits for; a thread the test starts itself it does not see.
+    private static void onCountedTask(Runnable action) {
+        Promise.<Unit> promise().async(_ -> action.run());
     }
 
     private void lost() {
