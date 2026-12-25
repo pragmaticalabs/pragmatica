@@ -876,14 +876,8 @@ class DrainProcedureTest {
 
             assertThat(exits.get()).isZero();
 
-            // Time is held: each poll moves it on by the wait, so the bound is reached however late it was scheduled.
-            PollUntil.pollUntil(this::advanceByTheWait, count -> count == 1, timeSpan(10).seconds().duration())
-                     .assertMet("the node halts");
-        }
-
-        private int advanceByTheWait() {
-            time.advance(timeSpan(200).millis());
-            return exits.get();
+            // Time is held, so the bound passes only when the test moves it.
+            time.until(() -> exits.get() == 1, timeSpan(1).seconds());
         }
 
         @Test
