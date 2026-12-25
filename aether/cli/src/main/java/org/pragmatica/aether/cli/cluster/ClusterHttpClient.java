@@ -18,6 +18,7 @@ import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.http.HttpOperations;
@@ -216,6 +217,26 @@ public sealed interface ClusterHttpClient {
 
         try {
             action.run();
+        } finally {
+            before.reinstate();
+        }
+    }
+
+    /// Runs `action` on the connection state a new process starts with, then puts the previous one back. The statics
+    /// reset here are those of [ConnectionState]: `HTTP_OPS_REF`, `TLS_SKIP_VERIFY`, `ENDPOINT_OVERRIDE`,
+    /// `ENDPOINT_FROM_CONTEXT`, `API_KEY_OVERRIDE`, `EXPLICIT_API_KEY`, `REQUEST_TIMEOUT`.
+    static <T> T fromPristineConnection(Supplier<T> action) {
+        var before = ConnectionState.connectionState();
+
+        new ConnectionState(JdkHttpOperations.jdkHttpOperations(),
+                            false,
+                            null,
+                            false,
+                            null,
+                            Option.empty(),
+                            DEFAULT_REQUEST_TIMEOUT).reinstate();
+        try {
+            return action.get();
         } finally {
             before.reinstate();
         }

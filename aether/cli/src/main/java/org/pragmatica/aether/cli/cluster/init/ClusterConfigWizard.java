@@ -16,6 +16,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
+import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.aether.cli.Prompt;
 import org.pragmatica.aether.cli.cluster.init.ClusterConfigAnswers.CloudAnswers;
 import org.pragmatica.aether.cli.cluster.init.ClusterConfigAnswers.DatabaseAnswers;
@@ -605,11 +606,13 @@ public class ClusterConfigWizard {
 
     private static Path expandHome(String raw) {
         if (raw.startsWith("~/")) {
-            return Path.of(System.getProperty("user.home"), raw.substring(2));
+            return CliEnvironment.current()
+                                 .home()
+                                 .resolve(raw.substring(2));
         }
 
         if ("~".equals(raw)) {
-            return Path.of(System.getProperty("user.home"));
+            return CliEnvironment.current().home();
         }
 
         return Path.of(raw);
