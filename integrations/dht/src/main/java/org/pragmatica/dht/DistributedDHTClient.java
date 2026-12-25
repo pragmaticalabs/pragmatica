@@ -682,6 +682,10 @@ public final class DistributedDHTClient implements DHTClient {
     /// absent is deleted. Never a tombstone at the failed write's stamp: that would beat the PREVIOUS value on every replica
     /// it reaches and delete the key cluster-wide. And never a bare delete: a writer whose slot held the only copy would
     /// lose it. A newer write that landed in between is left alone.
+    /// A read repair is never rolled back (#4617): it carries the version of the write it re-sends, so an entry that matches
+    /// may be the copy catch-up placed, and removing it would lose a replica's copy. What a refused repair stored stays: it
+    /// is the stranded entry itself, under its original stamp, as catch-up and anti-entropy would place it, so it loses to
+    /// every newer entry.
     private <T> Promise<T> afterFailedWrite(byte[] key,
                                             WriteStamp stamp,
                                             Option<Promise<StorageEngine.Displaced>> localWrite,
@@ -699,7 +703,7 @@ public final class DistributedDHTClient implements DHTClient {
                                             Option<Promise<StorageEngine.Displaced>> localWrite,
                                             Cause cause,
                                             boolean fenced) {
-        return cause instanceof DHTError.WriteIndeterminate || fenced
+        return !stamp.repair() && (cause instanceof DHTError.WriteIndeterminate || fenced)
                ? localWrite.map(local -> rollBackLocalAccept(key, stamp, local))
                            .or(Promise.success(false))
                            .fold(_ -> toldApart(cause, stamp).<T> promise())
