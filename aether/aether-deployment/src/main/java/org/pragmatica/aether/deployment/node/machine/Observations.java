@@ -24,17 +24,22 @@ import static org.pragmatica.lang.Option.some;
 sealed interface Observations {
     // ---------------------------------------------------------------- own desired key (NI-2)
     /// A goal arrived. A newer goal ends a park and cancels a pending tombstone Remove; a goal that arrives during a live
-    /// chain is recorded and re-evaluated when the chain ends (R-3.4.2).
+    /// chain is recorded and re-evaluated when the chain ends (R-3.4.2). The first goal after a removal (N17 cleaned the slice
+    /// out, the row stayed) does not trust a row whose slice is gone.
     static Transition desiredPut(NodeFsm fsm, Transition t, Artifact artifact, SliceDesiredValue value) {
         var replaced = replacesPark(t.instance(artifact), value)
                        ? Planner.unpark(t, artifact, "a newer goal replaced it")
                        : t;
+        var first = t.instance(artifact).desired().isEmpty();
         var recorded = replaced.update(artifact, rec -> rec.withDesired(some(value)));
         var cancelled = value.goal() == SliceGoal.UNLOADED
                         ? recorded
                         : Planner.cancelTombstone(recorded, artifact);
+        var grounded = first
+                       ? Planner.forgetUnbacked(cancelled, artifact)
+                       : cancelled;
 
-        return Planner.reconcile(fsm, cancelled, artifact);
+        return Planner.reconcile(fsm, grounded, artifact);
     }
 
     private static boolean replacesPark(InstanceRecord rec, SliceDesiredValue value) {

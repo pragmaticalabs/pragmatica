@@ -67,7 +67,7 @@ class StoredBlueprintLayoutTest {
                                                                                              List.of(slice),
                                                                                              Option.none(),
                                                                                              SecurityOverrides.EMPTY,
-                                                                                             schemaRequired));
+                                                                                             schemaRequired), 1L);
         var buffer = Unpooled.buffer();
 
         CODEC.write(buffer, stored);

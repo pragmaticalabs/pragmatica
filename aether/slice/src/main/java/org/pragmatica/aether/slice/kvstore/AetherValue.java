@@ -490,10 +490,15 @@ public sealed interface AetherValue {
     /// `declaredRoutes` (#3389) names the HTTP routes each artifact of the blueprint declares, from the slices' topologies at
     /// preflight; the leader declares them in the route table ([DeclaredRouteValue]). The convenience forms leave it empty. It
     /// is a wire field with no compatibility shim: pre-GA, a mixed-version cluster is not supported.
+    ///
+    /// `publishedAt` (#4049) orders the publishes of a base and nothing else, so every factory asks for it. Every publish, also of the same
+    /// version, takes it anew: the clock of the publishing node, or the newest stored one + 1 when that is later. It can run ahead of the
+    /// clock, so it is no time to measure with. A rollback's restore keeps the one of the publish it restores.
     record AppBlueprintValue(ExpandedBlueprint blueprint,
                              boolean registerOnly,
                              String attemptId,
-                             Map<Artifact, List<DeclaredRoute>> declaredRoutes) implements AetherValue {
+                             Map<Artifact, List<DeclaredRoute>> declaredRoutes,
+                             long publishedAt) implements AetherValue {
         /// The attempt id of a value written without one. Two such values attribute to each other.
         public static final String NO_ATTEMPT = "";
 
@@ -501,35 +506,29 @@ public sealed interface AetherValue {
             declaredRoutes = copyOfRoutes(declaredRoutes);
         }
 
-        /// Backward-compat constructor — pre-existing call sites pass blueprint only;
-        /// `registerOnly` defaults to `false` (the historical deploy-on-publish semantics).
-        public AppBlueprintValue(ExpandedBlueprint blueprint) {
-            this(blueprint, false, NO_ATTEMPT, Map.of());
-        }
-
-        public AppBlueprintValue(ExpandedBlueprint blueprint, boolean registerOnly) {
-            this(blueprint, registerOnly, NO_ATTEMPT, Map.of());
-        }
-
-        public static AppBlueprintValue appBlueprintValue(ExpandedBlueprint blueprint) {
-            return new AppBlueprintValue(blueprint, false, NO_ATTEMPT, Map.of());
-        }
-
-        public static AppBlueprintValue appBlueprintValue(ExpandedBlueprint blueprint, boolean registerOnly) {
-            return new AppBlueprintValue(blueprint, registerOnly, NO_ATTEMPT, Map.of());
+        public static AppBlueprintValue appBlueprintValue(ExpandedBlueprint blueprint, long publishedAt) {
+            return new AppBlueprintValue(blueprint, false, NO_ATTEMPT, Map.of(), publishedAt);
         }
 
         public static AppBlueprintValue appBlueprintValue(ExpandedBlueprint blueprint,
                                                           boolean registerOnly,
-                                                          String attemptId) {
-            return new AppBlueprintValue(blueprint, registerOnly, attemptId, Map.of());
+                                                          long publishedAt) {
+            return new AppBlueprintValue(blueprint, registerOnly, NO_ATTEMPT, Map.of(), publishedAt);
         }
 
         public static AppBlueprintValue appBlueprintValue(ExpandedBlueprint blueprint,
                                                           boolean registerOnly,
                                                           String attemptId,
-                                                          Map<Artifact, List<DeclaredRoute>> declaredRoutes) {
-            return new AppBlueprintValue(blueprint, registerOnly, attemptId, declaredRoutes);
+                                                          long publishedAt) {
+            return new AppBlueprintValue(blueprint, registerOnly, attemptId, Map.of(), publishedAt);
+        }
+
+        public static AppBlueprintValue appBlueprintValue(ExpandedBlueprint blueprint,
+                                                          boolean registerOnly,
+                                                          String attemptId,
+                                                          Map<Artifact, List<DeclaredRoute>> declaredRoutes,
+                                                          long publishedAt) {
+            return new AppBlueprintValue(blueprint, registerOnly, attemptId, declaredRoutes, publishedAt);
         }
 
         private static Map<Artifact, List<DeclaredRoute>> copyOfRoutes(Map<Artifact, List<DeclaredRoute>> routes) {
