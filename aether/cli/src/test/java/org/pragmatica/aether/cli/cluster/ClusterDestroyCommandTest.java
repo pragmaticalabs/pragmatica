@@ -77,6 +77,7 @@ class ClusterDestroyCommandTest {
         originalSweeper = ClusterDestroyCommand.sshKeySweeper;
         originalVmSweeper = ClusterDestroyCommand.vmSweeper;
         ClusterDestroyCommand.sshKeySweeper = (state, name) -> Result.unitResult();
+        ClusterDestroyCommand.vmSweeper = (state, name) -> Result.unitResult();
     }
 
     @AfterEach
@@ -591,7 +592,7 @@ class ClusterDestroyCommandTest {
 
                 assertTrue(outCapture.toString().contains("Aborted."),
                            "expected the abort path, got: " + outCapture);
-                assertEquals(ExitCode.ERROR,
+                assertEquals(ExitCode.CANCELLED,
                              exitCode,
                              "an aborted destroy must exit non-zero — exiting 0 is indistinguishable from success");
             } finally {

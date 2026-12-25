@@ -201,7 +201,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
         if (!skipConfirmation && !confirmDestruction(clusterName)) {
             System.out.println("Aborted.");
 
-            return Result.success(ExitCode.ERROR);
+            return Result.success(ExitCode.CANCELLED);
         }
 
         return unregisteredLedger(registry, clusterName).fold(() -> destroyRegistered(registry, entry, clusterName),
@@ -660,10 +660,52 @@ class ClusterDestroyCommand implements Callable<Integer> {
         return false;
     }
 
+    /// #4531 — both sweeps search Hetzner only, so a ledger that records nothing and names no Hetzner source leaves
+    /// this command nothing to search.
+    private static boolean nothingToLookFor(BootstrapState state) {
+        return state.createdResources()
+                    .isEmpty() && state.sources()
+                                       .values()
+                                       .stream()
+                                       .noneMatch(handle -> BootstrapCleanup.HETZNER_PROVIDER.equals(handle.provider()));
+    }
+
+    private static boolean warnNothingToLookFor(ClusterName clusterName) {
+        System.err.printf("  REFUSING to report cleanup as done: the bootstrap ledger for cluster '%s' records no resources and"
+                         + " names no Hetzner source, the only provider swept, so NOTHING was looked for or deleted at the"
+                         + " provider and the registry entry is kept.%n",
+                          clusterName);
+        System.err.printf("  Check the provider for servers of this cluster; if there are none, remove the entry: aether cluster"
+                         + " destroy --cluster %s --yes --force-undrained --keep-resources%n",
+                          clusterName);
+
+        return false;
+    }
+
+    /// #4531 — a second run reads the same ledger: with none, or with one that leaves nothing to search, it cannot
+    /// complete the cleanup. An unreadable one may be repaired first.
+    private static boolean retryCanSucceed(ClusterName clusterName) {
+        return stateLoader.apply(clusterName)
+                          .map(state -> state.map(ledger -> !nothingToLookFor(ledger))
+                                             .or(false))
+                          .or(true);
+    }
+
+    private static String keptEntryNote(ClusterName clusterName) {
+        return retryCanSucceed(clusterName)
+               ? "KEPT (cloud cleanup not completed, see above — then retry 'aether cluster destroy --cluster " + clusterName
+                 + " --yes')"
+               : "KEPT (cloud cleanup not completed, see above; a plain retry cannot complete it)";
+    }
+
     /// #997 — the VM sweep is no longer a step that follows the ledger cleanup; it runs INSIDE it, between
     /// the last VM-rank delete and the firewall delete (see [#cleanupLedgerAroundVmSweep]). It therefore no
     /// longer contributes its own boolean here: a sweep failure fails the cleanup it is part of.
     private boolean runCleanup(BootstrapState state) {
+        if (nothingToLookFor(state)) {
+            return warnNothingToLookFor(state.clusterName());
+        }
+
         var cleanupOk = runResourceCleanup(state);
         var sweepOk = runSshKeySweep(state);
 
@@ -1476,8 +1518,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
         System.out.printf("  Registry entry: %s%n",
                           registryEntryRemoved
                           ? "removed"
-                          : "KEPT (cloud cleanup not completed, see above — then retry 'aether cluster destroy --cluster " + clusterName
-                           + " --yes')");
+                          : keptEntryNote(clusterName));
         if (!cleanupSucceeded) {
             System.err.println("Warning: cloud resource cleanup was not completed; orphan resources may remain. "
                               + "Run 'tools/cloud-reaper.sh --cluster " + clusterName

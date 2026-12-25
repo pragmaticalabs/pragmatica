@@ -125,7 +125,7 @@ class ClusterScaleCommand implements Callable<Integer> {
         if (cause instanceof ScaleError.Aborted) {
             System.out.println("Aborted.");
 
-            return ExitCode.SUCCESS;
+            return ExitCode.CANCELLED;
         }
 
         return OutputFormatter.printError(cause, parent.outputOptions());

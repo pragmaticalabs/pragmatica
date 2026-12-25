@@ -135,8 +135,8 @@ public class AetherCli implements Runnable {
         var cmd = new CommandLine(cli);
 
         cmd.setExecutionStrategy(cli::runWithVerbosity);
-        // Before anything is parsed: a usage error is printed by `execute` too.
-        cmd.setColorScheme(colorScheme(refusesColor(args)));
+        // Before picocli executes: a usage error is printed by `execute` too.
+        cmd.setColorScheme(colorScheme(withoutColor(args, false)));
         // Arguments picocli refuses name no connection: `execute` prints why and nothing is sent.
         parseArguments(args).onSuccess(arguments -> cli.start(cmd, args, arguments))
                       .onFailure(_ -> System.exit(cmd.execute(args)));
@@ -154,10 +154,23 @@ public class AetherCli implements Runnable {
         return option(arguments.<T> matchedOptionValue(name, null));
     }
 
-    /// #4069 — the CLI's colour is picocli's, on help and usage errors. It is read off the argument vector itself, so
-    /// that it holds for a vector picocli refuses, and in every position, since the option is inherited.
-    private static boolean refusesColor(String[] args) {
-        return Arrays.asList(args).contains("--no-color");
+    /// #4069 — the CLI's colour is picocli's, on help and usage errors. These arguments say what picocli parses from
+    /// them, else `otherwise`; a vector picocli refuses parses to nothing and is read as it is written.
+    private static boolean withoutColor(String[] args, boolean otherwise) {
+        return parseArguments(args).option()
+                             .flatMap(AetherCli::givenNoColor)
+                             .or(() -> otherwise || Arrays.stream(args)
+                                                          .anyMatch(AetherCli::refusesColor));
+    }
+
+    /// The option is inherited, so any command level may carry it; the deepest one is the last written.
+    private static Option<Boolean> givenNoColor(CommandLine.ParseResult arguments) {
+        return option(arguments.subcommand()).flatMap(AetherCli::givenNoColor)
+                     .orElse(() -> given(arguments, "--no-color"));
+    }
+
+    private static boolean refusesColor(String arg) {
+        return arg.equals("--no-color") || arg.startsWith("--no-color=") && !arg.equalsIgnoreCase("--no-color=false");
     }
 
     /// `AUTO` is picocli's own default: colour on a terminal, none when `NO_COLOR` is set.
@@ -187,7 +200,7 @@ public class AetherCli implements Runnable {
         ClusterHttpClient.setRequestTimeout(requestTimeout(arguments.matchedOptionValue("--request-timeout",
                                                                                         DEFAULT_REQUEST_TIMEOUT_SECONDS)));
         sessionRequestTimeout = given(arguments, "--request-timeout");
-        sessionWithoutColor = refusesColor(args);
+        sessionWithoutColor = withoutColor(args, false);
         if (isReplMode(arguments)) {
             runRepl(cmd);
         } else {
@@ -364,6 +377,9 @@ public class AetherCli implements Runnable {
     /// [CommandLine.RunLast] is picocli's own default strategy, so an invocation with no `-v`
     /// dispatches exactly as it did before this seam was introduced.
     private int runWithVerbosity(CommandLine.ParseResult parseResult) {
+        // #4404 — the `cluster` commands read a static limit: it is this invocation's, or this line's, parsed value.
+        ClusterHttpClient.setRequestTimeout(requestTimeout(requestTimeoutSeconds));
+
         return Verbosity.verbosity(verbosity.length)
                         .apply()
                         .map(() -> new CommandLine.RunLast().execute(parseResult));
@@ -468,7 +484,7 @@ public class AetherCli implements Runnable {
             installSessionEndpoint();
         }
 
-        cmd.setColorScheme(colorScheme(sessionWithoutColor || refusesColor(replArgs)));
+        cmd.setColorScheme(colorScheme(withoutColor(replArgs, sessionWithoutColor)));
         runReplLine(cmd, replArgs);
     }
 
@@ -2264,7 +2280,7 @@ public class AetherCli implements Runnable {
                     var confirmed = confirmDeletion(blueprintId);
 
                     if (!confirmed) {
-                        return ExitCode.SUCCESS;
+                        return ExitCode.CANCELLED;
                     }
                 }
 

@@ -17,7 +17,7 @@ public class OutputOptions {
     @Option(names = {"--quiet", "-q"}, description = "Suppress non-essential output", scope = ScopeType.INHERIT)
     private boolean quiet;
 
-    /// Declared so picocli accepts it; [AetherCli] reads it off the argument vector, before the parse.
+    /// Read by [AetherCli] with picocli's parser before the command runs, to choose the colour of help and usage errors.
     @Option(names = "--no-color", description = "Disable colored output", scope = ScopeType.INHERIT)
     private boolean noColor;
 
