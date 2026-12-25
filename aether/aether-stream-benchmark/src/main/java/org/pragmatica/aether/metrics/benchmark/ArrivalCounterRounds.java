@@ -7,12 +7,14 @@ package org.pragmatica.aether.metrics.benchmark;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Result;
+import org.pragmatica.lang.utils.Causes;
 
 import org.openjdk.jmh.annotations.Mode;
 import org.openjdk.jmh.runner.Runner;
-import org.openjdk.jmh.runner.RunnerException;
 import org.openjdk.jmh.runner.options.OptionsBuilder;
 import org.openjdk.jmh.runner.options.TimeValue;
 
@@ -25,7 +27,7 @@ public final class ArrivalCounterRounds {
     private ArrivalCounterRounds() {}
 
     @Contract
-    public static void main(String[] args) throws RunnerException {
+    public static void main(String[] args) {
         var rounds = Integer.parseInt(args[0]);
         var summary = new ArrayList<String>();
         var cells = new ArrayList<Cell>();
@@ -43,15 +45,16 @@ public final class ArrivalCounterRounds {
         }
 
         cells.forEach(cell -> summary.add(cell.summary()));
-        System.out.println("ARRIVALS SUMMARY ns/call, " + rounds + " alternating rounds, " + Runtime.getRuntime().availableProcessors()
-                           + " processors");
+        System.out.println("ARRIVALS SUMMARY ns/call, " + rounds
+                          + " alternating rounds, " + Runtime.getRuntime().availableProcessors()
+                          + " processors");
         summary.forEach(System.out::println);
         System.exit(0);
     }
 
     private record Cell(String artifact, int threads, double[] uncounted, double[] counted) {
         @Contract
-        void measure(int round) throws RunnerException {
+        void measure(int round) {
             if (round % 2 == 0) {
                 uncounted[round] = score("uncounted", round);
                 counted[round] = score("counted", round);
@@ -61,7 +64,7 @@ public final class ArrivalCounterRounds {
             }
         }
 
-        private double score(String variant, int round) throws RunnerException {
+        private double score(String variant, int round) {
             var options = new OptionsBuilder().include("ArrivalCounterBenchmark\\." + variant + threads + "$")
                                               .param("artifact", artifact)
                                               .mode(Mode.AverageTime)
@@ -73,10 +76,17 @@ public final class ArrivalCounterRounds {
                                               .timeout(TimeValue.seconds(10))
                                               .shouldFailOnError(true)
                                               .build();
-            var score = new Runner(options).runSingle().getPrimaryResult().getScore();
+            var score = Result.lift(Causes::fromThrowable,
+                                    () -> new Runner(options).runSingle()
+                                                             .getPrimaryResult()
+                                                             .getScore())
+                              .unwrap();
 
-            System.out.println("ARRIVALS round=" + round + " artifact=" + artifact + " threads=" + threads + " " + variant + " ns="
-                               + score);
+            System.out.println("ARRIVALS round=" + round
+                              + " artifact=" + artifact
+                              + " threads=" + threads
+                              + " " + variant
+                              + " ns=" + score);
 
             return score;
         }
@@ -92,13 +102,14 @@ public final class ArrivalCounterRounds {
             var base = sorted(uncounted);
             var median = (sorted[(sorted.length - 1) / 2] + sorted[sorted.length / 2]) / 2;
             var spread = base[base.length - 1] - base[0];
-            var sameSign = sorted[0] > 0 || sorted[sorted.length - 1] < 0;
+            var sameSign = sorted[0]> 0 || sorted[sorted.length - 1] < 0;
             var verdict = sameSign && Math.abs(median) > spread
                           ? "result"
                           : "below what this run can show";
 
-            return String.format("artifact=%s threads=%d uncounted=%s counted=%s difference median=%.1f min=%.1f max=%.1f"
-                                 + " uncounted-spread=%.1f: %s",
+            return String.format(Locale.ROOT,
+                                 "artifact=%s threads=%d uncounted=%s counted=%s difference median=%.1f min=%.1f max=%.1f"
+                                + " uncounted-spread=%.1f: %s",
                                  artifact,
                                  threads,
                                  Arrays.toString(uncounted),
