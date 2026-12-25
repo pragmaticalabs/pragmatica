@@ -99,7 +99,7 @@ public final class ApiKeyRoutes implements RouteSource {
     }
 
     @SuppressWarnings("unchecked")
-    private Promise<Object> handleCreateKey(CreateKeyRequest request) {
+    Promise<Object> handleCreateKey(CreateKeyRequest request) {
         return validateCreateRequest(request).async()
                                     .flatMap(this::createKey);
     }
