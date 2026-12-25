@@ -250,15 +250,17 @@ final class WorkerJoinWatch {
         return unit();
     }
 
-    /// `minted` is about to be created for `subject`: it replaces the terminated worker that has waited longest, if there is one.
-    synchronized Unit creating(String subject, NodeId minted) {
-        Option.option(subjects.get(subject)).onPresent(slots -> pair(slots, minted));
+    /// `minted` is about to be created for `subject`: its join limit runs from now, and it replaces the terminated worker that has waited longest,
+    /// if there is one.
+    synchronized Unit creating(String subject, NodeId minted, long nowMs) {
+        Option.option(subjects.get(subject)).onPresent(slots -> create(slots, minted, nowMs));
 
         return unit();
     }
 
     @Contract
-    private static void pair(Slots slots, NodeId minted) {
+    private static void create(Slots slots, NodeId minted, long nowMs) {
+        slots.firstSeen.put(minted, nowMs);
         Option.option(slots.awaitingReplacement.pollFirst()).onPresent(original -> slots.replacementOf.put(minted,
                                                                                                            original));
     }

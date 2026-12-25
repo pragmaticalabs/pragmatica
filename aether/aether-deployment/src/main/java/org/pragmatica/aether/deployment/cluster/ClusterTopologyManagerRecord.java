@@ -2401,7 +2401,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                           Set<NodeId> members,
                                           NodeRole role) {
         workerJoins.creating(workerSubject(entry.sourceName(), entry.role()),
-                             minted);
+                             minted,
+                             nowMs());
 
         return provisionReplacement(minted, Option.none(), members, role, workerSourceName(entry)).mapToUnit();
     }
