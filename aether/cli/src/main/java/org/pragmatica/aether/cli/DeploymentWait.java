@@ -12,20 +12,17 @@ import org.pragmatica.lang.Option;
 import static org.pragmatica.lang.Option.option;
 
 
-/// Poll-until-terminal gates behind `aether blueprints deploy --wait` (#522, [#awaitCompletion]) and
-/// `aether deploy --wait` (#4577, [#awaitOutcome]).
+/// Poll-until-terminal gate behind `aether blueprints deploy --wait` (#522) and `aether deploy --wait` (#4577),
+/// [#awaitOutcome].
 ///
-/// The gate reads `overallStatus` from the blueprint deployment status endpoint
-/// (`BLUEPRINT_STATUS`). The node derives that value from the same replicated
-/// `DeploymentMap` that backs `aether slices status` and the `DEPLOYMENT_COMPLETED`
-/// event, so the three surfaces cannot report different answers about whether a
-/// deployment finished. Matching the requested coordinates against the slice list
-/// instead — what this gate used to do — compares a blueprint artifact against the
-/// derived slice artifacts and never observes completion.
+/// The gate reads the blueprint deployment status endpoint (`BLUEPRINT_STATUS`). The node derives
+/// `overallStatus` from the same replicated `DeploymentMap` that backs `aether slices status` and the
+/// `DEPLOYMENT_COMPLETED` event, so the three surfaces cannot report different answers about whether a
+/// deployment finished. Matching the requested coordinates against the slice list instead — what this gate
+/// used to do — compares a blueprint artifact against the derived slice artifacts and never observes completion.
 ///
-/// Only `DEPLOYED` ends either wait successfully. In [#awaitCompletion] everything else keeps
-/// polling until the deadline, so a stuck or failed deployment exits with [ExitCode#TIMEOUT].
-/// [#awaitOutcome] also ends on a failure the node has recorded.
+/// Only `DEPLOYED` ends the wait successfully. A failure the node has recorded ends it with [ExitCode#ERROR];
+/// everything else keeps polling until the deadline and exits with [ExitCode#TIMEOUT].
 public sealed interface DeploymentWait {
     String DEPLOYED = "DEPLOYED";
     String UNKNOWN = "UNKNOWN";
@@ -37,44 +34,16 @@ public sealed interface DeploymentWait {
         return OutputFormatter.MAPPER.extractField(deployResponse, "blueprint").option();
     }
 
-    static String overallStatus(String statusResponse) {
-        return OutputFormatter.isErrorResponse(statusResponse)
-               ? UNKNOWN
-               : OutputFormatter.MAPPER.extractField(statusResponse, "overallStatus").or(UNKNOWN);
-    }
-
     static boolean isComplete(String overallStatus) {
         return DEPLOYED.equalsIgnoreCase(overallStatus);
     }
 
-    /// Polls until the status source reports completion or `deadlineMillis` passes.
-    /// The status is sampled before the deadline is examined, so an already-finished
-    /// deployment is observed even when no time is left.
-    // PAT-01: a poll-sleep-until-deadline gate is inherently a loop over wall-clock time,
-    // not over a collection — there is nothing to iterate functionally.
-    @SuppressWarnings("JBCT-PAT-01")
-    static int awaitCompletion(Fn0<String> statusSource, long deadlineMillis, long pollIntervalMillis) {
-        while (true) {
-            var status = statusSource.apply();
-
-            if (isComplete(status)) {
-                return ExitCode.SUCCESS;
-            }
-
-            if (System.currentTimeMillis() >= deadlineMillis) {
-                return ExitCode.TIMEOUT;
-            }
-
-            reportProgress(status);
-            sleepQuietly(pollIntervalMillis);
-        }
-    }
-
     /// Polls until the status response reports the deployment complete ([ExitCode#SUCCESS]) or records it as failed
     /// ([ExitCode#ERROR], the reason on stderr), or `deadlineMillis` passes ([ExitCode#TIMEOUT]). The response is
-    /// sampled before the deadline is examined, as in [#awaitCompletion]. Progress goes to stderr, so stdout keeps
-    /// only what the deploy request answered.
-    // PAT-01: as in awaitCompletion, a loop over wall-clock time.
+    /// sampled before the deadline is examined, so an already-finished deployment is observed even when no time is
+    /// left. Progress goes to stderr.
+    // PAT-01: a poll-sleep-until-deadline gate is inherently a loop over wall-clock time,
+    // not over a collection — there is nothing to iterate functionally.
     @SuppressWarnings("JBCT-PAT-01")
     static int awaitOutcome(Fn0<String> responseSource, long deadlineMillis, long pollIntervalMillis) {
         while (true) {
@@ -116,11 +85,6 @@ public sealed interface DeploymentWait {
     @Contract
     private static void reportWaiting(String status) {
         System.err.printf("  Deployment status: %s%n", status);
-    }
-
-    @Contract
-    private static void reportProgress(String status) {
-        System.out.printf("  Deployment status: %s%n", status);
     }
 
     @Contract

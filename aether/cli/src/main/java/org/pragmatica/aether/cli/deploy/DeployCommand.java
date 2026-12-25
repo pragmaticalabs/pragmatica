@@ -101,9 +101,12 @@ public class DeployCommand implements Callable<Integer> {
                        + " so the rollout never completes on its own");
         }
 
-        return coordinates == null
-               ? some("--wait requires blueprint coordinates")
-               : none();
+        if (coordinates == null) {
+            return some("--wait requires blueprint coordinates");
+        }
+
+        return option(timeoutSeconds).filter(seconds -> seconds <= 0)
+                     .map(_ -> "--timeout must be a positive number of seconds");
     }
 
     private static int refuse(String reason) {
