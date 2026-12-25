@@ -133,6 +133,7 @@ class RebuildEquivalenceTest {
     private static final BlueprintId OTHER_NEXT = blueprintId("org.example:other:2.0.0");
     private static final Artifact BILLING_NEXT = artifact("org.example:billing:7.0.0");
     private static final long ONE_HOUR_MS = 3_600_000L;
+
     private static final String BILLING_NEXT_DSL = """
             id = "org.example:app:1.0.0"
 
@@ -140,6 +141,7 @@ class RebuildEquivalenceTest {
             artifact = "org.example:billing:7.0.0"
             instances = 3
             """;
+
     /// Only OTHER declares it.
     private static final Artifact UNSHARED = artifact("org.example:unshared:1.0.0");
     private static final List<Artifact> SLICES = List.of(ORDERS_OLD, ORDERS, ORDERS_V2, ORDERS_V3, BILLING);
@@ -1272,7 +1274,8 @@ class RebuildEquivalenceTest {
         playWhileOrdersV1DoesNotStart(h);
         assertThat(outcomeOf(h, "2.0.0").status()).as("control: 2.0.0 is closed")
                   .isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
-        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(app("1.0.0"))).isPresent()).as("control: 1.0.0 is open").isTrue();
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(app("1.0.0"))).isPresent()).as("control: 1.0.0 is open")
+                  .isTrue();
         changeLeader(h, Order.SORTED);
         assertThat(targetsWhilePlaying(h)).as("the target never moves").hasSize(1);
         assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
@@ -1340,14 +1343,22 @@ class RebuildEquivalenceTest {
     }
 
     /// The later blueprint is refused, it declares a slice that 1.0.0 owns: it deploys nothing, so the slice is still for 1.0.0 to drive.
+    /// The rollback of the refusal is still in flight while the new leader drives it, so the refused record is stored beside 1.0.0.
     @Test
     void redrive_newerBlueprintRefused_runsTheOwner() {
-        var h = undeclared(held -> {
-            publishNext(held, "1.0.0", "a1", Option.none(), ORDERS);
-            publishForeign(held);
-        });
+        var h = world();
 
+        h.holdKinds = Set.of(SubmitKind.TARGETS);
+        publishNext(h, "1.0.0", "a1", Option.none(), ORDERS);
+        h.holdKinds = Set.of(SubmitKind.TARGETS, SubmitKind.ROLLBACK);
+        publishForeign(h);
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
+        changeLeader(h, Order.SORTED);
+        play(h, LONG_ENOUGH);
         assertThat(Blueprints.isRefused(h.model(), FOREIGN)).as("control: the later blueprint is refused").isTrue();
+        assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS.version()));
+        commitHeldRollback(h);
+        assertRefusalRolledBack(h, FOREIGN);
         assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS.version()));
     }
 
@@ -1386,7 +1397,8 @@ class RebuildEquivalenceTest {
                   .isEqualTo(Option.some(BILLING.version()));
     }
 
-    /// 0.9.0 runs, 1.0.0 does not start, and a blueprint published after it is refused for the slice: 0.9.0 comes back.
+    /// 0.9.0 runs, 1.0.0 does not start, and a blueprint published after it is refused for the slice: 0.9.0 comes back. The rollback of the
+    /// refusal is still in flight while 1.0.0 is rolled back, so the refused record is stored beside it.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void rollback_newerBlueprintRefused_restoresThePrevious(boolean takeover) {
@@ -1396,11 +1408,13 @@ class RebuildEquivalenceTest {
         play(h, SETTLED);
         publishNext(h, "1.0.0", "a1", Option.some(old), ORDERS);
         playWhileOrdersV1DoesNotStart(h);
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
         publishForeign(h);
         if (takeover) {
             changeLeader(h, Order.SORTED);
         }
 
+        h.holdKinds = Set.of();
         assertThat(Blueprints.isRefused(h.model(), FOREIGN)).as("control: the later blueprint is refused").isTrue();
         assertThat(versionOf(h, ORDERS)).as("control: 1.0.0 is the target").isEqualTo(Option.some(ORDERS.version()));
         passDeadline(h,
@@ -1408,6 +1422,11 @@ class RebuildEquivalenceTest {
         assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
         assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo("apply-deadline-exceeded");
         assertThat(versionOf(h, ORDERS)).as("0.9.0 has its slice back").isEqualTo(Option.some(ORDERS_OLD.version()));
+        assertThat(h.store.get(new AppBlueprintKey(FOREIGN)).isPresent()).as("control: the refused record was stored all along")
+                  .isTrue();
+        commitHeldRollback(h);
+        assertRefusalRolledBack(h, FOREIGN);
+        assertThat(versionOf(h, ORDERS)).isEqualTo(Option.some(ORDERS_OLD.version()));
     }
 
     /// 0.9.0 runs, 1.0.0 is overtaken by 2.0.0 and ends at its deadline: its rollback does not put 0.9.0 over 2.0.0.
@@ -1662,7 +1681,8 @@ class RebuildEquivalenceTest {
 
         passDeadline(h, List.of(ORDERS_OLD, BILLING));
         passDeadline(h, List.of(ORDERS_OLD, BILLING));
-        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(app("0.9.0"))).isPresent()).as("the apply a9 is open").isFalse();
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(app("0.9.0"))).isPresent()).as("the apply a9 is open")
+                  .isFalse();
         assertThat(outcomeOf(h, "0.9.0").attemptId()).isEqualTo("a9");
     }
 
@@ -1744,7 +1764,7 @@ class RebuildEquivalenceTest {
         var h = otherRunsBilling();
         var previous = withPrevious
                        ? Option.some(publishNext(h, "0.9.0", "a0", Option.none(), ORDERS_OLD))
-                       : Option.<AppBlueprintValue>none();
+                       : Option.<AppBlueprintValue> none();
 
         play(h, SETTLED);
         h.holdKinds = held
@@ -1772,8 +1792,8 @@ class RebuildEquivalenceTest {
         assertThat(h.warns("blueprint-rejected")).singleElement()
                   .satisfies(warn -> assertThat(warn.message()).contains(BILLING.base().asString(),
                                                                          OTHER.asString()));
-        assertThat(Blueprints.conflictingOwner(h.model(), published))
-                  .isEqualTo(Option.some(Blueprints.SliceHeld.sliceHeld(BILLING.base(), OTHER)));
+        assertThat(Blueprints.conflictingOwner(h.model(), published)).isEqualTo(Option.some(Blueprints.SliceHeld.sliceHeld(BILLING.base(),
+                                                                                                                           OTHER)));
     }
 
     @Test
@@ -1844,13 +1864,19 @@ class RebuildEquivalenceTest {
     void redrive_refusedBlueprintAfterTheOwnerPublishedAVersionWithoutTheSlice_staysRefused() {
         var h = otherRunsBilling();
 
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
         publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
+        h.holdKinds = Set.of();
         publishOther(h, OTHER_NEXT, "o2", Option.none(), UNSHARED);
+        assertThat(h.store.get(new AppBlueprintKey(app("1.0.0"))).isPresent()).as("control: the refused record is stored when the term ends")
+                  .isTrue();
         changeLeader(h, Order.SORTED);
-        assertRefusedApplyFailed(h);
-        assertThat(versionOf(h, ORDERS)).as("control: nobody holds ORDERS, the other slice of 1.0.0").isEqualTo(Option.none());
+        assertRefusalRolledBack(h, app("1.0.0"));
+        assertThat(versionOf(h, ORDERS)).as("control: nobody holds ORDERS, the other slice of 1.0.0")
+                  .isEqualTo(Option.none());
         play(h, SETTLED, List.of(ORDERS, BILLING, UNSHARED));
         assertTarget(h, BILLING, 1, OTHER);
+        assertThat(versionOf(h, ORDERS)).isEqualTo(Option.none());
     }
 
     /// 1.0.0 declares BILLING newly while OTHER holds it. The clock of its node is behind the clock that stamped OTHER.
@@ -1859,7 +1885,12 @@ class RebuildEquivalenceTest {
         var h = otherRunsBilling();
         var newcomer = blueprint("org.example:app:1.0.0", false, "a1", slice(BILLING_NEXT, 1, 1, Set.of()));
 
-        publish(h, AppBlueprintValue.appBlueprintValue(newcomer.blueprint(), false, newcomer.attemptId(), newcomer.declaredRoutes(), 1L));
+        publish(h,
+                AppBlueprintValue.appBlueprintValue(newcomer.blueprint(),
+                                                    false,
+                                                    newcomer.attemptId(),
+                                                    newcomer.declaredRoutes(),
+                                                    1L));
         play(h, 1, othersThanOrdersV1());
         assertRefusedForOther(h);
         assertTarget(h, BILLING, 1, OTHER);
@@ -1871,23 +1902,30 @@ class RebuildEquivalenceTest {
     void publish_refusedByAnOwnerStampedAheadOfTheClock_staysRefusedByANewLeader(@TempDir Path dir) throws IOException {
         var h = otherRunsBilling(world(), System.currentTimeMillis() + ONE_HOUR_MS);
 
-        publishThroughTheService(h, sliceJar(dir)).onSuccess(_ -> Assertions.fail("the service admitted a slice that OTHER holds"))
+        publishThroughTheService(h,
+                                 sliceJar(dir)).onSuccess(_ -> Assertions.fail("the service admitted a slice that OTHER holds"))
                                 .onFailure(cause -> assertThat(cause).isEqualTo(sliceOwnershipConflict(app("1.0.0"),
-                                                                                                       Map.of(BILLING.base(), OTHER))));
+                                                                                                       Map.of(BILLING.base(),
+                                                                                                              OTHER))));
         play(h, 1, othersThanOrdersV1());
         assertThat(h.store.get(new AppBlueprintKey(app("1.0.0")))).as("nothing is stored").isEqualTo(Option.none());
         changeLeader(h, Order.SORTED);
-        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(app("1.0.0")))).as("no apply is open").isEqualTo(Option.none());
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(app("1.0.0")))).as("no apply is open")
+                  .isEqualTo(Option.none());
         play(h, SETTLED, List.of(BILLING, BILLING_NEXT));
         assertTarget(h, BILLING, 1, OTHER);
     }
 
     private static Result<PublishedBlueprint> publishThroughTheService(FsmHarness h, Path jar) {
-        Repository repository = artifact -> Result.lift(Causes::fromThrowable, () -> jar.toUri().toURL())
+        Repository repository = artifact -> Result.lift(Causes::fromThrowable,
+                                                        () -> jar.toUri()
+                                                                 .toURL())
                                                   .flatMap(url -> Location.location(artifact, url))
                                                   .async();
-
-        var published = BlueprintService.blueprintService(new PublishingNode(h), h.store, repository, true)
+        var published = BlueprintService.blueprintService(new PublishingNode(h),
+                                                          h.store,
+                                                          repository,
+                                                          true)
                                         .publish(BILLING_NEXT_DSL)
                                         .await();
 
@@ -1904,7 +1942,6 @@ class RebuildEquivalenceTest {
         attributes.putValue(SliceManifest.SLICE_ARTIFACT_ATTR, BILLING_NEXT.asString());
         attributes.putValue(SliceManifest.SLICE_CLASS_ATTR, "org.example.billing.BillingSlice");
         attributes.putValue(SliceManifest.ENVELOPE_VERSION_ATTR, "1000");
-
         var jar = dir.resolve("billing.jar");
 
         try (var out = new JarOutputStream(Files.newOutputStream(jar), manifest)) {
@@ -1951,11 +1988,16 @@ class RebuildEquivalenceTest {
         }
     }
 
-    /// The new leader ends the apply of the refused 1.0.0 as the refusal of the publish does: an apply must not stay open for ever.
-    private static void assertRefusedApplyFailed(FsmHarness h) {
-        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(app("1.0.0")))).as("the apply of 1.0.0 has ended").isEqualTo(Option.none());
-        assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.FAILED);
-        assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo(Blueprints.REJECTED);
+    /// A refused publish that replaced nothing ends by a rollback that leaves no record and no apply, and is reported as refused.
+    private static void assertRefusalRolledBack(FsmHarness h, BlueprintId id) {
+        var outcome = (DeploymentOutcomeValue) h.store.get(new DeploymentOutcomeKey(id)).unwrap();
+
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(id))).as("the apply of %s has ended",
+                                                                              id.asString())
+                  .isEqualTo(Option.none());
+        assertThat(h.store.get(new AppBlueprintKey(id))).as("the refused record is removed").isEqualTo(Option.none());
+        assertThat(outcome.status()).isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
+        assertThat(outcome.cause()).isEqualTo(Blueprints.REJECTED);
     }
 
     private static void assertRefusedForOther(FsmHarness h) {
@@ -2078,6 +2120,15 @@ class RebuildEquivalenceTest {
                      .next();
     }
 
+    /// The rollback in flight commits, as a late write does.
+    private static void commitHeldRollback(FsmHarness h) {
+        var rollback = heldRollback(h);
+
+        h.holdKinds = Set.of();
+        h.settleHeld(rollback,
+                     h.applyHeld(rollback.correlationId()));
+    }
+
     /// The target moves to `instances` while the rollback is in flight, so the applier refuses the rollback; its leader has not heard of it.
     private static ClusterEffect.Submit scaleWhileHeld(FsmHarness h, int instances) {
         var rollback = heldRollback(h);
@@ -2111,9 +2162,15 @@ class RebuildEquivalenceTest {
     private static FsmHarness otherRunsBilling(FsmHarness h, long publishedAt) {
         var other = blueprint(OTHER.asString(), false, "o1", slice(BILLING, 1, 1, Set.of()));
 
-        publish(h, AppBlueprintValue.appBlueprintValue(other.blueprint(), false, other.attemptId(), other.declaredRoutes(), publishedAt));
+        publish(h,
+                AppBlueprintValue.appBlueprintValue(other.blueprint(),
+                                                    false,
+                                                    other.attemptId(),
+                                                    other.declaredRoutes(),
+                                                    publishedAt));
         play(h, SETTLED);
-        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(OTHER)).isPresent()).as("control: the apply of OTHER has ended").isFalse();
+        assertThat(h.store.get(DeploymentApplyKey.deploymentApplyKey(OTHER)).isPresent()).as("control: the apply of OTHER has ended")
+                  .isFalse();
         assertTarget(h, BILLING, 1, OTHER);
 
         return h;
@@ -2128,7 +2185,10 @@ class RebuildEquivalenceTest {
                                      String attempt,
                                      Option<AppBlueprintValue> previous,
                                      Artifact artifact) {
-        publish(h, publishedNow(h, blueprint(id.asString(), false, attempt, slice(artifact, 1, 1, Set.of()))), previous);
+        publish(h,
+                publishedNow(h,
+                             blueprint(id.asString(), false, attempt, slice(artifact, 1, 1, Set.of()))),
+                previous);
         play(h, 1, othersThanOrdersV1());
     }
 
@@ -2258,7 +2318,8 @@ class RebuildEquivalenceTest {
     /// Another blueprint that declares ORDERS.
     private static void publishForeign(FsmHarness h) {
         publish(h,
-                publishedNow(h, blueprint(FOREIGN.asString(), false, "a9", slice(ORDERS_V2, 1, 1, Set.of()))),
+                publishedNow(h,
+                             blueprint(FOREIGN.asString(), false, "a9", slice(ORDERS_V2, 1, 1, Set.of()))),
                 Option.none());
     }
 
