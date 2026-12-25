@@ -37,6 +37,11 @@ import org.pragmatica.lang.Unit;
 ///     committed ownership record refuses with the transient [EntityError.OwnershipNotYetCommitted] (#3924):
 ///     no node can prove it owns the arc, so no local copy is served under the stronger name.
 ///
+/// ## Keys and timer tokens must have a UTF-8 form
+///
+/// The log keeps a key (its `String.valueOf` rendering) and a timer token as UTF-8. Text with an unpaired UTF-16
+/// surrogate has none, so every operation refuses it with [EntityError.NoUtf8Form] before anything is held or written.
+///
 /// ## Binding a keyspace into a slice
 ///
 /// There is no shipped `@Entity` qualifier, and that is deliberate. `@Http` and `@Notify` are
