@@ -48,9 +48,8 @@ import static org.awaitility.Awaitility.await;
 class HierarchicalWorkerDrainTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(180).seconds();
     private static final TimeSpan REQUEST = TimeSpan.timeSpan(10).seconds();
-    private static final int BASE = 30400;
-    private static final int APP = 30600;
 
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private EmberCluster cluster;
     private HttpServer barrier;
     private final Promise<Unit> entered = Promise.promise();
@@ -58,7 +57,11 @@ class HierarchicalWorkerDrainTest {
 
     @BeforeAll
     void start() {
-        cluster = EmberCluster.emberCluster(3, BASE, 30500, APP, "worker-drain");
+        cluster = EmberCluster.emberCluster(3,
+                                            portBlock.cluster(),
+                                            portBlock.mgmt(),
+                                            portBlock.appHttp(),
+                                            "worker-drain");
         LifecycleAwait.settled("start worker workload cluster", cluster, cluster.start());
         await().atMost(BUDGET.millis(), TimeUnit.MILLISECONDS).until(() -> cluster.currentLeader()
                                                                                   .isPresent());
@@ -159,7 +162,7 @@ class HierarchicalWorkerDrainTest {
                                                                               .equals(status.id())))
                           .findFirst()
                           .orElseThrow();
-        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + (APP + core.port() - BASE)
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + (portBlock.appHttp() + core.port() - portBlock.cluster())
                                                        + "/echo/worker-proof"))
                                  .timeout(REQUEST.duration())
                                  .GET()
@@ -207,7 +210,7 @@ class HierarchicalWorkerDrainTest {
                                   });
                               });
         barrier.start();
-        var heldRequest = HttpRequest.newBuilder(URI.create("http://localhost:" + (APP + workerStatus.port() - BASE)
+        var heldRequest = HttpRequest.newBuilder(URI.create("http://localhost:" + (portBlock.appHttp() + workerStatus.port() - portBlock.cluster())
                                                            + "/hold/" + barrier.getAddress().getPort()))
                                      .timeout(TimeSpan.timeSpan(40).seconds().duration())
                                      .GET()
@@ -234,7 +237,7 @@ class HierarchicalWorkerDrainTest {
         var commanded = jdkHttpOperations().sendString(drain).await(REQUEST).unwrap();
 
         assertThat(commanded.statusCode()).isBetween(200, 299);
-        var refusedRequest = HttpRequest.newBuilder(URI.create("http://localhost:" + (APP + workerStatus.port() - BASE)
+        var refusedRequest = HttpRequest.newBuilder(URI.create("http://localhost:" + (portBlock.appHttp() + workerStatus.port() - portBlock.cluster())
                                                               + "/echo/refused-during-drain"))
                                         .timeout(REQUEST.duration())
                                         .GET()

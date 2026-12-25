@@ -22,6 +22,7 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.testing.ControlledTime;
 import org.pragmatica.lang.utils.Time;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import java.util.function.Predicate;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -77,7 +78,9 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// In a refused cell the attempt held now owes the same kind of answer wherever that is possible, so nothing but the attempt tells the old answer from its own.
 class ClusterTopologyManagerMarkTableTest {
     private static final NodeId SELF = nodeId("node-self").unwrap();
-    private static final NodeId LOST = nodeId("aether-prod-node-01J00000000000000000000001").unwrap();
+    /// No other test class uses this id: the logger is shared by every manager in the JVM, and [#observed] counts only the lines that name it (#4636).
+    private static final NodeId LOST = nodeId("aether-prod-node-01J00000000000000000MARK01").unwrap();
+    private static final Predicate<String> RETRY_OF_LOST = message -> message.contains("retries left") && message.contains(LOST.id());
     private static final String LOGGER_NAME = "org.pragmatica.aether.deployment.cluster.ClusterTopologyManager";
     /// A failed reap is retried every sixth of it (300 ms); a refused reap takes the whole of it; a mark is re-checked every five of it (9 s).
     private static final long PROVISIONING_WINDOW_MILLIS = 1800;
@@ -629,7 +632,7 @@ class ClusterTopologyManagerMarkTableTest {
                             reads.get(),
                             List.copyOf(terminated),
                             refusalChecks.get(),
-                            log.messages().stream().filter(message -> message.contains("retries left")).count());
+                            log.messages().stream().filter(RETRY_OF_LOST).count());
     }
 
     /// What is observed once the set-up has had all its effects: events are handed over on another thread.
