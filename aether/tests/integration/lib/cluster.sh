@@ -2860,7 +2860,7 @@ _cloud_running_vm_ips() {
     # no longer true of the product (#1051 round 3): HetznerComputeProvider
     # stamps `aether-cluster` on every VM it provisions, CTM replacements
     # included (provision -> labelsFor -> buildLabels), which is the label the
-    # drain confirmation (_cloud_cluster_vms) and the --strict-cluster reap
+    # drain confirmation (_cloud_cluster_vms) and the --cluster reap
     # select on. This helper keeps the key-presence query below for VMs
     # provisioned before that. At the time, the empty match made
     # this function's "0 running VMs" result look trustworthy even while VMs
@@ -3098,7 +3098,7 @@ reap_cloud_cluster() {
         # replacement that only the NEXT sweep will see.
         sleep 3  # sleep-ok: settle for asynchronous deletions and a late auto-heal before the next sweep
     done
-    log_fail "reap_cloud_cluster(${cluster_name}): did not converge after ${max_sweeps} sweeps — VMs may remain (sweep manually: tools/cloud-reaper.sh --cluster ${cluster_name} --strict-cluster --destroy --force)"
+    log_fail "reap_cloud_cluster(${cluster_name}): did not converge after ${max_sweeps} sweeps — VMs may remain (sweep manually: tools/cloud-reaper.sh --cluster ${cluster_name} --destroy --force)"
     return 1
 }
 
@@ -3182,7 +3182,7 @@ ensure_cloud_pg_database() {
 ## evidence before anything is reaped. An unreachable node is not a dead node:
 ## management-API silence, an empty read, or a probe that failed is never evidence
 ## of death. The VM set is exactly what the reap destroys — _cloud_full_drain_recover
-## reaps with --strict-cluster, the exact `aether-cluster=<name>` label — so every
+## reaps with --cluster, the exact `aether-cluster=<name>` label — so every
 ## VM the reap would delete is classified from a direct read:
 ##   halted     POSITIVELY drain-halted. jvm: the aether-node unit is LoadState=loaded
 ##              with ActiveState=failed or ExecMainStatus=2. container: the aether-node
@@ -3481,18 +3481,11 @@ _cloud_teardown_reap_cluster() {
 ## an already-provisioned VM, so there is no lighter-weight recovery available.
 ##
 ## NEVER touches the shared test-PG VM or its firewall (tools/pg-firewall.sh):
-## the reap call below passes --strict-cluster, which restricts cloud-reaper.sh's
-## Hetzner label selector to an EXACT `aether-cluster=<name>` match only — no
-## `aether-node-id` orphan-capture query at all. The PG VM's aether-cluster
-## label (whatever it is, even empty) can never equal this cluster's exact
-## name, so it is excluded by construction. (#441 review fix: an earlier
-## revision of this comment claimed the PG VM "carries neither label" — that
-## was WRONG, contradicted by a documented incident where an UNSCOPED
-## catch-all reap DID delete the PG VM+firewall, proving it carries at least
-## one aether-* label. Without --strict-cluster, cloud-reaper.sh's
-## orphan-capture post-filter keeps any aether-node-id-labeled row whose
-## aether-cluster label is EMPTY — exactly the shape a mislabeled PG resource
-## could take — so --strict-cluster is required here, not optional.)
+## `cloud-reaper.sh --cluster <name>` selects only what is labelled for that
+## cluster (#4604; unlabelled resources need --include-unlabelled, not passed
+## here), so the PG VM, whatever its labels, is excluded unless it is labelled
+## with this cluster's exact name. (A catch-all reap without --cluster once DID
+## delete the PG VM and its firewall, #441.)
 ##
 ## #1051 round 3: called ONLY through _cloud_reap_after_confirmed_drain, which first
 ## confirms the full drain from per-VM evidence. rc 2 = refused in preflight, nothing
@@ -3539,7 +3532,7 @@ _cloud_full_drain_recover() {
     capture_before_destructive "cloud-reap"
     log_warn "_cloud_full_drain_recover: full self-drain confirmed from per-VM evidence (_cloud_reap_after_confirmed_drain) — reaping all VMs for cluster '${cluster_name}' (no partial-recovery path exists once every core has halted)"
     local reap_out reap_rc
-    reap_out=$("$reaper" --cluster "$cluster_name" --strict-cluster --destroy --force 2>&1)
+    reap_out=$("$reaper" --cluster "$cluster_name" --destroy --force 2>&1)
     reap_rc=$?
     # Reaper rc contract: 0=clean, 1=usage/setup error (fatal — e.g. missing
     # HCLOUD_TOKEN, bad invocation), 2=one-or-more-deletions-failed (orphans
@@ -3549,7 +3542,7 @@ _cloud_full_drain_recover() {
     case "$reap_rc" in
         0) log_info "_cloud_full_drain_recover: reap of '${cluster_name}' clean" ;;
         2) log_warn "_cloud_full_drain_recover: reap of '${cluster_name}' left orphan resources behind (rc=2) — proceeding to rebootstrap anyway: ${reap_out}" ;;
-        *) log_fail "_cloud_full_drain_recover: cloud-reaper.sh --cluster ${cluster_name} --strict-cluster --destroy --force failed (rc=${reap_rc}): ${reap_out}"; return 1 ;;
+        *) log_fail "_cloud_full_drain_recover: cloud-reaper.sh --cluster ${cluster_name} --destroy --force failed (rc=${reap_rc}): ${reap_out}"; return 1 ;;
     esac
 
     # #2213: the fresh bootstrap below is refused while the registry or local state still holds this name.

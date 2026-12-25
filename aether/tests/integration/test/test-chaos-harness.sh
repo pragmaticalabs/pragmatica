@@ -347,7 +347,7 @@ check "$d" "A1 jvm: one unit halted (failed/2), one stopped (loaded, inactive/0)
     eval '[ "$(rc_of "$d")" = 0 ] && has "$d" "confirmed on every VM" && has "$d" "halted aether-cloud-x-node-a (id 101, ${VM_A}): unit LoadState=loaded ActiveState=failed ExecMainStatus=2" && has "$d" "stopped aether-cloud-x-node-b (id 102, ${VM_B}): unit LoadState=loaded ActiveState=inactive ExecMainStatus=0"'
 check "$d" "A1b both VMs probed although the probe reads stdin (the VM list is not consumed by ssh)" \
     eval '[ "$(lines_of "$d/ssh-calls")" = 2 ] && grep -qF "${VM_B}|systemctl show aether-node --property=LoadState,ActiveState,ExecMainStatus" "$d/ssh-calls"'
-check "$d" "A1c VM set is exactly the reap's --strict-cluster label" \
+check "$d" "A1c VM set is exactly the reap's --cluster label" \
     grep -qxF "server list -l aether-cluster=${TEST_CLUSTER} -o columns=id,name,status,ipv4 -o noheader" "$d/hcloud-calls"
 
 d=$(new_case); drain_vms "$d" "0|${UNIT_FAILED_2}" none
@@ -696,7 +696,7 @@ EOF
 d=$(new_case); k_setup "$d"
 run_in "$d" "$CLUSTER_LIB" _cloud_full_drain_recover
 check "$d" "K1 recovery logs its evidence as per-VM confirmation, reaps strictly by cluster label, then bootstraps" \
-    eval '[ "$(rc_of "$d")" = 0 ] && has "$d" "full self-drain confirmed from per-VM evidence (_cloud_reap_after_confirmed_drain)" && ! has "$d" "0 active cores" && grep -qxF -- "--cluster ${TEST_CLUSTER} --strict-cluster --destroy --force" "$d/reaper-args" && grep -q "^cluster bootstrap " "$d/aether-calls"'
+    eval '[ "$(rc_of "$d")" = 0 ] && has "$d" "full self-drain confirmed from per-VM evidence (_cloud_reap_after_confirmed_drain)" && ! has "$d" "0 active cores" && grep -qxF -- "--cluster ${TEST_CLUSTER} --destroy --force" "$d/reaper-args" && grep -q "^cluster bootstrap " "$d/aether-calls"'
 
 d=$(new_case); k_setup "$d"; echo "unset CLOUD_TOML_B" >> "$d/setup.sh"
 run_in "$d" "$CLUSTER_LIB" _cloud_full_drain_recover

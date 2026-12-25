@@ -1,0 +1,4 @@
+### Fixed (2026-12-25 — #4604: `cloud-reaper.sh --cluster` also deleted other clusters' unlabelled resources)
+- **`tools/cloud-reaper.sh --cluster <name>` now selects only resources labelled for that cluster** (`aether-cluster=<name>` or `aether-chaos-cluster=<name>`). Before, it also selected every resource carrying `aether-node-id` and no cluster label, whichever cluster had created it. `[verified: aether/tests/integration/test/test-cloud-reaper.sh]` (canned API answers; not run against Hetzner)
+- Unlabelled resources are left alone and counted in the output. The new `--include-unlabelled` (with `--cluster`) lists and selects them; with `--destroy` it asks before deleting unless `--force` is given. Re-run with it to remove leftovers that carry no cluster label.
+- **`--strict-cluster` is removed**: its behaviour is now the only one, and passing it is an `unknown argument` error.

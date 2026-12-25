@@ -5,15 +5,14 @@
 # label (servers, floating IPs, networks, firewalls, SSH keys) and — with --destroy —
 # deletes them in dependency order.
 #
-# `aether-node-id` is included in the union so we catch ORPHANS from a failed bootstrap
-# (where `aether-cluster` was never written) and CTM-provisioned VMs that may have
-# inherited a wrong/missing cluster label. Pass --strict-cluster to limit to exact
-# `aether-cluster` matches only.
+# `--cluster X` selects only what is labelled for X. A resource with `aether-node-id` and no
+# cluster label ("unlabelled": leftovers of a failed bootstrap, for one) may belong to any
+# cluster, so `--cluster X` only counts those; `--include-unlabelled` adds them (#4604).
 #
 # `aether-chaos-cluster` is the third key: the integration harness's partition-chaos firewalls
 # carry it INSTEAD of `aether-cluster` (#1500), because the Hetzner provider treats any firewall
 # labelled `aether-cluster=<name>` as a missed ingress firewall and refuses CTM replacements while
-# one exists. Every mode selects it — `--cluster X` (strict or not) as the exact
+# one exists. Every mode selects it — `--cluster X` as the exact
 # `aether-chaos-cluster=X`, the catch-all as the bare key — so a leaked chaos firewall is still
 # listed and reaped.
 #
@@ -55,18 +54,19 @@ usage() {
 cloud-reaper.sh — Hetzner safety-net cleaner for Aether-labeled cloud resources.
 
 USAGE
-    cloud-reaper.sh [--cluster <name>] [--destroy] [--force] [--help]
+    cloud-reaper.sh [--cluster <name> [--include-unlabelled]] [--destroy] [--force] [--help]
 
 FLAGS
     --cluster <name>   Filter to resources labeled aether-cluster=<name> or
-                       aether-chaos-cluster=<name> (the harness's partition-chaos firewalls).
-                       Also includes orphans (aether-node-id present but no aether-cluster)
-                       since they commonly belong to <name> after a failed bootstrap.
-                       Default: any non-empty aether-cluster, aether-chaos-cluster OR
-                       aether-node-id label.
-    --strict-cluster   Used with --cluster <name>: require exact aether-cluster=<name> or
-                       aether-chaos-cluster=<name> match. Excludes orphans even if they
-                       likely belong to the cluster.
+                       aether-chaos-cluster=<name> (the harness's partition-chaos firewalls),
+                       and nothing else. Unlabelled resources are counted, not selected.
+                       Default: any aether-cluster, aether-chaos-cluster OR aether-node-id
+                       label.
+    --include-unlabelled
+                       Used with --cluster <name>: also select unlabelled resources
+                       (aether-node-id but no cluster label). Leftovers of a failed
+                       bootstrap look like this, but so do those of any other cluster.
+                       With --destroy they are listed and you are asked, unless --force.
     --exclude-cluster <name>
                        Never delete resources labeled aether-cluster=<name>, nor chaos
                        firewalls labeled aether-chaos-cluster=<name>. Repeatable.
@@ -74,7 +74,8 @@ FLAGS
     --allow-protected  Disable protected-cluster filtering. Required to delete the standing
                        shared infrastructure listed below. Use deliberately.
     --destroy          Actually delete resources (default is dry-run).
-    --force            Skip the 5-second confirmation prompt (CI use).
+    --force            Skip the confirmation: the 5-second countdown, or the question
+                       --include-unlabelled asks (CI use).
     --help, -h         Print this help and exit.
 
 PROTECTED BY DEFAULT (both label keys: aether-cluster and aether-chaos-cluster)
@@ -91,11 +92,12 @@ EXAMPLES
     cloud-reaper.sh                          # dry-run, list every aether-* resource
     cloud-reaper.sh --cluster aether-it      # dry-run, scope to one cluster
     cloud-reaper.sh --cluster aether-it --destroy
+    cloud-reaper.sh --cluster aether-it --include-unlabelled   # plus unlabelled leftovers
     cloud-reaper.sh --destroy --force        # CI: nuke all aether resources
 
 EXIT CODES
     0  — clean / success
-    1  — usage / setup error
+    1  — usage / setup error, or unlabelled deletion not confirmed (nothing deleted)
     2  — one or more deletions failed (orphans remain)
 EOF
 }
@@ -106,7 +108,7 @@ EOF
 CLUSTER=""
 DESTROY=false
 FORCE=false
-STRICT_CLUSTER=false
+INCLUDE_UNLABELLED=false
 # Long-lived SHARED infrastructure that this reaper must never delete by default.
 #
 # `test-pg` is the standing PostgreSQL VM the cloud suites connect to. It is aether-labeled
@@ -134,7 +136,7 @@ while [ $# -gt 0 ]; do
             CLUSTER="${1#*=}"
             shift
             ;;
-        --strict-cluster) STRICT_CLUSTER=true; shift ;;
+        --include-unlabelled) INCLUDE_UNLABELLED=true; shift ;;
         --exclude-cluster) PROTECTED_CLUSTERS+=("$2"); shift 2 ;;
         --allow-protected) ALLOW_PROTECTED=true; shift ;;
         --destroy) DESTROY=true; shift ;;
@@ -147,6 +149,11 @@ while [ $# -gt 0 ]; do
             ;;
     esac
 done
+
+if [ "$INCLUDE_UNLABELLED" = true ] && [ -z "$CLUSTER" ]; then
+    log_err "--include-unlabelled needs --cluster <name>; without --cluster they are selected already"
+    exit 1
+fi
 
 # ---------------------------------------------------------------------------
 # Preflight
@@ -171,22 +178,25 @@ API="https://api.hetzner.cloud/v1"
 # (Hetzner label selectors are AND-only; OR is implemented by multiple queries + dedupe).
 #
 # Selection matrix:
-#   --cluster X --strict-cluster  ->  ["aether-cluster=X", "aether-chaos-cluster=X"]  (exact only)
-#   --cluster X                    ->  ["aether-cluster=X", "aether-chaos-cluster=X", "aether-node-id"]
-#                                       + post-filter: keep aether-node-id rows ONLY when
-#                                         their aether-cluster label is empty/missing
-#                                         (orphan capture, no cross-cluster bleed)
-#   (no flag)                      ->  ["aether-cluster", "aether-chaos-cluster", "aether-node-id"]
-SELECTORS=()
+#   --cluster X                       ->  exactly aether-cluster=X and aether-chaos-cluster=X
+#   --cluster X --include-unlabelled  ->  those, plus rows with no cluster label
+#   (no flag)                         ->  ["aether-cluster", "aether-chaos-cluster", "aether-node-id"]
+# With --cluster, `aether-node-id` is queried in both cases to find the unlabelled rows;
+# the post-filter in list_resource decides what is selected.
 if [ -n "$CLUSTER" ]; then
-    SELECTORS+=("aether-cluster=${CLUSTER}" "aether-chaos-cluster=${CLUSTER}")
-    if [ "$STRICT_CLUSTER" != true ]; then
-        SELECTORS+=("aether-node-id")
+    SELECTORS=("aether-cluster=${CLUSTER}" "aether-chaos-cluster=${CLUSTER}" "aether-node-id")
+    SELECTOR_DESC="aether-cluster=${CLUSTER},aether-chaos-cluster=${CLUSTER}"
+    if [ "$INCLUDE_UNLABELLED" = true ]; then
+        SELECTOR_DESC="${SELECTOR_DESC},aether-node-id without a cluster label"
     fi
 else
-    SELECTORS+=("aether-cluster" "aether-chaos-cluster" "aether-node-id")
+    SELECTORS=("aether-cluster" "aether-chaos-cluster" "aether-node-id")
+    SELECTOR_DESC=$(IFS=','; printf '%s' "${SELECTORS[*]}")
 fi
-SELECTOR_DESC=$(IFS=','; printf '%s' "${SELECTORS[*]}")
+
+# With --cluster: one "kind<TAB>id<TAB>name" line per unlabelled resource seen by the last inventory.
+UNLABELLED_FILE=$(mktemp)
+trap 'rm -f "$UNLABELLED_FILE"' EXIT
 
 # ---------------------------------------------------------------------------
 # HTTP wrappers
@@ -252,10 +262,9 @@ hcloud_post() {
 # ---------------------------------------------------------------------------
 # list_resource <plural-endpoint> <json-array-key>
 #
-# Queries Hetzner once per selector in $SELECTORS, unions the results client-side
-# (deduped by id), and applies the orphan-capture post-filter when a non-strict
-# `--cluster X` was given (rows surfaced only via aether-node-id are kept ONLY when
-# their aether-cluster label is empty — never when it points to a different cluster).
+# Queries Hetzner for every selector in $SELECTORS, unions the results
+# client-side (deduped by id), and with `--cluster X` keeps only rows owned by X —
+# plus, with --include-unlabelled, rows owned by no cluster.
 list_resource() {
     local endpoint="$1" key="$2"
     local body sel enc_selector raw="" filtered
@@ -279,16 +288,13 @@ list_resource() {
         raw+=$'\n'
     done
 
-    # Orphan-capture post-filter: with --cluster X and no --strict-cluster, drop rows
-    # that came in via aether-node-id but already have a different aether-cluster value.
-    if [ -n "$CLUSTER" ] && [ "$STRICT_CLUSTER" != true ]; then
-        filtered=$(printf '%s' "$raw" | awk -F'\t' -v c="$CLUSTER" '
-            NF >= 4 && $1 != "" {
-                if ($3 == "" || $3 == c) {print}
-            }
-            NF == 3 && $1 != "" {  # legacy 3-col rows shouldnt happen, but harmless
-                if ($3 == "" || $3 == c) {print}
-            }')
+    # Ownership post-filter for --cluster X.
+    if [ -n "$CLUSTER" ]; then
+        printf '%s' "$raw" | awk -F'\t' -v kind="$endpoint" '
+            $1 != "" && $3 == "" && !seen[$1]++ { printf "%s\t%s\t%s\n", kind, $1, $2 }' \
+            >> "$UNLABELLED_FILE"
+        filtered=$(printf '%s' "$raw" | awk -F'\t' -v c="$CLUSTER" -v unlabelled="$INCLUDE_UNLABELLED" '
+            $1 != "" && ($3 == c || ($3 == "" && unlabelled == "true"))')
     else
         filtered="$raw"
     fi
@@ -372,7 +378,7 @@ print_section() {
     printf '    %-12s %-40s %s\n' "------------" "----------------------------------------" "-------"
     while IFS=$'\t' read -r id name cluster; do
         [ -z "$id" ] && continue
-        printf '    %-12s %-40s %s\n' "$id" "$name" "$cluster"
+        printf '    %-12s %-40s %s\n' "$id" "$name" "${cluster:-(unlabelled)}"
     done <<< "$lines"
 }
 
@@ -399,11 +405,25 @@ SERVER_COUNT=0 FIP_COUNT=0 FW_COUNT=0 NET_COUNT=0 KEY_COUNT=0
 inventory() {
     SERVER_LINES="" FIP_LINES="" FW_LINES="" NET_LINES="" KEY_LINES=""
     SERVER_COUNT=0 FIP_COUNT=0 FW_COUNT=0 NET_COUNT=0 KEY_COUNT=0
+    : > "$UNLABELLED_FILE"
     process_servers
     process_floating_ips
     process_firewalls
     process_networks
     process_ssh_keys
+}
+
+unlabelled_count() {
+    wc -l < "$UNLABELLED_FILE" | tr -d ' '
+}
+
+# Printed last on every path, so a caller that keeps only the tail of the output still sees it.
+report_left_alone() {
+    local n
+    n=$(unlabelled_count)
+    if [ "$INCLUDE_UNLABELLED" = false ] && [ "$n" -gt 0 ]; then
+        log_warn "${n} unlabelled resource(s) (aether-node-id, no cluster label) left alone, possibly another cluster's; --include-unlabelled lists them"
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -543,21 +563,26 @@ log_info "endpoint: ${API}"
 inventory
 print_inventory "current state"
 
+SCOPE="account"
+[ -n "$CLUSTER" ] && SCOPE="cluster '${CLUSTER}'"
+
 TOTAL=$((SERVER_COUNT + FIP_COUNT + FW_COUNT + NET_COUNT + KEY_COUNT))
 
 if [ "$DESTROY" = false ]; then
     echo
     if [ "$TOTAL" -eq 0 ]; then
-        log_ok "no aether-labeled resources found — account is CLEAN"
+        log_ok "no aether-labeled resources found — ${SCOPE} is CLEAN"
     else
         log_info "dry-run complete — pass --destroy to actually delete the ${TOTAL} resource(s) above"
     fi
+    report_left_alone
     exit 0
 fi
 
 if [ "$TOTAL" -eq 0 ]; then
     echo
     log_ok "nothing to destroy — already clean"
+    report_left_alone
     exit 0
 fi
 
@@ -565,7 +590,21 @@ fi
 echo
 log_warn "About to DELETE ${TOTAL} Hetzner resource(s) listed above."
 log_warn "Selectors: ${SELECTOR_DESC}"
-if [ "$FORCE" = false ]; then
+if [ "$INCLUDE_UNLABELLED" = true ] && [ "$(unlabelled_count)" -gt 0 ]; then
+    log_warn "$(unlabelled_count) of them carry NO cluster label and may belong to another cluster:"
+    while IFS=$'\t' read -r kind id name; do
+        printf '    %-14s %-12s %s\n' "$kind" "$id" "$name"
+    done < "$UNLABELLED_FILE"
+    if [ "$FORCE" = false ]; then
+        printf 'Delete all %d resource(s), including these unlabelled ones? [y/N] ' "$TOTAL"
+        answer=""
+        read -r answer || true
+        case "$answer" in
+            y|Y|yes) ;;
+            *) echo; log_err "not confirmed — nothing deleted"; exit 1 ;;
+        esac
+    fi
+elif [ "$FORCE" = false ]; then
     log_warn "Press Ctrl-C within 5 seconds to abort..."
     for i in 5 4 3 2 1; do
         printf '%b  %ds...%b\n' "$YELLOW" "$i" "$NC"
@@ -595,8 +634,10 @@ REMAINING=$((SERVER_COUNT + FIP_COUNT + FW_COUNT + NET_COUNT + KEY_COUNT))
 echo
 if [ "$FAILURES" -gt 0 ] || [ "$REMAINING" -gt 0 ]; then
     log_err "incomplete cleanup: ${FAILURES} failure(s), ${REMAINING} resource(s) still present"
+    report_left_alone
     exit 2
 fi
 
-log_ok "all aether-labeled resources destroyed (${TOTAL} total) — account is CLEAN"
+log_ok "all selected resources destroyed (${TOTAL} total) — ${SCOPE} is CLEAN"
+report_left_alone
 exit 0

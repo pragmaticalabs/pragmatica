@@ -231,22 +231,14 @@ got=$(reap --cluster test-b)
 if [ "$got" = "rc=0 deleted=" ] && listed 11 && listed 12 && ! listed 13 && ! listed 14; then
     ok "K1 dry-run --cluster test-b lists the leaked chaos firewall and the ingress control, deletes nothing"
 else fail "K1 dry-run: ${got}; $(grep -E 'aether-partition|ingress' "${WORK}/k.out" | tr '\n' '|')"; fi
-got=$(reap --cluster test-b --strict-cluster)
-if [ "$got" = "rc=0 deleted=" ] && listed 11 && listed 12 && ! listed 13; then
-    ok "K2 dry-run --strict-cluster also lists the chaos firewall (exact aether-chaos-cluster=test-b)"
-else fail "K2 strict dry-run: ${got}"; fi
-got=$(reap --cluster test-b --strict-cluster --destroy --force)
-[ "$got" = "rc=0 deleted=11,12," ] \
-    && ok "K3 --strict-cluster --destroy deletes test-b's chaos and ingress firewalls, nothing else" \
-    || fail "K3 strict destroy: ${got}; $(tail -3 "${WORK}/k.out" | tr '\n' '|')"
 got=$(reap --cluster test-b --destroy --force)
 [ "$got" = "rc=0 deleted=11,12," ] \
-    && ok "K4 non-strict --cluster --destroy deletes the chaos firewall, never another cluster's" \
-    || fail "K4 non-strict destroy: ${got}"
+    && ok "K2 --cluster --destroy deletes test-b's chaos and ingress firewalls, never another cluster's" \
+    || fail "K2 --cluster destroy: ${got}; $(tail -3 "${WORK}/k.out" | tr '\n' '|')"
 got=$(reap --destroy --force)
 [ "$got" = "rc=0 deleted=11,12,13," ] \
-    && ok "K5 catch-all --destroy reaps every chaos firewall except the protected cluster's (14 kept)" \
-    || fail "K5 catch-all destroy: ${got}; $(tail -3 "${WORK}/k.out" | tr '\n' '|')"
+    && ok "K3 catch-all --destroy reaps every chaos firewall except the protected cluster's (14 kept)" \
+    || fail "K3 catch-all destroy: ${got}; $(tail -3 "${WORK}/k.out" | tr '\n' '|')"
 
 # --- P: provisioned flag and the preserve message -----------------------------------------
 awk '/^cloud_bringup_cluster_b\(\) \{/,/^\}/' "${INTEG_DIR}/run-tests.sh" > "${WORK}/bringup_fn.sh"
