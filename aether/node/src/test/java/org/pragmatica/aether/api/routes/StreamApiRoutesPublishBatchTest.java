@@ -64,8 +64,8 @@ class StreamApiRoutesPublishBatchTest {
                                                            STREAM,
                                                            VERSION,
                                                            "publish-batch",
-                                                           requests(new PublishRequest("ok", 0),
-                                                                    new PublishRequest("bad", PARTITIONS)))
+                                                           requests(new PublishRequest("ok", Option.some(0)),
+                                                                    new PublishRequest("bad", Option.some(PARTITIONS))))
                                     .await()
                                     .unwrap();
 
@@ -96,13 +96,13 @@ class StreamApiRoutesPublishBatchTest {
         var manager = streamPartitionManager(Long.MAX_VALUE);
         try {
             createStream(manager, ConsistencyMode.EVENTUAL);
-            routesFor(manager).publishEvent(NAMESPACE, STREAM, VERSION, new PublishRequest("seed", 2))
+            routesFor(manager).publishEvent(NAMESPACE, STREAM, VERSION, new PublishRequest("seed", Option.some(2)))
                               .await()
                               .onFailure(cause -> fail("seed publish must succeed: " + cause));
 
             var response = routesFor(manager).publishBatch(NAMESPACE, STREAM, VERSION, "publish-batch",
-                                                           requests(new PublishRequest("a", 2),
-                                                                    new PublishRequest("b", 0)))
+                                                           requests(new PublishRequest("a", Option.some(2)),
+                                                                    new PublishRequest("b", Option.some(0))))
                                              .await()
                                              .unwrap();
 
@@ -127,7 +127,7 @@ class StreamApiRoutesPublishBatchTest {
                                                            STREAM,
                                                            VERSION,
                                                            "publish-batch",
-                                                           requests(new PublishRequest("a", 0)))
+                                                           requests(new PublishRequest("a", Option.some(0))))
                                     .await()
                                     .unwrap();
 

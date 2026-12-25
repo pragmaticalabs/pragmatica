@@ -101,7 +101,7 @@ class StreamApiRoutesPublishPartitionTest {
             manager.createStream(StreamConfig.streamConfig(STREAM_ADDRESS, PARTITIONS, retention(), "latest"))
                    .onFailure(cause -> fail("stream create must succeed: " + cause));
 
-            routesFor(manager).publishEvent(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.PublishRequest("payload", 2))
+            routesFor(manager).publishEvent(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.PublishRequest("payload", Option.some(2)))
                               .await()
                               .onFailure(cause -> fail("publish to an in-range partition must succeed: " + cause))
                               .onSuccess(response -> assertThat(response.offset()).isEqualTo(0L));
@@ -126,7 +126,7 @@ class StreamApiRoutesPublishPartitionTest {
             manager.createStream(StreamConfig.streamConfig(STREAM_ADDRESS, PARTITIONS, retention(), "latest"))
                    .onFailure(cause -> fail("stream create must succeed: " + cause));
 
-            routesFor(manager).publishEvent(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.PublishRequest("payload", PARTITIONS))
+            routesFor(manager).publishEvent(NAMESPACE, STREAM, VERSION, new StreamApiRoutes.PublishRequest("payload", Option.some(PARTITIONS)))
                               .await()
                               .onSuccess(response -> fail("an out-of-range partition must fail, not publish at offset "
                                                           + response.offset()))

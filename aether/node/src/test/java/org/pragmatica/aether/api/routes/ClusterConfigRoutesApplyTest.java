@@ -954,7 +954,7 @@ class ClusterConfigRoutesApplyTest {
             var result = ClusterConfigRoutes.clusterConfigRoutes(() -> nodeWith(store),
                                                                  ClusterConfigApplier.NoTopologyManager.INSTANCE,
                                                                  hook(ran, () -> store.seed(ClusterConfigKey.CURRENT, otherContentAt(STORED_VERSION))))
-                                            .handleScale(new ScaleRequest("hetzner", "worker", 4, STORED_VERSION))
+                                            .handleScale(new ScaleRequest("hetzner", "worker", 4, Option.some(STORED_VERSION)))
                                             .await();
 
             assertThat(ran).as("instrument: the competing write must have been injected").isTrue();
