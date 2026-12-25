@@ -23,6 +23,7 @@ import org.pragmatica.consensus.topology.NodeState;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.hlc.HlcTimestamp;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -36,6 +37,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -574,8 +576,11 @@ class BootstrapModuleTest {
     }
 
     static final class RecordingClusterNode implements ClusterNode<KVCommand<AetherKey>> {
-        final List<List<KVCommand<AetherKey>>> batches = new ArrayList<>();
+        final List<List<KVCommand<AetherKey>>> batches = new CopyOnWriteArrayList<>();
+        /// The batches whose `apply` succeeded.
+        final List<List<KVCommand<AetherKey>>> committed = new CopyOnWriteArrayList<>();
         private final boolean lateCommits;
+        private Cause coreWriteFailure = Causes.cause("injected core write failure");
         private Promise<?> applied = Promise.success(Unit.unit());
         private int coreWriteFailures;
 
@@ -590,6 +595,11 @@ class BootstrapModuleTest {
         /// The next `count` batches that carry a core-partition ownership write fail; the config seed, submitted apart from
         /// it, is not affected.
         void failCoreWrites(int count) {
+            coreWriteFailures = count;
+        }
+
+        void failCoreWrites(int count, Cause cause) {
+            coreWriteFailure = cause;
             coreWriteFailures = count;
         }
 
@@ -613,9 +623,10 @@ class BootstrapModuleTest {
             batches.add(List.copyOf(commands));
             if (coreWriteFailures > 0 && carriesCoreWrite(commands)) {
                 coreWriteFailures--;
-                applied = Promise.failure(Causes.cause("injected core write failure"));
+                applied = coreWriteFailure.promise();
                 return (Promise) applied;
             }
+            committed.add(List.copyOf(commands));
             applied = lateCommits ? LateResolution.later(List.of()) : Promise.success(List.of());
             return (Promise) applied;
         }
