@@ -51,10 +51,11 @@ public class ManifestGenerator {
     private final Function<SliceModel, List<DependencyModel>> provisionedResources;
     private final MessageFormats messageFormats;
 
-    /// Answers the written format of a message type; `address` names its topic or stream in a warning.
+    /// Answers the written format of a message type, if the binding names one; `address` names its topic or stream in a
+    /// warning.
     @FunctionalInterface
     public interface MessageFormats {
-        MessageFormat format(SliceModel model, String address, TypeMirror type);
+        MessageFormat format(SliceModel model, String address, Option<TypeMirror> type);
     }
 
     /// `provisionedResources` answers what the generated factory of a slice provisions
@@ -299,6 +300,10 @@ public class ManifestGenerator {
                    : "stream";
         }
 
+        boolean carriesMessages() {
+            return "subscription".equals(category) || "stream".equals(category);
+        }
+
         Option<TypeMirror> messageType() {
             return switch (category) {
                 case "subscription" -> Option.from(method.payloadParameters().stream().findFirst()).filter(_ -> method.hasSingleParam()).map(MethodModel.MethodParameterInfo::type);
@@ -344,7 +349,9 @@ public class ManifestGenerator {
             writeTopicConfig(props, prefix, entry.config(), topicBindings);
             // Category-specific metadata
             entry.metadata().forEach((k, v) -> props.setProperty(prefix + k, v));
-            writeMessageFormat(props, prefix, model, entry.addressKind(), entry.messageType());
+            if (entry.carriesMessages()) {
+                writeMessageFormat(props, prefix, model, entry.addressKind(), entry.messageType());
+            }
         }
     }
 
@@ -356,8 +363,7 @@ public class ManifestGenerator {
                                     Option<TypeMirror> messageType) {
         var address = addressKind + " '" + props.getProperty(prefix + "config", "") + "'";
 
-        messageType.map(type -> messageFormats.format(model, address, type))
-                   .onPresent(format -> writeMessageFormat(props, prefix, format));
+        writeMessageFormat(props, prefix, messageFormats.format(model, address, messageType));
     }
 
     private static void writeMessageFormat(Properties props, String prefix, MessageFormat format) {

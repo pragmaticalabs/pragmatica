@@ -30,6 +30,7 @@ import org.pragmatica.jbct.slice.model.MethodModel.MethodParameterInfo;
 import org.pragmatica.jbct.slice.model.ResolvedTopicConstant;
 import org.pragmatica.jbct.slice.model.SliceModel;
 import org.pragmatica.serialization.MessageFormat;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
@@ -94,7 +95,7 @@ public class FactoryClassGenerator {
     }
 
     /// The written format of a message type of `address`, see [CodecOverrideGenerator#messageFormat].
-    public MessageFormat messageFormat(SliceModel model, String address, TypeMirror type) {
+    public MessageFormat messageFormat(SliceModel model, String address, Option<TypeMirror> type) {
         return codecs.messageFormat(model, address, type);
     }
 

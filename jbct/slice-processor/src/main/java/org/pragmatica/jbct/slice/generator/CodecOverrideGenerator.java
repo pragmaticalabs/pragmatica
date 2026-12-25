@@ -14,8 +14,10 @@ import javax.lang.model.element.TypeElement;
 import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.ExecutableType;
+import javax.lang.model.type.PrimitiveType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
+import javax.lang.model.type.TypeVariable;
 import javax.lang.model.type.WildcardType;
 import javax.lang.model.util.ElementFilter;
 import javax.lang.model.util.Elements;
@@ -34,6 +36,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.pragmatica.jbct.platform.PlatformTypes;
@@ -45,6 +48,7 @@ import org.pragmatica.jbct.slice.model.MethodModel;
 import org.pragmatica.jbct.slice.model.SliceModel;
 import org.pragmatica.lang.Option;
 import org.pragmatica.serialization.MessageFormat;
+import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.serialization.binary.codegen.BinaryBodyEmitter;
 import org.pragmatica.serialization.binary.codegen.BinaryBodyEmitter.FieldKind;
 
@@ -68,6 +72,19 @@ final class CodecOverrideGenerator {
     private static final String STEP_SEPARATOR = " -> ";
     private static final String ANY_CLASS = "a value of any class can be there";
     private static final String NO_GENERATED_CODEC = "no codec is generated for it";
+    private static final String RAW_TYPE = "it is used without type arguments";
+    private static final String CAUSE_OF_FAILURE = "the cause of a failure is written by its own class";
+
+    /// The registered types that write a `Cause`, which their type argument does not name.
+    private static final Set<String> CARRY_CAUSE = Set.of("org.pragmatica.lang.Result",
+                                                          "org.pragmatica.lang.Result.Failure");
+
+    /// The registered types outside the platform that write nothing their type argument does not name.
+    private static final Set<String> NAMED_BY_ARGUMENT = Set.of("org.pragmatica.lang.Option",
+                                                                "org.pragmatica.lang.Option.Some",
+                                                                "org.pragmatica.lang.Option.None",
+                                                                "org.pragmatica.lang.Result.Success");
+
     private static final String PATCH = "org.pragmatica.lang.Patch";
     private static final String OBJECT = "java.lang.Object";
     private static final String OWN_PACKAGES = "org.pragmatica.";
@@ -374,8 +391,10 @@ final class CodecOverrideGenerator {
     }
 
     /// The format of a message type of `address` (`topic 'orders'`), from the walk that generates the codecs. A component
-    /// whose content the walk cannot see is a warning: a change in it leaves the fingerprint as it is.
-    MessageFormat messageFormat(SliceModel model, String address, TypeMirror type) {
+    /// whose content the walk cannot see is a warning: a change in it leaves the fingerprint as it is. A binding that
+    /// names no message type (a raw `Publisher`) carries messages of any class, like `Publisher<?>`.
+    MessageFormat messageFormat(SliceModel model, String address, Option<TypeMirror> messageType) {
+        var type = messageType.map(this::boxed).or(this::anyType);
         var closure = Option.option(closures.get(sliceKey(model))).or(() -> Walk.walk(model,
                                                                                       new LinkedHashSet<>(),
                                                                                       new ArrayList<>(),
@@ -383,10 +402,32 @@ final class CodecOverrideGenerator {
         var walk = closure.forMessage();
 
         walk.format().lines().add(MessageFormat.rootLine(formatName(type)));
-        follow(Reach.root(type, formatName(type)), walk);
-        walk.format().unchecked().forEach((path, reason) -> warnUnchecked(model, address, path, reason));
+        follow(Reach.root(type, rootPath(type)), walk);
+        walk.format().unchecked().forEach((path, reasons) -> warnUnchecked(model, address, path, reasons));
 
         return MessageFormat.messageFormat(walk.format().lines());
+    }
+
+    /// A primitive event is written as its box, which is what the other side of the stream names.
+    private TypeMirror boxed(TypeMirror type) {
+        return type instanceof PrimitiveType primitive
+               ? types.boxedClass(primitive)
+                      .asType()
+               : type;
+    }
+
+    private TypeMirror anyType() {
+        return types.getWildcardType(null, null);
+    }
+
+    private static String rootPath(TypeMirror type) {
+        return type instanceof WildcardType || type instanceof TypeVariable
+               ? "the message type"
+               : formatName(type);
+    }
+
+    private void warnUnchecked(SliceModel model, String address, String path, Set<String> reasons) {
+        reasons.forEach(reason -> warnUnchecked(model, address, path, reason));
     }
 
     private void warnUnchecked(SliceModel model, String address, String path, String reason) {
@@ -401,14 +442,14 @@ final class CodecOverrideGenerator {
     }
 
     /// What a walk learns about the written format: the named lines of the types it reached, and the paths whose content
-    /// it cannot see, each with the reason.
-    private record FormatRecord(Set<String> lines, Map<String, String> unchecked) {
+    /// it cannot see, each with every reason.
+    private record FormatRecord(Set<String> lines, Map<String, Set<String>> unchecked) {
         static FormatRecord formatRecord() {
             return new FormatRecord(new HashSet<>(), new LinkedHashMap<>());
         }
 
         void leaveUnchecked(Reach reach, String reason) {
-            unchecked.putIfAbsent(reach.location(), reason);
+            unchecked.computeIfAbsent(reach.location(), _ -> new LinkedHashSet<>()).add(reason);
         }
     }
 
@@ -594,8 +635,9 @@ final class CodecOverrideGenerator {
         return name.equals(MethodModel.SECURITY_CONTEXT_TYPE) || name.equals(MethodModel.PRINCIPAL_TYPE);
     }
 
-    /// A type variable has no class to register; what it stands for was followed as a type argument where the generic
-    /// type was used (a record with a bare `T` component gets no codec, see [#followRecord]).
+    /// Every way out of the walk names the content in a line or leaves it unchecked with a reason; only a primitive and
+    /// `void` need neither. A type variable has no class to register, and a record with a bare `T` component gets no
+    /// codec, see [#followRecord].
     private void follow(Reach reach, Walk walk) {
         if (walk.endless().get()) {
             return;
@@ -611,7 +653,15 @@ final class CodecOverrideGenerator {
             case ArrayType array -> followArray(reach, array, walk);
             case DeclaredType declared -> followDeclared(reach, declared, walk);
             case WildcardType wildcard -> followBounds(reach, wildcard, walk);
-            default -> {}
+            default -> leaveUnnamed(reach, walk);
+        }
+    }
+
+    private static void leaveUnnamed(Reach reach, Walk walk) {
+        var kind = reach.type().getKind();
+
+        if (!kind.isPrimitive() && kind != TypeKind.VOID) {
+            walk.format().leaveUnchecked(reach, ANY_CLASS);
         }
     }
 
@@ -630,15 +680,13 @@ final class CodecOverrideGenerator {
 
         var name = qualifiedTypeOf(type);
 
-        if (type.getTypeArguments().size() < te.getTypeParameters().size()) {
-            walk.format().leaveUnchecked(reach, "it is used without type arguments");
+        if (isRaw(type)) {
+            walk.format().leaveUnchecked(reach, RAW_TYPE);
         }
 
         if (isProvidedByRuntime(name)) {
-            if (isOpaqueToFormat(te)) {
-                walk.format().leaveUnchecked(reach, te.getQualifiedName() + " is written by the runtime's own codec");
-            }
-
+            unnamedContent(te).onPresent(reason -> walk.format()
+                                                       .leaveUnchecked(reach, reason));
             followArguments(reach, type, walk);
         } else if (te.getKind() == ElementKind.RECORD) {
             followRecord(reach, type, te, name, walk);
@@ -646,8 +694,8 @@ final class CodecOverrideGenerator {
             register(reach, te, name, walk);
         } else {
             followArguments(reach, type, walk);
-            followContents(reach, te, walk);
-            followOtherType(reach, te, name, walk);
+            followContents(reach, type, te, walk);
+            followOtherType(reach, type, te, name, walk);
         }
     }
 
@@ -659,17 +707,30 @@ final class CodecOverrideGenerator {
                : reach.trail() + " " + type;
     }
 
-    /// A framework value the runtime encodes, whose content is not in its name. Platform values have a fixed encoding, and
-    /// what a container holds is named by its type arguments.
-    private static boolean isOpaqueToFormat(TypeElement te) {
-        return te.getTypeParameters()
-                 .isEmpty() && !PlatformTypes.isPlatformClass(te.getQualifiedName().toString());
+    private static boolean isRaw(DeclaredType type) {
+        return type.asElement() instanceof TypeElement te && type.getTypeArguments()
+                                                                 .size() < te.getTypeParameters()
+                                                                             .size();
+    }
+
+    /// Why the name of a type the runtime encodes does not tell its content, if it does not. Platform values have a fixed
+    /// encoding, and what a container holds is named by its type arguments.
+    private static Option<String> unnamedContent(TypeElement te) {
+        var fqn = te.getQualifiedName().toString();
+
+        if (CARRY_CAUSE.contains(fqn)) {
+            return Option.some(CAUSE_OF_FAILURE);
+        }
+
+        return PlatformTypes.isPlatformClass(fqn) || NAMED_BY_ARGUMENT.contains(fqn)
+               ? Option.none()
+               : Option.some(fqn + " is written by the runtime's own codec");
     }
 
     /// A subtype of a registered type (`class Items extends ArrayList<Leaf>`) is written by that type's codec, so what
-    /// it holds is named by its supertypes' arguments, not by its own.
-    private void followContents(Reach reach, TypeElement te, Walk walk) {
-        if (registeredSupertype(te.asType()).isPresent()) {
+    /// it holds is named by its supertypes' arguments, not by its own. The supertypes of a raw type have none.
+    private void followContents(Reach reach, DeclaredType type, TypeElement te, Walk walk) {
+        if (!isRaw(type) && registeredSupertype(te.asType()).isPresent()) {
             followSupertypeArguments(reach, reach.type(), walk);
         }
     }
@@ -679,9 +740,26 @@ final class CodecOverrideGenerator {
     }
 
     private void followSupertype(Reach reach, TypeMirror supertype, Walk walk) {
-        if (supertype instanceof DeclaredType declared) {
-            followArguments(reach, declared, walk);
-            followSupertypeArguments(reach, declared, walk);
+        if (! (supertype instanceof DeclaredType declared)) {
+            return;
+        }
+
+        if (isRaw(declared)) {
+            leaveRawSupertype(reach, declared, walk);
+
+            return;
+        }
+
+        followArguments(reach, declared, walk);
+        followSupertypeArguments(reach, declared, walk);
+    }
+
+    /// Only a supertype that leads to the registered one says what is written: a raw `Comparable` hides nothing.
+    private void leaveRawSupertype(Reach reach, DeclaredType supertype, Walk walk) {
+        if (RuntimeCodecs.isRegistered(TypeRef.of(types.erasure(supertype))) || registeredSupertype(supertype).isPresent()) {
+            walk.format()
+                .leaveUnchecked(reach,
+                                "its supertype " + supertype.asElement() + " is used without type arguments");
         }
     }
 
@@ -691,7 +769,7 @@ final class CodecOverrideGenerator {
     /// are still followed, so that the hidden type is warned about.
     private void followRecord(Reach reach, DeclaredType type, TypeElement te, TypeRef name, Walk walk) {
         if (hasBareTypeVariableComponent(te)) {
-            warnNoCodec(reach, name, walk);
+            leaveWithoutCodec(reach, name, walk);
 
             return;
         }
@@ -702,7 +780,7 @@ final class CodecOverrideGenerator {
                 return;
             }
         } else {
-            warnNoCodec(reach, name, walk);
+            leaveWithoutCodec(reach, name, walk);
         }
 
         walk.format().lines().add(MessageFormat.shapeLine(formatName(type), formatComponents(type, te)));
@@ -717,13 +795,15 @@ final class CodecOverrideGenerator {
                  .toList();
     }
 
-    /// A type as the format lines name it: canonical, with its type arguments, without annotations.
+    /// A type as the format lines name it: canonical, with its type arguments, without annotations. A type variable names
+    /// no class, so it reads as the unbounded wildcard.
     private static String formatName(TypeMirror type) {
         return switch (type) {
             case ArrayType array -> formatName(array.getComponentType()) + "[]";
             case DeclaredType declared -> declared.asElement() + formatArguments(declared.getTypeArguments());
             case WildcardType wildcard -> "?" + formatBound("+", wildcard.getExtendsBound()) + formatBound("-",
                                                                                                            wildcard.getSuperBound());
+            case TypeVariable _ -> "?";
             default -> type.getKind().name().toLowerCase(Locale.ROOT);
         };
     }
@@ -783,7 +863,7 @@ final class CodecOverrideGenerator {
     /// A type the closure reaches is never put on the required-codec list: that list holds only what a signature names,
     /// filled by the collectors of the named types. A component without a codec is warned about, so that a slice which
     /// only takes it over HTTP or calls locally still loads.
-    private void followOtherType(Reach reach, TypeElement te, TypeRef name, Walk walk) {
+    private void followOtherType(Reach reach, DeclaredType type, TypeElement te, TypeRef name, Walk walk) {
         var fqn = te.getQualifiedName().toString();
         // Known gap: `Patch<T>` has no codec anywhere and its `Value(T)` cannot be generated here. It is not warned
         // about.
@@ -794,18 +874,73 @@ final class CodecOverrideGenerator {
         }
 
         if (!te.getPermittedSubclasses().isEmpty() && !PlatformTypes.isPlatformClass(fqn)) {
-            walk.format()
-                .lines()
-                .add(MessageFormat.variantsLine(formatName(reach.type()),
-                                                formatNames(te.getPermittedSubclasses())));
-            te.getPermittedSubclasses()
-              .forEach(variant -> follow(reach.step(variant,
-                                                    "variant of " + te.getSimpleName()),
-                                         walk));
+            followVariants(reach, type, te, walk);
         } else {
             registeredSupertype(reach.type()).onPresent(supertype -> followWrittenAs(reach, supertype, walk))
                                .onEmpty(() -> followUnregistered(reach, te, name, walk));
         }
+    }
+
+    private void followVariants(Reach reach, DeclaredType type, TypeElement te, Walk walk) {
+        var variants = te.getPermittedSubclasses().stream().map(variant -> asUsed(variant, type)).toList();
+
+        walk.format().lines().add(MessageFormat.variantsLine(formatName(type), formatNames(variants)));
+        if (!isAbstract(te)) {
+            walk.format().leaveUnchecked(reach, handWritten(te));
+        }
+
+        variants.forEach(variant -> follow(reach.step(variant, "variant of " + te.getSimpleName()),
+                                           walk));
+    }
+
+    /// A variant with the type arguments that `sealed`, the type it is a variant of, gives it: where
+    /// `S<String, Integer>` is used, `P<K, V> implements S<K, V>` is `P<String, Integer>`. A type variable that `sealed`
+    /// does not determine can stand for any class.
+    private TypeMirror asUsed(TypeMirror variant, DeclaredType sealed) {
+        return types.asElement(variant) instanceof TypeElement te && !te.getTypeParameters()
+                                                                        .isEmpty()
+               ? types.getDeclaredType(te, argumentsWithin(te, sealed))
+               : variant;
+    }
+
+    private TypeMirror[] argumentsWithin(TypeElement variant, DeclaredType sealed) {
+        var bound = new HashMap<Element, TypeMirror>();
+
+        types.directSupertypes(variant.asType()).forEach(parent -> bind(parent, sealed, bound));
+
+        return variant.getTypeParameters()
+                      .stream()
+                      .map(parameter -> Option.option(bound.get(parameter)).or(this::anyType))
+                      .toArray(TypeMirror[]::new);
+    }
+
+    /// Records in `bound` what each type variable of `declared` stands for in `used`, where the two have one structure.
+    private static void bind(TypeMirror declared, TypeMirror used, Map<Element, TypeMirror> bound) {
+        switch (declared) {
+            case TypeVariable variable -> bound.putIfAbsent(variable.asElement(), used);
+            case ArrayType array when used instanceof ArrayType usedArray -> bind(array.getComponentType(),
+                                                                                  usedArray.getComponentType(),
+                                                                                  bound);
+            case DeclaredType type when used instanceof DeclaredType usedType && type.asElement().equals(usedType.asElement()) -> bindAll(type.getTypeArguments(),
+                                                                                                                                          usedType.getTypeArguments(),
+                                                                                                                                          bound);
+            default -> {}
+        }
+    }
+
+    private static void bindAll(List<? extends TypeMirror> declared,
+                                List<? extends TypeMirror> used,
+                                Map<Element, TypeMirror> bound) {
+        IntStream.range(0,
+                        Math.min(declared.size(),
+                                 used.size()))
+                 .forEach(index -> bind(declared.get(index),
+                                        used.get(index),
+                                        bound));
+    }
+
+    private static String handWritten(TypeElement te) {
+        return "the codec of " + te.getQualifiedName() + " is written by hand";
     }
 
     private static List<String> formatNames(List<? extends TypeMirror> types) {
@@ -824,7 +959,7 @@ final class CodecOverrideGenerator {
             .leaveUnchecked(reach,
                             isAbstract(te) || OBJECT.equals(te.getQualifiedName().toString())
                             ? ANY_CLASS
-                            : "the codec of " + te.getQualifiedName() + " is written by hand");
+                            : handWritten(te));
         if (!isLeftUnwarned(te)) {
             warnNoCodec(reach, name, walk);
         }
@@ -900,7 +1035,7 @@ final class CodecOverrideGenerator {
 
         follow(reach.step(array.getComponentType(), "array element"),
                walk);
-        warnNoCodec(reach, name, walk);
+        leaveWithoutCodec(reach, name, walk);
     }
 
     private void followComponent(Reach reach,
@@ -920,7 +1055,7 @@ final class CodecOverrideGenerator {
     private boolean register(Reach reach, TypeElement te, TypeRef name, Walk walk) {
         if (!isVisibleFrom(te,
                            walk.model().packageName())) {
-            warnNoCodec(reach, name, walk);
+            leaveWithoutCodec(reach, name, walk);
 
             return false;
         }
@@ -936,7 +1071,7 @@ final class CodecOverrideGenerator {
     private static void describe(TypeElement te, Walk walk) {
         var name = te.getQualifiedName().toString();
 
-        walk.format().lines().add(MessageFormat.tagLine(name, CodecTagSpace.hashedTag(name)));
+        walk.format().lines().add(MessageFormat.tagLine(name, SliceCodec.deterministicTag(name)));
         if (te.getKind() == ElementKind.ENUM) {
             walk.format().lines().add(MessageFormat.enumLine(name, constantNames(te)));
         }
@@ -956,11 +1091,15 @@ final class CodecOverrideGenerator {
         return true;
     }
 
+    private void leaveWithoutCodec(Reach reach, TypeRef name, Walk walk) {
+        walk.format().leaveUnchecked(reach, NO_GENERATED_CODEC);
+        warnNoCodec(reach, name, walk);
+    }
+
     /// Once per slice and type.
     private void warnNoCodec(Reach reach, TypeRef name, Walk walk) {
         var type = types.erasure(reach.type()).toString();
 
-        walk.format().leaveUnchecked(reach, NO_GENERATED_CODEC);
         if (!isPlacedForTheNode(reach, name, walk) && walk.warned().add(type)) {
             processingEnv.getMessager()
                          .printMessage(Diagnostic.Kind.WARNING,
