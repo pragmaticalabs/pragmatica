@@ -4,6 +4,7 @@
 package org.pragmatica.config;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -54,6 +55,8 @@ public final class RuntimeSecretKeys {
                                                                     List.of("authenticator."),
                                                                     List.of("api_keys\\.[^.]+\\.key"));
 
+    private static final List<String> SECRET_WORDS = List.of("password", "secret", "key", "token");
+
     private final Set<String> exact;
     private final List<String> prefixes;
     private final List<Pattern> patterns;
@@ -97,6 +100,23 @@ public final class RuntimeSecretKeys {
         return isSecret(key) || isSecret(key + ".")
                ? PrintedKey.REDACTED
                : value;
+    }
+
+    /// The value of a key as a configuration listing shows it: `<redacted>` when the key contains `password`, `secret`, `key`
+    /// or `token` in any case, otherwise its printed form. A listing also carries the keys an application declares, which
+    /// no runtime owns, so it needs both rules; every listing calls this one function.
+    ///
+    /// @param key   Provider key
+    /// @param value Text to list for the key
+    /// @return The text a listing shows
+    public static String listedValue(String key, String value) {
+        return isNamedLikeSecret(key.toLowerCase(Locale.ROOT))
+               ? PrintedKey.REDACTED
+               : printedValue(key, value);
+    }
+
+    private static boolean isNamedLikeSecret(String lowerCaseKey) {
+        return SECRET_WORDS.stream().anyMatch(lowerCaseKey::contains);
     }
 
     private static boolean isSecret(String key) {

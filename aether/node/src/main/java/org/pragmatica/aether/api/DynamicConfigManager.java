@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.Map;
+import java.util.TreeMap;
 
 import org.pragmatica.config.DynamicConfigurationProvider;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -31,7 +32,7 @@ import org.pragmatica.lang.utils.Causes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import static org.pragmatica.config.RuntimeSecretKeys.printedValue;
+import static org.pragmatica.config.RuntimeSecretKeys.listedValue;
 import static org.pragmatica.config.toml.PrintedKey.printedKey;
 
 
@@ -286,22 +287,26 @@ public class DynamicConfigManager {
                         .isPresent();
     }
 
-    /// Keys and values are listed in their printed form. Two keys that print the same keep one entry each, so the
-    /// object may repeat a name.
+    /// Keys are listed in their printed form and in the order of the keys themselves. Every key keeps its own entry: the
+    /// second key that prints the same is listed with the suffix ` (2)`, the third with ` (3)`.
     private String mapToJson(Map<String, String> map) {
         var sb = new StringBuilder();
 
         sb.append("{");
+        var listed = new HashMap<String, Integer>();
         boolean first = true;
 
-        for (var entry : map.entrySet()) {
+        for (var entry : new TreeMap<>(map).entrySet()) {
             if (!first) sb.append(",");
 
+            var name = printedKey(entry.getKey());
+
             sb.append("\"")
-              .append(JsonText.escape(printedKey(entry.getKey())))
+              .append(JsonText.escape(numbered(name,
+                                               listed.merge(name, 1, Integer::sum))))
               .append("\":\"")
-              .append(JsonText.escape(printedValue(entry.getKey(),
-                                                   entry.getValue())))
+              .append(JsonText.escape(listedValue(entry.getKey(),
+                                                  entry.getValue())))
               .append("\"");
             first = false;
         }
@@ -309,5 +314,11 @@ public class DynamicConfigManager {
         sb.append("}");
 
         return sb.toString();
+    }
+
+    private static String numbered(String name, int occurrence) {
+        return occurrence == 1
+               ? name
+               : name + " (" + occurrence + ")";
     }
 }
