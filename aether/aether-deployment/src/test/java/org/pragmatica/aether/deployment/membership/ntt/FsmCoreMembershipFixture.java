@@ -4,14 +4,15 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.membership.ntt;
 
-import java.util.Set;
+import java.util.Map;
 
+import org.pragmatica.aether.deployment.membership.fsm.CoreHealth;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.consensus.NodeId;
 
 /// Test fixture: a [`CoreMembershipSource`] over a test's real [`MembershipFsm`], with the same projection the node
 /// assembly's production adapter (`TopologyAssembly.fsmBacked`) uses — core members from `coreCountedMembers`, all
-/// members from `countedMembers`, ages from `memberAgeMs`, suspected cores from `healthHints`. Reconciler tests keep driving the FSM; only construction
+/// members from `countedMembers`, ages from `memberAgeMs`, suspected cores from `coreHealth`. Reconciler tests keep driving the FSM; only construction
 /// goes through the seam (membership W1 L8a).
 public interface FsmCoreMembershipFixture {
     static CoreMembershipSource fsmCoreMembership(MembershipFsm fsm) {
@@ -22,7 +23,7 @@ public interface FsmCoreMembershipFixture {
     }
 
     /// The suspected cores of `fsm` now, by the production projection.
-    static Set<NodeId> suspectedCores(MembershipFsm fsm) {
-        return CoreMembershipSource.suspectedAmong(fsm.coreCountedMembers(), fsm.healthHints());
+    static Map<NodeId, CoreHealth> suspectedCores(MembershipFsm fsm) {
+        return CoreMembershipSource.suspectedAmong(fsm.coreHealth());
     }
 }

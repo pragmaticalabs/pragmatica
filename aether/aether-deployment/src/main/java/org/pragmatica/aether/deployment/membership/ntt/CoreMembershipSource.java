@@ -10,7 +10,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
-import org.pragmatica.aether.slice.generation.HealthHint;
+import org.pragmatica.aether.deployment.membership.fsm.CoreHealth;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 
@@ -24,25 +24,28 @@ import org.pragmatica.lang.Option;
 ///   membership state machine (Q7).
 /// - `memberAgeMs`: time since first reachability evidence for `id`; empty for an untracked id. Stays on local
 ///   reachability evidence (Q3).
-/// - `suspectedCores`: the counted CORE members under a live health downgrade now ([`#suspectedAmong`]). It expires with the hint, unlike
-///   the raw SUSPECT state, so a suspicion nothing renews stops blocking a surplus drain (#1055).
+/// - `suspectedCores`: the counted CORE members in doubt now ([`#suspectedAmong`]). A suspicion expires with its hint, unlike the raw
+///   SUSPECT state, so one that nothing renews stops blocking a surplus drain (#1055); a confirmed death stays until the member leaves
+///   the count or recovers.
 ///
 /// The node assembly builds the production instance from the local membership state machine; L7 swaps that one object.
 public record CoreMembershipSource(Supplier<Set<NodeId>> coreMembers,
                                    Supplier<Set<NodeId>> allMembers,
                                    Function<NodeId, Option<Long>> memberAgeMs,
-                                   Supplier<Set<NodeId>> suspectedCores) {
+                                   Supplier<Map<NodeId, CoreHealth>> suspectedCores) {
     public static CoreMembershipSource coreMembershipSource(Supplier<Set<NodeId>> coreMembers,
                                                             Supplier<Set<NodeId>> allMembers,
                                                             Function<NodeId, Option<Long>> memberAgeMs,
-                                                            Supplier<Set<NodeId>> suspectedCores) {
+                                                            Supplier<Map<NodeId, CoreHealth>> suspectedCores) {
         return new CoreMembershipSource(coreMembers, allMembers, memberAgeMs, suspectedCores);
     }
 
-    /// The `cores` that `hints` downgrades. An unreadable hint counts as a downgrade, as everywhere else ([`HealthHint#UNKNOWN`]).
-    public static Set<NodeId> suspectedAmong(Set<NodeId> cores, Map<NodeId, HealthHint> hints) {
-        return cores.stream()
-                    .filter(id -> hints.getOrDefault(id, HealthHint.HEALTHY) != HealthHint.HEALTHY)
-                    .collect(Collectors.toUnmodifiableSet());
+    /// The members of one `MembershipFsm.coreHealth` sample that are in doubt, each with what is known about it.
+    public static Map<NodeId, CoreHealth> suspectedAmong(Map<NodeId, CoreHealth> sample) {
+        return sample.entrySet()
+                     .stream()
+                     .filter(entry -> entry.getValue()
+                                           .inDoubt())
+                     .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 }

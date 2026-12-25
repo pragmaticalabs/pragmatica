@@ -1509,6 +1509,50 @@ class MembershipFsmTest {
         }
     }
 
+    /// #1055: the sample the surplus-drain gate judges: every counted core with its health hint and whether its death is confirmed.
+    @Nested
+    class CoreHealthSample {
+        private static final long HINT_TTL_MS = 1_000L;
+
+        private final AtomicLong clock = new AtomicLong(10_000L);
+        /// The removal backstop is far beyond the test, so a confirmed death stays pending.
+        private final MembershipFsm manager = MembershipFsm.membershipFsm(FsmObserver.noop(), clock::get, HINT_TTL_MS, TimeSpan.timeSpan(1).hours());
+
+        @Test
+        void coreHealth_followsTheHintAndTheConfirmedDeath_untilTheMemberRecovers() {
+            promoteCoreMember(manager, A);
+            assertThat(manager.coreHealth()).containsOnly(Map.entry(A, CoreHealth.coreHealth(HealthHint.HEALTHY, false)));
+
+            manager.onSwimFaulty(A, 4L);
+            assertThat(manager.coreHealth()).as("one death signal").containsEntry(A, CoreHealth.coreHealth(HealthHint.SUSPECTED, false));
+
+            manager.onLivenessGone(A);
+            assertThat(manager.coreHealth()).as("both death signals").containsEntry(A, CoreHealth.coreHealth(HealthHint.SUSPECTED, true));
+
+            clock.addAndGet(HINT_TTL_MS + 1);
+            assertThat(manager.coreHealth()).as("the hint expires, the confirmed death does not")
+                                            .containsEntry(A, CoreHealth.coreHealth(HealthHint.HEALTHY, true));
+
+            manager.onSwimHealthy(A, 5L);
+            assertThat(manager.coreHealth()).as("recovered").containsEntry(A, CoreHealth.coreHealth(HealthHint.HEALTHY, false));
+        }
+
+        @Test
+        void coreHealth_aSuspectedWorkerAndADeadCore_areLeftOut() {
+            var shortBackstop = activeManager();
+
+            promoteCoreMember(shortBackstop, A);
+            shortBackstop.onMemberDescriptor(workerInfo(B, "worker-b", 6000));
+            promoteToMember(shortBackstop, B);
+            shortBackstop.onSwimFaulty(B, 4L);
+            assertThat(shortBackstop.healthHints()).as("control: the worker is suspected").containsEntry(B, HealthHint.SUSPECTED);
+            shortBackstop.onMemberDescriptor(coreNodeInfo(C));
+            driveToDead(shortBackstop, C, 4L);
+
+            assertThat(shortBackstop.coreHealth()).containsOnlyKeys(A);
+        }
+    }
+
     /// Fix-1 (scale-down zombie-write, 2026-06-12): the DHT routing projection
     /// [`MembershipFsm#dhtRoutableMembers`] is NOT-DEAD MINUS DEPARTING (OBSERVED + MEMBER +
     /// SUSPECT). It is strictly narrower than [`#broadcastEligibleMembers`] (which keeps DEPARTING

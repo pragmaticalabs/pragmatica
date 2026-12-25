@@ -86,7 +86,7 @@ final class SurplusDrainBlocks {
                                       sink.get(),
                                       OperatorWarningCode.SURPLUS_DRAIN_BLOCKED,
                                       ClusterTopologyManager.coreSubject(),
-                                      "A surplus core member has not been drained for more than {} s: {}. The drain follows on its own once no replacement is in flight and no core member is suspected",
+                                      "A surplus core member has not been drained for more than {} s: {}. The drain follows on its own once no replacement is in flight and no core member is suspected or awaiting removal",
                                       WARN_AFTER.duration().toSeconds(),
                                       block.describe());
     }
@@ -106,6 +106,6 @@ final class SurplusDrainBlocks {
                                       sink.get(),
                                       OperatorWarningCode.SURPLUS_DRAIN_UNBLOCKED,
                                       ClusterTopologyManager.coreSubject(),
-                                      "The core surplus drain is no longer blocked by a replacement in flight or a suspected core member");
+                                      "The core surplus drain is no longer blocked by a replacement in flight or a core member in doubt");
     }
 }

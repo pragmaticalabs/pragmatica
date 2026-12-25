@@ -19,10 +19,12 @@ import org.pragmatica.aether.deployment.cluster.NodeReconcilerState;
 import org.pragmatica.aether.deployment.cluster.ProvisionDisposition;
 import org.pragmatica.aether.deployment.cluster.ReplacementInstanceState;
 import org.pragmatica.aether.deployment.cluster.SliceOwnershipQuery;
+import org.pragmatica.aether.deployment.membership.fsm.CoreHealth;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.environment.ProvisionContext;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.slice.SliceState;
+import org.pragmatica.aether.slice.generation.HealthHint;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeArtifactKey;
@@ -5504,6 +5506,48 @@ class LeaderReconcilerTest {
             assertThat(ctm.drainNodeCalls()).as("the dying member is " + PEER_C.id()).isEmpty();
         }
 
+        /// A new leader's in-flight count says nothing until it has inherited the prior leader's replacements: the retirement asks this flag.
+        @Test
+        void inFlightSeeded_isTrueOnlyOnceTheInheritedReplacementsAreCounted() {
+            var inherited = NodeId.randomNodeId();
+            var seededInWindow = new AtomicReference<Boolean>();
+            configuredCoreCount.set(3);
+            seedClusterWithPeers(PEER_A, PEER_B, PEER_C);
+            reconciler.setRetainedDispatchedSupplier(() -> Set.of(inherited));
+            reconciler.setWindowProbe(window -> noteSeededBeforeTheLatch(window, seededInWindow));
+            assertThat(reconciler.inFlightSeeded()).as("before activate").isFalse();
+
+            reconciler.activate();
+
+            assertThat(seededInWindow).as("leader, not seeded yet").hasValue(false);
+            assertThat(reconciler.inFlightSeeded()).as("after activate").isTrue();
+            assertThat(reconciler.inFlightProvisioningCount()).as("control: the replacement was inherited").isEqualTo(1);
+
+            reconciler.deactivate();
+            assertThat(reconciler.inFlightSeeded()).as("after deactivate").isFalse();
+        }
+
+        @Test
+        void inFlightSeeded_nothingToInherit_isTrueAfterActivate_andStartsOverWithTheNextTerm() {
+            var seededInWindow = new AtomicReference<Boolean>();
+
+            reconciler.activate();
+            assertThat(reconciler.inFlightSeeded()).as("after activate, nothing retained").isTrue();
+
+            reconciler.deactivate();
+            assertThat(reconciler.inFlightSeeded()).as("after deactivate").isFalse();
+
+            reconciler.setWindowProbe(window -> noteSeededBeforeTheLatch(window, seededInWindow));
+            reconciler.activate();
+            assertThat(seededInWindow).as("the previous term's seeding does not count").hasValue(false);
+        }
+
+        private void noteSeededBeforeTheLatch(LeaderReconciler.Window window, AtomicReference<Boolean> seeded) {
+            if (window == LeaderReconciler.Window.ACTIVATE_BEFORE_LATCH) {
+                seeded.set(reconciler.inFlightSeeded());
+            }
+        }
+
         private Set<NodeId> membersReadJustBeforeTheDeathOf(NodeId id) {
             var members = membershipFsm.coreCountedMembers();
 
@@ -5527,7 +5571,7 @@ class LeaderReconcilerTest {
             scheduler.tasksByDelay(EXPECTED_ACTIVATION_DELAY).getLast().runIfLive();
         }
 
-        private void reconcilerOver(Supplier<Set<NodeId>> coreMembers, Supplier<Set<NodeId>> suspected) {
+        private void reconcilerOver(Supplier<Set<NodeId>> coreMembers, Supplier<Map<NodeId, CoreHealth>> suspected) {
             reconciler = leaderReconciler(membershipConfig(),
                                           sampler,
                                           CoreMembershipSource.coreMembershipSource(coreMembers,
@@ -5615,6 +5659,16 @@ class LeaderReconcilerTest {
         }
 
         @Test
+        void warning_memberConfirmedDead_isNamedAsNotYetRemoved_notAsSuspected() {
+            advanceClocks(TimeUnit.MINUTES.toMillis(2));
+            retirementAnswers(SurplusDrainBlock.surplusDrainBlock(0, Map.of(PEER_C, CoreHealth.coreHealth(HealthHint.HEALTHY, true))));
+
+            assertThat(raised()).containsExactly(OperatorWarningCode.SURPLUS_DRAIN_BLOCKED);
+            assertThat(warnings.getFirst().message()).contains("core member(s) confirmed dead, not yet removed: " + PEER_C.id())
+                                                     .doesNotContain("suspected core member(s)");
+        }
+
+        @Test
         void surplusGoneWhileBlocked_closesTheWarnedEpisode() {
             flapFor(PASSES_TO_THE_WARNING);
             configuredCoreCount.set(4);
@@ -5642,9 +5696,9 @@ class LeaderReconcilerTest {
         /// One episode across both drain sites: the second blocked site adds no warning, and the episode closes with the last of them.
         @Test
         void bothSitesBlocked_oneWarning_closedWhenBothClear() {
-            retirementAnswers(SurplusDrainBlock.surplusDrainBlock(1, Set.of()));
+            retirementAnswers(SurplusDrainBlock.surplusDrainBlock(1, Map.of()));
             flapFor(PASSES_TO_THE_WARNING);
-            retirementAnswers(SurplusDrainBlock.surplusDrainBlock(1, Set.of()));
+            retirementAnswers(SurplusDrainBlock.surplusDrainBlock(1, Map.of()));
             assertThat(raised()).as("one warning for both sites").containsExactly(OperatorWarningCode.SURPLUS_DRAIN_BLOCKED);
 
             observeCoreHealthy(PEER_C);
@@ -5660,13 +5714,13 @@ class LeaderReconcilerTest {
         void retirementBlockedAlone_isTimedAndNamed() {
             observeCoreHealthy(PEER_C);
             triggerAndFireReconcile();
-            retirementAnswers(SurplusDrainBlock.surplusDrainBlock(1, Set.of()));
+            retirementAnswers(SurplusDrainBlock.surplusDrainBlock(1, Map.of()));
             timeSource.advanceTimeMillis(FLAP_MS * PASSES_TO_THE_WARNING - 1);
-            retirementAnswers(SurplusDrainBlock.surplusDrainBlock(1, Set.of()));
+            retirementAnswers(SurplusDrainBlock.surplusDrainBlock(1, Map.of()));
             assertThat(raised()).as("1 ms short of two minutes").isEmpty();
 
             timeSource.advanceTimeMillis(1);
-            retirementAnswers(SurplusDrainBlock.surplusDrainBlock(1, Set.of()));
+            retirementAnswers(SurplusDrainBlock.surplusDrainBlock(1, Map.of()));
             assertThat(raised()).containsExactly(OperatorWarningCode.SURPLUS_DRAIN_BLOCKED);
             assertThat(warnings.getFirst().message()).contains("1 replacement(s) in flight").doesNotContain("suspected core member(s)");
         }
@@ -5676,7 +5730,7 @@ class LeaderReconcilerTest {
         void leadershipLost_theNextTermCountsItsOwnTwoMinutes() {
             flapFor(PASSES_TO_THE_WARNING - 1);
             reconciler.deactivate();
-            retirementAnswers(SurplusDrainBlock.surplusDrainBlock(1, Set.of()));
+            retirementAnswers(SurplusDrainBlock.surplusDrainBlock(1, Map.of()));
             flap();
             activateAndPass();
             assertThat(raised()).as("120 s after the first term's block").isEmpty();

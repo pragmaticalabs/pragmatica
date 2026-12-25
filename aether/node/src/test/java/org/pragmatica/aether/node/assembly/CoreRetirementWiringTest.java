@@ -5,6 +5,7 @@
 
 package org.pragmatica.aether.node.assembly;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -19,6 +20,7 @@ import org.pragmatica.aether.deployment.DeploymentMap;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
 import org.pragmatica.aether.deployment.cluster.DrainReason;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementIndex;
+import org.pragmatica.aether.deployment.membership.fsm.CoreHealth;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.deployment.membership.ntt.LeaderReconciler;
 import org.pragmatica.aether.deployment.membership.ntt.SurplusDrainBlock;
@@ -96,7 +98,7 @@ class CoreRetirementWiringTest {
         var fsm = mock(MembershipFsm.class);
 
         when(fsm.coreCountedMembers()).thenReturn(Set.of(VOTER_A, VOTER_B, YOUNG, MATURE, HOSTING));
-        when(fsm.healthHints()).thenReturn(suspected);
+        when(fsm.coreHealth()).thenAnswer(_ -> coreHealth(suspected));
 
         return retire(topology, reconciler, leaderNode, deployments, refusals, fsm);
     }
@@ -140,6 +142,15 @@ class CoreRetirementWiringTest {
                                                     refusals);
     }
 
+    /// A sample of the membership FSM: VOTER_A is healthy, and each member of `hints` has its hint; nobody is confirmed dead.
+    private static Map<NodeId, CoreHealth> coreHealth(Map<NodeId, HealthHint> hints) {
+        var sample = new HashMap<NodeId, CoreHealth>();
+
+        sample.put(VOTER_A, CoreHealth.coreHealth(HealthHint.HEALTHY, false));
+        hints.forEach((id, hint) -> sample.put(id, CoreHealth.coreHealth(hint, false)));
+        return sample;
+    }
+
     private static ClusterTopologyManager topology() {
         var topology = mock(ClusterTopologyManager.class);
 
@@ -153,6 +164,7 @@ class CoreRetirementWiringTest {
 
         when(reconciler.pastDrainSafetyGrace(YOUNG)).thenReturn(false);
         when(reconciler.pastDrainSafetyGrace(MATURE)).thenReturn(true);
+        when(reconciler.inFlightSeeded()).thenReturn(true);
         return reconciler;
     }
 
@@ -217,7 +229,7 @@ class CoreRetirementWiringTest {
         retire(topology, () -> reconciler).await();
 
         verify(topology).drainNode(MATURE, DrainReason.OVERPROVISION_SCALE_DOWN);
-        verifyBlockedThenClear(reconciler, SurplusDrainBlock.surplusDrainBlock(1, Set.of()));
+        verifyBlockedThenClear(reconciler, SurplusDrainBlock.surplusDrainBlock(1, Map.of()));
     }
 
     @Test
@@ -231,17 +243,19 @@ class CoreRetirementWiringTest {
         retireWithHints(topology, reconciler, Map.of());
 
         verify(topology).drainNode(MATURE, DrainReason.OVERPROVISION_SCALE_DOWN);
-        verifyBlockedThenClear(reconciler, SurplusDrainBlock.surplusDrainBlock(0, Set.of(VOTER_B)));
+        verifyBlockedThenClear(reconciler, SurplusDrainBlock.surplusDrainBlock(0, Map.of(VOTER_B, CoreHealth.coreHealth(HealthHint.SUSPECTED, false))));
     }
 
-    /// #1055: a doubt about a node that is not a counted core (a worker) blocks nothing.
+    /// #1055: a zero count of a leader that has not inherited the prior leader's replacements yet does not mean "none in flight".
     @Test
-    void retireExcludedCores_onlyAWorkerSuspected_drainsTheVictim() {
+    void retireExcludedCores_inFlightNotSeededYet_drainsNothing() {
         var topology = topology();
+        var reconciler = reconcilerWhereEveryCoreIsPastTheGrace();
 
-        retireWithHints(topology, reconcilerWhereYoungIsInsideTheGrace(), Map.of(new NodeId("worker"), HealthHint.SUSPECTED));
+        when(reconciler.inFlightSeeded()).thenReturn(false);
+        retire(topology, () -> reconciler).await();
 
-        verify(topology).drainNode(MATURE, DrainReason.OVERPROVISION_SCALE_DOWN);
+        verify(topology, never()).drainNode(any(), any());
     }
 
     /// #1055: the gate is asked after the hold, and the hold is asked with the real victims: a blocked victim is still pending there, so
@@ -338,7 +352,7 @@ class CoreRetirementWiringTest {
         when(fsm.coreCountedMembers()).thenAnswer(_ -> dead.getAndSet(true)
                                                        ? Set.of(VOTER_A, YOUNG, MATURE, HOSTING)
                                                        : Set.of(VOTER_A, VOTER_B, YOUNG, MATURE, HOSTING));
-        when(fsm.healthHints()).thenAnswer(_ -> dead.get() ? Map.of() : Map.of(VOTER_B, HealthHint.SUSPECTED));
+        when(fsm.coreHealth()).thenAnswer(_ -> coreHealth(dead.get() ? Map.of() : Map.of(VOTER_B, HealthHint.SUSPECTED)));
 
         retire(topology,
                CoreRetirementWiringTest::reconcilerWhereEveryCoreIsPastTheGrace,
@@ -396,6 +410,7 @@ class CoreRetirementWiringTest {
         var reconciler = mock(LeaderReconciler.class);
 
         when(reconciler.pastDrainSafetyGrace(any())).thenReturn(true);
+        when(reconciler.inFlightSeeded()).thenReturn(true);
         return reconciler;
     }
 

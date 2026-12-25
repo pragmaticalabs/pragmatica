@@ -40,6 +40,7 @@ import org.pragmatica.aether.deployment.cluster.SourceComputeRegistry;
 import org.pragmatica.aether.deployment.cluster.UpgradeRunIndex;
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
 import org.pragmatica.aether.deployment.membership.committed.RecordBackedMembership;
+import org.pragmatica.aether.deployment.membership.fsm.CoreHealth;
 import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.deployment.membership.ntt.CoreMembershipSource;
@@ -861,8 +862,7 @@ public sealed interface TopologyAssembly {
                                                          () -> fsmProjection(membershipFsm.get(),
                                                                              MembershipFsm::countedMembers),
                                                          nodeId -> fsmMemberAgeMs(membershipFsm.get(), nodeId),
-                                                         () -> fsmProjection(membershipFsm.get(),
-                                                                             TopologyAssembly::suspectedCores));
+                                                         () -> suspectedCores(membershipFsm.get()));
     }
 
     /// The record-backed [`CoreMembershipSource`] (membership W1 L8b, ruling C-L8-1), NOT wired: production callers 0, the
@@ -878,8 +878,7 @@ public sealed interface TopologyAssembly {
         return CoreMembershipSource.coreMembershipSource(() -> RecordBackedMembership.coreMembers(records.get()),
                                                          () -> recordWinsUnion(records.get(), membershipFsm.get()),
                                                          nodeId -> fsmMemberAgeMs(membershipFsm.get(), nodeId),
-                                                         () -> fsmProjection(membershipFsm.get(),
-                                                                             TopologyAssembly::suspectedCores));
+                                                         () -> suspectedCores(membershipFsm.get()));
     }
 
     private static Set<NodeId> recordWinsUnion(Map<NodeId, NodeRecordValue> records, MembershipFsm membershipFsm) {
@@ -1012,7 +1011,8 @@ public sealed interface TopologyAssembly {
 
             return Promise.unitPromise();
         }
-
+        // Read BEFORE the members the victims come from: a suspect that dies between the two reads was still counted, so its doubt blocks.
+        var suspectedBeforeMembers = suspectedCores(membership.get());
         var victims = retirementVictims(excludedCoreNodes(cluster, membership, store, replacements, ready),
                                         node -> deployments.byNode(node)
                                                            .isEmpty(),
@@ -1020,28 +1020,32 @@ public sealed interface TopologyAssembly {
 
         return retireSurplusCores(victims,
                                   topology,
-                                  wanted -> surplusDrainBlocked(reconciler, membership, wanted),
+                                  wanted -> surplusDrainBlocked(reconciler, membership, suspectedBeforeMembers, wanted),
                                   refusals);
     }
 
     /// #1055: whether a replacement in flight or a suspected core stops the retirement drain this pass wants: the reconciler's own rule and
     /// its own two sources, reached here because this path selects its victims outside the reconciler. The answer goes to the reconciler's
-    /// shared episode, so the two sites raise one operator warning. An unpublished reconciler vouches for nothing, so it blocks.
+    /// shared episode, so the two sites raise one operator warning. An unpublished reconciler vouches for nothing, so it blocks, and so
+    /// does one that has not yet inherited the prior leader's replacements ([LeaderReconciler#inFlightSeeded]): its count is not known.
     private static boolean surplusDrainBlocked(Supplier<LeaderReconciler> reconciler,
                                                Supplier<MembershipFsm> membership,
+                                               Map<NodeId, CoreHealth> suspectedBeforeMembers,
                                                boolean wanted) {
         return Option.option(reconciler.get())
-                     .map(r -> surplusDrainBlocked(r, membership, wanted))
+                     .filter(LeaderReconciler::inFlightSeeded)
+                     .map(r -> surplusDrainBlocked(r, membership, suspectedBeforeMembers, wanted))
                      .or(true);
     }
 
     private static boolean surplusDrainBlocked(LeaderReconciler reconciler,
                                                Supplier<MembershipFsm> membership,
+                                               Map<NodeId, CoreHealth> suspectedBeforeMembers,
                                                boolean wanted) {
         var block = wanted
                     ? SurplusDrainBlock.surplusDrainBlock(reconciler.inFlightProvisioningCount(),
-                                                          fsmProjection(membership.get(),
-                                                                        TopologyAssembly::suspectedCores))
+                                                          SurplusDrainBlock.suspectedInEither(suspectedBeforeMembers,
+                                                                                              suspectedCores(membership.get())))
                     : Option.<SurplusDrainBlock> none();
 
         reconciler.noteSurplusDrainBlock(ClusterTopologyManager.ScalingAsker.RETIREMENT, block);
@@ -1049,8 +1053,11 @@ public sealed interface TopologyAssembly {
         return block.isPresent();
     }
 
-    private static Set<NodeId> suspectedCores(MembershipFsm fsm) {
-        return CoreMembershipSource.suspectedAmong(fsm.coreCountedMembers(), fsm.healthHints());
+    private static Map<NodeId, CoreHealth> suspectedCores(MembershipFsm membershipFsm) {
+        return Option.option(membershipFsm)
+                     .map(MembershipFsm::coreHealth)
+                     .map(CoreMembershipSource::suspectedAmong)
+                     .or(Map.of());
     }
 
     /// #1055: the voter-excluded core retirement drains as `OVERPROVISION_SCALE_DOWN`, a surplus trim, so it obeys the same rule as
@@ -1099,7 +1106,8 @@ public sealed interface TopologyAssembly {
     /// #3626: a refused victim (the leader's own id among them) skips only itself; every victim after it is still tried, and the
     /// refusal is warned once per transition through `refusals`.
     /// #1055: `blocked` is asked on every evaluated pass too, with "there is a victim the hold lets go", and AFTER the hold was asked with
-    /// the real victims: a blocked victim is still pending there, so blocking it does not close the hold's warning.
+    /// the real victims: a blocked victim is still pending there, so blocking it does not close the hold's warning. It is asked again
+    /// before every later victim, because that one starts only after the previous drain's outcome; the hold is not.
     static Promise<Unit> drainSurplusCores(List<NodeId> victims,
                                            Predicate<Boolean> coreHeld,
                                            Predicate<Boolean> blocked,
@@ -1116,13 +1124,28 @@ public sealed interface TopologyAssembly {
         }
 
         refusals.retainOnly(victims);
-        var work = Promise.unitPromise();
 
-        for (var node : victims) {
-            work = work.flatMap(_ -> drainVictim(node, drain, refusals));
-        }
+        return drainInTurn(victims, blocked, drain, refusals);
+    }
 
-        return work;
+    private static Promise<Unit> drainInTurn(List<NodeId> victims,
+                                             Predicate<Boolean> blocked,
+                                             Function<NodeId, Promise<Unit>> drain,
+                                             SurplusRefusals refusals) {
+        return drainVictim(victims.getFirst(), drain, refusals).flatMap(_ -> drainRest(victims.subList(1, victims.size()),
+                                                                                       blocked,
+                                                                                       drain,
+                                                                                       refusals));
+    }
+
+    /// A block ends the pass: no later victim is tried, and the 1 s cadence judges the surplus again.
+    private static Promise<Unit> drainRest(List<NodeId> rest,
+                                           Predicate<Boolean> blocked,
+                                           Function<NodeId, Promise<Unit>> drain,
+                                           SurplusRefusals refusals) {
+        return rest.isEmpty() || blocked.test(true)
+               ? Promise.unitPromise()
+               : drainInTurn(rest, blocked, drain, refusals);
     }
 
     private static Promise<Unit> drainVictim(NodeId node,

@@ -34,6 +34,7 @@ import org.pragmatica.aether.deployment.cluster.ProvisionDisposition;
 import org.pragmatica.aether.deployment.cluster.ReplacementInstanceState;
 import org.pragmatica.aether.deployment.cluster.SliceOwnershipQuery.DrainRefusal;
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
+import org.pragmatica.aether.deployment.membership.fsm.CoreHealth;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.EnvironmentError;
 import org.pragmatica.aether.environment.ProvisionContext;
@@ -297,6 +298,9 @@ public final class LeaderReconciler {
     /// reconciles without leadership (a quorum-loss intent) still schedules; what a stop ends is the tasks of the term that stopped.
     /// A body receives the lifetime it was scheduled on and re-arms and checks on that one, never on the field.
     private final AtomicReference<OwnerLifetime> lifetime;
+    /// The term whose in-flight map has been seeded ([`#inFlightSeeded`]). Tied to the lifetime rather than a boolean, so a seeding that
+    /// finishes after `deactivate` cannot vouch for the next term.
+    private final AtomicReference<OwnerLifetime> seededLifetime = new AtomicReference<>();
     private final AtomicBoolean isLeader = new AtomicBoolean(false);
     /// The debounce state, carried per term: a pending debounce is owned by the lifetime that scheduled it, and every transition
     /// is a compare-and-set on the state that body read, so a body of an ended term can neither clear nor extend what the next
@@ -563,6 +567,8 @@ public final class LeaderReconciler {
         var retained = retainedDispatchedSupplier.get().get();
 
         if (retained.isEmpty()) {
+            seededLifetime.set(life);
+
             return;
         }
 
@@ -591,6 +597,8 @@ public final class LeaderReconciler {
         if (!inFlightProvisioning.isEmpty()) {
             armInFlightSweep(life);
         }
+
+        seededLifetime.set(life);
     }
 
     /// #1049 — the in-flight entry a new leader stamps for the inherited replacement `id`. The ceiling's clock
@@ -901,6 +909,12 @@ public final class LeaderReconciler {
         return inFlightProvisioning.size();
     }
 
+    /// #1055: whether [`#inFlightProvisioningCount`] already includes the replacements inherited from the prior leader. False before
+    /// `activate` has seeded them and after `deactivate`; a zero count means "none in flight" only while this is true.
+    public boolean inFlightSeeded() {
+        return seededLifetime.get() == lifetime.get();
+    }
+
     private OperatorWarningSink warningSink() {
         return ctm.operatorWarningSink();
     }
@@ -1165,6 +1179,8 @@ public final class LeaderReconciler {
         var now = timeSource.nanoTime();
 
         evictInFlightPastCeiling(life, now);
+        // #1055: read BEFORE the members: a suspect that dies between the two reads is still counted below, so its doubt must be known.
+        var suspectedBeforeMembers = coreMembership.suspectedCores().get();
         // Core-scoped membership (Wave 2 / W2): only CORE-role counted members enter every
         // count below (deficit vs configuredCoreCount, quorum-safety, drain-victim pool,
         // in-flight fulfillment). A worker can neither fill a core deficit arithmetically nor
@@ -1277,7 +1293,11 @@ public final class LeaderReconciler {
                                ? computePeersToProvision(configuredCoreCount, effective)
                                : Set.<NodeId> of();
         var peersToDrain = quorumSafe
-                           ? computePeersToDrain(life, currentMembers, configuredCoreCount, effective)
+                           ? computePeersToDrain(life,
+                                                 currentMembers,
+                                                 suspectedBeforeMembers,
+                                                 configuredCoreCount,
+                                                 effective)
                            : Set.<NodeId> of();
 
         dispatchProvisionActions(life, now, peersToProvision, currentMembers);
@@ -1709,6 +1729,7 @@ public final class LeaderReconciler {
     /// [`ReconcileIntent#drainCount`].
     private Set<NodeId> computePeersToDrain(OwnerLifetime life,
                                             Set<NodeId> currentMembers,
+                                            Map<NodeId, CoreHealth> suspectedBeforeMembers,
                                             int configuredCoreCount,
                                             int effectiveWithSurge) {
         var surge = surgeReplacements.get().get().size();
@@ -1734,7 +1755,7 @@ public final class LeaderReconciler {
         }
         // #1055: judged AFTER the hold was asked with the real surplus, so a blocked surplus still answers "pending" there and does not
         // close the hold's warning. Commanded drains and the provisioning of a replacement never reach this method, so nothing here gates them.
-        var blocked = surplusDrainBlocked(life, drainCount > 0 && !held);
+        var blocked = surplusDrainBlocked(life, suspectedBeforeMembers, drainCount > 0 && !held);
         // #3439: the drain-refusal record lives while a surplus episode that asked is open. A pass with no surplus closes the episode and ends
         // the record; a held (#3324) or blocked (#1055) pass keeps the open episode's entries for the members that remain.
         if (drainCount == 0) {
@@ -1769,10 +1790,14 @@ public final class LeaderReconciler {
     /// #1055: whether a replacement in flight or a suspected core stops the surplus drain this pass wants. `wanted` is false when there is
     /// nothing to drain or the auto-heal hold already stops it. Asked on every pass that judges a surplus, because the answer also ends a
     /// blocked episode; a blocked surplus is asked again by the surplus follow-up ([`#armSurplusFollowUpIfNeeded`]).
-    private boolean surplusDrainBlocked(OwnerLifetime life, boolean wanted) {
+    private boolean surplusDrainBlocked(OwnerLifetime life,
+                                        Map<NodeId, CoreHealth> suspectedBeforeMembers,
+                                        boolean wanted) {
         var block = wanted
                     ? SurplusDrainBlock.surplusDrainBlock(inFlightProvisioning.size(),
-                                                          coreMembership.suspectedCores().get())
+                                                          SurplusDrainBlock.suspectedInEither(suspectedBeforeMembers,
+                                                                                              coreMembership.suspectedCores()
+                                                                                                            .get()))
                     : Option.<SurplusDrainBlock> none();
 
         if (mayAct(life)) {
