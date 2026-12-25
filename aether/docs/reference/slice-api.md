@@ -109,7 +109,8 @@ A slice signature and the records it reaches travel between nodes, so each type 
 | Containers | `java.util.List`, `Set`, `Map`, `org.pragmatica.lang.Option`, `Result`, `Unit` |
 
 The sending node refuses a `Locale` that its language tag cannot carry, and a `URI` whose string does not read back
-equal (such as a relativized `b:c`).
+equal (such as a relativized `b:c`). A `String` with an unpaired surrogate arrives with `?` in its place; every other
+`String` arrives equal.
 
 These have no codec on purpose. Declare the replacement:
 

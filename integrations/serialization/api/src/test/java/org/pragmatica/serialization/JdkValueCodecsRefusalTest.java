@@ -64,6 +64,17 @@ class JdkValueCodecsRefusalTest {
         assertEquals(value, codec.<Object> read(buffer));
     }
 
+    /// `String` is the one value that is neither: UTF-8 has no unpaired surrogate, so it arrives as `?`.
+    @Test
+    void roundTrip_string_changesOnlyUnpairedSurrogates() {
+        var buffer = Unpooled.buffer();
+
+        codec.write(buffer, "a\uD800b\uDC00");
+
+        assertEquals("a?b?", codec.<Object> read(buffer));
+        assertArrivesEqual("za\u017C\u00F3\u0142\u0107 \uD83D\uDE00 \u0000\uFEFF");
+    }
+
     /// A relativized path with a colon reads back as a scheme.
     @Test
     void write_uriThatReadsBackWithAScheme_isRefused() {
