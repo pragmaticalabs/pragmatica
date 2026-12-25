@@ -13,6 +13,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 import org.pragmatica.aether.cli.AetherCli;
+import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.aether.cli.NonBlankTarget;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.lang.Cause;
@@ -160,7 +161,7 @@ public class ClusterTargetMixin {
 
     private static Option<String> recordedApiKey(ClusterRegistry.ClusterEntry entry) {
         return entry.apiKeyEnv()
-                    .flatMap(envName -> option(System.getenv(envName)));
+                    .flatMap(envName -> CliEnvironment.variable(envName));
     }
 
     /// `notExists` is true only when the file system can tell there is nothing at the path: a file it may not
@@ -208,7 +209,7 @@ public class ClusterTargetMixin {
     }
 
     private static Path defaultApiKeyPath(String name) {
-        return Path.of(System.getProperty("user.home"), ".aether", "clusters", name, API_KEY_FILE_NAME);
+        return CliEnvironment.underHome(".aether", "clusters", name, API_KEY_FILE_NAME);
     }
 
     public sealed interface ClusterTargetError extends Cause {
