@@ -123,7 +123,7 @@ public final class StorageFactory {
     /// #1052: delay between marker-check attempts that could not complete: 1 s, doubling, capped at
     /// 5 s, jittered. It starts fast because a joining node's ring usually converges within seconds.
     /// #4664: nothing wakes the retry when the marker becomes readable, so the cap is how long a node can
-    /// stay not-ready after that. It is 5 s because an attempt is one small read, cheap enough to repeat
+    /// stay not-ready after that. It is 5 s because an attempt is one barrier and one small read, cheap enough to repeat
     /// that often. Jitter spreads replacements that joined together.
     ///
     /// No give-up bound, deliberately. Giving up could only mean exiting, and exiting is not safer than
