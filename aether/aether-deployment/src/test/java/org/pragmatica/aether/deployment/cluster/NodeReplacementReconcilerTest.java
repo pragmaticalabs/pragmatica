@@ -876,9 +876,10 @@ class NodeReplacementReconcilerTest {
         model.provisionPending.succeed(new EffectResult.Done());
         first.await();
 
-        assertThat(model.phases).containsExactly(NodeReplacementPhase.JOINING,
-                                                 NodeReplacementPhase.SWAPPING,
-                                                 NodeReplacementPhase.CANARY);
+        // CANARY is committed again with a marker while its wait runs, so only the distinct phases are fixed.
+        assertThat(distinct(model.phases)).containsExactly(NodeReplacementPhase.JOINING,
+                                                           NodeReplacementPhase.SWAPPING,
+                                                           NodeReplacementPhase.CANARY);
         assertThat(model.effects).containsExactly("PROVISION");
     }
 
