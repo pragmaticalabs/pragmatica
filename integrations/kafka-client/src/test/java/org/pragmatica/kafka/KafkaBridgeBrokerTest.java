@@ -31,8 +31,7 @@ class KafkaBridgeBrokerTest {
     @BeforeAll
     static void startBroker() {
         // #3257: CI start failures (exit 126, missed RUNNING line) are rare and load-dependent; retry the start and give it CI-sized room.
-        broker = new KafkaContainer(IMAGE).withStartupAttempts(3)
-                                          .withStartupTimeout(Duration.ofMinutes(3));
+        broker = new KafkaContainer(IMAGE).withStartupAttempts(3).withStartupTimeout(Duration.ofMinutes(3));
         broker.start();
         config = KafkaConfig.kafkaConfig(broker.getBootstrapServers().replace("PLAINTEXT://", ""),
                                          "bridge-test")
@@ -78,6 +77,12 @@ class KafkaBridgeBrokerTest {
         var topic = newTopic(3);
         var producer = KafkaProducerClient.kafkaProducerClient(config).unwrap();
         var sends = new ArrayList<Promise<SendReceipt>>();
+        // One awaited record per partition first. On a partition that was just created, the broker can reject the first of
+        // several batches in flight while its leader is not ready and accept a later one; the retry of the rejected batch
+        // is then out of order until the delivery timeout (KAFKA-15591; the producer's javadoc names the limit).
+        for (var p = 0; p < 3; p++) {
+            assertThat(producer.send(record(topic, p, "warm-" + p)).await().isSuccess()).isTrue();
+        }
 
         for (var i = 0; i < 30; i++) {
             sends.add(producer.send(record(topic, i % 3, "p" + (i % 3) + "-" + i)));
@@ -91,9 +96,9 @@ class KafkaBridgeBrokerTest {
 
         consumer.assign(partitions).await();
         consumer.seekToBeginning(partitions).await();
-        var fetched = pollUntil(consumer, 30);
+        var fetched = pollUntil(consumer, 33);
 
-        assertThat(fetched).hasSize(30);
+        assertThat(fetched).hasSize(33);
         for (var p = 0; p < 3; p++) {
             var partition = p;
             var values = fetched.stream()
@@ -103,6 +108,7 @@ class KafkaBridgeBrokerTest {
                                 .toList();
             var expected = new ArrayList<String>();
 
+            expected.add("warm-" + partition);
             for (var i = partition; i < 30; i += 3) {
                 expected.add("p" + partition + "-" + i);
             }
@@ -196,6 +202,26 @@ class KafkaBridgeBrokerTest {
         assertThat(consumer.close().await().isSuccess()).isTrue();
     }
 
+    /// The client's own text for this case is what [KafkaError#fromSend] reads, so it is taken from the real client.
+    @Test
+    void send_toPartitionTheTopicDoesNotHave_isRetriableBecauseNothingWasSent() {
+        var cfg = KafkaConfig.kafkaConfig(config.bootstrapServers(),
+                                          KafkaSecurity.Plaintext.plaintext(),
+                                          Acks.ALL,
+                                          "partition-test",
+                                          timeSpan(10).seconds(),
+                                          timeSpan(30).seconds(),
+                                          timeSpan(2).seconds(),
+                                          timeSpan(3).seconds())
+                             .unwrap();
+        var topic = newTopic(1);
+        var producer = KafkaProducerClient.kafkaProducerClient(cfg).unwrap();
+        var outcome = producer.send(record(topic, 5, "nowhere")).await(timeSpan(30).seconds());
+
+        producer.close().await();
+        assertThat(outcome.<Cause> fold(c -> c, _ -> fail("must not succeed"))).isInstanceOf(KafkaError.Retriable.class);
+    }
+
     /// Probes the shared broker until it answers a metadata-changing call, so a test that paused it leaves it serving.
     private static void awaitBrokerServing() {
         var deadline = System.nanoTime() + 60_000_000_000L;
@@ -209,6 +235,7 @@ class KafkaBridgeBrokerTest {
                 return;
             }
         }
+
         fail("shared broker not serving 60 s after unpause");
     }
 
@@ -245,7 +272,11 @@ class KafkaBridgeBrokerTest {
     }
 
     private static void unpauseIfPaused() {
-        var paused = broker.getDockerClient().inspectContainerCmd(broker.getContainerId()).exec().getState().getPaused();
+        var paused = broker.getDockerClient()
+                           .inspectContainerCmd(broker.getContainerId())
+                           .exec()
+                           .getState()
+                           .getPaused();
 
         if (Boolean.TRUE.equals(paused)) {
             broker.getDockerClient().unpauseContainerCmd(broker.getContainerId()).exec();
