@@ -4,6 +4,8 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.stream.storage;
 
+import java.util.Locale;
+
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Functions.Fn2;
@@ -247,10 +249,12 @@ public sealed interface PartitionStorageError extends Cause {
                                      partition,
                                      fromOffset,
                                      origin,
-                                     "The read from offset %d of partition %d of stream %s met damage in the log: %s".formatted(fromOffset,
-                                                                                                                                partition,
-                                                                                                                                streamUid,
-                                                                                                                                origin.message()));
+                                     String.format(Locale.ROOT,
+                                                   "The read from offset %d of partition %d of stream %s met damage in the log: %s",
+                                                   fromOffset,
+                                                   partition,
+                                                   streamUid,
+                                                   origin.message()));
         }
     }
 
