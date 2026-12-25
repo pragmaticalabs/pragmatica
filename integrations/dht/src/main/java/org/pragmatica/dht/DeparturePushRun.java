@@ -109,8 +109,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 ///
 /// **Exit.** When no chain of the first part is live and nothing sendable is owed: re-read the inventory, reconcile, and if `Owed` is
 /// empty send an EMPTY page to every distinct holder Safe relies on. The exit passes iff each answers (ack or plain nack) within `resendAfter`, in its tenure, with
-/// its recorded token, no page of the first part told of a loss meanwhile, and every key is still covered then; a failure clears that holder and the run re-plans, so the next node is
-/// paged and probed while the second part is still sending. After a clean probe the run closes once the second part has ended, with no
+/// its recorded token, no page of the first part told of a loss meanwhile, and every key is still covered then; a failure clears that
+/// holder and the run re-plans, so the next node is paged and probed while the second part is still sending. After a clean probe the run closes once the second part has ended, with no
 /// second probe: a holder lost after its probe is noticed only by a view change or a refusal, or else not at all, and a key the close
 /// finds owed is reported.
 ///
@@ -349,7 +349,9 @@ final class DeparturePushRun {
     private final AtomicInteger reconciles = new AtomicInteger();
     private final AtomicInteger viewChanges = new AtomicInteger();
     private final AtomicInteger holderLosses = new AtomicInteger();
-    // Not only a counter: the losses told by pages of the first part, which repeat a running probe ([#afterProbe]).
+    // Not only a counter: the losses told by pages of the first part. One during a probe keeps that probe from closing the run
+    // ([#afterProbe]): the pages its re-plan registered run first. The probe is then repeated, except while the second part still runs
+    // and every key is covered by a passed probe ([#claimExit]).
     private final AtomicInteger firstPartLosses = new AtomicInteger();
     private final AtomicInteger exitAttempts = new AtomicInteger();
     private final List<Promise<Unit>> events = new CopyOnWriteArrayList<>();
