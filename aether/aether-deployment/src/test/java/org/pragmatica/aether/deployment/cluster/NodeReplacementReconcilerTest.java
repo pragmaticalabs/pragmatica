@@ -977,6 +977,29 @@ class NodeReplacementReconcilerTest {
         assertThat(model.commitAttempts).isEqualTo(1);
     }
 
+    /// #2221: a commit without an answer is not an accepted one. The run for that record ends there; the next tick goes on.
+    @Test
+    void unansweredCommit_isNotFollowedByAnotherRound_andTheNextTickGoesOn() {
+        var model = caughtUpAndSwapped();
+        var driver = NodeReplacementReconciler.nodeReplacementReconciler(model, TIMINGS, org.pragmatica.lang.io.TimeSpan.timeSpan(200).millis());
+
+        model.commitNeverAnswers = true;
+        driver.reconcile().await(org.pragmatica.lang.io.TimeSpan.timeSpan(10).seconds());
+
+        assertThat(model.commitAttempts).isEqualTo(1);
+        assertThat(model.effects).isEmpty();
+
+        model.commitNeverAnswers = false;
+        for (int attempt = 0; attempt < 200 && model.phases.isEmpty(); attempt++) {
+            driver.reconcile().await(org.pragmatica.lang.io.TimeSpan.timeSpan(10).seconds());
+            sleepBriefly();
+        }
+
+        assertThat(model.phases).containsExactly(NodeReplacementPhase.SWAPPING,
+                                                 NodeReplacementPhase.CANARY,
+                                                 NodeReplacementPhase.DRAINING_OLD);
+    }
+
     /// The immediate round runs inside the same guard as the first: a tick arriving while its effect is pending does nothing.
     @Test
     void effectStartedByAnImmediateRound_isNotReopenedByTheNextTick() {
