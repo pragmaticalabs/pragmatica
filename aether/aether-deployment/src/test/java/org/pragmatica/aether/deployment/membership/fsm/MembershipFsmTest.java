@@ -347,18 +347,74 @@ class MembershipFsmTest {
             assertThat(removedEdges(deltas)).isEmpty();
         }
 
-        /// #4648: a drain that was never acknowledged and ended on death evidence may have been a cut link. The same process
-        /// is not refused by its boot token and holds no order any more, so its newer incarnation brings it back.
+        /// #4648, the whole sequence of a cut link that heals AFTER the timeout: ordered, cut before the DRAIN arrived, dead on
+        /// both planes, link back, suspicion refuted. The same process is not refused by its boot token and holds no order
+        /// any more, so its newer incarnation brings it back: one removal, then a fresh join.
         @Test
-        void unacknowledgedDrain_deadByEvidence_newerIncarnationComesBack() {
+        void unacknowledgedDrain_cutAndHealedAfterDeath_comesBack() {
             var manager = departureTimeoutManager(FIRING_TIMEOUT);
+            var deltas = new ArrayList<MembershipDeltaEdge>();
 
-            promoteToMember(manager, A);
+            manager.onMembershipDelta(deltas::add);
+            manager.onPeerConnected(A);
+            promoteCoreMember(manager, A);
             manager.onDrainRequested(A);
+            manager.onLivenessGone(A);
+            manager.onSwimSuspect(A, 1L);
             manager.onSwimFaulty(A, 1L);
             awaitDead(manager, A);
+            manager.onPeerConnected(A);
             manager.onSwimHealthy(A, 2L);
             assertThat(manager.memberStates()).containsEntry(A, "Member");
+            assertThat(deltas).extracting(MembershipDeltaEdge::kind)
+                              .containsExactly(MembershipDeltaEdge.Kind.JOINED,
+                                               MembershipDeltaEdge.Kind.REMOVED,
+                                               MembershipDeltaEdge.Kind.JOINED);
+        }
+
+        /// #4648, the whole sequence of a cut link that heals BEFORE the timeout: the newer incarnation contradicts the death
+        /// evidence seen before it, so the expiry withdraws the drain that never arrived. The node is not counted until then,
+        /// is never removed, and returns to the ring once.
+        @Test
+        void unacknowledgedDrain_cutAndHealedBeforeTimeout_isWithdrawnToMember() {
+            var manager = departureTimeoutManager(FIRING_TIMEOUT);
+            var deltas = new ArrayList<MembershipDeltaEdge>();
+            var recovered = new ArrayList<NodeId>();
+
+            manager.onMembershipDelta(deltas::add);
+            manager.onDepartingRecovery(recovered::add);
+            manager.onPeerConnected(A);
+            promoteCoreMember(manager, A);
+            manager.onDrainRequested(A);
+            manager.onLivenessGone(A);
+            manager.onSwimSuspect(A, 1L);
+            manager.onSwimFaulty(A, 1L);
+            manager.onPeerConnected(A);
+            manager.onSwimHealthy(A, 2L);
+            assertThat(manager.memberStates()).containsEntry(A, "Departing");
+            assertThat(manager.countedMembers()).doesNotContain(A);
+            await().atMost(2, TimeUnit.SECONDS)
+                 .untilAsserted(() -> assertThat(manager.memberStates()).containsEntry(A, "Member"));
+            assertThat(removedEdges(deltas)).isEmpty();
+            assertThat(recovered).containsExactly(A);
+        }
+
+        /// #4648: a member whose drain was ordered before its first sighting never counted, so there is no MEMBER to go back
+        /// to until it is seen alive. Seen alive and never having got the order, it joins at the expiry instead of dying.
+        @Test
+        void unacknowledgedDrainOfObserved_seenAliveWhileDeparting_joinsAtTheTimeout() {
+            var manager = departureTimeoutManager(FIRING_TIMEOUT);
+            var deltas = new ArrayList<MembershipDeltaEdge>();
+
+            manager.onMembershipDelta(deltas::add);
+            manager.onMemberDescriptor(coreNodeInfo(A));
+            manager.onDrainRequested(A);
+            manager.onSwimHealthy(A, 1L);
+            assertThat(manager.memberStates()).containsEntry(A, "Departing");
+            await().atMost(2, TimeUnit.SECONDS)
+                 .untilAsserted(() -> assertThat(manager.memberStates()).containsEntry(A, "Member"));
+            assertThat(deltas).extracting(MembershipDeltaEdge::kind)
+                              .containsExactly(MembershipDeltaEdge.Kind.JOINED);
         }
 
         /// #4648: the finality belongs to the ordered departure alone. A member whose earlier drain was withdrawn and which
@@ -528,7 +584,7 @@ class MembershipFsmTest {
 
             promoteToMember(manager, A);
             manager.onSwimFaulty(A, 2L);
-            manager.onDrainRequested(A);
+            manager.onDownHysteresisMet(A);
             assertThat(manager.memberStates()).containsEntry(A, "Departing");
             manager.onSwimHealthy(A, 3L);
             assertThat(manager.memberStates()).containsEntry(A, "Member");
@@ -810,10 +866,10 @@ class MembershipFsmTest {
             assertThat(recovered).as("re-added once on the recovery edge — symmetric").containsExactly(A);
         }
 
-        /// #4648: a core drained while still OBSERVED is not taken in by its first sighting: no MEMBER entry, so neither the
+        /// #4648: while the order stands, a core drained while still OBSERVED is not taken in by its first sighting: no MEMBER entry, so neither the
         /// JOINED edge that becomes `NodeJoined` nor the recovery that re-adds it to the ring (#3415).
         @Test
-        void drainWhileObservedThenNewerIncarnation_neverJoins() {
+        void drainWhileObservedThenNewerIncarnation_doesNotJoinWhileOrdered() {
             var manager = activeManager();
             var edges = new ArrayList<MembershipDeltaEdge>();
             var recovered = new ArrayList<NodeId>();

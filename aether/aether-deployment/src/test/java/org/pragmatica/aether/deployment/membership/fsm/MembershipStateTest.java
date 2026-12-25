@@ -304,10 +304,10 @@ class MembershipStateTest {
             assertThat(h.state().countsTowardEffective()).isTrue();
         }
 
-        /// #4648: a sign of life of the same process does not undo a departure that was ORDERED. The newer incarnation is
-        /// recorded, so the DEAD edge that follows carries it and a repeat of it is a stale echo.
+        /// #4648: a sign of life of the same process does not undo a departure that was ORDERED. Without an acknowledgement
+        /// the process may never have got the order, so the DEAD edge does not carry the incarnation that has to reopen it.
         @Test
-        void orderedDeparture_swimHealthyNewerIncarnation_staysDepartingAndRecordsIt() {
+        void unacknowledgedDeparture_swimHealthyNewerIncarnation_staysDepartingAndReopensTheDeadRecord() {
             var h = harnessInMember();
             h.dispatch(new SwimSuspect(50));   // high-water mark = 50
             h.dispatch(new SwimHealthy(50));
@@ -320,12 +320,24 @@ class MembershipStateTest {
 
             h.dispatch(new Stopped());
 
-            assertThat(((MembershipState.Dead) h.state()).terminalIncarnation()).isEqualTo(51);
+            assertThat(((MembershipState.Dead) h.state()).terminalIncarnation()).isEqualTo(50);
 
             h.dispatch(new SwimHealthy(51));
 
-            assertThat(h.state()).as("the incarnation learned while departing does not reopen the record")
-                                 .isInstanceOf(MembershipState.Dead.class);
+            assertThat(h.state()).isInstanceOf(MembershipState.Observed.class);
+        }
+
+        /// #4648: SWIM-FAULTY at the incarnation learned while departing ends that incarnation: its echo reopens nothing.
+        @Test
+        void unacknowledgedDeparture_faultyAtTheLearnedIncarnation_isTheTerminalOne() {
+            var h = departingHarness();
+
+            h.dispatch(new SwimHealthy(51));
+            h.dispatch(new SwimFaulty(51));
+            h.dispatch(new Stopped());
+            assertThat(((MembershipState.Dead) h.state()).terminalIncarnation()).isEqualTo(51);
+            h.dispatch(new SwimHealthy(51));
+            assertThat(h.state()).isInstanceOf(MembershipState.Dead.class);
         }
 
         /// #4648: an order is an order from every state it can arrive in; the first sighting of a member drained before
@@ -350,9 +362,12 @@ class MembershipStateTest {
             var h = departingHarness();
 
             h.dispatch(new SwimHealthy(51));
+            assertThat(h.state()).isInstanceOf(MembershipState.Departing.class);
             h.dispatch(new DrainUnacknowledged());
 
             assertThat(h.state()).isInstanceOf(MembershipState.Member.class);
+            assertThat(h.state().ctx().lastSeenIncarnation()).as("the learned incarnation is recorded on the way back")
+                                                             .isEqualTo(51);
         }
 
         /// H2 fence: a LOWER-incarnation `SwimHealthy` (stale gossip echo) never recovers DEPARTING.
