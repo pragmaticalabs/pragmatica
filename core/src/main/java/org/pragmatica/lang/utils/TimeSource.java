@@ -27,6 +27,6 @@ public interface TimeSource {
 
     /// Default time source using system clock.
     static TimeSource system() {
-        return System::nanoTime;
+        return Time::nanos;
     }
 }

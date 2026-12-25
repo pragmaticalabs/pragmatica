@@ -365,6 +365,8 @@ class DeclaredTestPropertiesTest {
                    "aether-stream-benchmark scratch location, an optional -D of the on-demand benchmark profile; no test passes it, the default is java.io.tmpdir");
         exempt.put("bench.allowMemoryStore",
                    "aether-stream-benchmark opt-in to a memory file system as the bench directory, an optional -D of the on-demand benchmark profile; no test or CI job passes it, the default refuses one");
+        exempt.put("pragmatica.time.seed",
+                   "ControlledTime replay, an optional -D typed by a person to repeat a failed run with its seed; no build or CI job sets it, the default is random");
         exempt.put("unsetknobs.scratch.unset", "scratch name UnsetKnobsTest writes and removes itself");
         exempt.put("unsetknobs.scratch.given", "scratch name UnsetKnobsTest writes and removes itself");
         exempt.put("unsetknobs.scratch.empty", "scratch name UnsetKnobsTest writes and removes itself");
