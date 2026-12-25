@@ -124,13 +124,10 @@ org.pragmatica.aether.resource.token.JwtClaimsError$LifetimeOutOfRange=about:bla
 org.pragmatica.aether.resource.token.JwtClaimsError$ReservedClaims=about:blank
 org.pragmatica.aether.resource.token.JwtClaimsError$Several=about:blank
 
-# root org.pragmatica.aether.update.DeploymentError (18 leaves)
+# root org.pragmatica.aether.update.DeploymentError (15 leaves)
 org.pragmatica.aether.update.DeploymentError$BlueprintApplyOpen=urn:pragmatica:problem:deployment-error.blueprint-apply-open
-org.pragmatica.aether.update.DeploymentError$BlueprintDeleteUnavailable=urn:pragmatica:problem:deployment-error.blueprint-delete-unavailable
 org.pragmatica.aether.update.DeploymentError$BlueprintInRollout=urn:pragmatica:problem:deployment-error.blueprint-in-rollout
 org.pragmatica.aether.update.DeploymentError$BlueprintNotFound=urn:pragmatica:problem:deployment-error.blueprint-not-found
-org.pragmatica.aether.update.DeploymentError$BlueprintPublishInRollout=urn:pragmatica:problem:deployment-error.blueprint-publish-in-rollout
-org.pragmatica.aether.update.DeploymentError$BlueprintPublishUnavailable=urn:pragmatica:problem:deployment-error.blueprint-publish-unavailable
 org.pragmatica.aether.update.DeploymentError$BlueprintRegistrationInApply=urn:pragmatica:problem:deployment-error.blueprint-registration-in-apply
 org.pragmatica.aether.update.DeploymentError$ConsensusFailure=urn:pragmatica:problem:deployment-error.consensus-failure
 org.pragmatica.aether.update.DeploymentError$DeploymentAlreadyExists=urn:pragmatica:problem:deployment-error.deployment-already-exists

@@ -25,15 +25,13 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVCommand.LeaderTransaction;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Mutation;
 import org.pragmatica.cluster.state.kvstore.KVStore;
-import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
-import static org.pragmatica.aether.update.DeploymentError.BlueprintPublishInRollout.blueprintPublishInRollout;
-import static org.pragmatica.aether.update.DeploymentError.BlueprintPublishUnavailable.blueprintPublishUnavailable;
+import static org.pragmatica.aether.update.DeploymentError.BlueprintInRollout.blueprintInRollout;
 
 
 /// #4395: the publish of a blueprint, refused when another blueprint owns one of its slices, and while any version of it is rolled out.
@@ -48,24 +46,15 @@ import static org.pragmatica.aether.update.DeploymentError.BlueprintPublishUnava
 /// is not rolled back before the rollout has ended: until then it stays IN_PROGRESS, also when one of its slices failed or its deadline passed.
 public sealed interface BlueprintPublish {
     /// Commits the rows `rows` makes from the reads of one build, together with the targets. Fails, with nothing stored, with the cause of
-    /// `rows`, [DeploymentError.SliceOwnershipConflict], [DeploymentError.BlueprintPublishInRollout],
-    /// [DeploymentError.BlueprintPublishUnavailable] when no leader is committed, or [SliceTargetFenceError.Contended].
+    /// `rows`, [DeploymentError.SliceOwnershipConflict], [DeploymentError.BlueprintInRollout],
+    /// [SliceTargetFenceError.NoCommittedLeader], or [SliceTargetFenceError.Contended].
     static Promise<Unit> publish(ClusterNode<KVCommand<AetherKey>> cluster,
                                  KVStore<AetherKey, AetherValue> store,
                                  ExpandedBlueprint blueprint,
                                  Fn1<Result<List<Mutation<AetherKey, AetherValue>>>, CommittedReads> rows) {
         return SliceTargetFence.submit("blueprint-publish " + blueprint.id().asString(),
                                        cluster::apply,
-                                       () -> publishTransaction(store, blueprint, rows))
-                               .mapError(cause -> refusal(blueprint.id(),
-                                                          cause));
-    }
-
-    private static Cause refusal(BlueprintId id, Cause cause) {
-        return switch (cause) {
-            case SliceTargetFenceError.NoCommittedLeader noLeader -> blueprintPublishUnavailable(id, noLeader);
-            default -> cause;
-        };
+                                       () -> publishTransaction(store, blueprint, rows));
     }
 
     /// The targets are read before the rollouts are: a start that the reads of the targets do not see is then seen by the check.
@@ -129,7 +118,7 @@ public sealed interface BlueprintPublish {
     }
 
     private static Result<Unit> inRollout(BlueprintId id, DeploymentValue rollout) {
-        return blueprintPublishInRollout(id, rollout.deploymentId(), rollout.blueprintId(), rollout.state()).result();
+        return blueprintInRollout(id, "published", rollout.deploymentId(), rollout.blueprintId(), rollout.state()).result();
     }
 
     /// Any version, the replaced one included: a rollout changes only targets that a version of its own blueprint owns.

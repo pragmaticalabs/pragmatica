@@ -28,7 +28,6 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.VersionRoutingKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
@@ -504,11 +503,9 @@ final class DeploymentManagerImpl implements DeploymentManager {
                         .or(Result.unitResult());
     }
 
-    /// The state is always IN_PROGRESS: any other outcome of the attempt means that its apply is not open.
     private DeploymentError applyOpen(BlueprintId blueprint, CommittedApply open) {
         return blueprintApplyOpen(blueprint,
                                   open.blueprint(),
-                                  DeploymentOutcomeStatus.IN_PROGRESS.name(),
                                   open.apply().openedAt(),
                                   applyDeadline);
     }

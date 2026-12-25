@@ -210,23 +210,29 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         }
     }
 
-    /// 409 — the blueprint is one of the two of an active rollout: `rolledOut`, or the owner of a slice being replaced. Its delete would take
-    /// away what the rollout, or its rollback, runs. Nothing was deleted; ending the rollout lifts the refusal.
-    record BlueprintInRollout(BlueprintId blueprint, String deploymentId, String rolledOut, String state) implements DeploymentError {
+    /// 409 — a delete or a publish of the blueprint would change what an active rollout, or its rollback, runs. `refused` says which of the two
+    /// was not done: `deleted` or `published`. Nothing was written; ending the rollout lifts the refusal.
+    record BlueprintInRollout(BlueprintId blueprint,
+                              String refused,
+                              String deploymentId,
+                              String rolledOut,
+                              String state) implements DeploymentError {
         public static BlueprintInRollout blueprintInRollout(BlueprintId blueprint,
+                                                            String refused,
                                                             String deploymentId,
                                                             String rolledOut,
                                                             String state) {
-            return new BlueprintInRollout(blueprint, deploymentId, rolledOut, state);
+            return new BlueprintInRollout(blueprint, refused, deploymentId, rolledOut, state);
         }
 
         @Override
         public String message() {
             return "Blueprint '" + blueprint.asString()
-                 + "' was not deleted: deployment " + deploymentId
+                 + "' was not " + refused
+                 + ": deployment " + deploymentId
                  + " is rolling out blueprint " + rolledOut
                  + " (state " + state
-                 + "). Complete this deployment or roll it back, then delete the blueprint.";
+                 + "). Complete this deployment or roll it back, then retry.";
         }
 
         @Override
@@ -235,74 +241,24 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         }
     }
 
-    /// 409 — an apply of a version of the blueprint is open: `applying`, in `state` since `openedAt`. Its success or its rollback would write
+    /// 409 — an apply of a version of the blueprint is open: `applying`, since `openedAt`. Its success or its rollback would write
     /// over what the rollout runs. Nothing was started. The apply ends by itself; `limit` is the configured bound of one apply, counted again
     /// after a leader change, so no end time is promised.
-    record BlueprintApplyOpen(BlueprintId blueprint,
-                              BlueprintId applying,
-                              String state,
-                              long openedAt,
-                              TimeSpan limit) implements DeploymentError {
+    record BlueprintApplyOpen(BlueprintId blueprint, BlueprintId applying, long openedAt, TimeSpan limit) implements DeploymentError {
         public static BlueprintApplyOpen blueprintApplyOpen(BlueprintId blueprint,
                                                             BlueprintId applying,
-                                                            String state,
                                                             long openedAt,
                                                             TimeSpan limit) {
-            return new BlueprintApplyOpen(blueprint, applying, state, openedAt, limit);
+            return new BlueprintApplyOpen(blueprint, applying, openedAt, limit);
         }
 
         @Override
         public String message() {
             return "No rollout of blueprint '" + blueprint.asString()
                  + "' was started: the apply of blueprint " + applying.asString()
-                 + " is open (state " + state
-                 + ", opened at " + Instant.ofEpochMilli(openedAt)
+                 + " is open (opened at " + Instant.ofEpochMilli(openedAt)
                  + ", configured limit " + limit
                  + "). Start the rollout again once this apply has ended.";
-        }
-
-        @Override
-        public HttpStatus httpStatus() {
-            return HttpStatus.CONFLICT;
-        }
-    }
-
-    /// 503 — no core leader is committed (an election is in progress), and only a leader transaction can delete a blueprint. The client did
-    /// nothing wrong and nothing was deleted: the same request succeeds once a leader is committed.
-    record BlueprintDeleteUnavailable(BlueprintId blueprint, Cause origin) implements DeploymentError, Cause.Wrapped {
-        public static BlueprintDeleteUnavailable blueprintDeleteUnavailable(BlueprintId blueprint, Cause origin) {
-            return new BlueprintDeleteUnavailable(blueprint, origin);
-        }
-
-        @Override
-        public String message() {
-            return "Blueprint '" + blueprint.asString()
-                 + "' was not deleted: no core leader is committed yet. Nothing was deleted; retry shortly.";
-        }
-
-        @Override
-        public HttpStatus httpStatus() {
-            return HttpStatus.SERVICE_UNAVAILABLE;
-        }
-    }
-
-    /// 409 — a version of the blueprint is being rolled out. A publish of any version, a register-only one included, would change what the
-    /// rollout, or its rollback, runs. Nothing was stored; ending the rollout lifts the refusal.
-    record BlueprintPublishInRollout(BlueprintId blueprint, String deploymentId, String rolledOut, String state) implements DeploymentError {
-        public static BlueprintPublishInRollout blueprintPublishInRollout(BlueprintId blueprint,
-                                                                          String deploymentId,
-                                                                          String rolledOut,
-                                                                          String state) {
-            return new BlueprintPublishInRollout(blueprint, deploymentId, rolledOut, state);
-        }
-
-        @Override
-        public String message() {
-            return "Blueprint '" + blueprint.asString()
-                 + "' was not published: deployment " + deploymentId
-                 + " is rolling out blueprint " + rolledOut
-                 + " (state " + state
-                 + "). Complete this deployment or roll it back, then publish the blueprint.";
         }
 
         @Override
@@ -328,25 +284,6 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         @Override
         public HttpStatus httpStatus() {
             return HttpStatus.CONFLICT;
-        }
-    }
-
-    /// 503 — no core leader is committed (an election is in progress), and only a leader transaction can publish a blueprint. The client did
-    /// nothing wrong and nothing was stored: the same request succeeds once a leader is committed.
-    record BlueprintPublishUnavailable(BlueprintId blueprint, Cause origin) implements DeploymentError, Cause.Wrapped {
-        public static BlueprintPublishUnavailable blueprintPublishUnavailable(BlueprintId blueprint, Cause origin) {
-            return new BlueprintPublishUnavailable(blueprint, origin);
-        }
-
-        @Override
-        public String message() {
-            return "Blueprint '" + blueprint.asString()
-                 + "' was not published: no core leader is committed yet. Nothing was stored; retry shortly.";
-        }
-
-        @Override
-        public HttpStatus httpStatus() {
-            return HttpStatus.SERVICE_UNAVAILABLE;
         }
     }
 

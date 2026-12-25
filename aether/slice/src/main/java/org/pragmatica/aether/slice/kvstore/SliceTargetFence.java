@@ -60,7 +60,7 @@ public sealed interface SliceTargetFence {
             INSTANCE;
             @Override
             public String message() {
-                return "No core leader is committed yet; the slice target was not written. Retry shortly.";
+                return "No core leader is committed yet; nothing was written. Retry shortly.";
             }
         }
 

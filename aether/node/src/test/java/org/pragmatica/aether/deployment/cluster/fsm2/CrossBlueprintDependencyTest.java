@@ -55,10 +55,10 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.aether.slice.kvstore.OpenApply;
 import org.pragmatica.aether.slice.repository.Location;
 import org.pragmatica.aether.slice.repository.Repository;
+import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError.NoCommittedLeader;
 import org.pragmatica.aether.update.CleanupPolicy;
 import org.pragmatica.aether.update.Deployment;
-import org.pragmatica.aether.update.DeploymentError.BlueprintDeleteUnavailable;
-import org.pragmatica.aether.update.DeploymentError.BlueprintPublishInRollout;
+import org.pragmatica.aether.update.DeploymentError.BlueprintInRollout;
 import org.pragmatica.aether.update.DeploymentError.BlueprintRegistrationInApply;
 import org.pragmatica.aether.update.DeploymentError.SliceOwnershipConflict;
 import org.pragmatica.aether.update.DeploymentManager;
@@ -1343,13 +1343,13 @@ class CrossBlueprintDependencyTest {
         assertRefusedForTheApplyOf(applying, startWithoutDraining(manager(), SHOP_V2));
     }
 
-    /// Red when: the answer leaves out the open apply, its state, its opening time or the configured limit, or is not a conflict.
+    /// Red when: the answer leaves out the open apply, its opening time or the configured limit, or is not a conflict.
     @Test
     void rolloutStart_overAnOpenApply_theRefusalNamesTheApplyAndItsLimit() {
-        var refusal = blueprintApplyOpen(blueprintId(SHOP_V2), blueprintId(SHOP), "IN_PROGRESS", 1_000L, timeSpan(15).minutes());
+        var refusal = blueprintApplyOpen(blueprintId(SHOP_V2), blueprintId(SHOP), 1_000L, timeSpan(15).minutes());
 
         assertThat(refusal.httpStatus()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(refusal.message()).contains(SHOP_V2, SHOP, "IN_PROGRESS", "1970-01-01T00:00:01Z", "15m");
+        assertThat(refusal.message()).contains(SHOP_V2, SHOP, "1970-01-01T00:00:01Z", "15m");
     }
 
     /// The apply commits after the start read the committed state and before it writes. Red when: both commit.
@@ -1484,7 +1484,7 @@ class CrossBlueprintDependencyTest {
         var published = publishArtifact(id, true);
 
         assertRefusedAndUnchanged(published, id, before);
-        published.onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(BlueprintPublishInRollout.class,
+        published.onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(BlueprintInRollout.class,
                                                                               refusal -> assertThat(refusal.deploymentId()).isEqualTo(rollout.deploymentId())));
         assertThat(rolloutActive(rollout)).as("control: the rollout is active").isTrue();
     }
@@ -1855,7 +1855,7 @@ class CrossBlueprintDependencyTest {
     @Test
     void rolloutActive_theRefusalNamesTheRolloutAndTheWaysOut() {
         var started = startOfTheNextShop();
-        var refusal = blueprintInRollout(blueprintId(SHOP), started.deploymentId(), SHOP_V2, started.state().name());
+        var refusal = blueprintInRollout(blueprintId(SHOP), "deleted", started.deploymentId(), SHOP_V2, started.state().name());
 
         assertThat(refusal.httpStatus()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(refusal.message()).contains(SHOP, started.deploymentId(), SHOP_V2, started.state().name(), "Complete", "roll it back");
@@ -1937,14 +1937,8 @@ class CrossBlueprintDependencyTest {
         h.seed(new AppBlueprintKey(blueprintId(SHOP)), shop("attempt-1", Set.of()));
 
         requestDelete(SHOP).onSuccess(_ -> Assertions.fail("deleted without a leader"))
-                           .onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(BlueprintDeleteUnavailable.class,
-                                                                                        CrossBlueprintDependencyTest::assertRetryable));
+                           .onFailure(cause -> assertThat(cause).isEqualTo(NoCommittedLeader.INSTANCE));
         assertThat(h.store.get(new AppBlueprintKey(blueprintId(SHOP)))).isNotEqualTo(Option.none());
-    }
-
-    private static void assertRetryable(BlueprintDeleteUnavailable refusal) {
-        assertThat(refusal.httpStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
-        assertThat(refusal.message()).contains(SHOP, "Nothing was deleted", "retry");
     }
 
     private void registerTheNextShop(ResolvedSlice slice) {
@@ -1986,6 +1980,7 @@ class CrossBlueprintDependencyTest {
     private void assertInRollout(Result<Unit> deleted, String id, Deployment rollout) {
         deleted.onSuccess(_ -> Assertions.fail("deleted: " + id))
                .onFailure(cause -> assertThat(cause).isEqualTo(blueprintInRollout(blueprintId(id),
+                                                                                 "deleted",
                                                                                  rollout.deploymentId(),
                                                                                  SHOP_V2,
                                                                                  rollout.state().name())));

@@ -23,6 +23,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
+import org.pragmatica.aether.slice.kvstore.OpenApply;
 import org.pragmatica.aether.slice.kvstore.SliceOwnership;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence;
 import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError;
@@ -33,14 +34,12 @@ import org.pragmatica.cluster.state.kvstore.KVCommand.LeaderTransaction;
 import org.pragmatica.cluster.state.kvstore.KVCommand.Mutation;
 import org.pragmatica.cluster.state.kvstore.KVCommand.ReadWitness;
 import org.pragmatica.cluster.state.kvstore.KVStore;
-import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 
-import static org.pragmatica.aether.update.DeploymentError.BlueprintDeleteUnavailable.blueprintDeleteUnavailable;
 import static org.pragmatica.aether.update.DeploymentError.BlueprintInRollout.blueprintInRollout;
 
 
@@ -53,22 +52,14 @@ import static org.pragmatica.aether.update.DeploymentError.BlueprintInRollout.bl
 /// build finds the rollout. A start that commits after the delete is refused by its own witnesses on the two blueprints.
 public sealed interface BlueprintDelete {
     /// Removes the blueprint and its outcome record together. A blueprint that is not committed is a success. Fails, with nothing deleted, with
-    /// [DeploymentError.BlueprintInRollout], with [DeploymentError.BlueprintDeleteUnavailable] when no leader is committed, or with
+    /// [DeploymentError.BlueprintInRollout], with [SliceTargetFenceError.NoCommittedLeader], or with
     /// [SliceTargetFenceError.Contended].
     static Promise<Unit> delete(ClusterNode<KVCommand<AetherKey>> cluster,
                                 KVStore<AetherKey, AetherValue> store,
                                 BlueprintId id) {
         return SliceTargetFence.submit("blueprint-delete " + id.asString(),
                                        cluster::apply,
-                                       () -> deleteTransaction(store, id))
-                               .mapError(cause -> refusal(id, cause));
-    }
-
-    private static Cause refusal(BlueprintId id, Cause cause) {
-        return switch (cause) {
-            case SliceTargetFenceError.NoCommittedLeader noLeader -> blueprintDeleteUnavailable(id, noLeader);
-            default -> cause;
-        };
+                                       () -> deleteTransaction(store, id));
     }
 
     /// The witnesses are read before the rollouts are: a start that the witnesses do not see is then seen by the check.
@@ -94,7 +85,7 @@ public sealed interface BlueprintDelete {
     }
 
     private static Result<Unit> inRollout(BlueprintId id, DeploymentValue rollout) {
-        return blueprintInRollout(id, rollout.deploymentId(), rollout.blueprintId(), rollout.state()).result();
+        return blueprintInRollout(id, "deleted", rollout.deploymentId(), rollout.blueprintId(), rollout.state()).result();
     }
 
     private static List<ReadWitness<AetherKey>> routingWitnesses(KVStore<AetherKey, AetherValue> store,
@@ -103,15 +94,9 @@ public sealed interface BlueprintDelete {
         return Stream.concat(declaredSlices(committed),
                              ownedSlices(store, id))
                      .distinct()
-                     .map(base -> routingWitness(store, base))
+                     .map(base -> OpenApply.witness(store,
+                                                    VersionRoutingKey.versionRoutingKey(base)))
                      .toList();
-    }
-
-    private static ReadWitness<AetherKey> routingWitness(KVStore<AetherKey, AetherValue> store, ArtifactBase base) {
-        var key = VersionRoutingKey.versionRoutingKey(base);
-
-        return new ReadWitness<>(key,
-                                 store.get(key).map(Object.class::cast));
     }
 
     private static Stream<ArtifactBase> declaredSlices(Option<AetherValue> committed) {

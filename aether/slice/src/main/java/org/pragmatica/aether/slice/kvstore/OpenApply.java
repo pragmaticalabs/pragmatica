@@ -62,7 +62,8 @@ public sealed interface OpenApply {
                                 .toList();
     }
 
-    private static ReadWitness<AetherKey> witness(KVStore<AetherKey, AetherValue> store, AetherKey key) {
+    /// The value committed under `key` now: a transaction guarded by it is refused when another value is committed by then.
+    static ReadWitness<AetherKey> witness(KVStore<AetherKey, AetherValue> store, AetherKey key) {
         return new ReadWitness<>(key,
                                  store.get(key).map(Object.class::cast));
     }

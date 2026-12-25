@@ -411,13 +411,9 @@ public sealed interface Blueprints {
         return m;
     }
 
-    /// The open apply belongs to the refused record: the apply of a republish is notified before its blueprint and is not refused by the old one.
+    /// An open apply is at the attempt of the committed blueprint ([OpenApply#isOpen]), so it is the refused record's own and not a republish's.
     private static boolean hasRefusedApply(ClusterModel m, BlueprintId id) {
-        return hasOpenApply(m, id)
-               && isRefused(m, id)
-               && m.applies.get(id)
-                           .map(DeploymentApplyValue::attemptId)
-                           .equals(Option.some(Outcomes.attemptOf(m, id)));
+        return hasOpenApply(m, id) && isRefused(m, id);
     }
 
     private static List<String> foreignSlices(ClusterModel m, Option<AppBlueprintValue> refused) {
@@ -1000,11 +996,9 @@ public sealed interface Blueprints {
 
     /// No other application holds the committed target ([#targetHolder]); a slice without a target is free to get one.
     private static boolean mayWriteTarget(ClusterModel m, AppBlueprintValue value, ArtifactBase base) {
-        var application = value.blueprint().id().base();
-
-        return targetHolder(m, base).map(holder -> holder.base()
-                                                         .equals(application))
-                           .or(true);
+        return SliceOwnership.foreignOwner(value.blueprint().id(),
+                                           targetHolder(m, base))
+                             .isEmpty();
     }
 
     private static ClusterModel forgetPending(ClusterModel m, Ctx ctx, Artifact artifact, String why) {
