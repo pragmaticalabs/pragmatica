@@ -257,6 +257,22 @@ class DrainProcedureTest {
             assertThat(procedure.departureOutcome()).as("never reported, so never as completed").isEqualTo(Option.none());
         }
 
+        /// The drain's own grace ends before the core-absence grace, so the exit does not move and core absence cuts nothing.
+        @Test
+        @Timeout(10)
+        void coreAbsenceNearTheEndOfADrain_duringARunningPush_doesNotWarnOfACutPush() {
+            var seen = new AtomicReference<DrainWindow>();
+            var procedure = procedureWithPendingPush(InFlightRequestTracker.inFlightRequestTracker(),
+                                                     seen,
+                                                     new AtomicInteger(),
+                                                     timeSpan(2).seconds());
+
+            procedure.initiate(DrainReason.COMMANDED);
+            await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(seen.get()).isNotNull());
+
+            assertThat(pushCutWarnings(() -> procedure.initiate(DrainReason.CORE_ABSENCE))).isZero();
+        }
+
         @Test
         void coreAbsenceBeforeThePushStarts_doesNotWarnOfACutPush() {
             var procedure = procedureWithWorkInFlight(new AtomicInteger(0), DEFAULT_GRACE);
