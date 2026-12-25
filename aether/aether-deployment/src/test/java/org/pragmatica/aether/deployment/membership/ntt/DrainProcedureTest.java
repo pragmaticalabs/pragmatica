@@ -4,29 +4,29 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.membership.ntt;
 
+import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
 import org.pragmatica.aether.deployment.cluster.DrainReason;
 import org.pragmatica.aether.deployment.drain.InFlightRequestTracker;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
-
-import java.time.Duration;
-import java.util.Arrays;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
+import org.pragmatica.lang.utils.Time;
+import org.pragmatica.testing.ControlledTime;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.testlogging.LogCapture;
 
 import org.apache.logging.log4j.Level;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.pragmatica.lang.io.TimeSpan;
-import org.pragmatica.testing.Pause;
-import org.pragmatica.testlogging.LogCapture;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.assertj.core.api.Assertions.assertThat;
 
 
 /// Unit coverage for the §8.2 unified drain procedure (Phase 2b replacement for
@@ -42,12 +42,24 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 class DrainProcedureTest {
     private static final DrainReason TEST_REASON = DrainReason.COMMANDED;
 
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
+
+    /// Runs every drain a test left running to its end, while time is still held.
+    @AfterEach
+    void endRunningDrains() {
+        time.advance(timeSpan(31).seconds());
+    }
+
     /// #2014: only a COMMANDED drain counts as planned for `QuorumLost` suppression. A QUORUM_LOSS self-drain is the
     /// node that really lost quorum and must stay loud. Returning `true` for every reason turns the second test red.
     @Nested
     class CommandedDrain {
         private DrainProcedure procedure() {
-            return DrainProcedure.drainProcedure(InFlightRequestTracker.inFlightRequestTracker(), () -> {}, () -> {}, timeSpan(5).seconds());
+            return DrainProcedure.drainProcedure(InFlightRequestTracker.inFlightRequestTracker(),
+                                                 () -> {},
+                                                 () -> {},
+                                                 timeSpan(5).seconds());
         }
 
         @Test
@@ -79,7 +91,10 @@ class DrainProcedureTest {
     @Nested
     class CoreAbsenceDrain {
         private DrainProcedure procedure() {
-            return DrainProcedure.drainProcedure(InFlightRequestTracker.inFlightRequestTracker(), () -> {}, () -> {}, timeSpan(5).seconds());
+            return DrainProcedure.drainProcedure(InFlightRequestTracker.inFlightRequestTracker(),
+                                                 () -> {},
+                                                 () -> {},
+                                                 timeSpan(5).seconds());
         }
 
         @Test
@@ -110,13 +125,15 @@ class DrainProcedureTest {
         @Test
         void coreAbsenceDuringADrainOfAnotherReason_isCoreAbsence() {
             var tracker = InFlightRequestTracker.inFlightRequestTracker();
-            var procedure = DrainProcedure.drainProcedure(tracker, () -> {}, () -> {}, timeSpan(5).seconds());
+            var procedure = DrainProcedure.drainProcedure(tracker,
+                                                          () -> {},
+                                                          () -> {},
+                                                          timeSpan(5).seconds());
 
             tracker.enter();
             procedure.initiate(DrainReason.COMMANDED);
             assertThat(procedure.isCoreAbsenceDrain()).as("control: commanded only").isFalse();
             procedure.initiate(DrainReason.CORE_ABSENCE);
-
             assertThat(procedure.isCoreAbsenceDrain()).isTrue();
         }
     }
@@ -132,12 +149,12 @@ class DrainProcedureTest {
         void coreAbsence_withWorkThatNeverEnds_exitsAtTheShortGrace_notBefore() {
             var exits = new AtomicInteger(0);
             var procedure = procedureWithWorkInFlight(exits, DEFAULT_GRACE);
-            var start = System.nanoTime();
 
             procedure.initiate(DrainReason.CORE_ABSENCE);
-            await().atMost(12, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).as("exits within the short grace").isEqualTo(1));
-
-            assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)).as("the grace is given in full").isGreaterThanOrEqualTo(5_000L);
+            // The grace is given in full.
+            time.never(() -> exits.get() > 0, timeSpan(4_999).millis());
+            time.until(() -> exits.get() > 0, timeSpan(1).millis());
+            assertThat(exits.get()).as("exits within the short grace").isEqualTo(1);
         }
 
         @Test
@@ -149,8 +166,7 @@ class DrainProcedureTest {
                                .toList();
 
             others.forEach(reason -> startedWithWorkInFlight(reason, exits, DEFAULT_GRACE));
-            Pause.pause(Duration.ofSeconds(8));
-
+            time.advance(timeSpan(8).seconds());
             assertThat(others).isNotEmpty();
             assertThat(exits.get()).as("exits of %s", others).isZero();
         }
@@ -167,7 +183,9 @@ class DrainProcedureTest {
 
             assertThat(running).isNotEmpty();
             running.forEach(procedure -> procedure.initiate(DrainReason.CORE_ABSENCE));
-            await().atMost(12, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(running.size()));
+            time.until(() -> exits.get() == running.size(),
+                       timeSpan(12).seconds());
+            assertThat(exits.get()).isEqualTo(running.size());
         }
 
         /// The reference drain gets its core absence first, so if the shorter drain were lengthened, the reference would exit first.
@@ -181,11 +199,11 @@ class DrainProcedureTest {
             var procedure = startedWithWorkInFlight(DrainReason.COMMANDED, exits, timeSpan(2).seconds());
 
             procedure.initiate(DrainReason.CORE_ABSENCE);
-            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
-            assertThat(referenceExits.get()).as("exits at its own earlier end, before the short grace of the reference").isZero();
+            time.until(() -> exits.get() == 1, timeSpan(2).seconds());
+            assertThat(referenceExits.get()).as("exits at its own earlier end, before the short grace of the reference")
+                      .isZero();
             procedure.initiate(DrainReason.CORE_ABSENCE);
-            Pause.pause(Duration.ofSeconds(6));
-
+            time.advance(timeSpan(6).seconds());
             assertThat(exits.get()).as("a grace that ends after the exit changes nothing").isEqualTo(1);
         }
 
@@ -204,16 +222,15 @@ class DrainProcedureTest {
 
             tracker.enter();
             procedure.initiate(DrainReason.COMMANDED);
-            var before = System.nanoTime();
+            var before = Time.nanos();
 
             procedure.initiate(DrainReason.CORE_ABSENCE);
-            var after = System.nanoTime();
+            var after = Time.nanos();
 
-            Pause.pause(Duration.ofMillis(1_500));
+            time.advance(timeSpan(1_500).millis());
             procedure.initiate(DrainReason.CORE_ABSENCE);
             tracker.exit();
-            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertThat(seen.get()).isNotNull());
-
+            time.until(() -> seen.get() != null, timeSpan(10).seconds());
             var slack = timeSpan(5).seconds().nanos() - DrainProcedure.HALT_SLACK.nanos();
 
             assertThat(seen.get().legsDeadlineNanos()).isBetween(before + slack, after + slack);
@@ -231,12 +248,11 @@ class DrainProcedureTest {
 
             tracker.enter();
             procedure.initiate(DrainReason.COMMANDED);
-            var after = System.nanoTime();
+            var after = Time.nanos();
 
             procedure.initiate(DrainReason.CORE_ABSENCE);
             tracker.exit();
-            await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(seen.get()).isNotNull());
-
+            time.until(() -> seen.get() != null, timeSpan(5).seconds());
             assertThat(seen.get().legsDeadlineNanos()).isLessThanOrEqualTo(after + grace.nanos() - DrainProcedure.HALT_SLACK.nanos());
             assertThat(seen.get().endSetByCoreAbsence()).as("the drain's own grace set the end").isFalse();
         }
@@ -247,14 +263,18 @@ class DrainProcedureTest {
         void coreAbsenceDuringARunningPush_exitsAtTheShortGrace_warns_andReportsNoOutcome() {
             var exits = new AtomicInteger(0);
             var seen = new AtomicReference<DrainWindow>();
-            var procedure = procedureWithPendingPush(InFlightRequestTracker.inFlightRequestTracker(), seen, exits, DEFAULT_GRACE);
+            var procedure = procedureWithPendingPush(InFlightRequestTracker.inFlightRequestTracker(),
+                                                     seen,
+                                                     exits,
+                                                     DEFAULT_GRACE);
 
             procedure.initiate(DrainReason.COMMANDED);
-            await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(seen.get()).isNotNull());
-
+            time.until(() -> seen.get() != null, timeSpan(5).seconds());
             assertThat(pushCutWarnings(() -> procedure.initiate(DrainReason.CORE_ABSENCE))).isEqualTo(1L);
-            await().atMost(12, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
-            assertThat(procedure.departureOutcome()).as("never reported, so never as completed").isEqualTo(Option.none());
+            time.until(() -> exits.get() == 1, timeSpan(12).seconds());
+            assertThat(exits.get()).isEqualTo(1);
+            assertThat(procedure.departureOutcome()).as("never reported, so never as completed")
+                      .isEqualTo(Option.none());
         }
 
         /// The drain's own grace ends before the core-absence grace, so the exit does not move and core absence cuts nothing.
@@ -268,8 +288,7 @@ class DrainProcedureTest {
                                                      timeSpan(2).seconds());
 
             procedure.initiate(DrainReason.COMMANDED);
-            await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(seen.get()).isNotNull());
-
+            time.until(() -> seen.get() != null, timeSpan(5).seconds());
             assertThat(pushCutWarnings(() -> procedure.initiate(DrainReason.CORE_ABSENCE))).isZero();
         }
 
@@ -278,7 +297,6 @@ class DrainProcedureTest {
             var procedure = procedureWithWorkInFlight(new AtomicInteger(0), DEFAULT_GRACE);
 
             procedure.initiate(DrainReason.COMMANDED);
-
             assertThat(pushCutWarnings(() -> procedure.initiate(DrainReason.CORE_ABSENCE))).isZero();
         }
 
@@ -324,7 +342,10 @@ class DrainProcedureTest {
 
             tracker.enter();
 
-            return DrainProcedure.drainProcedure(tracker, () -> {}, exits::incrementAndGet, grace);
+            return DrainProcedure.drainProcedure(tracker,
+                                                 () -> {},
+                                                 exits::incrementAndGet,
+                                                 grace);
         }
     }
 
@@ -342,11 +363,13 @@ class DrainProcedureTest {
 
             assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.INACTIVE);
             procedure.initiate(TEST_REASON);
-            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> {
-                assertThat(exits.get()).isEqualTo(1);
-                assertThat(leaves.get()).isEqualTo(1);
-                assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.EXITED);
-            });
+            time.until(() -> exits.get() == 1
+                             && leaves.get() == 1
+                             && procedure.state() == DrainProcedure.DrainState.EXITED,
+                       timeSpan(2).seconds());
+            assertThat(exits.get()).isEqualTo(1);
+            assertThat(leaves.get()).isEqualTo(1);
+            assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.EXITED);
             assertThat(tracker.isAcceptingNewWork()).isFalse();
         }
 
@@ -363,7 +386,8 @@ class DrainProcedureTest {
             procedure.initiate(TEST_REASON);
             procedure.initiate(DrainReason.OVERPROVISION_SCALE_DOWN);
             procedure.initiate(DrainReason.OVERPROVISION_PARTITION_HEAL);
-            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
+            time.until(() -> exits.get() == 1, timeSpan(2).seconds());
+            assertThat(exits.get()).isEqualTo(1);
             assertThat(leaves.get()).isEqualTo(1);
             assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.EXITED);
         }
@@ -395,7 +419,8 @@ class DrainProcedureTest {
                                                           exits::incrementAndGet);
 
             procedure.initiate(TEST_REASON);
-            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
+            time.until(() -> exits.get() == 1, timeSpan(2).seconds());
+            assertThat(exits.get()).isEqualTo(1);
             assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.EXITED);
         }
     }
@@ -418,10 +443,10 @@ class DrainProcedureTest {
             assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.DRAINING);
             assertThat(exits.get()).isZero();
             tracker.exit();
-            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> {
-                assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.EXITED);
-                assertThat(exits.get()).isEqualTo(1);
-            });
+            time.until(() -> procedure.state() == DrainProcedure.DrainState.EXITED && exits.get() == 1,
+                       timeSpan(2).seconds());
+            assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.EXITED);
+            assertThat(exits.get()).isEqualTo(1);
         }
 
         @Test
@@ -436,10 +461,10 @@ class DrainProcedureTest {
                                                           timeSpan(150).millis());
 
             procedure.initiate(TEST_REASON);
-            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> {
-                assertThat(exits.get()).isEqualTo(1);
-                assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.EXITED);
-            });
+            time.until(() -> exits.get() == 1 && procedure.state() == DrainProcedure.DrainState.EXITED,
+                       timeSpan(2).seconds());
+            assertThat(exits.get()).isEqualTo(1);
+            assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.EXITED);
         }
     }
 
@@ -458,7 +483,8 @@ class DrainProcedureTest {
                                                           timeSpan(5).seconds());
 
             procedure.initiate(TEST_REASON);
-            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
+            time.until(() -> exits.get() == 1, timeSpan(2).seconds());
+            assertThat(exits.get()).isEqualTo(1);
             assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.EXITED);
         }
     }
@@ -481,10 +507,10 @@ class DrainProcedureTest {
             assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.DRAINING);
             assertThat(exits.get()).isZero();
             push.succeed(Unit.unit());
-            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> {
-                assertThat(exits.get()).isEqualTo(1);
-                assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.EXITED);
-            });
+            time.until(() -> exits.get() == 1 && procedure.state() == DrainProcedure.DrainState.EXITED,
+                       timeSpan(2).seconds());
+            assertThat(exits.get()).isEqualTo(1);
+            assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.EXITED);
         }
 
         @Test
@@ -500,10 +526,10 @@ class DrainProcedureTest {
                                                           timeSpan(150).millis());
 
             procedure.initiate(TEST_REASON);
-            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> {
-                assertThat(exits.get()).isEqualTo(1);
-                assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.EXITED);
-            });
+            time.until(() -> exits.get() == 1 && procedure.state() == DrainProcedure.DrainState.EXITED,
+                       timeSpan(2).seconds());
+            assertThat(exits.get()).isEqualTo(1);
+            assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.EXITED);
         }
 
         @Test
@@ -519,7 +545,8 @@ class DrainProcedureTest {
                                                           exits::incrementAndGet);
 
             procedure.initiate(TEST_REASON);
-            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
+            time.until(() -> exits.get() == 1, timeSpan(2).seconds());
+            assertThat(exits.get()).isEqualTo(1);
             assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.EXITED);
         }
 
@@ -542,13 +569,14 @@ class DrainProcedureTest {
             assertThat(pushStarts.get()).isZero();
             assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.DRAINING);
             tracker.exit();  // tracker quiesces → push starts now, post-quiesce
-            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(pushStarts.get()).isEqualTo(1));
+            time.until(() -> pushStarts.get() == 1, timeSpan(2).seconds());
+            assertThat(pushStarts.get()).isEqualTo(1);
             assertThat(exits.get()).isZero();  // exit still gated until the push settles
             push.succeed(Unit.unit());
-            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> {
-                assertThat(exits.get()).isEqualTo(1);
-                assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.EXITED);
-            });
+            time.until(() -> exits.get() == 1 && procedure.state() == DrainProcedure.DrainState.EXITED,
+                       timeSpan(2).seconds());
+            assertThat(exits.get()).isEqualTo(1);
+            assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.EXITED);
         }
 
         private static Promise<Unit> countAndReturn(AtomicInteger counter, Promise<Unit> push) {
@@ -595,24 +623,29 @@ class DrainProcedureTest {
             var procedure = procedure(pushStarts, exits, new AtomicReference<>());
 
             procedure.initiate(DrainReason.COMMANDED);
-            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
+            time.until(() -> exits.get() == 1, timeSpan(2).seconds());
+            assertThat(exits.get()).isEqualTo(1);
             assertThat(pushStarts.get()).isEqualTo(1);
         }
 
-        private static void assertNoPushAndExit(DrainReason reason) {
+        private void assertNoPushAndExit(DrainReason reason) {
             var pushStarts = new AtomicInteger(0);
             var exits = new AtomicInteger(0);
             var settled = new AtomicReference<DepartureOutcome>();
             var procedure = procedure(pushStarts, exits, settled);
 
             procedure.initiate(reason);
-            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).as("exit for %s", reason).isEqualTo(1));
+            time.until(() -> exits.get() == 1, timeSpan(2).seconds());
+            assertThat(exits.get()).as("exit for %s", reason).isEqualTo(1);
             assertThat(pushStarts.get()).as("departure push starts for %s", reason).isZero();
             assertThat(settled.get()).as("settled outcome for %s", reason).isEqualTo(DepartureOutcome.COMPLETED);
-            assertThat(procedure.departureOutcome()).as("recorded outcome for %s", reason).isEqualTo(Option.some(DepartureOutcome.COMPLETED));
+            assertThat(procedure.departureOutcome()).as("recorded outcome for %s", reason)
+                      .isEqualTo(Option.some(DepartureOutcome.COMPLETED));
         }
 
-        private static DrainProcedure procedure(AtomicInteger pushStarts, AtomicInteger exits, AtomicReference<DepartureOutcome> settled) {
+        private static DrainProcedure procedure(AtomicInteger pushStarts,
+                                                AtomicInteger exits,
+                                                AtomicReference<DepartureOutcome> settled) {
             return DrainProcedure.drainProcedure(InFlightRequestTracker.inFlightRequestTracker(),
                                                  () -> {},
                                                  reason -> {},
@@ -646,19 +679,19 @@ class DrainProcedureTest {
                                                           window -> settledWith(seen, window, DepartureOutcome.COMPLETED),
                                                           () -> {},
                                                           GRACE);
-            var before = System.nanoTime();
+            var before = Time.nanos();
 
             procedure.initiate(TEST_REASON);
-            var after = System.nanoTime();
+            var after = Time.nanos();
 
-            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(seen.get()).isNotNull());
+            time.until(() -> seen.get() != null, timeSpan(2).seconds());
             assertThat(seen.get().legsDeadlineNanos()).isBetween(before + GRACE.nanos() - DrainProcedure.HALT_SLACK.nanos(),
                                                                  after + GRACE.nanos() - DrainProcedure.HALT_SLACK.nanos());
         }
 
         @Test
         @Timeout(10)
-        void window_lateQuiesce_deadlineStaysAnchoredAtTheDrainStart() throws InterruptedException {
+        void window_lateQuiesce_deadlineStaysAnchoredAtTheDrainStart() {
             var tracker = InFlightRequestTracker.inFlightRequestTracker();
             var seen = new AtomicReference<DrainWindow>();
             var procedure = DrainProcedure.drainProcedure(tracker,
@@ -669,16 +702,17 @@ class DrainProcedureTest {
                                                           GRACE);
 
             tracker.enter();
-            var before = System.nanoTime();
-            procedure.initiate(TEST_REASON);
-            var after = System.nanoTime();
-            Thread.sleep(200);
-            tracker.exit();
+            var before = Time.nanos();
 
-            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(seen.get()).isNotNull());
+            procedure.initiate(TEST_REASON);
+            var after = Time.nanos();
+
+            time.advance(timeSpan(200).millis());
+            tracker.exit();
+            time.until(() -> seen.get() != null, timeSpan(2).seconds());
             assertThat(seen.get().legsDeadlineNanos()).as("quiesce time is deducted from the window, never re-anchored")
-                                                      .isBetween(before + GRACE.nanos() - DrainProcedure.HALT_SLACK.nanos(),
-                                                                 after + GRACE.nanos() - DrainProcedure.HALT_SLACK.nanos());
+                      .isBetween(before + GRACE.nanos() - DrainProcedure.HALT_SLACK.nanos(),
+                                 after + GRACE.nanos() - DrainProcedure.HALT_SLACK.nanos());
         }
 
         @Test
@@ -692,12 +726,10 @@ class DrainProcedureTest {
                                                           _ -> Promise.success(DepartureOutcome.COMPLETED_WITH_DATA_AT_RISK),
                                                           () -> seenAtExit.set(holder.get().departureOutcome()),
                                                           GRACE);
+
             holder.set(procedure);
-
             procedure.initiate(TEST_REASON);
-
-            await().atMost(2, TimeUnit.SECONDS)
-                   .untilAsserted(() -> assertThat(procedure.state()).isEqualTo(DrainProcedure.DrainState.EXITED));
+            time.until(() -> procedure.state() == DrainProcedure.DrainState.EXITED, timeSpan(2).seconds());
             assertThat(seenAtExit.get()).isEqualTo(Option.some(DepartureOutcome.COMPLETED_WITH_DATA_AT_RISK));
         }
 
@@ -714,8 +746,8 @@ class DrainProcedureTest {
                                                           GRACE);
 
             procedure.initiate(TEST_REASON);
-            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
-
+            time.until(() -> exits.get() == 1, timeSpan(2).seconds());
+            assertThat(exits.get()).isEqualTo(1);
             assertThat(seen.get().halted().getAsBoolean()).isTrue();
         }
 
@@ -732,8 +764,7 @@ class DrainProcedureTest {
                                                           GRACE);
 
             procedure.initiate(TEST_REASON);
-            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(seen.get()).isNotNull());
-
+            time.until(() -> seen.get() != null, timeSpan(2).seconds());
             assertThat(seen.get().halted().getAsBoolean()).as("control: still draining").isFalse();
             push.succeed(DepartureOutcome.COMPLETED);
         }
@@ -749,8 +780,8 @@ class DrainProcedureTest {
                                                           exits::incrementAndGet);
 
             procedure.initiate(TEST_REASON);
-
-            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
+            time.until(() -> exits.get() == 1, timeSpan(2).seconds());
+            assertThat(exits.get()).isEqualTo(1);
             assertThat(procedure.departureOutcome()).isEqualTo(Option.some(DepartureOutcome.COMPLETED));
         }
 
