@@ -94,8 +94,8 @@ class ScheduledTaskManagerLateRaceTest {
         node.hold();
         node.fireFailing();
         node.answerLate(0);
-        assertThat(node.ctx().stateWrites.waitingFor(node.stateKey)).as("the late answer waits").isEqualTo(1);
-        assertThat(node.row().lateResolutions()).isZero();
+        awaitUntil(() -> node.ctx().stateWrites.waitingFor(node.stateKey) == 1);
+        assertThat(node.row().lateResolutions()).as("the late answer waits").isZero();
         node.commitHeld();
         awaitUntil(() -> node.row().lateResolutions() == 1);
 

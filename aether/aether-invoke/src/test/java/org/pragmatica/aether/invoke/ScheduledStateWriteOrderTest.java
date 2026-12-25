@@ -34,6 +34,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Time;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.testing.PollUntil;
@@ -79,17 +80,23 @@ class ScheduledStateWriteOrderTest {
 
     @Test
     void fortyFastFires_whileAWriteHangs_goOutAsTwoWrites_allNodesMode() {
-        fortyFires(new Node(ExecutionMode.ALL));
+        var node = new Node(ExecutionMode.ALL);
+
+        node.hold();
+        fortyFires(node);
     }
 
-    /// Each of these fires takes a claim of its own: a later claim of the same scheduler does not lose an earlier fire.
+    /// Each of these fires takes a claim of its own: a later claim of the same scheduler does not lose an earlier fire. The first
+    /// row was submitted before the later claims, so it is applied before them; only its answer hangs.
     @Test
     void fortyFastFires_whileAWriteHangs_goOutAsTwoWrites_singleMode() {
-        fortyFires(new Node(ExecutionMode.SINGLE));
+        var node = new Node(ExecutionMode.SINGLE);
+
+        node.holdAnswers();
+        fortyFires(node);
     }
 
     private static void fortyFires(Node node) {
-        node.hold();
         IntStream.range(0, 40).forEach(_ -> node.fire());
         node.commitHeld();
         awaitUntil(() -> node.written() && node.row().fireSeq() == 40);
@@ -123,18 +130,140 @@ class ScheduledStateWriteOrderTest {
     @Test
     void anotherLeadersClaimBetweenTwoOwnOnes_isNotBridgedByTheLaterOne() {
         var node = new Node(ExecutionMode.SINGLE);
+        var warnings = new CopyOnWriteArrayList<String>();
+        var detach = LogCapture.warningsOf(ScheduledStateWrites.class, warnings);
+
+        try {
+            node.hold();
+            node.skip();
+            node.fire();
+            node.claimByAnotherLeader();
+            node.releaseClaim();
+            node.fire();
+            node.commitHeld();
+            awaitUntil(() -> node.written() && node.row().fireSeq() == 1);
+        } finally {
+            detach.run();
+        }
+
+        assertThat(node.row().totalExecutions()).as("only the fire made after the other leader's claim").isEqualTo(1);
+        assertThat(node.lostWrites).as("the other one was refused").hasValue(1);
+        assertThat(warnings).singleElement().asString().contains("a write was lost");
+    }
+
+    /// Claim, own release, claim: the numbers follow each other, so the fire that waited goes out under the later claim.
+    @Test
+    void ownNextClaim_whileAWriteWaits_losesNothing() {
+        var node = new Node(ExecutionMode.SINGLE);
 
         node.hold();
         node.skip();
         node.fire();
-        node.claimByAnotherLeader();
-        node.releaseClaim();
+        node.fire();
+        node.commitHeld();
+        awaitUntil(() -> node.written() && node.row().fireSeq() == 2);
+
+        assertThat(node.row().totalExecutions()).isEqualTo(2);
+        assertThat(node.stateWrites).as("one binding, one write").hasSize(2);
+        assertThat(node.lostWrites).hasValue(0);
+    }
+
+    /// The own next claim is committed but this scheduler has not had the answer yet: the waiting fire's row is not sent under
+    /// the claim before it, which the applier would refuse.
+    @Test
+    void ownNextClaim_whoseAnswerIsOutstanding_holdsTheWaitingWriteBack() {
+        var node = new Node(ExecutionMode.SINGLE);
+
+        node.hold();
+        node.skip();
+        node.fire();
+        node.holdingClaims = true;
+        var next = node.startFire();
+        assertThat(node.heldClaims).as("premise: the claim is committed, not answered").hasSize(1);
+        node.commitHeld();
+        assertThat(node.stateWrites).as("the fire's row waits for the claim's answer").hasSize(1);
+        node.holdingClaims = false;
+        node.heldClaims.getFirst().run();
+        next.await();
+        awaitUntil(() -> node.row().fireSeq() == 2);
+
+        assertThat(node.row().totalExecutions()).isEqualTo(2);
+        assertThat(node.lostWrites).hasValue(0);
+    }
+
+    /// A claim whose answer was lost ends the run of own claims, whether or not it was committed: here it was not, so the next
+    /// claim carries the next number, and the fire made before is still not bound to it.
+    @Test
+    void lostClaimAnswer_betweenTwoOwnClaims_endsTheRun() {
+        var node = new Node(ExecutionMode.SINGLE);
+
+        node.hold();
+        node.skip();
+        node.fire();
+        node.losingClaims = true;
+        node.fire();
+        node.losingClaims = false;
         node.fire();
         node.commitHeld();
         awaitUntil(() -> node.written() && node.row().fireSeq() == 1);
 
-        assertThat(node.row().totalExecutions()).as("only the fire made after the other leader's claim").isEqualTo(1);
-        assertThat(node.lostWrites).as("the other one was refused").hasValue(1);
+        assertThat(node.row().totalExecutions()).as("only the fire made after the lost answer").isEqualTo(1);
+        assertThat(node.lostWrites).as("the one before it was refused").hasValue(1);
+    }
+
+    /// The same for a release whose answer was lost: its fire is not recorded, and the claim after it, which takes the next
+    /// number over the claim still held, starts a new run.
+    @Test
+    void lostReleaseAnswer_betweenTwoOwnClaims_endsTheRun() {
+        var node = new Node(ExecutionMode.SINGLE);
+
+        node.hold();
+        node.skip();
+        node.fire();
+        node.losingReleases = true;
+        node.fire();
+        node.losingReleases = false;
+        node.fire();
+        node.commitHeld();
+        awaitUntil(() -> node.written() && node.row().fireSeq() == 1);
+
+        assertThat(node.row().totalExecutions()).as("only the fire made after the lost answer").isEqualTo(1);
+        assertThat(node.lostWrites).as("the one before it was refused").hasValue(1);
+    }
+
+    /// Two fires go out in one row under the later claim: the last result is the later fire's, the counters hold both.
+    @Test
+    void earlierFire_writtenUnderTheLaterClaim_doesNotLookNewest() {
+        var node = new Node(ExecutionMode.SINGLE);
+
+        node.hold();
+        node.skip();
+        node.fire();
+        node.fireFailing();
+        node.commitHeld();
+        awaitUntil(() -> node.written() && node.row().fireSeq() == 2);
+
+        assertThat(node.row().lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
+        assertThat(node.row().consecutiveFailures()).isEqualTo(1);
+        assertThat(node.row().totalExecutions()).as("the earlier fire is counted").isEqualTo(1);
+    }
+
+    /// An older fire's answer arrives after a newer fire's result: last result and last run stay the newer fire's.
+    @Test
+    void olderResult_arrivingAfterANewerOne_onlyAddsToTheCounters() {
+        var node = new Node(ExecutionMode.SINGLE);
+
+        node.fireUnknown();
+        node.fireFailing();
+        var newer = node.row();
+        node.answerLate(0);
+        awaitUntil(() -> node.row().lateResolutions() == 1);
+
+        assertThat(node.row().totalExecutions()).isEqualTo(newer.totalExecutions() + 1);
+        assertThat(node.row().lastOutcome()).isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
+        assertThat(node.row().lastExecutionAt()).isEqualTo(newer.lastExecutionAt());
+        assertThat(node.row().newestFireAt()).isEqualTo(newer.newestFireAt());
+        assertThat(node.row().consecutiveFailures()).isEqualTo(1);
     }
 
     /// The task is removed while a fire's UNKNOWN row is in flight and another waits: the condition still ends with the task.
@@ -261,7 +390,15 @@ class ScheduledStateWriteOrderTest {
         final CopyOnWriteArrayList<ScheduledTaskStateValue> stateWrites = new CopyOnWriteArrayList<>();
         final CopyOnWriteArrayList<HeldWrite> held = new CopyOnWriteArrayList<>();
         final AtomicInteger lostWrites = new AtomicInteger();
+        final CopyOnWriteArrayList<Runnable> heldClaims = new CopyOnWriteArrayList<>();
         volatile boolean holding;
+        /// The outcome row is applied when submitted, only its answer is held.
+        volatile boolean holdingAnswers;
+        /// A claim is applied, its answer is held.
+        volatile boolean holdingClaims;
+        /// A claim, or a release, fails and is not applied, which its writer cannot know.
+        volatile boolean losingClaims;
+        volatile boolean losingReleases;
         /// A late answer's own write: held in flight, or applied and then reported as failed.
         volatile boolean holdingLate;
         volatile boolean failingLate;
@@ -296,19 +433,33 @@ class ScheduledStateWriteOrderTest {
 
         /// Returns once the fire has settled, so its outcome has been handed to the state writer.
         void fire() {
+            startFire().await();
+        }
+
+        Promise<?> startFire() {
             stub.unknownWithLateOutcome.set(false);
-            TaskOps.fire(ctx(), task, () -> 0L).await();
+
+            return fireInItsOwnMillisecond();
         }
 
         void fireUnknown() {
             stub.unknownWithLateOutcome.set(true);
-            TaskOps.fire(ctx(), task, () -> 0L).await();
+            fireInItsOwnMillisecond().await();
+        }
+
+        /// Fires of one task never start in the same millisecond in production; their start times tell them apart.
+        private Promise<?> fireInItsOwnMillisecond() {
+            var before = Time.millis();
+
+            awaitUntil(() -> Time.millis() > before);
+
+            return TaskOps.fire(ctx(), task, () -> 0L);
         }
 
         void fireFailing() {
             stub.unknownWithLateOutcome.set(false);
             stub.setCompletionFailure(Option.some(FIRE_FAILED));
-            TaskOps.fire(ctx(), task, () -> 0L).await();
+            fireInItsOwnMillisecond().await();
             stub.setCompletionFailure(Option.none());
         }
 
@@ -325,8 +476,13 @@ class ScheduledStateWriteOrderTest {
             holding = true;
         }
 
+        void holdAnswers() {
+            holdingAnswers = true;
+        }
+
         void commitHeld() {
             holding = false;
+            holdingAnswers = false;
             holdingLate = false;
             var landing = List.copyOf(held);
 
@@ -394,6 +550,10 @@ class ScheduledStateWriteOrderTest {
         }
 
         private Promise<List<Object>> writeClaimOrLateAnswer(List<KVCommand<AetherKey>> commands) {
+            if (commands.getFirst() instanceof KVCommand.Put<?, ?> put && put.value() instanceof ScheduledTaskClaimValue claim) {
+                return writeClaim(commands, claim.held());
+            }
+
             if (!isLateAnswer(commands.getFirst())) {
                 return Promise.success(process(commands));
             }
@@ -411,6 +571,24 @@ class ScheduledStateWriteOrderTest {
             return failingLate
                    ? WRITE_LOST.promise()
                    : Promise.success(applied);
+        }
+
+        private Promise<List<Object>> writeClaim(List<KVCommand<AetherKey>> commands, boolean taking) {
+            if (taking ? losingClaims : losingReleases) {
+                return WRITE_LOST.promise();
+            }
+
+            var applied = process(commands);
+
+            if (taking && holdingClaims) {
+                var pending = Promise.<List<Object>> promise();
+
+                heldClaims.add(() -> pending.succeed(applied));
+
+                return pending;
+            }
+
+            return Promise.success(applied);
         }
 
         private static boolean isLateAnswer(KVCommand<AetherKey> command) {
@@ -431,6 +609,14 @@ class ScheduledStateWriteOrderTest {
             }
 
             process(List.of(command));
+
+            if (holdingAnswers) {
+                var pending = Promise.<Unit> promise();
+
+                held.add(HeldWrite.heldWrite(() -> pending.succeed(Unit.unit()), () -> pending.fail(WRITE_LOST)));
+
+                return pending;
+            }
 
             return Promise.success(Unit.unit());
         }

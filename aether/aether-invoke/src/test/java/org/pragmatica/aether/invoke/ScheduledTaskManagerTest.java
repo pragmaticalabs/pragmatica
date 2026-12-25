@@ -966,7 +966,8 @@ class ScheduledTaskManagerTest {
             time.until(() -> stateFor(key).map(resolved::test).or(false), timeSpan(3).seconds());
         }
 
-        /// Fires an ALL-mode task whose every fire times out until at least `fires` are recorded, then stops the timers.
+        /// Fires an ALL-mode task whose every fire times out until at least `fires` are recorded, then stops the timers by losing
+        /// the quorum: a stopped scheduler would drop the late answers.
         /// Each fire's late outcome is in `stubInvoker.lateOutcomes`, in fire order.
         private ScheduledTaskStateKey unknownTaskState(int fires) {
             var key = ScheduledTaskStateKey.scheduledTaskStateKey("cache", artifact, method, self);
@@ -977,7 +978,7 @@ class ScheduledTaskManagerTest {
             awaitTrue(() -> stateFor(key).map(v -> v.completionTimeouts() >= fires)
                                     .or(false),
                       15000);
-            manager.stop();
+            loseQuorum();
             assertThat(stateFor(key).unwrap().lastOutcome()).as("premise").isEqualTo(ScheduledTaskStateValue.OUTCOME_UNKNOWN);
 
             return key;
