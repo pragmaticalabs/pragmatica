@@ -2294,7 +2294,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                  int delta,
                                                  long epoch,
                                                  int step) {
-        if (delta > 0) {
+        if (capacity.open(entry.count()) > 0) {
             return Option.some(provisionWorker(entry, epoch, step));
         }
 

@@ -61,6 +61,11 @@ record WorkerCapacity(Set<NodeId> serving,
         return target - counted() - kept.size() - lost.size();
     }
 
+    /// Slots a create may fill now: the slot of an expired worker opens only when its termination is accepted.
+    int open(int target) {
+        return missing(target) - expired.size();
+    }
+
     /// The workers of a surplus that never joined, newest first: they go before any joined worker. An unconfirmed create may still resolve to
     /// nothing, so it shrinks the surplus instead of costing a worker, and so does the surge of a node replacement (#1543).
     List<NodeId> neverJoinedVictims(int surplus, NodeReplacementIndex replacements) {
