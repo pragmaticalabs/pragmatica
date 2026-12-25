@@ -77,7 +77,7 @@ class RegisteredVersionRolloutTest {
     private static final Artifact STOCK = artifact("org.example:stock:1.0.0");
     private static final Artifact STOCK_V2 = artifact("org.example:stock:2.0.0");
     private static final Set<NodeId> CORES = Set.of(CORE_1, CORE_2, CORE_3);
-    private static final List<Artifact> SLICES = List.of(ORDERS, ORDERS_V2, BILLING);
+    private static final List<Artifact> SLICES = List.of(ORDERS, ORDERS_V2, STOCK, STOCK_V2, BILLING);
 
     @TempDir
     Path tempDir;
