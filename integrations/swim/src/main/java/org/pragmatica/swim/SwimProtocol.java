@@ -3611,9 +3611,11 @@ public final class SwimProtocol implements SwimMessageHandler {
         if (!storeScopedMember(update.nodeId(), updated)) {
             return;
         }
-        // #4643: only the member itself raises its incarnation, so an ALIVE above the held one is its refutation. Pass it
-        // on: two nodes that hold each other FAULTY do not probe each other and hear it only through a third one. Every
-        // refusal is above this line, and a repeat of the stored value ends there too: one relay per rise.
+        // #4643: an ALIVE above the held incarnation is news the member refuted something or raised itself for another
+        // reason (a quorum report, an at-risk bump). Pass it on: two nodes that hold each other FAULTY do not probe each
+        // other and hear it only through a third one. Every refusal is above this line, and a repeat of the stored value
+        // ends there too: one relay per rise. Accepted limit: a node whose last sign of life is relayed after its end is
+        // counted again for one suspicion window.
         if (updated.state() == MemberState.ALIVE && updated.incarnation() > existing.incarnation()) {
             addMemberUpdate(updated);
         }
