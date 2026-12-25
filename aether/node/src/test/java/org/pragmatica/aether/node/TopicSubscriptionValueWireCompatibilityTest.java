@@ -120,6 +120,8 @@ class TopicSubscriptionValueWireCompatibilityTest {
     @Test
     void aSnapshotMixingAnOldRowAndNewRows_restores() {
         var writer = SliceCodec.sliceCodec(CODEC, List.of(LegacyTopicSubscriptionValue.CODEC));
+        var other = TopicSubscriptionKey.topicSubscriptionKey(ADDRESS, ARTIFACT, METHOD, new NodeId("node-b"));
+        var third = TopicSubscriptionKey.topicSubscriptionKey(ADDRESS, ARTIFACT, MethodName.methodName("onOther").unwrap(), NODE);
         // The snapshot as the previous release wrote it: its codec, over its rows. A current store does not take the old shape as a write (#4546).
         var rows = new HashMap<>(Map.<AetherKey, Object>of(
                                   key(), new LegacyTopicSubscriptionValue(NODE),
