@@ -248,6 +248,7 @@ class ClusterConfigRoutesApplyTest {
             var answer = preview(store, new ApplyConfigRequest(EVENTS_ABOVE_CORE_COUNT, 0, Option.none()));
 
             assertThat(answer.isFailure()).isTrue();
+            answer.onFailure(cause -> assertThat(cause).isInstanceOf(ClusterReplication.ClusterEventsFactorsRefused.class));
         }
 
         private static final String EVENTS_ABOVE_CORE_COUNT = OPERATOR_TOML

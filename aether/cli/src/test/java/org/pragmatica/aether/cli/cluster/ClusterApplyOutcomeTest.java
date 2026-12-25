@@ -9,6 +9,8 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
 import org.pragmatica.aether.cli.AetherCli;
@@ -52,6 +54,9 @@ class ClusterApplyOutcomeTest {
     private volatile String applyResponse = STORED;
     private volatile String applyRequest = "";
     private volatile String postedTo = "";
+    private final List<String> posts = new CopyOnWriteArrayList<>();
+    private volatile int configStatus = 200;
+    private volatile int postStatus = 200;
 
     @BeforeEach
     void start() throws Exception {
@@ -72,6 +77,7 @@ class ClusterApplyOutcomeTest {
 
         if (posted) {
             postedTo = exchange.getRequestURI().getPath();
+            posts.add(postedTo);
             applyRequest = new String(exchange.getRequestBody().readAllBytes(),
                                       StandardCharsets.UTF_8);
         }
@@ -81,7 +87,10 @@ class ClusterApplyOutcomeTest {
                      : CONFIG).getBytes(StandardCharsets.UTF_8);
 
         exchange.getResponseHeaders().add("Content-Type", "application/json");
-        exchange.sendResponseHeaders(200, bytes.length);
+        exchange.sendResponseHeaders(posted
+                                     ? postStatus
+                                     : configStatus,
+                                     bytes.length);
         exchange.getResponseBody().write(bytes);
         exchange.close();
     }
@@ -112,7 +121,7 @@ class ClusterApplyOutcomeTest {
     void dryRun_sendsThePreviewRequest_andPrintsThePlan() throws IOException {
         applyResponse = WOULD_STORE;
         assertThat(apply("--dry-run")).isEqualTo(ExitCode.SUCCESS);
-        assertThat(postedTo).isEqualTo("/api/v1/cluster/config/preview");
+        assertThat(postedTo).isEqualTo("/api/v1/cluster/config-preview");
         assertThat(applyRequest).contains("\"expectedVersion\":7");
         assertThat(stdout.toString()).contains("Dry run: nothing was stored", "version 8", "+ two more workers")
                   .doesNotContain("Applied successfully");
@@ -140,5 +149,41 @@ class ClusterApplyOutcomeTest {
         assertThat(apply()).isEqualTo(ExitCode.ERROR);
         assertThat(stdout.toString()).doesNotContain("Applied", "Configuration stored as");
         assertThat(stderr.toString()).contains("did not report what it did");
+    }
+
+    /// A node without the preview route answers not-found. The dry run fails there, and nothing is sent to the apply path.
+    @Test
+    void dryRun_previewRouteMissing_fails_andSendsNoApply() throws IOException {
+        postStatus = 404;
+        assertThat(apply("--dry-run")).isEqualTo(ExitCode.ERROR);
+        assertThat(posts).containsExactly("/api/v1/cluster/config-preview");
+        assertThat(stdout.toString()).doesNotContain("Dry run", "Applied", "Configuration stored as");
+    }
+
+    /// Nothing stored yet: the read answers not-found, and the request goes out as version 0.
+    @Test
+    void dryRun_nothingStored_sendsThePreviewAsVersionZero() throws IOException {
+        configStatus = 404;
+        applyResponse = WOULD_STORE;
+        assertThat(apply("--dry-run")).isEqualTo(ExitCode.SUCCESS);
+        assertThat(posts).containsExactly("/api/v1/cluster/config-preview");
+        assertThat(applyRequest).contains("\"expectedVersion\":0");
+    }
+
+    @Test
+    void apply_nothingStored_sendsTheApplyAsVersionZero() throws IOException {
+        configStatus = 404;
+        assertThat(apply()).isEqualTo(ExitCode.SUCCESS);
+        assertThat(posts).containsExactly("/api/v1/cluster/config");
+        assertThat(applyRequest).contains("\"expectedVersion\":0");
+    }
+
+    /// Only not-found means nothing is stored. Any other failed read ends the command.
+    @Test
+    void apply_versionReadFails_sendsNothing() throws IOException {
+        configStatus = 500;
+        assertThat(apply()).isEqualTo(ExitCode.ERROR);
+        assertThat(apply("--dry-run")).isEqualTo(ExitCode.ERROR);
+        assertThat(posts).isEmpty();
     }
 }
