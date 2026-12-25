@@ -271,7 +271,7 @@ class SecondPublishTest {
     /// between the read and the write of that start: neither refuses the other. Red when: the shop waits for the rollout of payments before it
     /// goes back to 1.0.0, or its rollback changes a record of that rollout.
     @Test
-    void rollbackOfARefusedPublish_whileAnotherApplicationRollsOutASliceItDeclares_doesNotWait() {
+    void rollback_whileAnotherApplicationRollsOutASliceItDeclares_doesNotWait() {
         runs(SHOP, ORDERS);
         runs(PAYMENTS_BEFORE, STOCK);
         accepted(service.publishFromArtifact(PAYMENTS, true).await());
