@@ -162,7 +162,7 @@ class DispatchedSReaderReadYourWriteTest {
         var blueprint = ExpandedBlueprint.expandedBlueprint(id, List.of(), Option.none(), overrides);
 
         var seen = readAtResolution(() -> commit(new KVCommand.Put<>(AppBlueprintKey.appBlueprintKey(id),
-                                                                     AppBlueprintValue.appBlueprintValue(blueprint, false))),
+                                                                     AppBlueprintValue.appBlueprintValue(blueprint, false, 1L))),
                                     () -> installed.get()
                                                    .entries()
                                                    .size());
