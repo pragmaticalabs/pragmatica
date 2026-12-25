@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.api.routes;
 
+import org.pragmatica.lang.Option;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.api.ManagementServerError;
 import org.pragmatica.aether.node.ManageableNode;
@@ -186,7 +187,7 @@ class StreamApiRoutesDeclarationDefaultsTest {
         var manager = streamPartitionManager(Long.MAX_VALUE);
         try {
             var routes = routesFor(manager, StreamNamespacesService.inMemory());
-            routes.createStream(new StreamApiRoutes.StreamCreateRequest(ADDRESS, 2, "2h", 123_456_789L, 777L))
+            routes.createStream(new StreamApiRoutes.StreamCreateRequest(ADDRESS, Option.some(2), Option.some("2h"), Option.some(123_456_789L), Option.some(777L)))
                   .onFailure(_ -> fail("declared legacy stream create must succeed"));
 
             assertDeclared(retentionAfter(manager));
@@ -225,7 +226,7 @@ class StreamApiRoutesDeclarationDefaultsTest {
         mapper.readString("{\"name\":\"" + ADDRESS + "\",\"maxAge\":\"2h\",\"maxBytes\":5}",
                           StreamApiRoutes.StreamCreateRequest.class)
               .onFailure(_ -> fail("declared StreamCreateRequest must bind"))
-              .onSuccess(request -> assertThat(request).isEqualTo(new StreamApiRoutes.StreamCreateRequest(ADDRESS, null, "2h", 5L, null)));
+              .onSuccess(request -> assertThat(request).isEqualTo(new StreamApiRoutes.StreamCreateRequest(ADDRESS, Option.none(), Option.some("2h"), Option.some(5L), Option.none())));
         mapper.readString("{\"name\":\"" + ADDRESS + "\",\"partitions\":3}", StreamApiRoutes.StreamCreateRequest.class)
               .onFailure(_ -> fail("legacy StreamCreateRequest must bind"))
               .onSuccess(request -> assertThat(request).isEqualTo(new StreamApiRoutes.StreamCreateRequest(ADDRESS, 3)));
@@ -272,7 +273,7 @@ class StreamApiRoutesDeclarationDefaultsTest {
     void legacyCreate_maxBytesOnly_declaresOnlyTheBytes() {
         var manager = streamPartitionManager(Long.MAX_VALUE);
         try {
-            routesFor(manager, StreamNamespacesService.inMemory()).createStream(new StreamApiRoutes.StreamCreateRequest(ADDRESS, 1, null, 200L * 1024 * 1024 * 1024, null))
+            routesFor(manager, StreamNamespacesService.inMemory()).createStream(new StreamApiRoutes.StreamCreateRequest(ADDRESS, Option.some(1), Option.none(), Option.some(200L * 1024 * 1024 * 1024), Option.none()))
                                                                   .onFailure(cause -> fail("legacy create must succeed: " + cause.message()));
 
             var retention = retentionAfter(manager);

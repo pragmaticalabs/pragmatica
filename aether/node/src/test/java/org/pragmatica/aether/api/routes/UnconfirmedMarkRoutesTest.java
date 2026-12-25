@@ -71,7 +71,7 @@ class UnconfirmedMarkRoutesTest {
     @Test
     void clear_passesTheNodeTheBoundPrincipalAsOperatorTheAttestedInstanceAndForce() {
         var principal = SecurityContext.securityContext("alice-key").unwrap().principal().value();
-        var response = clearAs("alice-key", "core-old", new ClearRequest(" i-42 ", true)).await();
+        var response = clearAs("alice-key", "core-old", new ClearRequest(" i-42 ", Option.some(true))).await();
 
         assertThat(principal).isNotEqualTo("unknown");
         assertThat(calls).containsExactly("core-old|" + principal + "|i-42|true");
@@ -81,7 +81,7 @@ class UnconfirmedMarkRoutesTest {
 
     @Test
     void clear_withNoBoundPrincipal_isAttributedToUnknown_andAnAbsentForceIsOff() {
-        routes().clear("core-old", new ClearRequest("i-42", null)).await();
+        routes().clear("core-old", new ClearRequest("i-42", Option.none())).await();
 
         assertThat(calls).containsExactly("core-old|unknown|i-42|false");
     }
@@ -93,13 +93,13 @@ class UnconfirmedMarkRoutesTest {
         var parsed = mapper.readString("{\"instance\":\"i-42\",\"force\":true}", ClearRequest.class).unwrap();
         var defaulted = mapper.readString("{\"instance\":\"i-42\"}", ClearRequest.class).unwrap();
 
-        assertThat(parsed).isEqualTo(new ClearRequest("i-42", true));
+        assertThat(parsed).isEqualTo(new ClearRequest("i-42", Option.some(true)));
         assertThat(defaulted.force()).as("force is optional").isNull();
     }
 
     @Test
     void clear_withoutAnInstance_is400_andClearsNothing() {
-        for (var request : new ClearRequest[] {new ClearRequest(null, false), new ClearRequest("   ", false)}) {
+        for (var request : new ClearRequest[] {new ClearRequest(null, Option.some(false)), new ClearRequest("   ", Option.some(false))}) {
             var response = routes().clear("core-old", request).await();
 
             assertThat(response.isFailure()).isTrue();
@@ -124,7 +124,7 @@ class UnconfirmedMarkRoutesTest {
     void aLiveNodeRefusal_reachesTheCallerAsTheConflict() {
         refusal = new UnconfirmedClearRefusal.NodeLive(new NodeId("core-old"));
 
-        var response = routes().clear("core-old", new ClearRequest("i-42", false)).await();
+        var response = routes().clear("core-old", new ClearRequest("i-42", Option.some(false))).await();
 
         response.onFailure(cause -> assertThat(cause).isInstanceOf(ManagementServerError.Conflict.class));
         assertThat(response.isFailure()).isTrue();
@@ -136,7 +136,7 @@ class UnconfirmedMarkRoutesTest {
 
         when(node.clusterTopologyManager()).thenReturn(Option.none());
 
-        var response = UnconfirmedMarkRoutes.unconfirmedMarkRoutes(() -> node).clear("core-old", new ClearRequest("i-42", false)).await();
+        var response = UnconfirmedMarkRoutes.unconfirmedMarkRoutes(() -> node).clear("core-old", new ClearRequest("i-42", Option.some(false))).await();
 
         assertThat(response.isFailure()).isTrue();
         response.onFailure(cause -> assertThat(cause).isInstanceOf(ManagementServerError.Conflict.class));

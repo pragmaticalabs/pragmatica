@@ -128,7 +128,7 @@ class ManagementPostClientErrorStatusTest {
         var routes = ApiKeyRoutes.apiKeyRoutes(() -> node(true), Map::of);
 
         try {
-            var body = new ApiKeyRoutes.CreateKeyRequest(null, null, 0L, null, null, null);
+            var body = new ApiKeyRoutes.CreateKeyRequest(null, null, 0L, Option.none(), Option.none(), Option.none());
 
             assertThat(statusOf(routes.routes(), ManagementRoute.CLUSTER_KEYS_CREATE, body)).isEqualTo(HttpStatus.BAD_REQUEST);
         } finally {
@@ -141,7 +141,7 @@ class ManagementPostClientErrorStatusTest {
         var routes = ApiKeyRoutes.apiKeyRoutes(() -> node(true), Map::of);
 
         try {
-            var body = new ApiKeyRoutes.RevokeKeyRequest(true, 0L, "");
+            var body = new ApiKeyRoutes.RevokeKeyRequest(true, 0L, Option.some(""));
 
             assertThat(statusOf(routes.routes(), ManagementRoute.CLUSTER_KEYS_REVOKE, List.of("no-such-key"), body))
                 .isEqualTo(HttpStatus.NOT_FOUND);
@@ -156,7 +156,7 @@ class ManagementPostClientErrorStatusTest {
         var routes = ApiKeyRoutes.apiKeyRoutes(() -> node(true), () -> declared);
 
         try {
-            var body = new ApiKeyRoutes.RevokeKeyRequest(true, 0L, "");
+            var body = new ApiKeyRoutes.RevokeKeyRequest(true, 0L, Option.some(""));
 
             assertThat(statusOf(routes.routes(), ManagementRoute.CLUSTER_KEYS_REVOKE, List.of("config:ops"), body))
                 .isEqualTo(HttpStatus.CONFLICT);

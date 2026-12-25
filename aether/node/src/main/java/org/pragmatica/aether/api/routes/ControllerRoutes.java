@@ -22,7 +22,6 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 
-import static org.pragmatica.lang.Option.option;
 
 
 public final class ControllerRoutes implements RouteSource {
@@ -36,10 +35,10 @@ public final class ControllerRoutes implements RouteSource {
         return new ControllerRoutes(nodeSupplier);
     }
 
-    record ControllerConfigRequest(Double cpuScaleUpThreshold,
-                                   Double cpuScaleDownThreshold,
-                                   Double callRateScaleUpThreshold,
-                                   Long evaluationIntervalMs) {}
+    record ControllerConfigRequest(Option<Double> cpuScaleUpThreshold,
+                                   Option<Double> cpuScaleDownThreshold,
+                                   Option<Double> callRateScaleUpThreshold,
+                                   Option<Long> evaluationIntervalMs) {}
 
     /// Response for `GET /api/controller/decisions` (#425). `clusterCpuContext` is the cluster-average
     /// CPU usage surfaced as honest node-capacity context (never acted on by the autoscaler); each
@@ -139,8 +138,8 @@ public final class ControllerRoutes implements RouteSource {
                : HttpStatus.BAD_REQUEST.with(String.join("; ", refusals)).result();
     }
 
-    private static Option<String> refusal(String field, Object requested, String setting) {
-        return option(requested).map(_ -> field
+    private static Option<String> refusal(String field, Option<?> requested, String setting) {
+        return requested.map(_ -> field
                                          + " is not read by the control loop; use " + setting
                                          + " in the scaling configuration");
     }
