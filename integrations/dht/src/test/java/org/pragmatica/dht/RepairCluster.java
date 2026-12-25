@@ -22,6 +22,7 @@ import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.dht.storage.KeyStamp;
 import org.pragmatica.dht.storage.MemoryStorageEngine;
 import org.pragmatica.dht.storage.StorageEngine;
+import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -45,6 +46,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 
 import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine;
 
@@ -77,12 +79,19 @@ final class RepairCluster {
     /// Page requests delivered before exactly ONE is lost (every later one is delivered); negative: none is lost.
     final AtomicInteger pageRequestsDelivered = new AtomicInteger(-1);
     private final DHTConfig config;
+    private final Function<NodeId, HlcClock> clocks;
 
     record Member(NodeId id, DHTNode node, CountingEngine engine, DHTAntiEntropy antiEntropy,
                   DHTRebalancer rebalancer, DistributedDHTClient client) {}
 
     RepairCluster(DHTConfig config, String... ids) {
+        this(config, HlcClock::hlcClock, ids);
+    }
+
+    /// `clocks` gives each node the HLC that stamps its writes.
+    RepairCluster(DHTConfig config, Function<NodeId, HlcClock> clocks, String... ids) {
         this.config = config;
+        this.clocks = clocks;
 
         for (var id : ids) {
             add(new NodeId(id));
@@ -96,7 +105,7 @@ final class RepairCluster {
 
         allIds(id).forEach(ring::addNode);
 
-        var node = DHTNode.dhtNode(id, engine, ring, config);
+        var node = DHTNode.dhtNode(id, engine, ring, config, clocks.apply(id));
 
         node.useWallClock(clock::get);
         node.useMonotonicClock(monotonic::get);
