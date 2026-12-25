@@ -1495,7 +1495,9 @@ public final class MembershipFsm {
     /// `DownHysteresisMet`) — never a transient transport flap — so this side effect cannot storm.
     @Contract
     private void onDepartingEdge(NodeId id, MembershipEvent cause) {
-        log.info("MembershipFsm member {} entered DEPARTING on {}", id, cause.getClass().getSimpleName());
+        log.info("MembershipFsm member {} entered DEPARTING on {}",
+                 id,
+                 cause.getClass().getSimpleName());
         onEnteredDeparting.accept(id, cause);
     }
 
