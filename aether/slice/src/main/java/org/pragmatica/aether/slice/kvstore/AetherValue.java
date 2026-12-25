@@ -3518,6 +3518,7 @@ public sealed interface AetherValue {
         }
     }
 
+    /// [TransitionFenced] (#4582): a write built from an older state never gives a key back. See [#admitsFrom].
     record ApiKeyValue(String keyId,
                        String keyHash,
                        long createdAt,
@@ -3525,7 +3526,7 @@ public sealed interface AetherValue {
                        String status,
                        long revokedAt,
                        long gracePeriodMs,
-                       String authorizationRole) implements AetherValue {
+                       String authorizationRole) implements AetherValue, TransitionFenced {
         static final String ACTIVE = "ACTIVE";
         static final String REVOKED = "REVOKED";
         static final String EXPIRED = "EXPIRED";
@@ -3580,6 +3581,49 @@ public sealed interface AetherValue {
 
         public boolean isRevoked() {
             return REVOKED.equals(status);
+        }
+
+        private boolean isExpired() {
+            return EXPIRED.equals(status);
+        }
+
+        /// A first write is admitted. A replacement keeps the credential (hash, creation and role, so creating an id
+        /// that exists is refused), never moves the end of validity later, keeps a revocation revoked and lets an
+        /// expired key be revoked only without grace.
+        @Override
+        public boolean admitsFrom(Option<Object> committed) {
+            return committed.filter(ApiKeyValue.class::isInstance)
+                            .map(ApiKeyValue.class::cast)
+                            .map(this::isStepFrom)
+                            .or(true);
+        }
+
+        private boolean isStepFrom(ApiKeyValue committed) {
+            return isSameCredential(committed)
+                   && switch (committed.status) {
+                case ACTIVE -> validUntil() <= committed.validUntil();
+                case REVOKED -> isRevoked() && validUntil() <= committed.validUntil();
+                case EXPIRED -> isExpired() || isRevoked() && gracePeriodMs == 0;
+                case null, default -> false;
+            };
+        }
+
+        private boolean isSameCredential(ApiKeyValue other) {
+            return keyHash.equals(other.keyHash)
+                   && createdAt == other.createdAt
+                   && authorizationRole.equals(other.authorizationRole);
+        }
+
+        /// Nothing removes a key record today; the fence adds no rule for it.
+        @Override
+        public boolean admitsRemoval() {
+            return true;
+        }
+
+        /// Every state is legal for a restore: revoked and expired records are what a backup has to bring back.
+        @Override
+        public Option<Cause> restoreRefusal() {
+            return none();
         }
 
         public boolean isInGracePeriod() {
@@ -3699,7 +3743,7 @@ public sealed interface AetherValue {
                               String consumerId,
                               long assignedAt,
                               Epoch epoch,
-                              long streamIncarnation) implements AetherValue, EpochBearing<Epoch>, AssignmentTokenBearing {
+                              long streamIncarnation) implements AetherValue, ConsumerGroupEntry, EpochBearing<Epoch>, AssignmentTokenBearing {
         @Override
         public Epoch fenceEpoch() {
             return epoch;
@@ -3733,7 +3777,7 @@ public sealed interface AetherValue {
     ///
     /// @param epoch             the clear this tombstone belongs to; strictly newer than every assignment it releases
     /// @param streamIncarnation the committed incarnation of the stream life this tombstone belongs to
-    record ConsumerGroupTombstone(Epoch epoch, long streamIncarnation) implements AetherValue, EpochBearing<Epoch>, AssignmentTokenBearing {
+    record ConsumerGroupTombstone(Epoch epoch, long streamIncarnation) implements AetherValue, ConsumerGroupEntry, EpochBearing<Epoch>, AssignmentTokenBearing {
         @Override
         public Epoch fenceEpoch() {
             return epoch;

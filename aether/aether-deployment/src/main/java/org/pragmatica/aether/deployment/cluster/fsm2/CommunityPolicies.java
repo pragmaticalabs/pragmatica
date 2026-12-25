@@ -57,7 +57,7 @@ public sealed interface CommunityPolicies {
     }
 
     private static Option<ClusterBootstrapConfig> parsedConfig(String toml) {
-        return ClusterBootstrapConfigParser.parse(toml).option();
+        return ClusterBootstrapConfigParser.parseStored(toml).option();
     }
 
     record unused() implements CommunityPolicies {}

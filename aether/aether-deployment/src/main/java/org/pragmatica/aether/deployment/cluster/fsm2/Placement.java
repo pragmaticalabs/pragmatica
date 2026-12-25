@@ -275,14 +275,10 @@ public sealed interface Placement {
                                                List<NodeId> audience,
                                                List<SlicePair> placed) {
         var desired = target.targetInstances();
+        var missing = desired - placed.size() - heldByPendingCores(m, artifact);
 
-        if (placed.size() < desired) {
-            return scaleUp(m,
-                           ctx,
-                           artifact,
-                           audience,
-                           desired - placed.size(),
-                           adjustment(artifact, placed.size(), desired));
+        if (missing > 0) {
+            return scaleUp(m, ctx, artifact, audience, missing, adjustment(artifact, placed.size(), desired));
         }
 
         return placed.size() > desired
@@ -292,6 +288,31 @@ public sealed interface Placement {
                            target.effectiveMinInstances(),
                            adjustment(artifact, placed.size(), desired))
                : m;
+    }
+
+    /// #4509: the live instances on cores whose join is still open ([Liveness#isPending]). They are not placed, but a scale-up leaves their share
+    /// free: a replacement placed now would make the instance a stray once its core answers. The hold ends with the core's answer, the end of its
+    /// join window or its removal. A core that drains holds nothing: it accepts no new work and exits, so its share is placed on a ready peer at
+    /// once. Only the scale-up reads it.
+    private static int heldByPendingCores(ClusterModel m, Artifact artifact) {
+        return (int) Idx.members(m.observedByArtifact, artifact)
+                        .toList()
+                        .stream()
+                        .filter(node -> isPendingCore(m, node))
+                        .flatMap(node -> Rows.current(m,
+                                                      SlicePair.slicePair(node, artifact))
+                                             .stream())
+                        .filter(row -> Rows.isLive(row.state()))
+                        .count();
+    }
+
+    private static boolean isPendingCore(ClusterModel m, NodeId node) {
+        return m.seams.countedCores()
+                      .contains(node)
+               && m.departed.contains(node)
+               && !m.seams.draining()
+                          .contains(node)
+               && Liveness.isPending(m, node);
     }
 
     /// A count that differs from the target is reported and resets the imbalance clock; a matching one may be levelled.

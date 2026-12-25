@@ -17,6 +17,7 @@ import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.UnaryOperator;
 
+import org.pragmatica.lang.utils.Time;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry.ScheduledTask;
 import org.pragmatica.aether.slice.ExecutionMode;
 import org.pragmatica.consensus.topology.MembershipDecision;
@@ -370,11 +371,7 @@ public interface ScheduledTaskManager {
             this.leaderManager = leaderManager;
             this.completionBound = completionBound;
             this.observer = observer;
-            this.claims = new ScheduledTaskClaims(claimStore,
-                                                  self,
-                                                  leaderManager,
-                                                  completionBound,
-                                                  System::currentTimeMillis);
+            this.claims = new ScheduledTaskClaims(claimStore, self, leaderManager, completionBound, Time::millis);
             this.dormant = new Dormant(this);
             this.following = new Following(this);
             this.leading = new Leading(this);
@@ -415,7 +412,7 @@ public interface ScheduledTaskManager {
             private static final int HELD = 1;
             private static final int CLOSED = 2;
 
-            final long startedAt = System.currentTimeMillis();
+            final long startedAt = Time.millis();
             private final AtomicInteger state = new AtomicInteger(OPEN);
             volatile String outcome = "completed";
 
@@ -456,7 +453,7 @@ public interface ScheduledTaskManager {
         void release(ScheduledTaskKey key) {
             Option.option(fires.remove(key)).onPresent(fire -> fire.close(() -> observer.onFireReleased(key,
                                                                                                         fire.startedAt,
-                                                                                                        System.currentTimeMillis() - fire.startedAt,
+                                                                                                        Time.millis() - fire.startedAt,
                                                                                                         fire.outcome)));
             inFlight.remove(key);
         }
@@ -486,7 +483,7 @@ public interface ScheduledTaskManager {
                  .forEach(entry -> entry.getValue()
                                         .close(() -> observer.onFireReleased(entry.getKey(),
                                                                              entry.getValue().startedAt,
-                                                                             System.currentTimeMillis() - entry.getValue().startedAt,
+                                                                             Time.millis() - entry.getValue().startedAt,
                                                                              FIRE_LEADERSHIP_LOST)));
         }
 
@@ -499,7 +496,7 @@ public interface ScheduledTaskManager {
         void tickSkipped(ScheduledTaskKey key) {
             Option.option(fires.get(key)).onPresent(fire -> fire.hold(() -> observer.onFireHeld(key,
                                                                                                 fire.startedAt,
-                                                                                                System.currentTimeMillis() - fire.startedAt)));
+                                                                                                Time.millis() - fire.startedAt)));
         }
 
         void submit(ScheduledTaskStateKey key, ScheduledTaskStateValue value) {
@@ -807,7 +804,7 @@ public interface ScheduledTaskManager {
                 return;
             }
 
-            LongSupplier nextFireAt = () -> System.currentTimeMillis() + interval.millis();
+            LongSupplier nextFireAt = () -> Time.millis() + interval.millis();
 
             fire(ctx, task, nextFireAt).onResultRun(() -> ctx.release(key));
         }
@@ -831,7 +828,7 @@ public interface ScheduledTaskManager {
         private static void recordSkippedOverlap(Context ctx, ScheduledTask task) {
             var key = stateKeyFor(ctx, task);
             var prior = ctx.currentRow(key);
-            var value = ScheduledTaskStateValue.skippedOverlapState(prior, System.currentTimeMillis());
+            var value = ScheduledTaskStateValue.skippedOverlapState(prior, Time.millis());
 
             ctx.submit(key, value);
             // Per tick, so debug: the operator is told once per in-flight fire (ScheduledFireObserver), not once per tick.
@@ -854,7 +851,7 @@ public interface ScheduledTaskManager {
                                                  ScheduledTask task,
                                                  CronExpression cron,
                                                  OwnerLifetime life) {
-            cron.delayUntilNext(Instant.now())
+            cron.delayUntilNext(Time.instant())
                 .onSuccess(delay -> registerCronFire(ctx, key, task, cron, life, delay))
                 .onFailure(cause -> log.warn("Failed to compute next cron fire for task {}: {}",
                                              key,
@@ -922,7 +919,7 @@ public interface ScheduledTaskManager {
         /// matches. `0` on parse failure mirrors the pre-existing warn-only defense-in-depth fallback in
         /// [#startCronTimer] — activation-time validation (`NodeDeploymentState`) is the real gate.
         ///
-        /// **Clock source is NODE-LOCAL (#273 item 3, documented rather than changed).** `Instant.now()`
+        /// **Clock source is NODE-LOCAL (#273 item 3, documented rather than changed).** `Time.instant()`
         /// is this JVM's wall clock, read as UTC by [CronExpression]; there is no cluster clock and the
         /// HLC is not consulted. So an ALL-mode cron fires on each node at that node's own reading of
         /// the boundary — skew between nodes is skew between their fires — and a SINGLE-mode cron uses
@@ -930,7 +927,7 @@ public interface ScheduledTaskManager {
         /// clock that steps across a minute boundary on one node can fire that boundary twice or skip
         /// it once on that node; nothing here detects it.
         private static long nextCronFireAt(CronExpression cron) {
-            var now = Instant.now();
+            var now = Time.instant();
 
             return cron.delayUntilNext(now)
                        .map(delay -> now.toEpochMilli() + delay.millis())
@@ -956,7 +953,7 @@ public interface ScheduledTaskManager {
                                                  ScheduledTask task,
                                                  ScheduledTaskClaims.Ticket ticket,
                                                  LongSupplier nextFireAtSupplier) {
-            var firedAt = System.currentTimeMillis();
+            var firedAt = Time.millis();
             var key = ScheduledTaskKey.scheduledTaskKey(task.configSection(), task.artifact(), task.methodName());
             var invocation = ctx.invoker.invokeAwaitingCompletion(task.artifact(),
                                                                   task.methodName(),

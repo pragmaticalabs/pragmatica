@@ -72,21 +72,27 @@ public record CommunityPolicy(int maxSize,
     }
 
     private static Cause floorRefused(int floor, boolean allowBelowRf) {
-        return new ClusterConfigError.ParseFailed("community_policy.viability_floor must be at least " + (allowBelowRf
-                                                                                                          ? 1
-                                                                                                          : REPLICATION_FACTOR)
-                                                 + " (the replication factor is " + REPLICATION_FACTOR
-                                                 + "; set allow_below_rf = true to lower it), got " + floor);
+        return refused("community_policy.viability_floor must be at least " + (allowBelowRf
+                                                                               ? 1
+                                                                               : REPLICATION_FACTOR)
+                      + " (the replication factor is " + REPLICATION_FACTOR
+                      + "; set allow_below_rf = true to lower it)",
+                       floor);
     }
 
     private static Cause maxSizeRefused(int size, int floor) {
         return new ClusterConfigError.ParseFailed("community_policy.max_size must be between viability_floor (" + floor
                                                  + ") and " + CEILING
-                                                 + ", got " + size);
+                                                 + ", got " + size,
+                                                  "community_policy.max_size must be between viability_floor and " + CEILING);
     }
 
     private static Cause maxCommunitiesRefused(int count) {
-        return new ClusterConfigError.ParseFailed("community_policy.max_communities must be between 1 and " + MAX_COMMUNITIES_LIMIT
-                                                 + ", got " + count);
+        return refused("community_policy.max_communities must be between 1 and " + MAX_COMMUNITIES_LIMIT, count);
+    }
+
+    /// Only the log text repeats the value; the client text ends at the expectation.
+    private static Cause refused(String expectation, int value) {
+        return new ClusterConfigError.ParseFailed(expectation + ", got " + value, expectation);
     }
 }

@@ -23,10 +23,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// The readiness view reaches the FSM as `Option<Set<NodeId>>` (`Seams.ready`), `none` while it has observed nothing. The encoding of the
 /// two states is in `readyUnwired` and `readyWired` only.
 ///
-/// Which production order a case reproduces (`SeamPoller.deliverIfChanged`: a sample reaches the FSM only when it differs from the last
-/// delivered one; a Dormant FSM drops it; the Rebuild snapshot is `SeamPoller.sample()` and does not update that record):
-/// - no sample after a Rebuild: the seams did not change between the poller's last delivery and the Rebuild;
-/// - a sample after a Rebuild with the readiness view still unwired: some other view changed first.
+/// Which production order a case reproduces (the Rebuild snapshot is `SeamPoller.sample()`; the first poll that sees the FSM active delivers a
+/// sample, changed or not, #4509):
+/// - no sample after a Rebuild: the time until that poll;
+/// - a sample after a Rebuild with the readiness view still unwired: that poll, or some other view changed first.
 class UnwiredReadinessTest {
     private static final String OPEN = "placement-audience-empty";
     private static final NodeId W1 = node("worker-1");

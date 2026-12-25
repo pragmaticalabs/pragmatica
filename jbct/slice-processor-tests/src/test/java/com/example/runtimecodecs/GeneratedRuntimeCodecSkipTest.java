@@ -29,7 +29,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 ///
 /// C-4029-5b: a type the runtime does not register gets a generated codec, so the platform enums round-trip.
 /// C-4029-6: a concrete class that is neither a record nor an enum goes to the startup checklist, never an OPAQUE
-/// entry. The load check resolves `ArrayList` through the `List` codec and refuses `UUID`, naming it. An OPAQUE entry
+/// entry. The load check resolves `ArrayList` through the `List` codec and refuses `File`, naming it. An OPAQUE entry
 /// for either one would dispatch back to itself and overflow the stack at the first write.
 ///
 /// `UuidSlice` lives in its own package (`com.example.uuidslice`): the processor allows one slice per package.
@@ -54,13 +54,13 @@ class GeneratedRuntimeCodecSkipTest {
     }
 
     @Test
-    void codec_uuid_refusesTheLoadNamingTheType() {
+    void codec_classWithoutCodec_refusesTheLoadNamingTheType() {
         var slice = UuidSliceFactory.uuidSliceSlice(context())
                                     .await()
                                     .unwrap();
 
         assertThatThrownBy(() -> slice.codec(FrameworkCodecs.frameworkCodecs())).isInstanceOf(IllegalStateException.class)
-                                                                                 .hasMessageContaining("java.util.UUID");
+                                                                                 .hasMessageContaining("java.io.File");
     }
 
     private static SliceCodec loaded(Promise<Slice> slice) {

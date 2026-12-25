@@ -499,7 +499,7 @@ class ClusterDestroyCommand implements Callable<Integer> {
                          + " kept by name in %s), then re-run.%n",
                           clusterName,
                           registry.registryPath(),
-                          BootstrapStatePersistence.AETHER_DIR);
+                          BootstrapStatePersistence.aetherDir());
         System.err.printf("  Check the provider console for its servers before --keep-resources; only if they are already gone: aether"
                          + " cluster destroy --cluster %s --yes --force-undrained --keep-resources%n",
                           clusterName);
