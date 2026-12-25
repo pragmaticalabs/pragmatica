@@ -25,7 +25,7 @@ import static org.pragmatica.aether.management.route.ManagementRoute.NODE_UNCONF
 
 /// #2062: clears ONE unconfirmed-termination mark, by node id, after the operator verified at the provider and terminated the instance by hand.
 /// The cluster refuses (nothing cleared) for a node that shows life, for a node with no mark, and, unless `--force`, while the provider still lists the
-/// node's instance or cannot be asked. Exit codes: 0 cleared, 3 no such mark, 1 any other refusal or failure, 64 (`ExitCode.USAGE`, as `cluster bootstrap`
+/// node's instance or cannot be asked. Exit codes: 0 cleared, 3 no such mark, 1 any other refusal or failure, 2 (`ExitCode.USAGE`, as `cluster bootstrap`
 /// and `cluster destroy` use for their own argument checks) for a missing or blank `--instance`.
 @Command(name = "clear-unconfirmed", description = "Clear the unconfirmed-termination warning of a retired node after you verified and terminated its instance by hand")
 @SuppressWarnings({"JBCT-RET-01", "JBCT-PAT-01"})

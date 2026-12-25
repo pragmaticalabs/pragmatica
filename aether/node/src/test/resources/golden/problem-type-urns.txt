@@ -83,7 +83,7 @@ org.pragmatica.aether.config.cluster.ClusterConfigError$VersionChangeViaApply=ur
 org.pragmatica.aether.config.cluster.ClusterConfigError$VersionConflict=urn:pragmatica:problem:cluster-config-error.version-conflict
 org.pragmatica.aether.config.cluster.ClusterConfigError$unused=urn:pragmatica:problem:cluster-config-error.unused
 
-# root org.pragmatica.aether.deployment.schema.SchemaError (16 leaves)
+# root org.pragmatica.aether.deployment.schema.SchemaError (18 leaves)
 org.pragmatica.aether.deployment.schema.SchemaError$BaselineConflict=urn:pragmatica:problem:schema-error.baseline-conflict
 org.pragmatica.aether.deployment.schema.SchemaError$BaselineOverInFlightMigration=urn:pragmatica:problem:schema-error.baseline-over-in-flight-migration
 org.pragmatica.aether.deployment.schema.SchemaError$BaselineTimedOut=urn:pragmatica:problem:schema-error.baseline-timed-out
@@ -98,6 +98,8 @@ org.pragmatica.aether.deployment.schema.SchemaError$MigrationSetUnavailable=urn:
 org.pragmatica.aether.deployment.schema.SchemaError$OrchestratorStopped=urn:pragmatica:problem:schema-error.orchestrator-stopped
 org.pragmatica.aether.deployment.schema.SchemaError$PhysicalDatasourceOwnershipConflict=urn:pragmatica:problem:schema-error.physical-datasource-ownership-conflict
 org.pragmatica.aether.deployment.schema.SchemaError$RepublishWouldReapply=urn:pragmatica:problem:schema-error.republish-would-reapply
+org.pragmatica.aether.deployment.schema.SchemaError$SchemaRecordMoved=urn:pragmatica:problem:schema-error.schema-record-moved
+org.pragmatica.aether.deployment.schema.SchemaError$SchemaRecordNotWritten=urn:pragmatica:problem:schema-error.schema-record-not-written
 org.pragmatica.aether.deployment.schema.SchemaError$UndoNotAvailable=urn:pragmatica:problem:schema-error.undo-not-available
 org.pragmatica.aether.deployment.schema.SchemaError$UndoTimedOut=urn:pragmatica:problem:schema-error.undo-timed-out
 

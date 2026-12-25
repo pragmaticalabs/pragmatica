@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.concurrent.Callable;
 
 import org.pragmatica.aether.cli.AetherCli;
+import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
 import org.pragmatica.aether.cli.OutputOptions;
 import org.pragmatica.lang.Contract;
@@ -79,7 +80,7 @@ public class DeployCommand implements Callable<Integer> {
         if (coordinates == null) {
             CommandLine.usage(this, System.out);
 
-            return 0;
+            return ExitCode.SUCCESS;
         }
 
         parent.announceEndpoint();
