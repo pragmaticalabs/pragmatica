@@ -139,7 +139,8 @@ class ClusterTopologyManagerMarkAnswersTest {
     private void manageWithin(long windowMillis) {
         ctm = newCtm(windowMillis);
         ctm.setRetirementRefusal(_ -> refusal.get());
-        ctm.setOperatorWarningSink(OperatorWarningSink.handingOffTo(events::add));
+        // Delivered on the calling thread: the production hand-off runs its own thread, which the controlled clock cannot wait for.
+        ctm.setOperatorWarningSink(events::add);
         ctm.setHierarchyStateWriter(HierarchyStateWriter.hierarchyStateWriter(() -> Option.some(new LeaderValue(SELF, 1)),
                                                                               _ -> Option.none(),
                                                                               this::apply));
