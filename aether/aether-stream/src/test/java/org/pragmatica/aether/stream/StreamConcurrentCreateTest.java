@@ -47,7 +47,7 @@ import static org.pragmatica.aether.stream.StreamPartitionManager.streamPartitio
 /// #4334: another node's write of the same stream config, minted later than this node's create, commits first, so the applier
 /// refuses this create by its stamp. Invariant pinned here: the create then answers from the committed config, as it did when the
 /// life fence judged the late create: another life is a duplicate create, its own life is a success, and a removal is neither.
-/// A removal refused the same way is made again from the committed state (#4460): after a destroy the config is gone unless another life committed.
+/// A removal refused the same way is made again from the committed state (#4334): after a destroy the config is gone unless another life committed.
 /// The fixture is a real [KVStore], whose own applier judges both batches.
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class StreamConcurrentCreateTest {
@@ -149,7 +149,7 @@ class StreamConcurrentCreateTest {
         assertThat(committedLife()).isEqualTo(-1L);
     }
 
-    /// #4460: a node that never applied the config learns the destroyed life from the committed state, not from its own.
+    /// #4334: a node that never applied the config learns the destroyed life from the committed state, not from its own.
     @Test
     void destroyUnmaterialized_removesTheCommittedLife_whenItsNewerRepublishCommittedFirst_andThisNodeNeverAppliedIt() {
         createOwnLife();
@@ -161,7 +161,7 @@ class StreamConcurrentCreateTest {
         assertThat(committedLife()).isEqualTo(-1L);
     }
 
-    /// #4460: the pointers of an entity log go in the submission of its config (#1657), so a newer pointer refuses the config removal too.
+    /// #4334: the pointers of an entity log go in the submission of its config (#1657), so a newer pointer refuses the config removal too.
     @Test
     void destroyUnmaterialized_removesTheConfig_whenANewerPointerCommittedFirst_andThisNodeNeverAppliedIt() {
         createLife(ENTITY_LOG);
