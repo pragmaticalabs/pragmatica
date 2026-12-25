@@ -123,7 +123,9 @@ class ScheduledTaskRoutesInjectTest {
             assertTrue(result.isFailure(), () -> "a fire whose callee failed must not read as executed: " + result);
             assertTrue(node.commands.stream()
                                     .flatMap(List::stream)
-                                    .noneMatch(command -> String.valueOf(command).contains("totalExecutions=1")),
+                                    .noneMatch(command -> command instanceof KVCommand.Put<?, ?> put
+                                                          && put.value() instanceof ScheduledTaskStateValue state
+                                                          && state.totalExecutions() == 1),
                        () -> "no success state may be written: " + node.commands);
         }
 
