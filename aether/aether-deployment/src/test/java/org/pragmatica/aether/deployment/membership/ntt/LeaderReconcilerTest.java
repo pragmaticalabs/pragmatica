@@ -5355,6 +5355,58 @@ class LeaderReconcilerTest {
         }
     }
 
+    /// #1055, open half: a surplus drain does not start while a replacement is in flight or a member is suspected. Every candidate is past
+    /// the drain-safety grace, so the age shield does not decide these cases.
+    @Nested
+    class DrainWhileUnsettled {
+        @Test
+        void surplusDrain_replacementInFlight_isNotStarted() {
+            configuredCoreCount.set(5);
+            seedClusterWithPeers(PEER_A, PEER_B, PEER_C, PEER_D);
+            reconciler.activate();
+            scheduler.tasksByDelay(EXPECTED_ACTIVATION_DELAY).getFirst().runIfLive();
+            removePeers(PEER_D);
+            triggerAndFireReconcile();
+            advancePastProvisioningGates();
+            triggerAndFireReconcile();
+            assertThat(reconciler.inFlightProvisioningCount()).as("one replacement in flight").isEqualTo(1);
+            assertThat(ctm.drainNodeCalls()).isEmpty();
+
+            // The operator lowers the target: 4 confirmed mature members against 3, the replacement still unjoined.
+            configuredCoreCount.set(3);
+            triggerAndFireReconcile();
+
+            assertThat(reconciler.inFlightProvisioningCount()).as("the replacement is still in flight").isEqualTo(1);
+            assertThat(ctm.drainNodeCalls()).as("no surplus drain while a replacement is in flight (#1055)").isEmpty();
+        }
+
+        @Test
+        void surplusDrain_memberSuspected_isNotStarted() {
+            configuredCoreCount.set(3);
+            seedClusterWithPeers(PEER_A, PEER_B, PEER_C);
+            membershipFsm.onSwimSuspect(PEER_C, fsmIncarnation.getAndIncrement());
+            assertThat(membershipFsm.memberStates()).containsEntry(PEER_C, "Suspect");
+            assertThat(membershipFsm.coreCountedMembers()).as("a suspected member still counts").hasSize(4);
+
+            reconciler.activate();
+            scheduler.tasksByDelay(EXPECTED_ACTIVATION_DELAY).getFirst().runIfLive();
+
+            assertThat(ctm.drainNodeCalls()).as("no surplus drain while a member is suspected (#1055)").isEmpty();
+        }
+
+        /// Control: the same fixture with nothing in flight and nobody suspected drains its one surplus member.
+        @Test
+        void surplusDrain_settledMembership_isStarted() {
+            configuredCoreCount.set(3);
+            seedClusterWithPeers(PEER_A, PEER_B, PEER_C);
+
+            reconciler.activate();
+            scheduler.tasksByDelay(EXPECTED_ACTIVATION_DELAY).getFirst().runIfLive();
+
+            assertThat(ctm.drainNodeCalls()).hasSize(1);
+        }
+    }
+
     @Nested
     class DrainSafetyFloor {
         /// Defect 1 (double-count): a freshly provisioned replacement appears in BOTH the

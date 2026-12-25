@@ -6,6 +6,7 @@
 package org.pragmatica.aether.node.assembly;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Supplier;
@@ -18,6 +19,7 @@ import org.pragmatica.aether.deployment.cluster.DrainReason;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementIndex;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.deployment.membership.ntt.LeaderReconciler;
+import org.pragmatica.aether.slice.generation.HealthHint;
 import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -75,6 +77,16 @@ class CoreRetirementWiringTest {
                                         boolean leaderNode,
                                         DeploymentMap deployments,
                                         SurplusRefusals refusals) {
+        return retire(topology, reconciler, leaderNode, deployments, refusals, Map.of());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Promise<Unit> retire(ClusterTopologyManager topology,
+                                        Supplier<LeaderReconciler> reconciler,
+                                        boolean leaderNode,
+                                        DeploymentMap deployments,
+                                        SurplusRefusals refusals,
+                                        Map<NodeId, HealthHint> suspected) {
         var cluster = (RabiaNode<KVCommand<AetherKey>>) mock(RabiaNode.class);
         var leader = mock(LeaderManager.class);
 
@@ -95,6 +107,7 @@ class CoreRetirementWiringTest {
         var fsm = mock(MembershipFsm.class);
 
         when(fsm.coreCountedMembers()).thenReturn(Set.of(VOTER_A, VOTER_B, YOUNG, MATURE, HOSTING));
+        when(fsm.healthHints()).thenReturn(suspected);
 
         var replacements = mock(NodeReplacementIndex.class);
 
@@ -145,6 +158,33 @@ class CoreRetirementWiringTest {
         retire(topology, () -> reconciler).await();
 
         verify(topology).drainNode(MATURE, DrainReason.OVERPROVISION_SCALE_DOWN);
+    }
+
+    /// #1055, open half: the second surplus-trim site obeys the same rule as the reconciler's surplus drain.
+    @Test
+    void retireExcludedCores_replacementInFlight_drainsNothing() {
+        var topology = topology();
+        var reconciler = reconcilerWhereYoungIsInsideTheGrace();
+
+        when(reconciler.inFlightProvisioningCount()).thenReturn(1);
+        retire(topology, () -> reconciler).await();
+
+        verify(topology, never()).drainNode(any(), any());
+    }
+
+    @Test
+    void retireExcludedCores_memberSuspected_drainsNothing() {
+        var topology = topology();
+        var reconciler = reconcilerWhereYoungIsInsideTheGrace();
+
+        retire(topology,
+               () -> reconciler,
+               true,
+               DeploymentMap.deploymentMap(),
+               SurplusRefusals.surplusRefusals((_, _) -> {}),
+               Map.of(VOTER_B, HealthHint.SUSPECTED)).await();
+
+        verify(topology, never()).drainNode(any(), any());
     }
 
     /// #3358: the production path hands the excluded cores it derived to the hold. With auto-heal disabled (the hold answers held) the
