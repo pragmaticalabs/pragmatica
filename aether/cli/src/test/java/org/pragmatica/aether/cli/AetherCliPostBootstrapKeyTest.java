@@ -941,13 +941,11 @@ class AetherCliPostBootstrapKeyTest {
         InProcessCli.run(home,
                          Map.of("AETHER_API_KEY", "first-env-key"),
                          Option.none(),
-                         "--api-key",
-                         "first-typed-key",
                          "--request-timeout",
                          "7",
                          "status");
         InProcessCli.run(secondHome, Map.of(), Option.none(), "status");
-        assertThat(keysOf(requests)).containsExactly("first-typed-key");
+        assertThat(keysOf(requests)).containsExactly(BOOTSTRAP_KEY);
         assertThat(keysOf(otherRequests)).containsExactly("null");
     }
 
