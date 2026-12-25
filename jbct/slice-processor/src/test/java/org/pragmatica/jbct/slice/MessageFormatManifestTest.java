@@ -18,6 +18,7 @@ import com.google.testing.compile.CompilationSubject;
 import com.google.testing.compile.JavaFileObjects;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.serialization.MessageFormat;
+import org.pragmatica.serialization.SliceCodec;
 
 import static com.google.testing.compile.Compiler.javac;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -30,6 +31,7 @@ class MessageFormatManifestTest {
     private static final String KIND = "public enum Kind { NEW, OLD, UNKNOWN }";
     private static final String PAY = "public sealed interface Pay { record Card(String no) implements Pay {} record Cash(int sum) implements Pay {} }";
     private static final String ORDER = "public record Order(String from, String to, java.util.List<Item> items, Kind kind, Pay pay) {}";
+    private static final String LEAF = "public record Leaf(int amount) {}";
 
     @Test
     void everyBinding_carriesTheFormatOfItsMessageType() throws IOException {
@@ -124,6 +126,128 @@ class MessageFormatManifestTest {
         assertThat(warnings(ORDER, ITEM, KIND, PAY)).noneMatch(warning -> warning.contains("is not detected"));
     }
 
+    @Test
+    void fingerprint_changes_whenVariantComponentsExchangeTypeVariables() throws IOException {
+        var order = "public record Order(Both<String, Integer> body) {}";
+        var both = "public sealed interface Both<K, V> { record Pair<K, V>(java.util.List<%s> first, java.util.List<%s> second) implements Both<K, V> {} }";
+        var format = format(manifest(order, both.formatted("K", "V")), "publish.topic.0.");
+
+        assertThat(format.lines()).contains("VARIANTS sample.Both<java.lang.String,java.lang.Integer> sample.Both.Pair<java.lang.String,java.lang.Integer>",
+                                            "SHAPE sample.Both.Pair<java.lang.String,java.lang.Integer> (first:java.util.List<java.lang.String>,second:java.util.List<java.lang.Integer>)");
+        assertThat(format.fingerprint()).isNotEqualTo(fingerprint(order, both.formatted("V", "K")));
+    }
+
+    @Test
+    void fingerprint_changes_whenVariantBindsParentArgumentDifferently() throws IOException {
+        var order = "public record Order(Body<java.util.List<String>> body) {}";
+        var body = "public sealed interface Body<T> permits Part {}";
+        var part = "public record Part<K>(java.util.List<K> items) implements Body<%s> {}";
+
+        assertThat(fingerprint(order, body, part.formatted("K"))).isNotEqualTo(fingerprint(order, body, part.formatted("java.util.List<K>")));
+    }
+
+    @Test
+    void build_warnsAboutVariantTypeVariable_theSealedTypeDoesNotBind() throws IOException {
+        var order = "public record Order(Body body) {}";
+        var body = "public sealed interface Body { record Part<T>(java.util.List<T> items) implements Body {} }";
+
+        assertThat(warnings(order, body)).contains("Slice Orders: topic 'orders': a change in Order.body.items is not detected: a value of any class can be there.");
+        assertThat(format(manifest(order, body), "publish.topic.0.").lines()).contains("SHAPE sample.Body.Part<?> (items:java.util.List<?>)");
+    }
+
+    @Test
+    void build_warnsAboutTheCauseOfResult() {
+        assertThat(warnings("public record Order(org.pragmatica.lang.Result<Leaf> outcome) {}", LEAF))
+            .contains("Slice Orders: topic 'orders': a change in Order.outcome is not detected: the cause of a failure is written by its own class.");
+    }
+
+    @Test
+    void build_warnsAboutSupertypeWithoutTypeArguments() {
+        assertThat(warnings("public record Order(Items items) {}", "public final class Items extends java.util.ArrayList {}"))
+            .contains("Slice Orders: topic 'orders': a change in Order.items is not detected: its supertype java.util.ArrayList is used without type arguments.");
+    }
+
+    @Test
+    void build_isSilent_whenTheRawSupertypeHoldsNoContent() {
+        assertThat(warnings("public record Order(Items items) {}",
+                            LEAF,
+                            "public final class Items extends java.util.ArrayList<Leaf> implements Comparable { public int compareTo(Object other) { return 0; } }")).isEmpty();
+    }
+
+    @Test
+    void build_warnsAboutConcreteSealedClass() {
+        assertThat(warnings("public record Order(Base base) {}", "public sealed class Base permits Derived {}", "public final class Derived extends Base {}"))
+            .contains("Slice Orders: topic 'orders': a change in Order.base is not detected: the codec of sample.Base is written by hand.",
+                      "Slice Orders: topic 'orders': a change in Order.base is not detected: the codec of sample.Derived is written by hand.");
+    }
+
+    @Test
+    void build_reportsEveryReason_ofOneComponent() {
+        assertThat(warnings("public record Order(java.util.Map<org.pragmatica.lang.vo.Money, Object> prices) {}"))
+            .contains("Slice Orders: topic 'orders': a change in Order.prices is not detected: org.pragmatica.lang.vo.Money is written by the runtime's own codec.",
+                      "Slice Orders: topic 'orders': a change in Order.prices is not detected: a value of any class can be there.");
+    }
+
+    @Test
+    void build_warnsAboutRawTypeLowerBoundArrayAndPatch() {
+        assertThat(warnings("public record Order(java.util.List raw, java.util.List<? super Leaf> lower, Leaf[] array, org.pragmatica.lang.Patch<Leaf> patch) {}", LEAF))
+            .contains("Slice Orders: topic 'orders': a change in Order.raw is not detected: it is used without type arguments.",
+                      "Slice Orders: topic 'orders': a change in Order.lower is not detected: a value of any class can be there.",
+                      "Slice Orders: topic 'orders': a change in Order.array is not detected: no codec is generated for it.",
+                      "Slice Orders: topic 'orders': a change in Order.patch is not detected: no codec is generated for it.");
+    }
+
+    @Test
+    void subtypeOfRegisteredType_isNamedWithTheTypeItIsWrittenAs() throws IOException {
+        var order = "public record Order(Items items) {}";
+        var items = "public final class Items extends java.util.%s<Leaf> {}";
+        var format = format(manifest(order, LEAF, items.formatted("ArrayList")), "publish.topic.0.");
+
+        assertThat(format.lines()).contains("AS sample.Items java.util.List<sample.Leaf>");
+        assertThat(format.fingerprint()).isNotEqualTo(fingerprint(order, LEAF, items.formatted("HashSet")));
+    }
+
+    @Test
+    void tagLine_carriesTheTagTheCodecWrites() throws IOException {
+        var email = "org.pragmatica.lang.vo.Email";
+
+        assertThat(format(manifest("public record Order(" + email + " contact) {}"), "publish.topic.0.").lines())
+            .contains("TAG " + email + " " + SliceCodec.deterministicTag(email));
+    }
+
+    @Test
+    void byteArrayStream_carriesOneFormatOnBothSides() throws IOException {
+        var manifest = manifest(compileSlice("""
+            @OnFeed org.pragmatica.lang.Promise<org.pragmatica.lang.Unit> onFeed(byte[] event);
+            static Orders orders(@Feed org.pragmatica.aether.slice.StreamPublisher<byte[]> feed) { return null; }
+            """));
+
+        assertThat(format(manifest, "stream.publisher.0.").lines()).containsExactly("ROOT byte[]");
+        assertThat(format(manifest, "reactive.0.")).isEqualTo(format(manifest, "stream.publisher.0."));
+    }
+
+    @Test
+    void primitiveStreamEvent_carriesTheFormatOfItsBox() throws IOException {
+        var manifest = manifest(compileSlice("""
+            @OnFeed org.pragmatica.lang.Promise<org.pragmatica.lang.Unit> onFeed(int event);
+            static Orders orders(@Feed org.pragmatica.aether.slice.StreamPublisher<Integer> feed) { return null; }
+            """));
+
+        assertThat(format(manifest, "reactive.0.")).isEqualTo(format(manifest, "stream.publisher.0."));
+    }
+
+    @Test
+    void build_warnsAboutPublisherWithoutTypeArgument() throws IOException {
+        var compilation = compileSlice("""
+            @OnFeed org.pragmatica.lang.Promise<org.pragmatica.lang.Unit> onFeed(byte[] event);
+            static Orders orders(@Topic org.pragmatica.aether.slice.Publisher topic, @Feed org.pragmatica.aether.slice.StreamPublisher feed) { return null; }
+            """);
+
+        assertThat(warnings(compilation)).containsExactlyInAnyOrder("Slice Orders: topic 'orders': a change in the message type is not detected: a value of any class can be there.",
+                                                                    "Slice Orders: stream 'feed': a change in the message type is not detected: a value of any class can be there.");
+        assertThat(format(manifest(compilation), "publish.topic.0.").lines()).containsExactly("ROOT ?");
+    }
+
     private static MessageFormat format(Properties manifest, String prefix) {
         return MessageFormat.storedFormat(manifest.getProperty(prefix + "format.fingerprint"),
                                           manifest.getProperty(prefix + "format.lines"))
@@ -135,16 +259,23 @@ class MessageFormatManifestTest {
     }
 
     private static List<String> warnings(String... types) {
-        return compile(types).diagnostics()
-                             .stream()
-                             .filter(diagnostic -> diagnostic.getKind() == Diagnostic.Kind.WARNING)
-                             .map(diagnostic -> diagnostic.getMessage(Locale.ROOT))
-                             .filter(message -> message.contains("a change in"))
-                             .toList();
+        return warnings(compile(types));
+    }
+
+    private static List<String> warnings(Compilation compilation) {
+        return compilation.diagnostics()
+                          .stream()
+                          .filter(diagnostic -> diagnostic.getKind() == Diagnostic.Kind.WARNING)
+                          .map(diagnostic -> diagnostic.getMessage(Locale.ROOT))
+                          .filter(message -> message.contains("a change in"))
+                          .toList();
     }
 
     private static Properties manifest(String... types) throws IOException {
-        var compilation = compile(types);
+        return manifest(compile(types));
+    }
+
+    private static Properties manifest(Compilation compilation) throws IOException {
         var properties = new Properties();
 
         CompilationSubject.assertThat(compilation).succeeded();
@@ -157,10 +288,20 @@ class MessageFormatManifestTest {
     }
 
     private static Compilation compile(String... types) {
+        return compileSlice("""
+            @OnOrder org.pragmatica.lang.Promise<org.pragmatica.lang.Unit> onOrder(Order order);
+            @OnFeed org.pragmatica.lang.Promise<org.pragmatica.lang.Unit> onFeed(Order order);
+            static Orders orders(@Topic org.pragmatica.aether.slice.Publisher<Order> topic,
+                                 @Feed org.pragmatica.aether.slice.StreamPublisher<Order> feed,
+                                 @Look org.pragmatica.aether.slice.StreamAccess<Order> look) { return null; }
+            """, types);
+    }
+
+    private static Compilation compileSlice(String members, String... types) {
         var sources = new ArrayList<JavaFileObject>();
 
         for (var type : types) {
-            sources.add(source(type.replaceFirst("^public (sealed interface|final class|record|enum) (\\w+).*$", "$2"), type));
+            sources.add(source(type.replaceFirst("^public (sealed interface|sealed class|final class|record|enum) (\\w+).*$", "$2"), type));
         }
 
         sources.add(qualifier("Topic", "Publisher", "orders"));
@@ -168,17 +309,7 @@ class MessageFormatManifestTest {
         sources.add(qualifier("Look", "StreamAccess", "feed"));
         sources.add(handler("OnOrder", "Subscriber", "orders"));
         sources.add(handler("OnFeed", "StreamSubscriber", "feed"));
-        sources.add(source("Orders",
-                           """
-            @org.pragmatica.aether.slice.annotation.Slice
-            public interface Orders {
-                @OnOrder org.pragmatica.lang.Promise<org.pragmatica.lang.Unit> onOrder(Order order);
-                @OnFeed org.pragmatica.lang.Promise<org.pragmatica.lang.Unit> onFeed(Order order);
-                static Orders orders(@Topic org.pragmatica.aether.slice.Publisher<Order> topic,
-                                     @Feed org.pragmatica.aether.slice.StreamPublisher<Order> feed,
-                                     @Look org.pragmatica.aether.slice.StreamAccess<Order> look) { return null; }
-            }
-            """));
+        sources.add(source("Orders", "@org.pragmatica.aether.slice.annotation.Slice\npublic interface Orders {\n" + members + "}\n"));
 
         return javac().withProcessors(new SliceProcessor()).compile(sources);
     }
