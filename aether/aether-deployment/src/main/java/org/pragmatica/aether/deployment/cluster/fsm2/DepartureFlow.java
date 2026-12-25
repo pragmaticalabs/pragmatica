@@ -826,7 +826,8 @@ public sealed interface DepartureFlow {
     /// The observed slice rows are swept by the same code (#3374): a worker that still ran could write one after C17b removed its record. A
     /// live worker keeps them by its committed WORKER directive (`isPlacementNode`), not by the want of a record. The further conditions for
     /// them leave work to others or leave it undone: a recorded node is left to its departure (C17b), a held or joined node is left alone,
-    /// and so is a core, counted or not: a core that is merely away keeps its rows.
+    /// and so is a core, counted or not: a core that is merely away keeps its rows. A worker the leader's alive view lists keeps them too,
+    /// directive or not: it still runs the instance, and the slice floor of a drain counts it by this row. A dead one is not in that view.
     static ClusterModel sweepStaleRows(ClusterModel m, Ctx ctx) {
         return m.seams.coreView()
                       .isEmpty()
@@ -863,7 +864,14 @@ public sealed interface DepartureFlow {
         return ! m.records.containsKey(node)
                && !m.joined.contains(node)
                && !Holds.isHeld(m, ctx, node)
+               && !isLocallyAlive(m, node)
                && Absence.classOf(m, ctx, node) != Absence.NodeClass.CORE;
+    }
+
+    private static boolean isLocallyAlive(ClusterModel m, NodeId node) {
+        return m.seams.localAlive()
+                      .filter(alive -> alive.contains(node))
+                      .isPresent();
     }
 
     private static boolean isStaleRowNode(ClusterModel m, NodeId node) {

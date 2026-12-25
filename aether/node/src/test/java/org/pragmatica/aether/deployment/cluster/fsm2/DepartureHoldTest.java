@@ -458,4 +458,27 @@ class DepartureHoldTest {
         assertThat(w.present(unknown)).as("control: the sweep ran").isFalse();
         assertThat(w.present(away)).as("the core's row stays").isTrue();
     }
+
+    // Red when: the sweep takes the row of a live worker that has no directive and no record, and a drain of the only host of a slice then
+    // finds no host to keep.
+    @Test
+    void rowOfALiveWorkerWithoutADirective_isNotSwept_untilTheWorkerIsNoLongerAlive() {
+        var worker = node("worker-9");
+        var observed = new SliceObservedKey(worker, ORDERS);
+        var gone = new SliceObservedKey(node("worker-8"), ORDERS);
+        var w = MbWorld.worldWithSeedCores(Set.of(CORE_1),
+                                           CORE_1)
+                       .seams(seams -> seams.withCoreView(Option.some(Set.of(CORE_1)))
+                                            .withLocalAlive(Option.some(Set.of(CORE_1, worker))))
+                       .activate();
+
+        w.h.seed(observed, row(SliceObservedState.ACTIVE, 1L, gen(1L), process(9L)));
+        w.h.seed(gone, row(SliceObservedState.ACTIVE, 1L, gen(1L), process(8L)));
+        w.h.advanceBySeconds(6L);
+        assertThat(w.present(gone)).as("control: the sweep ran").isFalse();
+        assertThat(w.present(observed)).as("the live worker's row stays").isTrue();
+        w.refreshSeams(seams -> seams.withLocalAlive(Option.some(Set.of(CORE_1))));
+        w.h.advanceBySeconds(6L);
+        assertThat(w.present(observed)).as("swept once the worker is gone").isFalse();
+    }
 }
