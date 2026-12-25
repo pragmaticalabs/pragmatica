@@ -1626,8 +1626,8 @@ class CrossBlueprintDependencyTest {
     }
 
     /// The write of 3.0.0 is in flight while 1.0.0 deploys, and commits between the read and the write of the start of 2.1.0, which adds STOCK.
-    /// 3.0.0 was read before its application owned a target, so the two share none. Red when: the deadline of 3.0.0 removes
-    /// the target of a slice that is in a rolling update.
+    /// 3.0.0 was read before its application owned a target, so the two share none. Red when: 3.0.0, which the rollout overtook, takes the
+    /// target of a slice that is in the rolling update, or its deadline removes it.
     @Test
     void publishInFlight_whileARolloutOfAnotherVersionStarts_itsDeadlineRemovesNoTargetOfTheRollout() throws IOException {
         var started = startOfShopWithStockBesideThePublishOfV3();
@@ -1635,10 +1635,16 @@ class CrossBlueprintDependencyTest {
         h.drain();
         h.advanceBySeconds(60);
         assertThat(target(STOCK).isPresent()).as("control: STOCK has a target").isTrue();
+        h.advanceBySeconds(5 * 60);
+        assertThat(applyOf(SHOP_V3).isPresent()).as("control: the apply of 3.0.0 is open").isTrue();
+        assertThat(targetOf(STOCK)).as("after the bound of the re-send").isEqualTo(Option.some(STOCK_V2.version()));
         h.advanceBySeconds(16 * 60);
 
+        var state = "target of STOCK, 3.0.0 is " + outcomeOf(SHOP_V3).map(DeploymentOutcomeValue::status);
+
         assertThat(rolloutActive(started)).as("control: the rollout is active").isTrue();
-        assertThat(target(STOCK)).as("target of STOCK, 3.0.0 is " + outcomeOf(SHOP_V3).map(DeploymentOutcomeValue::status)).isNotEqualTo(Option.none());
+        assertThat(targetOf(STOCK)).as(state).isEqualTo(Option.some(STOCK_V2.version()));
+        assertThat(ownerOf(STOCK)).as(state).isEqualTo(Option.some(blueprintId(SHOP_WITH_STOCK)));
         assertThat(storedSlices(SHOP_WITH_STOCK)).containsExactly(ORDERS_V2, STOCK_V2);
     }
 

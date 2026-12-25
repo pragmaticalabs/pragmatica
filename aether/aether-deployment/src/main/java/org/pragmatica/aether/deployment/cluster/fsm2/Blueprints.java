@@ -890,7 +890,9 @@ public sealed interface Blueprints {
     /// A target put that has not committed is watched. Once the artifact has waited for the bound, the operator is told
     /// once, and the put is re-submitted at most once per bound while the blueprint is still desired (6.2: 1 per 2 min).
     /// A put whose target committed, or whose blueprint is gone, is forgotten and the wait ends. So is a put over a target that committed
-    /// meanwhile and that its blueprint may not change: a re-send expects the target the mirror holds now, so it would replace it.
+    /// meanwhile and that its blueprint may not change: a re-send expects the target the mirror holds now, so it would replace it. For the same
+    /// reason a put whose blueprint a later publish or rollout overtook ([#overtaker]) is forgotten (#4395): it would take the slice from the
+    /// version that runs, and the end of the overtaken apply would then remove the target.
     static ClusterModel sweepAwaited(ClusterModel m, Ctx ctx) {
         var bound = ctx.settings().timing().awaitedTarget();
 
@@ -926,6 +928,10 @@ public sealed interface Blueprints {
 
         if (!ownerMayWriteTarget(m, base, pending)) {
             return forgetPending(m, ctx, artifact, "the committed target does not name its blueprint");
+        }
+
+        if (ownerOvertaken(m, base, pending)) {
+            return forgetPending(m, ctx, artifact, "a later version of its blueprint took the slice over");
         }
 
         var existing = m.awaitedTargets.get(artifact).or(new AwaitedTarget(ctx.nowMs(), false, ctx.nowMs()));
@@ -996,6 +1002,12 @@ public sealed interface Blueprints {
     private static boolean ownerMayWriteTarget(ClusterModel m, ArtifactBase base, SliceTargetValue pending) {
         return m.blueprints.get(pending.owningBlueprint())
                            .filter(value -> mayWriteTarget(m, value, base))
+                           .isPresent();
+    }
+
+    private static boolean ownerOvertaken(ClusterModel m, ArtifactBase base, SliceTargetValue pending) {
+        return m.blueprints.get(pending.owningBlueprint())
+                           .flatMap(value -> overtaker(m, value, base))
                            .isPresent();
     }
 
