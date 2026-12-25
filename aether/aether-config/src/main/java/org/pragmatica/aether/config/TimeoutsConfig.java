@@ -4,6 +4,7 @@
 package org.pragmatica.aether.config;
 
 import org.pragmatica.aether.environment.AutoHealConfig;
+import org.pragmatica.consensus.net.ReadmitGrace;
 import org.pragmatica.lang.io.TimeSpan;
 
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -176,14 +177,18 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
                                        timeSpan(30).seconds());
         }
 
-        /// How long after a worker lost the core it may still run (#3374): `coreAbsence`, the ping that was under way when the core went
-        /// silent, one tick of the detector that notices (it checks once per `pingInterval`), and the grace its drain gets. The one
+        /// How long after a worker lost the core its fence fires at the latest (#3374): `coreAbsence`, the ping that was under way when the
+        /// core went silent, and one tick of the detector that notices (it checks once per `pingInterval`).
+        public TimeSpan latestFence() {
+            return coreAbsence.plus(pingInterval)
+                              .plus(pingInterval);
+        }
+
+        /// How long after a worker lost the core it may still run (#3374): [#latestFence] and the grace its drain gets. The one
         /// definition: the leader holds the slots of a worker declared Dead for this long, 17 s at the defaults. It bounds a process that
         /// runs; one paused for longer (a stopped VM) is outside it.
         public TimeSpan workerStopBound() {
-            return coreAbsence.plus(pingInterval)
-                              .plus(pingInterval)
-                              .plus(CORE_ABSENCE_DRAIN_GRACE);
+            return latestFence().plus(CORE_ABSENCE_DRAIN_GRACE);
         }
 
         /// The #590 ordering invariant as a predicate, so the one comparison that matters lives beside
@@ -193,6 +198,13 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
         /// the rest.
         public boolean absenceWindowsOrdered() {
             return workerStopBound().nanos() < communityAbsence.nanos();
+        }
+
+        /// Whether a worker the cores removed has fenced itself before a core accepts its connection again ([ReadmitGrace#FLOOR], #3374).
+        /// If not, it hears a core in time, its fence never fires, and it runs beside its replacement without an end. Strictly less: equal
+        /// deadlines race. Reported by `ConfigValidator`, like [#absenceWindowsOrdered].
+        public boolean fencedBeforeReadmission() {
+            return latestFence().nanos() < ReadmitGrace.FLOOR.nanos();
         }
     }
 
