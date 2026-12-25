@@ -8,8 +8,8 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// Wiring pins for four statements of the node assembly that no boot test reaches (F1 mutation survivors: deleting any one of them left the
-/// 4,892-case `aether/node` run green). Following `ClusterSyncWiringTest`, each pin reads the assembly source with comments stripped and
+/// Wiring pins for statements of the node assembly that no boot test reaches (the first four are F1 mutation survivors: deleting any one of them
+/// left the 4,892-case `aether/node` run green). Following `ClusterSyncWiringTest`, each pin reads the assembly source with comments stripped and
 /// whitespace removed and must match exactly once; it pins that the wiring expression is present, not that it works.
 class NodeWiringSurvivorPinsTest {
     /// anode-AetherNode-04: the node binds the pong fan's DRAINING reports to the membership FSM and the deployment manager.
@@ -46,6 +46,12 @@ class NodeWiringSurvivorPinsTest {
     @Test
     void node_handsTheB4BindingToTheWorkerAssembly() {
         assertThat(code()).containsOnlyOnce("controlLoop,passiveClientActivation,workerEndpointDirectory,");
+    }
+
+    /// #4509: the node feeds the pongs of the metrics collector to the deployment wiring's core-answer binding.
+    @Test
+    void node_feedsPongsToTheCoreAnswerBinding() {
+        assertThat(code()).containsOnlyOnce("metricsCollector.addPongListener(deploymentWiring.coreAnswer());");
     }
 
     private static String code() {
