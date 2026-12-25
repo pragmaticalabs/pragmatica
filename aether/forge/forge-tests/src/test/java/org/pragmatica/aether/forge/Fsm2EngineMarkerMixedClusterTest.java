@@ -53,6 +53,7 @@ class Fsm2EngineMarkerMixedClusterTest {
     private static final Duration WAIT = Duration.ofSeconds(240);
 
     private final HttpOperations http = jdkHttpOperations();
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private EmberCluster cluster;
     private Sampler sampler;
 
@@ -71,7 +72,7 @@ class Fsm2EngineMarkerMixedClusterTest {
     // Red when: a member that is up while both keys are absent is ever in a mismatch state or refuses, or any member exits.
     @Test
     void fsm2Members_upBeforeTheMintCommits_waitAndNeverRefuse() {
-        cluster = emberCluster(3, 27000, 27100, 27200, "w29g");
+        cluster = emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "w29g");
         sampler = Sampler.start(cluster);
         LifecycleAwait.settled("cluster start", cluster, cluster.start());
         awaitHealthyLeaderWithMarker();
