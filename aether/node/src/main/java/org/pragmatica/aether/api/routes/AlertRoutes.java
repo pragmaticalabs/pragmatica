@@ -76,11 +76,7 @@ public final class AlertRoutes implements RouteSource {
     }
 
     private Promise<AlertInjectResponse> handleInjectAlert(InjectRequest req) {
-        return alertManager.inject(req.name(),
-                                   req.severity(),
-                                   req.message(),
-                                   req.metric(),
-                                   req.value());
+        return alertManager.inject(req.name(), req.severity(), req.message(), req.metric(), req.value());
     }
 
     private Promise<ThresholdSetResponse> handleSetThreshold(ThresholdRequest req) {
