@@ -95,6 +95,8 @@ final class ClusterRig implements AutoCloseable {
     private volatile int failSinkAt;
     /// #3886: arms `failNextStep` when the step of this input has finished, so the step queued behind it is the one that throws.
     private volatile String failStepAfter = "";
+    /// #4622: the next reconcile pass delivers a settle barrier from inside its own step, ahead of everything that pass enqueues.
+    private volatile boolean barrierInsidePass;
     /// Lane L6b: where a sunk `SendDrainCommand` goes besides `sunk` (nowhere by default, as in production until L7).
     private volatile Consumer<ClusterEffect.SendDrainCommand> drainTransport = _ -> {};
 
@@ -166,6 +168,11 @@ final class ClusterRig implements AutoCloseable {
         }
 
         sunk.add(effect);
+        if (barrierInsidePass && effect instanceof ClusterEffect.Metric metric && metric.name().equals("aether_deployment_fsm_reconcile_passes_total")) {
+            barrierInsidePass = false;
+            deliverBarrier();
+        }
+
         if (effect instanceof ClusterEffect.SendDrainCommand command) {
             drainTransport.accept(command);
         }
@@ -329,11 +336,29 @@ final class ClusterRig implements AutoCloseable {
     }
 
     ClusterRig settle() {
-        var mark = barrier.incrementAndGet();
         var before = countOf("ProcessKnown");
 
+        deliverBarrier();
+
+        return awaitBarrier(before);
+    }
+
+    /// #4622: [#target] followed by a [#settle()] whose barrier reaches the mailbox while the pass that target leads to is still inside its step.
+    ClusterRig targetSettledFromInsideThePass(Artifact artifact, int instances) {
+        var before = countOf("ProcessKnown");
+
+        barrierInsidePass = true;
+        target(artifact, instances);
+
+        return awaitBarrier(before);
+    }
+
+    private void deliverBarrier() {
         // An inert input: an unknown node's token 0 is what the admission already holds for it, so it changes no row and no clock.
-        interpreter.deliver(new ClusterInput.ProcessKnown(NodeId.nodeId("barrier-" + mark).unwrap(), 0L));
+        interpreter.deliver(new ClusterInput.ProcessKnown(NodeId.nodeId("barrier-" + barrier.incrementAndGet()).unwrap(), 0L));
+    }
+
+    private ClusterRig awaitBarrier(long before) {
         await().atMost(Duration.ofSeconds(10)).until(() -> countOf("ProcessKnown") > before);
 
         return this;
