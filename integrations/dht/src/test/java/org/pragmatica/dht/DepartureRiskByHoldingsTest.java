@@ -31,6 +31,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -40,6 +41,7 @@ import static org.pragmatica.dht.DHTRebalancerTest.LOCAL;
 import static org.pragmatica.dht.DHTRebalancerTest.PEER_A;
 import static org.pragmatica.dht.DHTRebalancerTest.PEER_B;
 import static org.pragmatica.dht.DHTRebalancerTest.PEER_C;
+import static org.pragmatica.dht.DHTRebalancerTest.PEER_D;
 import static org.pragmatica.dht.DHTRebalancerTest.key;
 import static org.pragmatica.dht.DHTRebalancerTest.value;
 import static org.pragmatica.dht.DepartureDirectRuns.fiveNodeRing;
@@ -53,6 +55,7 @@ class DepartureRiskByHoldingsTest {
     private static final DHTConfig RF2 = new DHTConfig(2, 1, 1, DHTConfig.DEFAULT_TIMEOUT);
     private static final long WINDOW_MS = 600;
     private static final long RESEND_MS = 50;
+    private static final Reply RESTARTED_ACK = Reply.ackWithToken(7L);
 
     @Test
     @Timeout(20)
@@ -184,7 +187,74 @@ class DepartureRiskByHoldingsTest {
         assertThat(run.report().dataAtRisk()).isFalse();
     }
 
+    /// B passes the probe, and restarts while the second part still waits for the silent former replica A: a late answer to B's page
+    /// carries another boot token. B's copy is gone, so B is paged and probed again, before the deadline (#4457).
+    @Test
+    @Timeout(20)
+    void holderRestartsAfterItsProbe_formerReplicaSilent_isPagedAndProbedAgain() {
+        var shape = shape("r-late-loss");
+        var restarted = new AtomicBoolean();
+        var self = new AtomicReference<ScriptedNetwork>();
+        var network = ScriptedNetwork.scripted((_, sent) -> sent.target().equals(PEER_A)
+                                                            ? silentWhileHolderRestarts(self.get(), restarted)
+                                                            : answerOfHolder(restarted));
+        self.set(network);
+        network.probesAnswer(_ -> answerOfHolder(restarted));
+        var earliestDeadline = System.nanoTime() + ms(WINDOW_MS).nanos();
+        var run = push(shape.node(), network, Set::of);
+
+        assertThat(restarted).as("control: B restarted after its probe").isTrue();
+        assertThat(sentTo(network.sends(), PEER_B)).as("paged again").hasSize(2);
+        assertThat(sentTo(network.probes(), PEER_B)).as("probed again, before the deadline")
+                                                    .hasSize(2)
+                                                    .allMatch(probe -> probe.atNanos() < earliestDeadline);
+        assertThat(run.report().owed()).isZero();
+        assertThat(run.report().dataAtRisk()).isFalse();
+    }
+
+    /// A is in the drain set, so A, B and C are paged and B is the key's deliverer. C refuses while B is probed, so D is paged in its
+    /// place, and its first page is lost. B's clean probe does not close the run over D's live page: D is sent the key again (#4457).
+    @Test
+    @Timeout(20)
+    void firstPartTargetRefusesDuringTheProbe_replacementIsPagedUntilItAcks() {
+        var shape = shape("r-replacement");
+        var refused = new AtomicBoolean();
+        var self = new AtomicReference<ScriptedNetwork>();
+        var network = ScriptedNetwork.scripted((_, sent) -> sent.target().equals(PEER_D) && sentTo(self.get().sends(), PEER_D).size() < 2
+                                                            ? Reply.DROP
+                                                            : Reply.ACK);
+        self.set(network);
+        network.probesAnswer(_ -> ackWhileRefusing(network, PEER_C, refused));
+        var run = push(shape.node(), network, () -> Set.of(PEER_A));
+
+        assertThat(refused).as("control: C refused during the probe").isTrue();
+        assertThat(sentTo(network.sends(), PEER_D)).as("the page in C's place is sent until it is acked").hasSize(2);
+        assertThat(run.report().owed()).isZero();
+    }
+
     // --- fixtures ---
+    /// A never answers. Its first resend after B's probe brings a late answer to B's page, from the restarted B.
+    private static Reply silentWhileHolderRestarts(ScriptedNetwork network, AtomicBoolean restarted) {
+        if (!network.probes().isEmpty() && restarted.compareAndSet(false, true)) {
+            network.deliver(sentTo(network.sends(), PEER_B).getFirst(), RESTARTED_ACK);
+        }
+        return Reply.DROP;
+    }
+
+    private static Reply answerOfHolder(AtomicBoolean restarted) {
+        return restarted.get()
+               ? RESTARTED_ACK
+               : Reply.ACK;
+    }
+
+    /// The first probe finds `refusing` leaving: a "draining" nack to its page arrives before the probe's ack.
+    private static Reply ackWhileRefusing(ScriptedNetwork network, NodeId refusing, AtomicBoolean refused) {
+        if (refused.compareAndSet(false, true)) {
+            network.deliver(sentTo(network.sends(), refusing).getFirst(), Reply.DRAINING_NACK);
+        }
+        return Reply.ACK;
+    }
+
     private static List<TimedSend> sentTo(List<TimedSend> sends, NodeId target) {
         return sends.stream().filter(sent -> sent.target().equals(target)).toList();
     }
