@@ -78,6 +78,8 @@ import static org.pragmatica.lang.Option.some;
 ///   extent, if the compaction (a seal's included) ended before the scan of the log tail; one that overlaps the scan is
 ///   `CutRaced` (below). A record missing from an extent that did not move on is damage, a typed failure. A read is empty only
 ///   at the log's end.
+/// - An open does not search the log ([#open]): damage in the middle of it is noticed at the first read of it, and until then
+///   the copy counts by its end ([#bounds]).
 ///
 /// Seals, reclaims, cuts and restarts run one at a time ([#exclusive]): seals and reclaims share ONE anchor, and a cut inside a seal would
 /// remove records the seal is about to name. An append is refused while a cut waits or runs ([PartitionStorageError.CutPending]).

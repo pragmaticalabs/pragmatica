@@ -239,7 +239,8 @@ public sealed interface PartitionStorageError extends Cause {
 
     /// The read that starts at `fromOffset` met a damaged frame in the log, so what it asked for cannot be answered in full: it is
     /// neither the end of the log nor a missing record, and the records found before the damage are not returned as a shorter
-    /// answer. `origin` is what the log reported and names the file and the byte. Records above the damage can still be read.
+    /// answer. `origin` is what the log reported and names the file and the byte. Records above the damage can be read from the next
+    /// confirmed index entry on. An open does not search the log, so damage in the middle of it is first noticed by a read of it.
     record LogUnreadable(String streamUid, int partition, long fromOffset, Cause origin, String message) implements PartitionStorageError, Cause.Wrapped {
         static LogUnreadable logUnreadable(String streamUid, int partition, long fromOffset, Cause origin) {
             return new LogUnreadable(streamUid,

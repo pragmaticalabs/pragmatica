@@ -42,6 +42,9 @@ public interface PartitionStorage extends AutoCloseable {
     /// Resolves with the write sequence now durable, once `writeSeq` (an [AppendResult#writeSeq()]) is.
     Promise<Long> sync(long writeSeq);
     /// Up to `maxRecords` records, or `maxBytes` of payload, starting at `fromOffset`.
+    ///
+    /// An open does not search the log: damage in the middle of it is noticed at the first read of it, and until then the copy
+    /// counts by its end.
     Promise<ReadSlice> read(long fromOffset, int maxRecords, int maxBytes);
     /// Cuts the log from `fromOffset` (inclusive) up; resolves with the new high offset.
     Promise<Long> truncateFrom(long fromOffset);
