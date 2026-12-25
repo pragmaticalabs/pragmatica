@@ -94,25 +94,12 @@ abstract class AbstractStreamOwnerFailover {
     private static final Pattern NODE_COUNT_FIELD = Pattern.compile("\"nodeCount\"\\s*:\\s*(\\d+)");
 
     private EmberCluster cluster;
+    private ForgePorts portBlock;
     private final HttpOperations http = jdkHttpOperations();
 
     private record Event(long offset, String payload) {}
 
     // --- variant hooks ------------------------------------------------------
-    /// Base app-port allocation for this variant's cluster. Overridden by the pinned variant so the two
-    /// concrete classes never contend for the same TCP ports when the suite runs both.
-    int basePort() {
-        return 14000;
-    }
-
-    int baseMgmtPort() {
-        return 14100;
-    }
-
-    int baseAppHttpPort() {
-        return 14200;
-    }
-
     String nodePrefix() {
         return "sof";
     }
@@ -139,10 +126,11 @@ abstract class AbstractStreamOwnerFailover {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
+        portBlock = ForgePorts.forgePorts();
         cluster = emberCluster(NODES,
-                               basePort(),
-                               baseMgmtPort(),
-                               baseAppHttpPort(),
+                               portBlock.cluster(),
+                               portBlock.mgmt(),
+                               portBlock.appHttp(),
                                nodePrefix(),
                                Option.some(configProvider));
         configureCluster(cluster);

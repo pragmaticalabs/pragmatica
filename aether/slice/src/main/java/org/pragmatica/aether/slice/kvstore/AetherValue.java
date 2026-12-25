@@ -6178,6 +6178,37 @@ public sealed interface AetherValue {
             }
         }
 
+        /// What one declaration of a partition's loss gave up (`DeclaredLossKey`): `givenUp`, the copies the operator named, and `startOffset`, where
+        /// the new log begins, as in the [PartitionEpochStart] of the key's epoch. [LeaderAuthorized]. [TransitionFenced]: a write is admitted only
+        /// while nothing is committed under the key, so a committed record is never replaced. A removal is admitted, and a later write then
+        /// enters; after the stream is deleted, a later transaction of the catalog writer removes the record.
+        record DeclaredLossValue(long startOffset, Set<StorageId> givenUp) implements AetherValue, LeaderAuthorized, TransitionFenced {
+            public DeclaredLossValue {
+                givenUp = Set.copyOf(givenUp);
+            }
+
+            public static DeclaredLossValue declaredLossValue(long startOffset, Set<StorageId> givenUp) {
+                return new DeclaredLossValue(startOffset, givenUp);
+            }
+
+            @Override
+            public boolean admitsFrom(Option<Object> committed) {
+                return committed.isEmpty();
+            }
+
+            /// Every record is a legal first write, so a restore may install each.
+            @Override
+            public Option<Cause> restoreRefusal() {
+                return Option.none();
+            }
+
+            /// Whether the stream is deleted is not known here: the leader transaction that removes the record witnesses it.
+            @Override
+            public boolean admitsRemoval() {
+                return true;
+            }
+        }
+
         /// One cursor of one consumer group on one partition (spec 3.2, `CursorKey`). The order is `(rewindGen, offset)` (A-STR-1 Q7): a commit
         /// is admitted iff `rewindGen` is higher, or equal with an offset that is not lower; `ownerEpoch` is recorded lineage and takes no part in
         /// it. [ScopedMonotonic] carries that order into the applier. [AssignmentTokenBearing]: the token is `groupGeneration`, compared by lane

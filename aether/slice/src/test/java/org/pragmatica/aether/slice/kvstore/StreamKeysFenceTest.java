@@ -16,6 +16,7 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.ConsumerGroupKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.CursorKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.DeclaredLossKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.EntityCheckpointKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.PartitionMetaKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamDefKey;
@@ -23,6 +24,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamHolderKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamNameIndexKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.ConsumerGroupValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.CursorValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.DeclaredLossValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.GroupKind;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamHolderValue;
@@ -187,7 +189,8 @@ class StreamKeysFenceTest {
         var keys = List.<StructuredKey>of(PartitionMetaKey.partitionMetaKey(UID, 0).unwrap(),
                                           StreamDefKey.streamDefKey(UID),
                                           StreamNameIndexKey.streamNameIndexKey(ADDRESS),
-                                          ConsumerGroupKey.consumerGroupKey(UID, GROUP));
+                                          ConsumerGroupKey.consumerGroupKey(UID, GROUP),
+                                          lossKey());
 
         keys.forEach(key -> apply(new KVCommand.Put<>(key, new PlainValue("bare"))));
 
@@ -204,7 +207,9 @@ class StreamKeysFenceTest {
                                                    StreamNameIndexKey.streamNameIndexKey(ADDRESS),
                                                    new PlainValue("leader"),
                                                    ConsumerGroupKey.consumerGroupKey(UID, GROUP),
-                                                   new PlainValue("leader"));
+                                                   new PlainValue("leader"),
+                                                   lossKey(),
+                                                   DeclaredLossValue.declaredLossValue(0L, Set.of()));
         var keys = values.keySet();
 
         values.forEach((key, value) -> assertThat(leaderWrite(key, value)).as(key.toString()).isTrue());
@@ -228,6 +233,10 @@ class StreamKeysFenceTest {
         var node = StorageId.storageId("00000000-0000-0000-0000-000000000001").unwrap();
 
         return PartitionMetaValue.partitionMetaValue(node, node, EPOCH, Set.of(node), Set.of(node), List.of(), Option.none(), 1, 1L);
+    }
+
+    private static DeclaredLossKey lossKey() {
+        return DeclaredLossKey.declaredLossKey(UID, 0, EPOCH).unwrap();
     }
 
     private void commitNodeRecordHolding(long bootToken) {

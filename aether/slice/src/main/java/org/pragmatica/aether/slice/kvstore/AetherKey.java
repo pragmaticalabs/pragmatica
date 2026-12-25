@@ -13,6 +13,7 @@ import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.cluster.state.kvstore.AssignmentGuarded;
@@ -3447,6 +3448,8 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
         Fn1<Cause, String> LANDING_MARK_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams landing-mark key format: %s");
 
+        Fn1<Cause, String> DECLARED_LOSS_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams declared-loss key format: %s");
+
         Fn1<Cause, String> CURSOR_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams cursor key format: %s");
 
         Fn1<Cause, String> CONSUMER_GROUP_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams group key format: %s");
@@ -3605,6 +3608,55 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 return Result.all(Streams.uid(parts[0], error),
                                   Streams.number(parts[1], error))
                              .map(LandingMarkKey::new);
+            }
+        }
+
+        /// The record of one declaration that every copy of a partition is lost, whose value is [AetherValue.Streams.DeclaredLossValue]. One key per
+        /// declaration: `epoch` is the epoch of the start that follows the declared loss (the store refuses that start until its check is built),
+        /// so a later declaration has a key of its own. Cluster state, backed up. A [LeaderAuthorizedKey] and a [ValueTypedKey]. The value refuses
+        /// to be replaced; after its stream is deleted, a later transaction of the catalog writer removes the record.
+        record DeclaredLossKey(StreamUid uid, int partition, OwnerEpoch epoch) implements ClusterStateKey, LeaderAuthorizedKey, ValueTypedKey {
+            private static final String PREFIX = ROOT + "declared-loss/";
+
+            @Override
+            public Class<?> valueType() {
+                return AetherValue.Streams.DeclaredLossValue.class;
+            }
+
+            @Override
+            public String asString() {
+                return PREFIX + uid.text() + "/" + partition + "/" + epoch.term() + "/" + epoch.seq();
+            }
+
+            @Override
+            public String toString() {
+                return asString();
+            }
+
+            /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+            public DeclaredLossKey {
+                partition = Streams.nonNegativePartition(partition).fold(AetherKey::refuse, value -> value);
+            }
+
+            public static Result<DeclaredLossKey> declaredLossKey(StreamUid uid, int partition, OwnerEpoch epoch) {
+                return Streams.nonNegativePartition(partition).map(checked -> new Streams.DeclaredLossKey(uid,
+                                                                                                          checked,
+                                                                                                          epoch));
+            }
+
+            public static Result<DeclaredLossKey> declaredLossKey(String key) {
+                var error = DECLARED_LOSS_KEY_FORMAT_ERROR.apply(key);
+
+                return Streams.body(key, PREFIX, DECLARED_LOSS_KEY_FORMAT_ERROR)
+                              .flatMap(text -> Streams.segments(text, 4, error))
+                              .flatMap(parts -> fromParts(parts, error));
+            }
+
+            private static Result<DeclaredLossKey> fromParts(String[] parts, Cause error) {
+                return Result.all(Streams.uid(parts[0], error),
+                                  Streams.number(parts[1], error),
+                                  Streams.epoch(parts[2], parts[3], error))
+                             .map(DeclaredLossKey::new);
             }
         }
 
@@ -3780,7 +3832,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 return Result.all(Streams.uid(parts[0], error),
                                   Streams.node(parts[1], error),
                                   Streams.artifactPart(parts[2], error),
-                                  Streams.attempt(parts[3], error))
+                                  Streams.longNumber(parts[3], error))
                              .map(StreamHolderKey::new);
             }
         }
@@ -3808,8 +3860,15 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
             return Verify.ensure(text, Verify.Is::matches, CANONICAL_NUMBER, error).flatMap(digits -> Number.parseInt(digits).mapError(_ -> error));
         }
 
-        private static Result<Long> attempt(String text, Cause error) {
+        private static Result<Long> longNumber(String text, Cause error) {
             return Verify.ensure(text, Verify.Is::matches, CANONICAL_NUMBER, error).flatMap(digits -> Number.parseLong(digits).mapError(_ -> error));
+        }
+
+        private static Result<OwnerEpoch> epoch(String term, String seq, Cause error) {
+            return Result.all(longNumber(term, error),
+                              longNumber(seq, error))
+                         .flatMap(OwnerEpoch::ownerEpoch)
+                         .mapError(_ -> error);
         }
 
         private static Result<StreamAddress> address(String text, Cause error) {

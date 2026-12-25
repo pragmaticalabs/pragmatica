@@ -16,6 +16,7 @@ import org.pragmatica.cluster.state.kvstore.FencedWriteOnly;
 import org.pragmatica.cluster.state.kvstore.HolderGuarded;
 import org.pragmatica.cluster.state.kvstore.LeaderAuthorizedKey;
 import org.pragmatica.cluster.state.kvstore.PresenceGuarded;
+import org.pragmatica.cluster.state.kvstore.ValueTypedKey;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -41,9 +42,10 @@ class StreamKeysCarryStreamUidTest {
     }
 
     @Test
-    void census_countsExactlyTheEightKeys() {
+    void census_countsExactlyTheNineKeys() {
         assertThat(names(RECORDS.stream())).containsExactly("ConsumerGroupKey",
                                                             "CursorKey",
+                                                            "DeclaredLossKey",
                                                             "EntityCheckpointKey",
                                                             "LandingMarkKey",
                                                             "PartitionMetaKey",
@@ -57,6 +59,7 @@ class StreamKeysCarryStreamUidTest {
         assertThat(names(RECORDS.stream().filter(StreamKeysCarryStreamUidTest::hasUid))).as("keys with a StreamUid component")
                                                                                          .containsExactly("ConsumerGroupKey",
                                                                                                           "CursorKey",
+                                                                                                          "DeclaredLossKey",
                                                                                                           "EntityCheckpointKey",
                                                                                                           "LandingMarkKey",
                                                                                                           "PartitionMetaKey",
@@ -65,10 +68,11 @@ class StreamKeysCarryStreamUidTest {
     }
 
     @Test
-    void sixKeysAreClusterState_andTheHolderAndTheLandingMarkAreRuntime() {
+    void sevenKeysAreClusterState_andTheHolderAndTheLandingMarkAreRuntime() {
         assertThat(names(RECORDS.stream().filter(ClusterStateKey.class::isAssignableFrom))).as("backed-up roots")
                                                                                             .containsExactly("ConsumerGroupKey",
                                                                                                              "CursorKey",
+                                                                                                             "DeclaredLossKey",
                                                                                                              "EntityCheckpointKey",
                                                                                                              "PartitionMetaKey",
                                                                                                              "StreamDefKey",
@@ -80,6 +84,7 @@ class StreamKeysCarryStreamUidTest {
     void markers_arePinnedPerKey() {
         assertThat(names(RECORDS.stream().filter(LeaderAuthorizedKey.class::isAssignableFrom))).as("LeaderAuthorizedKey")
                                                                                                  .containsExactly("ConsumerGroupKey",
+                                                                                                                  "DeclaredLossKey",
                                                                                                                   "LandingMarkKey",
                                                                                                                   "PartitionMetaKey",
                                                                                                                   "StreamDefKey",
@@ -88,5 +93,6 @@ class StreamKeysCarryStreamUidTest {
         assertThat(names(RECORDS.stream().filter(FencedWriteOnly.class::isAssignableFrom))).as("FencedWriteOnly").containsExactly("StreamHolderKey");
         assertThat(names(RECORDS.stream().filter(HolderGuarded.class::isAssignableFrom))).as("HolderGuarded").containsExactly("StreamHolderKey");
         assertThat(names(RECORDS.stream().filter(PresenceGuarded.class::isAssignableFrom))).as("PresenceGuarded").containsExactly("LandingMarkKey");
+        assertThat(names(RECORDS.stream().filter(ValueTypedKey.class::isAssignableFrom))).as("ValueTypedKey").containsExactly("DeclaredLossKey", "LandingMarkKey");
     }
 }

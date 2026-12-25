@@ -12,6 +12,7 @@ import org.pragmatica.aether.slice.StreamDeclaration;
 import org.pragmatica.aether.slice.TruncationDeclaration;
 import org.pragmatica.aether.slice.TruncationPolicy;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamConfigKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.DeclaredLossKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamDefKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamNameIndexKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.StreamConfigValue;
@@ -83,14 +84,14 @@ public sealed interface StreamCatalog {
         return ResourceAddress.DEFAULT_NAMESPACE.equals(address.namespace().value()) && ResourceVersion.defaultVersion().equals(address.version());
     }
 
-    /// The configuration rows and the rows derived from them, read under one store monitor hold, so they are consistent with each other.
+    /// The configuration rows, the rows derived from them and the records of declared losses, which go with their stream, read under one store monitor hold, so they are consistent with each other.
     static Map<AetherKey, AetherValue> rows(KVStore<AetherKey, AetherValue> kvStore) {
         return kvStore.snapshotWithRevision(StreamCatalog::isCatalogRow)
                       .entries();
     }
 
     private static boolean isCatalogRow(Object key) {
-        return key instanceof StreamConfigKey || key instanceof StreamNameIndexKey || key instanceof StreamDefKey;
+        return key instanceof StreamConfigKey || key instanceof StreamNameIndexKey || key instanceof StreamDefKey || key instanceof DeclaredLossKey;
     }
 
     /// The uid of the stream whose configuration is stored under `configName`. Answers only when the configuration exists, the name row names a

@@ -51,9 +51,14 @@ class ClusterEventOwnerFailoverTest {
     private static final Duration LANDING = Duration.ofSeconds(90);
     private static final Duration COLD_BOOT_MARGIN = Duration.ofSeconds(45);
 
-    /// Registered in `TEST_PORT_ALLOCATION.md`: cluster 24210-24214, management 24230-24234, app HTTP
-    /// 24250-24254, SWIM UDP 24310-24314.
-    private final EmberCluster cluster = EmberCluster.emberCluster(5, 24210, 24230, 24250, "cevent");
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
+    private final EmberCluster cluster = EmberCluster.emberCluster(5,
+                                                                   portBlock.cluster(),
+                                                                   portBlock.mgmt(),
+                                                                   portBlock.appHttp(),
+                                                                   "cevent");
+
     private final AtomicInteger sequence = new AtomicInteger();
 
     @AfterEach

@@ -38,7 +38,13 @@ class HierarchicalLeaderObservationGraceTest {
     /// successor can have started its window earlier, so a term that rises within it was not granted by the window.
     private static final Duration GRACE = Duration.ofSeconds(19);
 
-    private final EmberCluster cluster = EmberCluster.emberCluster(3, 3440, 3540, 3640, "observation-grace");
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
+    private final EmberCluster cluster = EmberCluster.emberCluster(3,
+                                                                   portBlock.cluster(),
+                                                                   portBlock.mgmt(),
+                                                                   portBlock.appHttp(),
+                                                                   "observation-grace");
 
     @AfterEach
     void stop() {
