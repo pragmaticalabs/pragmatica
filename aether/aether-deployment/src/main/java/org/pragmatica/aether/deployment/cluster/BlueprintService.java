@@ -198,6 +198,9 @@ public interface BlueprintService {
     /// Deletes the blueprint and its outcome record in one write (#759: an outcome left behind would be read by a later publish of the same id).
     /// Refused while any version of the blueprint is rolled out, and not possible without a committed leader: see [BlueprintDelete].
     Promise<Unit> delete(BlueprintId id);
+    /// #4534: aborts the open deployment `attempt` of `id`, whose rollback the leader then commits. Waits at most [BlueprintAbort#WAIT] for that
+    /// and never for a rolling update. Fails, with nothing changed, without a committed leader: see [BlueprintAbort].
+    Promise<AbortResult> abort(BlueprintId id, String attempt);
     Result<Blueprint> validate(String dsl);
 
     /// #811: [#validate] plus everything a publish would refuse BEFORE it stores anything: the blueprint's slices are
@@ -534,6 +537,11 @@ class BlueprintServiceInstance implements BlueprintService {
         return BlueprintDelete.delete(cluster, store, id).onFailure(cause -> log.warn("Failed to delete blueprint {}: {}",
                                                                                       id.asString(),
                                                                                       cause.message()));
+    }
+
+    @Override
+    public Promise<AbortResult> abort(BlueprintId id, String attempt) {
+        return Causes.cause("abort is not written yet").promise();
     }
 
     @Override

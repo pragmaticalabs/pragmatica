@@ -9,6 +9,7 @@ import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.pragmatica.aether.deployment.cluster.AbortResult;
 import org.pragmatica.aether.deployment.cluster.BlueprintService;
 import org.pragmatica.aether.deployment.cluster.PublishedBlueprint;
 import org.pragmatica.aether.management.route.ManagementRoute;
@@ -28,6 +29,7 @@ import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.lang.utils.Causes.cause;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// #834: the route body gained `force`, default false. The CLI sends `{"artifact":"..."}` without it unless `--force` is given, so
@@ -139,6 +141,11 @@ class BlueprintForceFieldTest {
 
             @Override public Promise<Unit> delete(BlueprintId id) {
                 return Promise.unitPromise();
+            }
+
+            @Override
+            public Promise<AbortResult> abort(BlueprintId id, String attempt) {
+                return cause("not used by this test").promise();
             }
 
             @Override public Result<Blueprint> validate(String dsl) {

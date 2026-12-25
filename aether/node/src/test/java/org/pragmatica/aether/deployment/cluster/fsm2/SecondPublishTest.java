@@ -18,6 +18,13 @@ import java.util.zip.ZipEntry;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.Version;
+import org.pragmatica.aether.deployment.cluster.AbortResult;
+import org.pragmatica.aether.deployment.cluster.AbortResult.Aborted;
+import org.pragmatica.aether.deployment.cluster.AbortResult.AlreadyAborted;
+import org.pragmatica.aether.deployment.cluster.AbortResult.NothingOpen;
+import org.pragmatica.aether.deployment.cluster.AbortResult.Pending;
+import org.pragmatica.aether.deployment.cluster.AbortResult.StaleAttempt;
+import org.pragmatica.aether.deployment.cluster.AbortResult.UnknownBlueprint;
 import org.pragmatica.aether.deployment.cluster.BlueprintService;
 import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.slice.SliceManifest;
@@ -41,6 +48,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.VersionRoutingValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.SliceTargetFence.SliceTargetFenceError;
 import org.pragmatica.aether.slice.repository.Location;
 import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.aether.update.CleanupPolicy;
@@ -71,6 +79,8 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
+import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Option.some;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -79,8 +89,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// by the engine gives the application back the version it ran before.
 ///
 /// Faked: consensus, and the nodes that would run the slices. The blueprints go through the production `BlueprintService`, the rollout through
-/// the production `DeploymentManager`, both over the store the production cluster FSM reads. No test asserts on the apply record; an abort is its
-/// marked row ([#abort]).
+/// the production `DeploymentManager`, both over the store the production cluster FSM reads. The FSM tests of an abort write its
+/// marked row themselves ([#abort]); the tests of the service's answers request it ([#requestAbort]) and read the row.
 class SecondPublishTest {
     private static final String SHOP = "org.example:shop:1.0.0";
     private static final String SHOP_V2 = "org.example:shop:2.0.0";
@@ -102,6 +112,9 @@ class SecondPublishTest {
 
     /// What another client commits between the read and the write of the next batch.
     private Runnable beforeTheNextWrite = () -> {};
+
+    /// What happens between the commit of the next batch and the answer to its writer.
+    private Runnable afterTheNextWrite = SecondPublishTest::nothing;
 
     @BeforeEach
     void setUp() throws IOException {
@@ -697,6 +710,175 @@ class SecondPublishTest {
         assertThat(runningOrders()).isEqualTo("3.0.0 of " + SHOP_V3 + " on 3 nodes");
     }
 
+    // -- the abort of the service: what it answers, and who wins ------------------------------------------------------------
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(DeploymentAtomicity.class)
+    void abort_ofTheOpenDeployment_answersTheVersionThatCameBack(DeploymentAtomicity atomicity) {
+        serve(atomicity);
+        openTheSecondVersion();
+        var attempt = attemptOf(SHOP_V2);
+
+        afterTheNextWrite = h::drain;
+        assertThat(requestAbort(SHOP_V2, attempt)).isEqualTo(new Aborted(blueprintId(SHOP_V2),
+                                                                         attempt,
+                                                                         some(blueprintId(SHOP))));
+        nodesFollowTheirGoals();
+        assertAborted(SHOP_V2);
+        assertThat(runningOrders()).as("orders after the abort").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+    }
+
+    @Test
+    void abort_ofAFirstDeployment_answersThatNothingCameBack() {
+        publish(SHOP, ORDERS);
+        assertOpen(SHOP);
+        var attempt = attemptOf(SHOP);
+
+        afterTheNextWrite = h::drain;
+        assertThat(requestAbort(SHOP, attempt)).isEqualTo(new Aborted(blueprintId(SHOP), attempt, none()));
+        assertAborted(SHOP);
+        assertThat(storedBlueprint(SHOP).isPresent()).as("the aborted blueprint is committed").isFalse();
+    }
+
+    /// No leader acts on the mark. Red when: the call does not end at its limit, or does not say that only the leader is missing.
+    @Test
+    void abort_thatNoLeaderRollsBack_answersPendingAfterItsWait() {
+        openTheSecondVersion();
+        var attempt = attemptOf(SHOP_V2);
+        var started = System.nanoTime();
+
+        assertThat(requestAbort(SHOP_V2, attempt)).isEqualTo(new Pending(blueprintId(SHOP_V2), attempt, List.of()));
+        assertThat(secondsSince(started)).as("seconds the call waited").isBetween(4.0, 8.0);
+        nodesFollowTheirGoals();
+        assertAborted(SHOP_V2);
+    }
+
+    /// The first call answers while the rolling update runs, the second finds the mark of the first. Red when: either waits for the rolling
+    /// update, or does not name its slice, or the second is taken for the end of the deployment.
+    @Test
+    void abort_duringARollingUpdate_answersPendingAtOnce_andSoDoesItsRepeat() {
+        openTheSecondVersion();
+        rollingUpdateOfOrders();
+        var attempt = attemptOf(SHOP_V2);
+        var pending = new Pending(blueprintId(SHOP_V2),
+                                  attempt,
+                                  List.of(ORDERS.base()));
+        var started = System.nanoTime();
+
+        afterTheNextWrite = h::drain;
+        assertThat(requestAbort(SHOP_V2, attempt)).isEqualTo(pending);
+        var marked = recordOfTheOpenApply();
+
+        assertThat(requestAbort(SHOP_V2, attempt)).as("the repeat").isEqualTo(pending);
+        assertThat(recordOfTheOpenApply()).as("the open apply after the repeat").isEqualTo(marked);
+        assertThat(secondsSince(started)).as("seconds both calls took").isLessThan(3.0);
+        h.seedRemove(new VersionRoutingKey(ORDERS.base()));
+        nodesFollowTheirGoals();
+        assertAborted(SHOP_V2);
+    }
+
+    @Test
+    void abort_ofAnAbortedDeployment_answersAlreadyAborted() {
+        openTheSecondVersion();
+        var attempt = attemptOf(SHOP_V2);
+
+        afterTheNextWrite = h::drain;
+        requestAbort(SHOP_V2, attempt);
+        assertAborted(SHOP_V2);
+        assertChangesNothing(SHOP_V2, attempt, new AlreadyAborted(blueprintId(SHOP_V2), attempt));
+    }
+
+    /// Red when: an attempt that is not the open one aborts it, for the open version and for the one it replaces.
+    @Test
+    void abort_ofAnAttemptThatIsNotTheOpenOne_answersTheOpenOne() {
+        openTheSecondVersion();
+        var open = new StaleAttempt(blueprintId(SHOP_V2), attemptOf(SHOP_V2));
+
+        assertChangesNothing(SHOP_V2, "another", open);
+        assertChangesNothing(SHOP, attemptOf(SHOP), open);
+    }
+
+    @Test
+    void abort_afterTheDeploymentEnded_answersHowTheAttemptEnded() {
+        runs(SHOP, ORDERS);
+        assertChangesNothing(SHOP, attemptOf(SHOP), new NothingOpen(outcomeOf(SHOP)));
+        assertChangesNothing(SHOP, "another", new NothingOpen(none()));
+    }
+
+    @Test
+    void abort_ofABlueprintThatIsNotCommitted_answersUnknown() {
+        runs(SHOP, ORDERS);
+        assertChangesNothing(PAYMENTS, "any", new UnknownBlueprint(blueprintId(PAYMENTS)));
+    }
+
+    @Test
+    void abort_withoutACommittedLeader_failsAndChangesNothing() {
+        openTheSecondVersion();
+        assertThat(h.removeLeader().isPresent()).as("control: a leader is committed").isFalse();
+        var before = recordOfTheOpenApply();
+
+        service.abort(blueprintId(SHOP_V2),
+                      attemptOf(SHOP_V2))
+               .await()
+               .onSuccess(answer -> Assertions.fail("answered without a leader: " + answer))
+               .onFailure(cause -> assertThat(cause).isEqualTo(SliceTargetFenceError.NoCommittedLeader.INSTANCE));
+        assertThat(recordOfTheOpenApply()).as("the open apply").isEqualTo(before);
+    }
+
+    /// The nodes complete 2.0.0 between the read and the write of the abort. Red when: the abort still marks it, or reports it aborted.
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(DeploymentAtomicity.class)
+    void abort_whoseDeploymentSucceedsBeforeItsWrite_answersThatItSucceeded(DeploymentAtomicity atomicity) {
+        serve(atomicity);
+        openTheSecondVersion();
+        beforeTheNextWrite = this::nodesFollowTheirGoals;
+        var answer = requestAbort(SHOP_V2, attemptOf(SHOP_V2));
+
+        assertThat(statusOf(SHOP_V2)).as("control: 2.0.0 completed first").isEqualTo("SUCCEEDED");
+        assertThat(answer).isEqualTo(new NothingOpen(outcomeOf(SHOP_V2)));
+        nodesFollowTheirGoals();
+        assertThat(statusOf(SHOP_V2)).as("end of 2.0.0").isEqualTo("SUCCEEDED");
+        assertThat(runningOrders()).as("orders").isEqualTo("2.0.0 of " + SHOP_V2 + " on 3 nodes");
+    }
+
+    /// The completion of 2.0.0 is submitted before the abort and commits after it. Red when: the mark does not refuse it.
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(DeploymentAtomicity.class)
+    void abort_thatCommitsBeforeTheCompletion_wins(DeploymentAtomicity atomicity) {
+        serve(atomicity);
+        openTheSecondVersion();
+        var attempt = attemptOf(SHOP_V2);
+
+        h.clearLog();
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.SUCCEEDED);
+        nodesFollowTheirGoals();
+        var completion = h.submits(ClusterModel.SubmitKind.SUCCEEDED).getLast();
+
+        h.holdKinds = Set.of();
+        afterTheNextWrite = () -> settleLate(completion);
+        assertThat(requestAbort(SHOP_V2, attempt)).isEqualTo(new Aborted(blueprintId(SHOP_V2),
+                                                                         attempt,
+                                                                         some(blueprintId(SHOP))));
+        assertAborted(SHOP_V2);
+        assertThat(runningOrders()).as("orders after the abort").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+    }
+
+    /// Under BEST_EFFORT a failure ends the deployment and leaves its apply record unchanged. Red when: the abort that read the deployment open
+    /// marks that record, which opens the ended deployment again and rolls it back.
+    @Test
+    void abort_whoseDeploymentFailsBeforeItsWrite_marksNothing() {
+        serve(DeploymentAtomicity.BEST_EFFORT);
+        openTheSecondVersion();
+        var before = recordOfTheOpenApply();
+
+        beforeTheNextWrite = this::theSecondVersionFails;
+        afterTheNextWrite = h::drain;
+        var answer = requestAbort(SHOP_V2, attemptOf(SHOP_V2));
+
+        assertThat(statusOf(SHOP_V2)).as("the failure stays the end of 2.0.0").isEqualTo("FAILED");
+        assertThat(answer).isEqualTo(new NothingOpen(outcomeOf(SHOP_V2)));
+        assertThat(recordOfTheOpenApply()).as("the apply record").isEqualTo(before);
+    }
+
     // -- helpers ----------------------------------------------------------------------------------------------------------
     private void serve(DeploymentAtomicity atomicity) {
         serve(LcSupport.leader(atomicity, 0.5, CORE_1, CORE_2, CORE_3).activate());
@@ -708,6 +890,52 @@ class SecondPublishTest {
 
         h.seed(key,
                h.store.getTyped(key, DeploymentApplyValue.class).unwrap().withAbortRequested());
+    }
+
+    /// The operator's request, as the service answers it.
+    private AbortResult requestAbort(String id, String attempt) {
+        return service.abort(blueprintId(id),
+                             attempt)
+                      .await()
+                      .onFailure(cause -> Assertions.fail(cause.message()))
+                      .unwrap();
+    }
+
+    private void assertChangesNothing(String id, String attempt, AbortResult expected) {
+        var records = recordsOfTheShop();
+        var apply = recordOfTheOpenApply();
+
+        assertThat(requestAbort(id, attempt)).isEqualTo(expected);
+        h.drain();
+        assertThat(recordsOfTheShop()).as("records of the application").isEqualTo(records);
+        assertThat(recordOfTheOpenApply()).as("the apply record").isEqualTo(apply);
+    }
+
+    /// The held submission reaches the committed state now.
+    private void settleLate(ClusterEffect.Submit submission) {
+        h.settleHeld(submission,
+                     h.applyHeld(submission.correlationId()));
+        nodesFollowTheirGoals();
+    }
+
+    private void theSecondVersionFails() {
+        reportFailure(ORDERS_V2);
+        h.drain();
+    }
+
+    private static void nothing() {}
+
+    private Option<AetherValue> recordOfTheOpenApply() {
+        return h.store.get(DeploymentApplyKey.deploymentApplyKey(blueprintId(SHOP)));
+    }
+
+    private String attemptOf(String id) {
+        return outcomeOf(id).map(DeploymentOutcomeValue::attemptId)
+                        .unwrap();
+    }
+
+    private static double secondsSince(long started) {
+        return (System.nanoTime() - started) / 1e9;
     }
 
     private void assertAborted(String id) {
@@ -1042,6 +1270,10 @@ class SecondPublishTest {
             beforeTheNextWrite = () -> {};
             before.run();
             Promise<List<R>> committed = Promise.success(h.store.process(h.store.createBatch(batch)));
+            var after = afterTheNextWrite;
+
+            afterTheNextWrite = SecondPublishTest::nothing;
+            after.run();
 
             return committed;
         }

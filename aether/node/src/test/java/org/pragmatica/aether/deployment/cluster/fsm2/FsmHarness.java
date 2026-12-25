@@ -197,6 +197,13 @@ final class FsmHarness {
         applyCommand(new KVCommand.Put<StructuredKey, Object>(LeaderKey.INSTANCE, new LeaderValue(leader, viewSequence)));
     }
 
+    /// Takes the committed leader away, as during an election; answers the leader committed after that.
+    Option<LeaderValue> removeLeader() {
+        applyCommand(new KVCommand.Remove<StructuredKey>(LeaderKey.INSTANCE));
+
+        return committedLeader();
+    }
+
     Option<LeaderValue> committedLeader() {
         return ((KVStore<StructuredKey, Object>)(KVStore) store).get(LeaderKey.INSTANCE)
                                                                 .filter(LeaderValue.class::isInstance)

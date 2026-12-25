@@ -25,6 +25,7 @@ import java.util.function.Supplier;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.controller.ControlLoop;
 import org.pragmatica.aether.deployment.DeploymentMap;
+import org.pragmatica.aether.deployment.cluster.AbortResult;
 import org.pragmatica.aether.deployment.cluster.BlueprintService;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
 import org.pragmatica.aether.deployment.drain.InFlightRequestTracker;
@@ -212,6 +213,11 @@ class SliceRoutesScaleFloorTest {
             @Override
             public Promise<Unit> delete(BlueprintId id) {
                 return unsupported("delete");
+            }
+
+            @Override
+            public Promise<AbortResult> abort(BlueprintId id, String attempt) {
+                return unsupported("abort");
             }
 
             @Override
