@@ -195,6 +195,8 @@ public class RouteSourceGenerator {
                                                                                            "aLocalDateTime"),
                                                                                  Map.entry("java.util.UUID", "aUuid"));
 
+    private static final String JSON_TEXT = "org.pragmatica.aether.resource.db.JsonText";
+
     private final Filer filer;
     private final Messager messager;
     private final Elements elements;
@@ -1036,11 +1038,26 @@ public class RouteSourceGenerator {
                                   "Value object '" + binding.voQualifiedName()
                                  + "' bound to path/query parameter '" + componentName
                                  + "' of slice method '" + method.name()
-                                 + "' maps to primitive '" + binding.pTypeName()
-                                 + "', which has no HTTP path/query parser. Supported primitives: " + VO_PRIMITIVE_PARSER.keySet()
-                                 + ". Use a supported primitive or bind a raw type.",
+                                 + "' " + unbindableReason(binding.pTypeName()),
                                   sliceElement);
         }
+    }
+
+    private String unbindableReason(String pTypeName) {
+        return isStoredInSeveralColumns(pTypeName)
+               ? "is stored in several columns (its ValueMapping maps to the record '" + pTypeName
+                + "'), so one path or query value cannot carry it. Declare each part as its own parameter and build"
+                + " the value object in the slice."
+               : "maps to primitive '" + pTypeName
+                + "', which has no HTTP path/query parser. Supported primitives: " + VO_PRIMITIVE_PARSER.keySet()
+                + ". Use a supported primitive or bind a raw type.";
+    }
+
+    /// The column side of a composite value object is a record of columns; `JsonText` is a record that is one column.
+    private boolean isStoredInSeveralColumns(String pTypeName) {
+        return ! JSON_TEXT.equals(pTypeName) && Option.option(elements.getTypeElement(pTypeName))
+                                                      .filter(element -> element.getKind() == ElementKind.RECORD)
+                                                      .isPresent();
     }
 
     /// The single request-record parameter type of a route method (the business parameter when
