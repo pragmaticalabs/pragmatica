@@ -382,6 +382,7 @@ class DHTCatchUpGateTest {
 
     /// A holder that is leaving takes no new reads or writes, yet it is still in the ring and still has its data: here it is
     /// the only one that has the acknowledged write. The catch-up asks it like any other source and its answer ends the wait.
+    /// Only the newcomer has learned of the removal, so no holder has pushed the key: the catch-up is its one way there.
     @Test
     void departingHolder_isAskedLikeAnySource_whileItStillAnswers() {
         var cluster = Cluster.of(5);
@@ -392,7 +393,7 @@ class DHTCatchUpGateTest {
 
         cluster.seedOnly(departing, gained.key());
         cluster.depart(departing);
-        cluster.removeThroughListeners(left, gained.newcomer());
+        cluster.removeSeenOnlyBy(left, gained.newcomer());
 
         assertThat(cluster.member(gained.newcomer()).node().readiness(partition)).as("every source answered").isEqualTo(Readiness.SERVING);
         assertThat(cluster.holds(gained.newcomer(), gained.key())).as("the write only the departing holder has").isTrue();
@@ -927,6 +928,13 @@ class DHTCatchUpGateTest {
             members.values().forEach(member -> member.node().changeRing(ring -> ring.addNode(booter)));
             members.put(booter, member(booter, ids));
             members.get(booter).node().beginCatchUp();
+        }
+
+        /// `removed` leaves and only `observer` has learned of it, so no other member has re-replicated anything yet.
+        void removeSeenOnlyBy(NodeId removed, NodeId observer) {
+            members.remove(removed);
+            silenced.add(removed);
+            pruneOn(observer, removed);
         }
 
         /// `id` alone learns that `removed` left — the membership pruning a phantom from its ring.
