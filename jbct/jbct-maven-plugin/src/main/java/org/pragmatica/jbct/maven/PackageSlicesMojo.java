@@ -101,6 +101,9 @@ public class PackageSlicesMojo extends AbstractMojo {
     @Parameter(defaultValue = "${project}", readonly = true, required = true)
     private MavenProject project;
 
+    @Parameter(defaultValue = "${reactorProjects}", readonly = true, required = true)
+    private List<MavenProject> reactorProjects;
+
     @Parameter(defaultValue = "${project.build.outputDirectory}", readonly = true)
     private File classesDirectory;
 
@@ -117,6 +120,8 @@ public class PackageSlicesMojo extends AbstractMojo {
 
             return;
         }
+
+        GeneratedCodeGate.requireCurrent(project, reactorProjects);
 
         var manifestDir = new File(classesDirectory, "META-INF/slice");
 
