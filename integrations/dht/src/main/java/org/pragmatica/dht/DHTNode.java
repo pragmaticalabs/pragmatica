@@ -66,6 +66,8 @@ public final class DHTNode {
     /// Whether [#config] holds the committed factors yet. Until it does, every partition answers
     /// [Readiness#CATCHING_UP] and clients refuse quorum operations ([DHTError#REPLICATION_UNRESOLVED]).
     private final AtomicBoolean replicationResolved;
+    /// Set while a ring change is applied and the partitions it gives this node are not marked catching up yet (#4457).
+    private final AtomicBoolean placementChanging = new AtomicBoolean();
     /// The quorum floor of the replication changes not yet settled (#1777, CTO rulings R1, R1b): the strictest old write
     /// and read quorums, which this node keeps using — each raised to at least the new one — until the cluster COMMITS
     /// that the change is settled ([#settleReplicationChange]). Never cleared by anything local. Empty when no change
@@ -604,6 +606,9 @@ public final class DHTNode {
     /// ring members holding the data. Every ring mutation that can make this node a replica goes through
     /// here; [ConsistentHashRing] itself stays ownership-agnostic. FULL replication has no catch-up: every
     /// node is a replica of everything, and anti-entropy does not run in that mode.
+    ///
+    /// Between the ring change and the marking this node already owns what it gained and still reads serving there, so reads are
+    /// refused for that time ([#readinessFor]).
     @Contract
     public void changeRing(Consumer<ConsistentHashRing<NodeId>> change) {
         synchronized (placementLock) {
@@ -615,10 +620,12 @@ public final class DHTNode {
 
             var before = replicaSets();
 
+            placementChanging.set(true);
             change.accept(ring);
             var after = replicaSets();
 
             markGained(before, after);
+            placementChanging.set(false);
             forgetLost(after);
             recordPlacementChange(before, after);
         }
@@ -659,9 +666,24 @@ public final class DHTNode {
                : Readiness.CATCHING_UP;
     }
 
-    /// Whether this node's answers for the partition holding `key` are authoritative.
+    /// Whether this node's answers to a get or an exists of `key` are authoritative. A node that does not own the partition by its
+    /// own ring is not: writes no longer reach it, while a reader with an older ring still asks it as a replica (#4457).
+    ///
+    /// The order of the three checks is what closes the window of [#changeRing]: a node that sees itself an owner by a change
+    /// still being applied finds the flag set, and one that finds it cleared finds the gained partition marked. Unlike
+    /// [#readiness], which catch-up rounds ask of previous holders too, this is for reads only.
     public Readiness readinessFor(byte[] key) {
-        return readiness(ring.partitionFor(key));
+        var partition = ring.partitionFor(key);
+
+        return owns(partition) && !placementChanging.get()
+               ? readiness(partition)
+               : Readiness.CATCHING_UP;
+    }
+
+    private boolean owns(Partition partition) {
+        return ring.nodesFor(partition,
+                             config.get().effectiveReplicationFactor(ring.nodeCount()))
+                   .contains(nodeId);
     }
 
     List<Partition> pendingPartitions() {

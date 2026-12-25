@@ -1295,11 +1295,15 @@ public final class DistributedDHTClient implements DHTClient {
         return Option.none();
     }
 
-    /// A target catching up answered: its entry is the probe's find. Without one the probe degrades.
-    private static Option<DHTMessage.KeyValue> uncountedProbe(Cause ignored,
+    /// A target catching up answered: its entry, if it holds one, is the probe's find. The probe asks nodes outside the replica
+    /// set, and those answer as catching up when nothing is wrong, so such an answer is no failed probe. The answer does not say
+    /// why it was given: a target that is leaving or could not read its store is not counted as failed either.
+    private static Option<DHTMessage.KeyValue> uncountedProbe(Cause cause,
                                                               QuorumCollector<Option<DHTMessage.KeyValue>> collector,
                                                               AtomicInteger probesFailed) {
-        return keptEntry(collector).orElse(() -> degradeAndCount(probesFailed));
+        return cause instanceof DHTError.NotCaughtUp
+               ? keptEntry(collector)
+               : degradeAndCount(probesFailed);
     }
 
     private static Option<DHTMessage.KeyValue> keptEntry(QuorumCollector<Option<DHTMessage.KeyValue>> collector) {
