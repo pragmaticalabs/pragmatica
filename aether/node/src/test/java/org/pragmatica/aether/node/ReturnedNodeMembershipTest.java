@@ -55,6 +55,8 @@ class ReturnedNodeMembershipTest {
         var leader = leaderWithScriptedPeers();
         var probe = network.lastPingTo(RETURNED_PORT).unwrap();
 
+        // A connected link would contradict the gossiped verdict and hold the node SUSPECT.
+        network.cut(LEADER_PORT, RETURNED_PORT);
         gossipAboutReturned(leader, MemberState.FAULTY, INCARNATION);
         assertThat(stateOf(leader, RETURNED)).as("precondition: SWIM holds the node dead").isEqualTo("FAULTY");
         assertThat(recordOf(RETURNED)).as("precondition: so does the record").isEqualTo(DEAD);
