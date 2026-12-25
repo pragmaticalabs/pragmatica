@@ -94,4 +94,52 @@ class JoinLostWhileDormantTest {
         w.h.deliver(new ClusterInput.NodeJoined(CORE_2, w.admissionOf(CORE_2)));
         assertThat(w.present(LOST_GOAL)).as("a goal with no time elapsed").isTrue();
     }
+
+    private static ClusterInput answer(MbWorld w, long incarnation) {
+        return new ClusterInput.CoreAnswered(CORE_2, TOKEN_2, incarnation);
+    }
+
+    // Red when: a core that answered this leader's ping after Rebuild still waits for coreSuspicion (#4509).
+    @Test
+    void coreAnswering_afterRebuild_isJoinedAtOnce() {
+        var w = returnedWhileDormant();
+
+        w.h.deliver(answer(w, w.h.model().incarnation()));
+        assertThat(w.present(LOST_GOAL)).as("a goal with no time elapsed").isTrue();
+    }
+
+    // Red when: the answer of one core joins another listed core too, so a core that died while listed is counted without answering.
+    @Test
+    void listedCore_thatNeverAnswers_isNotJoinedByTheAnswersOfOthers() {
+        var w = returnedWhileDormant();
+        var incarnation = w.h.model().incarnation();
+
+        w.h.deliver(new ClusterInput.CoreAnswered(CORE_1, 0x1111L, incarnation));
+        w.h.deliver(new ClusterInput.CoreAnswered(CORE_3, 0x3333L, incarnation));
+        w.h.advance(FLAP_TEST_BOUND_MS);
+        assertThat(w.present(LOST_GOAL)).as("core-2 answered nothing").isFalse();
+    }
+
+    // Red when: an answer queued under an earlier activation joins a core in the current one.
+    @Test
+    void answerOfAnEarlierActivation_isIgnored() {
+        var w = returnedWhileDormant();
+
+        w.h.deliver(answer(w, w.h.model().incarnation() - 1));
+        w.h.advance(FLAP_TEST_BOUND_MS);
+        assertThat(w.present(LOST_GOAL)).isFalse();
+    }
+
+    // Red when: an answer that arrives before the core is listed leaves something behind that either joins it unlisted or blocks a later answer.
+    @Test
+    void answerBeforeTheListing_isNotUsedUp() {
+        var w = returnedWhileDormant();
+
+        w.refreshSeams(s -> s.withCoreView(Option.some(Set.of(CORE_1, CORE_3))));
+        w.h.deliver(answer(w, w.h.model().incarnation()));
+        assertThat(w.present(LOST_GOAL)).as("an answer from an unlisted core joins nothing").isFalse();
+        w.refreshSeams(s -> s.withCoreView(Option.some(ALL_CORES)));
+        w.h.deliver(answer(w, w.h.model().incarnation()));
+        assertThat(w.present(LOST_GOAL)).as("the answer after the listing joins it").isTrue();
+    }
 }

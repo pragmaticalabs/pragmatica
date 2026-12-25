@@ -64,6 +64,10 @@ public sealed interface ClusterInput {
     /// CI-15b: the seam reports a token for `node` that it reported as unknown before.
     record ProcessKnown(NodeId node, long token) implements ClusterInput {}
 
+    /// CI-15d (#4509): core `node` answered this leader's ping with a pong carrying its own boot `token`. The evidence is the core's own answer to
+    /// this leader; a transport link is not evidence. `incarnation` is the activation the answer was fed in, and a stale one is dropped (R-3.1.3).
+    record CoreAnswered(NodeId node, long token, long incarnation) implements ClusterInput {}
+
     /// CI-10: a DRAINING pong report.
     record NodeDraining(NodeId node) implements ClusterInput {}
 

@@ -65,6 +65,7 @@ public sealed interface Handlers {
                                                                                 join.admission(),
                                                                                 false),
                                                                    ctx);
+            case ClusterInput.CoreAnswered _ -> m;
             case ClusterInput.WorkerJoin join -> Joins.onWorkerJoin(m, ctx, join);
             case ClusterInput.NodeRemoved gone -> DepartureFlow.onDeparture(m,
                                                                             ctx,
