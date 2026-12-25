@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under Business Source License 1.1. Change Date: 2030-01-01. Change License: Apache-2.0.
+// See LICENSE in the repository root for full terms.
+package org.pragmatica.aether.node.assembly;
+
+import java.time.Clock;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
+
+import org.pragmatica.aether.resource.HealthRequirement;
+import org.pragmatica.aether.resource.ProvisionedResource;
+import org.pragmatica.aether.resource.ResourceHealth;
+import org.pragmatica.aether.resource.ResourceHealthMonitor;
+import org.pragmatica.aether.resource.ResourceHolder;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.utility.warning.OperatorWarning;
+import org.pragmatica.utility.warning.OperatorWarningCode;
+import org.pragmatica.utility.warning.OperatorWarningSink;
+
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+
+/// #3943: the warning pair an operator reads. Every opened warning is closed, whether the resource answers again or its
+/// slices let it go. The resources are fakes; the monitor that reports the changes is the real one.
+class ResourceHealthWarningsTest {
+    private static final NodeId SELF = NodeId.nodeId("node-1").unwrap();
+    private static final String SUBJECT = "node-1/database.main";
+    private static final ResourceHealth DEAD = ResourceHealth.Unhealthy.unhealthy(Causes.cause("connection refused"));
+    private static final ResourceHealth ALIVE = ResourceHealth.Healthy.healthy();
+
+    private final BlockingQueue<OperatorWarning> raised = new LinkedBlockingQueue<>();
+    private final Map<String, ResourceHealth> answers = new ConcurrentHashMap<>();
+    private volatile List<ProvisionedResource> open = List.of();
+
+    private final ResourceHealthMonitor monitor = ResourceHealthMonitor.resourceHealthMonitor(() -> open,
+                                                                                              ResourceHealthWarnings.resourceHealthWarnings(SELF,
+                                                                                                                                            OperatorWarningSink.handingOffTo(raised::add)),
+                                                                                              Clock.systemUTC());
+
+    @Test
+    void changed_unhealthyThenHealthy_raisesThePair() throws InterruptedException {
+        open = List.of(resource("a", "orders", "billing"));
+        failAll("a");
+
+        var warning = next();
+
+        assertThat(warning.code()).isEqualTo(OperatorWarningCode.RESOURCE_UNHEALTHY);
+        assertThat(warning.subject()).isEqualTo(SUBJECT);
+        assertThat(warning.message()).contains("sql", "database.main", "billing, orders", "connection refused");
+
+        answers.put("a", ALIVE);
+        monitor.tick();
+
+        var recovery = next();
+
+        assertThat(recovery.code()).isEqualTo(OperatorWarningCode.RESOURCE_HEALTHY);
+        assertThat(recovery.subject()).isEqualTo(SUBJECT);
+        assertThat(recovery.message()).contains("answers again");
+        assertNoMore();
+    }
+
+    @Test
+    void changed_releasedWhileUnhealthy_closesTheWarning() throws InterruptedException {
+        open = List.of(resource("a", "orders"));
+        failAll("a");
+        assertThat(next().code()).isEqualTo(OperatorWarningCode.RESOURCE_UNHEALTHY);
+
+        open = List.of();
+        monitor.tick();
+
+        var recovery = next();
+
+        assertThat(recovery.code()).isEqualTo(OperatorWarningCode.RESOURCE_HEALTHY);
+        assertThat(recovery.subject()).isEqualTo(SUBJECT);
+        assertThat(recovery.message()).contains("was released");
+        assertNoMore();
+    }
+
+    @Test
+    void changed_twoResourcesOfOneSection_recoverOnceAfterTheLast() throws InterruptedException {
+        open = List.of(resource("a", "orders"), resource("b", "billing"));
+        failAll("a", "b");
+        assertThat(List.of(next().code(), next().code())).containsOnly(OperatorWarningCode.RESOURCE_UNHEALTHY);
+
+        answers.put("a", ALIVE);
+        monitor.tick();
+        assertNoMore();
+
+        answers.put("b", ALIVE);
+        monitor.tick();
+        assertThat(next().code()).isEqualTo(OperatorWarningCode.RESOURCE_HEALTHY);
+        assertNoMore();
+    }
+
+    private void failAll(String... ids) {
+        List.of(ids).forEach(id -> answers.put(id, DEAD));
+        IntStream.range(0, ResourceHealthMonitor.FAILURES_TO_UNHEALTHY).forEach(_ -> monitor.tick());
+    }
+
+    private OperatorWarning next() throws InterruptedException {
+        var warning = raised.poll(10, TimeUnit.SECONDS);
+
+        assertThat(warning).as("a warning is raised").isNotNull();
+
+        return warning;
+    }
+
+    /// The hand-off keeps the order, so a warning raised after the awaited one would follow it at once.
+    private void assertNoMore() throws InterruptedException {
+        assertThat(raised.poll(200, TimeUnit.MILLISECONDS)).isNull();
+    }
+
+    private ProvisionedResource resource(String id, String... slices) {
+        return ProvisionedResource.provisionedResource(id,
+                                                       "sql",
+                                                       List.of(slices)
+                                                           .stream()
+                                                           .map(slice -> ResourceHolder.resourceHolder(slice,
+                                                                                                       "database.main",
+                                                                                                       HealthRequirement.WARN))
+                                                           .toList(),
+                                                       () -> Promise.success(answers.getOrDefault(id, ALIVE)));
+    }
+}

@@ -12,8 +12,10 @@ import java.util.function.Supplier;
 import org.pragmatica.aether.node.AssemblySource;
 import org.pragmatica.aether.node.assembly.ResourceHealthAssembly.ResourceHealthInputs;
 import org.pragmatica.aether.resource.SpiResourceProvider;
+import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import org.junit.jupiter.api.Test;
 
@@ -25,26 +27,41 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ResourceHealthAssemblyTest {
     private final List<Supplier<ScheduledFuture<?>>> deferred = new ArrayList<>();
 
+    private static final NodeId SELF = NodeId.nodeId("node-1").unwrap();
+
     @Test
     void resourceHealthTick_defersOneTick_whenProviderPresent() {
         var provider = SpiResourceProvider.spiResourceProvider(List.of(),
                                                                (section, _) -> Causes.cause(section).result());
 
-        ResourceHealthAssembly.resourceHealthTick(ResourceHealthInputs.resourceHealthInputs(Option.some(provider),
-                                                                                            deferred::add));
+        var monitor = ResourceHealthAssembly.resourceHealthTick(inputs(Option.some(provider)));
+
+        assertThat(monitor.isPresent()).isTrue();
         assertThat(deferred).hasSize(1);
     }
 
     @Test
     void resourceHealthTick_defersNothing_whenNoProvider() {
-        ResourceHealthAssembly.resourceHealthTick(ResourceHealthInputs.resourceHealthInputs(Option.none(), deferred::add));
+        var monitor = ResourceHealthAssembly.resourceHealthTick(inputs(Option.none()));
+
+        assertThat(monitor.isEmpty()).isTrue();
         assertThat(deferred).isEmpty();
+    }
+
+    private ResourceHealthInputs inputs(Option<SpiResourceProvider> provider) {
+        return ResourceHealthInputs.resourceHealthInputs(SELF, provider, OperatorWarningSink.logOnly(), deferred::add);
     }
 
     /// A deferred task starts with the node and is cancelled first when the node stops.
     @Test
     void assembly_defersTheTick_toThePeriodicTasks() {
-        assertThat(AssemblySource.stripped()).containsOnlyOnce("ResourceHealthAssembly.resourceHealthTick(ResourceHealthInputs.resourceHealthInputs(resourceProviderSetup.spiProvider(),periodicTasks::defer));");
+        assertThat(AssemblySource.stripped()).containsOnlyOnce("ResourceHealthAssembly.resourceHealthTick(ResourceHealthInputs.resourceHealthInputs(config.self(),resourceProviderSetup.spiProvider(),operatorWarningSink,periodicTasks::defer));");
+    }
+
+    /// Without this argument the checks run and the readiness probe never hears of them.
+    @Test
+    void assembly_handsTheMonitor_toTheNode() {
+        assertThat(AssemblySource.stripped()).containsOnlyOnce("storageMaintenanceDriver,resourceHealthMonitor,clusterTopologyManager,");
     }
 
     /// Without the third argument the resources a slice's own loader provides are open but never listed.
