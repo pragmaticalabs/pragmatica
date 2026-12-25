@@ -15,6 +15,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Time;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -78,7 +79,7 @@ public record CacheMethodInterceptor(CacheBackend cache,
              strategy,
              keyExtractor,
              cacheName,
-             new AtomicLong(System.nanoTime() - UNANSWERED_WARN_INTERVAL.nanos()));
+             new AtomicLong(Time.nanos() - UNANSWERED_WARN_INTERVAL.nanos()));
     }
 
     /// Equality is the configuration. When this interceptor last warned is log state, not part of it.
@@ -211,7 +212,7 @@ public record CacheMethodInterceptor(CacheBackend cache,
     }
 
     private Unit warnUnanswered(String operation) {
-        var now = System.nanoTime();
+        var now = Time.nanos();
         var previous = lastUnansweredWarnNanos.get();
 
         if (now - previous >= UNANSWERED_WARN_INTERVAL.nanos() && lastUnansweredWarnNanos.compareAndSet(previous, now)) {

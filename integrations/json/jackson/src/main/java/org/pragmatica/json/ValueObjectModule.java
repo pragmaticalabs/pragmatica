@@ -29,7 +29,6 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Currency;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -44,6 +43,8 @@ import org.pragmatica.lang.NullReturn;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.vo.Currency;
+import org.pragmatica.lang.vo.Money;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
 
@@ -83,12 +84,17 @@ import static org.pragmatica.lang.Option.some;
 /// `JsonType.RecordDefinition#isValueObject`), so both write one wire form: a non-generic record with a
 /// single component of a supported scalar kind (int, long, double and boolean, primitive or boxed; String,
 /// BigDecimal, Instant, UUID, LocalDate, Currency) and a static, non-private factory named after the type in
-/// lower camel case, taking exactly that component and returning `Result` of the type. A record carrying a
-/// Jackson annotation (on itself, a member, a parameter or a supertype) keeps the shape its annotations ask
-/// for, as the generator leaves it to Jackson. As map keys, value objects over a String are their bare string.
+/// lower camel case, taking exactly that component and returning `Result` of the type. Core [Currency] is a
+/// value object by name: its factory over the JDK's currency cannot fail and returns the type itself. Any other
+/// record whose factory cannot fail stays an object. A record carrying a Jackson annotation (on itself, a member, a
+/// parameter or a supertype) keeps the shape its annotations ask for, as the generator leaves it to Jackson. As map keys, value objects over a String are their bare string.
 ///
 /// The rule lives in [#valueObjectFactory] alone; `ValueObjectRuleAgreementTest` (json-tests) pins it to the
 /// generator's.
+///
+/// Core [Money] is an ordinary object of its two components, read through its factory: Jackson would otherwise build
+/// it with the canonical constructor, which checks neither the scale nor the currency. The generated codecs call the
+/// factory of every record that has one.
 ///
 /// The module also reads `@JsonName` ([JsonNameIntrospector]), the generated codecs' rename annotation, so a mapper
 /// with value objects (the one slice routes use) writes the names the generated codecs compile in.
@@ -106,7 +112,7 @@ public class ValueObjectModule extends SimpleModule {
                                                         Instant.class,
                                                         UUID.class,
                                                         LocalDate.class,
-                                                        Currency.class);
+                                                        java.util.Currency.class);
 
     private static final List<String> JACKSON_ANNOTATION_PACKAGES = List.of("com.fasterxml.jackson.annotation.",
                                                                             "com.fasterxml.jackson.databind.annotation.",
@@ -114,6 +120,7 @@ public class ValueObjectModule extends SimpleModule {
 
     public ValueObjectModule() {
         super("pragmatica-value-objects", Version.unknownVersion());
+        addDeserializer(Money.class, new MoneyDeserializer());
     }
 
     @Contract
@@ -154,9 +161,13 @@ public class ValueObjectModule extends SimpleModule {
                                  .filter(method -> !Modifier.isPrivate(method.getModifiers()))
                                  .filter(method -> Arrays.equals(method.getParameterTypes(),
                                                                  new Class<?>[]{componentType(type)}))
-                                 .filter(method -> returnsResultOf(method, type))
+                                 .filter(method -> returnsResultOf(method, type) || isCurrencyFactory(method))
                                  .filter(ValueObjectModule::callable)
                                  .findFirst());
+    }
+
+    private static boolean isCurrencyFactory(Method method) {
+        return method.getDeclaringClass() == Currency.class && method.getReturnType() == Currency.class;
     }
 
     private static boolean returnsResultOf(Method method, Class<?> type) {
@@ -275,7 +286,9 @@ public class ValueObjectModule extends SimpleModule {
     }
 
     private static Result<Object> asResult(Object returned) {
-        return ((Result<?>) returned).map(Object.class::cast);
+        return returned instanceof Result<?> result
+               ? result.map(Object.class::cast)
+               : Result.success(returned);
     }
 
     private static Result<Object> component(Method accessor, Object value) {
@@ -301,6 +314,28 @@ public class ValueObjectModule extends SimpleModule {
                                  .<KeyDeserializer> map(ValueObjectKeyDeserializer::new)
                                  .toOptional()
                                  .orElse(null);
+    }
+
+    /// The JSON members of a [Money] before its factory has judged them; a missing or null member arrives as null, which
+    /// the factory refuses.
+    record MoneyForm(BigDecimal amount, Currency currency) {
+        static MoneyForm moneyForm(BigDecimal amount, Currency currency) {
+            return new MoneyForm(amount, currency);
+        }
+
+        Result<Money> toMoney() {
+            return Money.money(amount, currency);
+        }
+    }
+
+    private static final class MoneyDeserializer extends ValueDeserializer<Money> {
+        @Override
+        public Money deserialize(JsonParser parser, DeserializationContext context) {
+            return context.readValue(parser, MoneyForm.class)
+                          .toMoney()
+                          .fold(cause -> JsonRefusal.refuse(context, Money.class, cause),
+                                Functions::id);
+        }
     }
 
     private static final class ValueObjectSerializers extends Serializers.Base {
@@ -396,7 +431,16 @@ public class ValueObjectModule extends SimpleModule {
         public Object deserialize(JsonParser parser, DeserializationContext context) {
             return isDocument(parser)
                    ? readDocument(parser, context)
-                   : refuseOrAccept(context, factory, context.readValue(parser, componentType));
+                   : accept(context, context.readValue(parser, componentType));
+        }
+
+        // Jackson may read an empty string as a null component. A factory returning Result judges that itself; core
+        // Currency's cannot refuse, so it is refused here, in the nested form and in the document form.
+        private Object accept(DeserializationContext context, Object component) {
+            return isCurrencyFactory(factory)
+                   ? option(component).fold(() -> refuseMember(context, "Null"),
+                                            value -> refuseOrAccept(context, factory, value))
+                   : refuseOrAccept(context, factory, component);
         }
 
         private Object readDocument(JsonParser parser, DeserializationContext context) {
@@ -416,7 +460,7 @@ public class ValueObjectModule extends SimpleModule {
                          .reduce(none(),
                                  (found, member) -> member.orElse(found))
                          .fold(() -> missing(context),
-                               value -> refuseOrAccept(context, factory, value));
+                               value -> accept(context, value));
         }
 
         private Option<Object> readMember(JsonParser parser, DeserializationContext context, String name) {

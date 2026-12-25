@@ -39,7 +39,7 @@ class ClusterBootstrapOrchestratorKeepOnFailureTest {
     void setUp() {
         originalHook = ClusterBootstrapOrchestrator.cleanupHook();
         // Ensure a clean slate even if a previous test (or external state) left a file behind:
-        // BootstrapStatePersistence.AETHER_DIR is captured at class-load time, so we must clean
+        // BootstrapStatePersistence.aetherDir() is captured at class-load time, so we must clean
         // the real persistence path rather than rely on user.home overrides.
         var _ = BootstrapStatePersistence.delete(CLUSTER_NAME);
     }

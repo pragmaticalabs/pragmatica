@@ -25,8 +25,8 @@ import static org.junit.jupiter.api.Assertions.fail;
 /// callers are the whole set, and they must not diverge.
 ///
 /// Runs against the REAL `~/.aether/clusters/<name>` path rather than a temp dir, for the reason
-/// `BootstrapStatePersistencePermissionsTest` gives: `AETHER_DIR` is an interface constant resolved
-/// from `user.home` at class load, so a temp-dir variant would test a different path from the one that
+/// `BootstrapStatePersistencePermissionsTest` gives: `aetherDir()` resolves
+/// under `user.home` for a direct call, so a temp-dir variant would test a different path from the one that
 /// ships. A per-run random cluster name keeps concurrent `aether/cli` reactors — the normal arrangement
 /// in a multi-tree workspace — from racing each other's files.
 class BootstrapStatePersistenceAppendResourceTest {
@@ -43,7 +43,7 @@ class BootstrapStatePersistenceAppendResourceTest {
     @AfterEach
     @SuppressWarnings("JBCT-EX-01")
     void cleanUp() throws Exception {
-        var dir = BootstrapStatePersistence.AETHER_DIR.resolve(clusterName.value());
+        var dir = BootstrapStatePersistence.aetherDir().resolve(clusterName.value());
 
         Files.deleteIfExists(dir.resolve(BootstrapStatePersistence.STATE_FILE_NAME));
         Files.deleteIfExists(dir);

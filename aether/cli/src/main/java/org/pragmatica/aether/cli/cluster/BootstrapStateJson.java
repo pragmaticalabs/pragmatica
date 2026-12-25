@@ -9,12 +9,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.FirewallId;
 import org.pragmatica.aether.environment.FirewallName;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.cli.cluster.BootstrapState.PhaseStatus;
-import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -32,8 +32,6 @@ import static org.pragmatica.lang.Result.success;
 @SuppressWarnings({"JBCT-SEQ-01", "JBCT-UTIL-02"})
 sealed interface BootstrapStateJson {
     record unused() implements BootstrapStateJson {}
-
-    JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
 
     static String toJson(BootstrapState state) {
         var sb = new StringBuilder(512);
@@ -66,7 +64,9 @@ sealed interface BootstrapStateJson {
     }
 
     static Result<BootstrapState> fromJson(String json) {
-        return MAPPER.readTree(json).flatMap(BootstrapStateJson::parseTree);
+        return CliJson.mapper()
+                      .readTree(json)
+                      .flatMap(BootstrapStateJson::parseTree);
     }
 
     /// The cluster name is parsed OUT of the lifted block: a state file naming a cluster outside the

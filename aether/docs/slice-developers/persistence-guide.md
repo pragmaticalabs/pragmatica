@@ -298,6 +298,12 @@ and JDBC connectors implement.
 
 ## Value Objects in Several Columns
 
+For an amount of money use core `org.pragmatica.lang.vo.Money`. Its mapping has the columns `amount` and `currency` (the
+ISO 4217 code), so a component `price` is stored in `price_amount` and `price_currency`. Declare the amount as
+`NUMERIC(19,4)`, which holds the fraction digits of every ISO currency: PostgreSQL silently rounds an amount that has
+more fraction digits than its column. Reading fails on an amount the currency cannot hold (500.5 JPY). The `Money` below
+is a local example of how to declare such a mapping.
+
 A value object stored in several columns declares the same `valueMapping()` with a record of columns as its
 representation:
 

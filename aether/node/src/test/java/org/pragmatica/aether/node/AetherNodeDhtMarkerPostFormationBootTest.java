@@ -9,6 +9,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -610,17 +611,29 @@ class AetherNodeDhtMarkerPostFormationBootTest {
                                                                                                      header.incarnation(),
                                                                                                      INCARNATION_ID));
         var seeder = tempDir.resolve("seeder");
+        var staging = tempDir.resolve("remote-seed.git");
         var document = BackupEntryCodec.backupEntryCodec(NODE_CODEC)
                                        .encode(header.revision(), entries)
                                        .unwrap();
 
-        git(tempDir, "init", "--quiet", "--bare", remote.toString());
-        git(tempDir, "clone", "--quiet", remote.toString(), seeder.toString());
+        git(tempDir, "init", "--quiet", "--bare", staging.toString());
+        git(tempDir, "clone", "--quiet", staging.toString(), seeder.toString());
         git(seeder, "checkout", "--quiet", "-B", BACKUP_BRANCH);
         writeFile(seeder.resolve(GitBackupRepository.FILE), document);
         git(seeder, "add", GitBackupRepository.FILE);
         git(seeder, "-c", "user.email=s@x", "-c", "user.name=seed", "commit", "--quiet", "-m", "kv backup (seed)");
         git(seeder, "push", "--quiet", "origin", BACKUP_BRANCH);
+        publish(staging, remote);
+    }
+
+    /// A node that is already running reads `remote` whenever it retries the restore, and reads an empty repository as "nothing to
+    /// restore": the seeded repository appears there in one step.
+    private static void publish(Path staging, Path remote) {
+        try {
+            Files.move(staging, remote, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private static void writeFile(Path file, String content) {

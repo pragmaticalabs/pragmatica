@@ -8,9 +8,9 @@ import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.function.BiFunction;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
-import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 
@@ -32,7 +32,6 @@ import static org.pragmatica.aether.management.route.ManagementRoute.NODE_DRAIN_
 @SuppressWarnings({"JBCT-RET-01", "JBCT-PAT-01"})
 class ClusterDrainAttestCommand implements Callable<Integer> {
     private static final int HTTP_NOT_FOUND = 404;
-    private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
     /// The request seam (node id, JSON request body) -> response body; tests replace it, the default is the management route.
     static BiFunction<String, String, Result<String>> requester = ClusterDrainAttestCommand::request;
 
@@ -68,7 +67,7 @@ class ClusterDrainAttestCommand implements Callable<Integer> {
 
         fields.put("confirmGone", true);
 
-        return MAPPER.writeAsString(fields);
+        return CliJson.mapper().writeAsString(fields);
     }
 
     private static Result<String> request(String node, String body) {

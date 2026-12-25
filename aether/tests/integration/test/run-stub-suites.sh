@@ -12,8 +12,10 @@
 #
 # Each suite runs as the leader of its own process group, and a suite still running after
 # STUB_SUITE_TIMEOUT_SECONDS (default 300) has the WHOLE GROUP killed, TERM then KILL. The slowest
-# suite measured is test-chaos-harness.sh: 21s on a quiet machine and 59s at load average 34, so the
-# 300s default gives about 5x headroom over the contended figure. Killing only
+# suite measured is test-chaos-harness.sh (#4632, 16-CPU build host): 52s as the host was, and 95s
+# pinned to 4 CPUs that 8 spinning processes also wanted; test-fixture-contract-preflight.sh took 20s
+# and 62s. The 300s default is about 3x the slowest contended figure. The summary prints secs= for
+# every suite; one above half the limit on a loaded host is due to be made shorter or split. Killing only
 # the top-level pid is not enough: a stub that recursed without bound once leaked 2,342 bash
 # processes on a shared machine (#1060). A timeout alone is too slow against recursion: a guarded
 # run of that shape still reached 2,247 processes before its timeout fired. So the watchdog also

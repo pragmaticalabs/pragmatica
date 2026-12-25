@@ -389,10 +389,8 @@ final class JsonCodecEmitter {
         lines.add("");
         lines.add("        /// The value object as its factory judges the bare value.");
         lines.add("        static org.pragmatica.lang.Result<" + type + "> parse(" + SPI + "JsonReader in) {");
-        lines.add("            return " + type
-                 + "." + definition.factoryName()
-                 + "(" + readScalar((JsonType.Scalar) component.type())
-                 + ");");
+        lines.add("            return " + definition.factoryCall(type, readScalar((JsonType.Scalar) component.type()))
+                 + ";");
         lines.add("        }");
         lines.add("");
         lines.add("        static " + type + " read(" + SPI + "JsonReader in) {");
@@ -568,10 +566,8 @@ final class JsonCodecEmitter {
         // builds the record again from the request and the body, and validates it then.
         lines.add(definition.factory().isEmpty() || !bound.isEmpty()
                   ? "            return new " + type + "(" + args + ");"
-                  : "            return in.accept(" + type
-                   + "." + definition.factoryName()
-                   + "(" + args
-                   + "), \"" + definition.element().getSimpleName()
+                  : "            return in.accept(" + definition.factoryCall(type, args)
+                   + ", \"" + definition.element().getSimpleName()
                    + "\");");
         lines.add("        }");
 
