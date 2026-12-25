@@ -83,7 +83,7 @@ sealed interface BootstrapPhaseFormation {
                : "http";
     }
 
-    private static Result<BootstrapContext> finalizeClusterFormation(BootstrapContext ctx, String apiKey) {
+    static Result<BootstrapContext> finalizeClusterFormation(BootstrapContext ctx, String apiKey) {
         var updatedCtx = ctx.withApiKey(apiKey);
 
         return storeClusterConfig(updatedCtx).flatMap(_ -> storeApiKey(updatedCtx, apiKey))

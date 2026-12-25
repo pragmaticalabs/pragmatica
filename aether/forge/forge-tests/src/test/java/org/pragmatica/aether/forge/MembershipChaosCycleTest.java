@@ -105,9 +105,9 @@ import static org.awaitility.Awaitility.await;
 class MembershipChaosCycleTest {
     private static final Logger log = LoggerFactory.getLogger(MembershipChaosCycleTest.class);
     private static final int SIZE = 5;
-    private static final int BASE_PORT = 20500;
-    private static final int BASE_MGMT_PORT = 20600;
-    private static final int BASE_APP_HTTP_PORT = 20700;
+
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     /// `AutoHealConfig.DEFAULT` startupCooldown is 15s: the reconciler will not fill a deficit until a
     /// node has been up that long. Killing inside that window would measure the cooldown, not
     /// detection, so the run settles past it before the kill.
@@ -134,7 +134,7 @@ class MembershipChaosCycleTest {
     @BeforeAll
     @TerminalOperation
     void setUp() {
-        cluster = emberCluster(SIZE, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "chaos");
+        cluster = emberCluster(SIZE, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "chaos");
         cluster.withComputeProviderDecorator(recorder::wrap);
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(FORM_TIMEOUT).pollInterval(POLL).until(() -> cluster.currentLeader()

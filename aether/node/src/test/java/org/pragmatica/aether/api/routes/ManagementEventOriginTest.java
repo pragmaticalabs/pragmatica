@@ -185,14 +185,22 @@ class ManagementEventOriginTest {
 
     @Test
     void apiKeyCreate_emitsEventNamingPrincipalAndRequest() {
+        var store = SliceRoutesScaleFloorTest.fencedStore();
         var commit = Promise.<List<Object>> promise();
+        var submitted = new ArrayList<List<KVCommand<AetherKey>>>();
 
-        Mockito.doReturn(commit).when(node).apply(anyList());
+        Mockito.doReturn(store).when(node).kvStore();
+        Mockito.doAnswer(invocation -> recorded(submitted,
+                                                invocation.getArgument(0),
+                                                commit))
+               .when(node)
+               .apply(anyList());
         asAlice(() -> handle(ApiKeyRoutes.apiKeyRoutes(() -> node, Map::of).routes().toList(),
                              ManagementRoute.CLUSTER_KEYS_CREATE,
                              "{\"keyId\":\"ci\",\"keyHash\":\"hash-of-ci\",\"gracePeriodMs\":0,"
                             + "\"authorizationRole\":\"VIEWER\",\"auditAction\":\"CREATED\",\"operatorHint\":\"test\"}"));
-        commit.succeed(List.of());
+        Awaitility.await().until(() -> !submitted.isEmpty());
+        commit.succeed(store.process(store.createBatch(submitted.getFirst())));
         var event = emitted();
 
         assertOrigin(event);
@@ -201,18 +209,27 @@ class ManagementEventOriginTest {
 
     @Test
     void apiKeyRevoke_emitsEventNamingPrincipalAndRequest() {
-        @SuppressWarnings("unchecked")
-        var store = (KVStore<AetherKey, AetherValue>) Mockito.mock(KVStore.class);
+        var store = SliceRoutesScaleFloorTest.fencedStore();
         var commit = Promise.<List<Object>> promise();
+        var submitted = new ArrayList<List<KVCommand<AetherKey>>>();
 
+        store.process(store.createBatch(List.of(new KVCommand.Put<AetherKey, AetherValue>(AetherKey.ApiKeyKey.apiKeyKey("ci"),
+                                                                                         ApiKeyValue.apiKeyValue("ci",
+                                                                                                                 "hash-of-ci",
+                                                                                                                 0L,
+                                                                                                                 "VIEWER")))));
         Mockito.doReturn(store).when(node).kvStore();
-        Mockito.doReturn(Option.some(ApiKeyValue.apiKeyValue("ci", "hash-of-ci", 0L, "VIEWER"))).when(store).get(any());
-        Mockito.doReturn(commit).when(node).apply(anyList());
+        Mockito.doAnswer(invocation -> recorded(submitted,
+                                                invocation.getArgument(0),
+                                                commit))
+               .when(node)
+               .apply(anyList());
         asAlice(() -> handle(ApiKeyRoutes.apiKeyRoutes(() -> node, Map::of).routes().toList(),
                              ManagementRoute.CLUSTER_KEYS_REVOKE,
                              "{\"immediate\":true,\"gracePeriodMs\":0,\"operatorHint\":\"test\"}",
                              "ci"));
-        commit.succeed(List.of());
+        Awaitility.await().until(() -> !submitted.isEmpty());
+        commit.succeed(store.process(store.createBatch(submitted.getFirst())));
         var event = emitted();
 
         assertOrigin(event);
