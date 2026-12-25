@@ -46,12 +46,14 @@ state_of() { ps -o stat= -p "$1" 2> /dev/null | tr -d ' '; }
 # leftovers <pidfile>: the recorded pids that still exist, as "pid:state" (a zombie is dead; a stopped process is not).
 leftovers() { local p s out=""; for p in $(cat "$1" 2> /dev/null); do s=$(state_of "$p"); case "$s" in '' | Z*) ;; *) out="$out $p:$s" ;; esac; done; echo "${out# }"; }
 has_pids() { [ "$(grep -c . "$1" 2> /dev/null)" -ge "$2" ]; }
+# record_self: this (sub)shell's pid into $PIDS. bash 3.2 has no BASHPID; there, the sh's parent is the calling subshell.
+record_self() { echo "${BASHPID:-$(exec sh -c 'echo $PPID')}" >> "$PIDS"; }
 # A fixture loop that records its own pid and its child's pid (the child is a real sleep), then keeps running.
-LOOP='( echo $BASHPID >> "$PIDS"; while :; do sleep 31 & echo $! >> "$PIDS"; wait $!; done )'  # sleep-ok: fixture process that must outlive the probe
+LOOP='( record_self; while :; do sleep 31 & echo $! >> "$PIDS"; wait $!; done )'  # sleep-ok: fixture process that must outlive the probe
 
 # P1
 PIDS="$WORK/p1.pids"; export PIDS; : > "$PIDS"
-( trap '' TERM; echo $BASHPID >> "$PIDS"; while :; do bash -c 'echo $BASHPID >> "$PIDS"; sleep 33 & echo $! >> "$PIDS"; wait'; done ) &  # sleep-ok: respawning fixture
+( trap '' TERM; record_self; while :; do bash -c 'echo $$ >> "$PIDS"; sleep 33 & echo $! >> "$PIDS"; wait'; done ) &  # sleep-ok: respawning fixture
 root=$!; proc_track "$root"
 poll_until 10 has_pids "$PIDS" 3 || fail "P1 fixture never reached 3 pids"
 t0=$SECONDS; proc_reap "$root"; took=$((SECONDS - t0))
@@ -70,7 +72,10 @@ own() {
 settle() { { wait "$OWNER"; } 2> /dev/null; OWNER_RC=$?; }
 body_normal() { :; }
 body_fail() { set -e; false; }
-body_hang() { sleep 60; }  # sleep-ok: the owner is parked here until the probe signals it
+# body_hang: the owner is parked here until the probe signals it. It parks in a builtin, with no child (#4624): on bash 5 the
+# owner has no TERM trap of its own (a subshell reports the parent's), so TERM ends it at once and a foreground child is left.
+mkfifo "$WORK/park"
+body_hang() { read -r -t 60 _ <> "$WORK/park"; }
 
 own p2 body_normal; settle; left=$(leftovers "$WORK/p2.pids")
 [ -z "$left" ] && [ "$OWNER_RC" = 0 ] && ok "P2 normal exit of the owner: its loop and the loop's child are gone" || fail "P2 left=[$left] rc=$OWNER_RC"
@@ -95,7 +100,7 @@ if [ -z "$left" ] && [ "$took" -le 15 ]; then ok "P5 TERM inside the STOP..CONT 
 else fail "P5 left=[$left] stopped=$stopped owner-ended-in=${took}s"; fi
 
 # P6
-hang_nested() { ( echo "$BASHPID" >> "$PIDS"; sleep 33 & echo $! >> "$PIDS"; wait ); }  # sleep-ok: hanging predicate fixture
+hang_nested() { ( record_self; sleep 33 & echo $! >> "$PIDS"; wait ); }  # sleep-ok: hanging predicate fixture
 PIDS="$WORK/p6.pids"; : > "$PIDS"; export PIDS
 poll_until 2 hang_nested; rc=$?
 left=$(leftovers "$PIDS")

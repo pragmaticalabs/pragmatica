@@ -65,6 +65,8 @@ public enum ManagementRoute {
     COMMUNITY_PLACEMENT_CLEAR(POST, "/cluster/communities/placement/clear", List.of("id"), LEADER),
     CLUSTER_JOURNAL(GET, "/cluster/journal", List.of(), LOCAL),
     CLUSTER_CONFIG_GET(GET, "/cluster/config", List.of(), taskGroup(DEPLOYMENT)),
+    // The stored configuration text itself: ADMIN only, unlike the summary above.
+    CLUSTER_CONFIG_TEXT_GET(GET, "/cluster/config/text", List.of(), taskGroup(DEPLOYMENT)),
     CLUSTER_PROVISIONING_GET(GET, "/cluster/provisioning", List.of(), taskGroup(DEPLOYMENT)),
     // PER-NODE local view (LOCAL, never leader/owner-forwarded): each survivor answers from its OWN
     // MembershipFsm + QuorumLossDetector, so an operator can query a specific node and see THAT

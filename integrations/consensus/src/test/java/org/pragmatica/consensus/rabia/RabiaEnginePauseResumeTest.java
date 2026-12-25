@@ -95,19 +95,19 @@ class RabiaEnginePauseResumeTest {
         engine.stop().await();
     }
 
-    private void activateEngine() throws InterruptedException {
+    private void activateEngine() {
         engine.clusterState(ClusterStateNotification.active());
-        Thread.sleep(150);
+        settle();
         engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
         engine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        Thread.sleep(50);
+        settle();
     }
 
     @Nested
     class PauseResumeRetainsState {
 
         @Test
-        void paused_onQuorumLoss_retainsState() throws InterruptedException {
+        void paused_onQuorumLoss_retainsState() {
             activateEngine();
             assertThat(engine.isActive()).isTrue();
 
@@ -117,14 +117,14 @@ class RabiaEnginePauseResumeTest {
             var batch = Batch.<TestCommand>create(SERIALIZER, List.of(new TestCommand("paused-state")));
             var decision = new Decision<>(NODE_2, Phase.ZERO, StateValue.V1, batch);
             engine.processDecision(decision);
-            Thread.sleep(100);
+            settle();
 
             var phaseBeforePause = engine.currentPhaseForTesting();
             assertThat(phaseBeforePause).as("phase should advance past ZERO after a Decision").isNotEqualTo(Phase.ZERO);
 
             // Quorum loss → Paused.
             engine.clusterState(ClusterStateNotification.passive());
-            Thread.sleep(80);
+            settle();
 
             assertThat(engine.isPaused()).as("DISAPPEARED must transition to Paused").isTrue();
             assertThat(engine.isActive()).as("Paused engine must not appear active").isFalse();
@@ -136,14 +136,14 @@ class RabiaEnginePauseResumeTest {
             // that committed-state can advance even during pause.
             var nextDecision = new Decision<>(NODE_3, phaseBeforePause, StateValue.V0, Batch.<TestCommand>emptyBatch());
             engine.processDecision(nextDecision);
-            Thread.sleep(80);
+            settle();
 
             var phaseDuringPause = engine.currentPhaseForTesting();
             assertThat(phaseDuringPause).as("Decision applied while Paused must advance phase").isEqualTo(phaseBeforePause.successor());
 
             // Quorum return → resume to Active without re-syncing. Same phase carries.
             engine.clusterState(ClusterStateNotification.active());
-            Thread.sleep(80);
+            settle();
 
             assertThat(engine.isActive()).as("ESTABLISHED after Paused must resume to Active").isTrue();
             assertThat(engine.isPaused()).isFalse();
@@ -171,15 +171,15 @@ class RabiaEnginePauseResumeTest {
         }
 
         @Test
-        void resume_doesNotTriggerSync() throws InterruptedException {
+        void resume_doesNotTriggerSync() {
             activateEngine();
             engine.clusterState(ClusterStateNotification.passive());
-            Thread.sleep(80);
+            settle();
             assertThat(engine.isPaused()).isTrue();
 
             network.clearMessages();
             engine.clusterState(ClusterStateNotification.active());
-            Thread.sleep(100);
+            settle();
 
             // The cold-start path broadcasts a SyncRequest. Resume from Paused MUST NOT.
             var hasSyncRequest = network.getMessages().stream()
@@ -195,14 +195,14 @@ class RabiaEnginePauseResumeTest {
     class ReconfigurePreservesState {
 
         @Test
-        void reconfigure_rejectsUnadmittedVoters_preservingState() throws InterruptedException {
+        void reconfigure_rejectsUnadmittedVoters_preservingState() {
             activateEngine();
 
             // Advance state.
             var decision = new Decision<>(NODE_2, Phase.ZERO, StateValue.V1,
                                           Batch.<TestCommand>create(SERIALIZER, List.of(new TestCommand("pre-reconfigure"))));
             engine.processDecision(decision);
-            Thread.sleep(80);
+            settle();
             assertThat(engine.currentPhaseForTesting()).isNotEqualTo(Phase.ZERO);
 
             var newConfig = ClusterConfig.clusterConfig(List.of(NODE_1, NODE_2, NODE_3,
@@ -218,7 +218,7 @@ class RabiaEnginePauseResumeTest {
         }
 
         @Test
-        void reconfigure_sameMembership_isNoOp() throws InterruptedException {
+        void reconfigure_sameMembership_isNoOp() {
             var sameMembers = ClusterConfig.clusterConfig(List.of(NODE_1, NODE_2, NODE_3)).unwrap();
             activateEngine();
 
@@ -226,13 +226,13 @@ class RabiaEnginePauseResumeTest {
             var decision = new Decision<>(NODE_2, Phase.ZERO, StateValue.V1,
                                           Batch.<TestCommand>create(SERIALIZER, List.of(new TestCommand("under-same-config"))));
             engine.processDecision(decision);
-            Thread.sleep(80);
+            settle();
             var phaseAfterDecision = engine.currentPhaseForTesting();
             assertThat(phaseAfterDecision).isNotEqualTo(Phase.ZERO);
 
             // Replay same membership — must NOT wipe state.
             var second = engine.reconfigure(sameMembers).await();
-            Thread.sleep(30);
+            settle();
             assertThat(second.isSuccess()).isTrue();
             assertThat(engine.currentPhaseForTesting())
                 .as("reconfigure with identical membership must not reset phase")
@@ -265,7 +265,7 @@ class RabiaEnginePauseResumeTest {
     class StateInvariants {
 
         @Test
-        void isActive_isPaused_areMutuallyExclusive() throws InterruptedException {
+        void isActive_isPaused_areMutuallyExclusive() {
             // Stopped: neither.
             assertThat(engine.isActive()).isFalse();
             assertThat(engine.isPaused()).isFalse();
@@ -277,19 +277,19 @@ class RabiaEnginePauseResumeTest {
 
             // Paused.
             engine.clusterState(ClusterStateNotification.passive());
-            Thread.sleep(80);
+            settle();
             assertThat(engine.isActive()).isFalse();
             assertThat(engine.isPaused()).isTrue();
 
             // Resumed → Active.
             engine.clusterState(ClusterStateNotification.active());
-            Thread.sleep(80);
+            settle();
             assertThat(engine.isActive()).isTrue();
             assertThat(engine.isPaused()).isFalse();
         }
 
         @Test
-        void pausedEngine_rejectsNewProposals_withoutDataLoss() throws InterruptedException {
+        void pausedEngine_rejectsNewProposals_withoutDataLoss() {
             // Spec §4.5: "Paused state refuses new propose() calls (returns Result.failure(NotInQuorum))".
             // Implementation maps this to ConsensusError.QuorumPaused. Existing pendingBatches and
             // correlationMap are NOT touched — caller's prior submissions remain queued for the
@@ -298,7 +298,7 @@ class RabiaEnginePauseResumeTest {
             activateEngine();
 
             engine.clusterState(ClusterStateNotification.passive());
-            Thread.sleep(80);
+            settle();
             assertThat(engine.isPaused()).isTrue();
 
             var pendingBefore = engine.pendingBatchCountForTesting();
@@ -424,6 +424,8 @@ class RabiaEnginePauseResumeTest {
         return notification.state() == ClusterStateNotification.State.ACTIVE;
     }
 
+    /// Every engine entry point only queues its work on the engine's executor, so a fixed sleep passes or fails with the load of the
+    /// machine (#1605). This returns when everything queued before it has run. The second pass covers work the first batch queued.
     private void settle() {
         engine.settleForTesting().await();
         engine.settleForTesting().await();

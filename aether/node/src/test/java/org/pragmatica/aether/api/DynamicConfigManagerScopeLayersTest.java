@@ -9,6 +9,8 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiConsumer;
 
+import org.pragmatica.lang.type.TypeToken;
+import org.pragmatica.json.JsonMapper;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -42,6 +44,20 @@ class DynamicConfigManagerScopeLayersTest {
                                                                                                                                        .build());
     private final List<String> seen = new CopyOnWriteArrayList<>();
     private final DynamicConfigManager manager = DynamicConfigManager.dynamicConfigManager(null, emptyStore(), provider, SELF);
+
+    @Test
+    void listingAndOverridesJson_parse_whenAValueHoldsAControlCharacter() {
+        var hostile = "a\"b\\c\u0001d";
+        manager.onConfigPut(put(ConfigKey.forKey(KEY), hostile));
+
+        for (var json : java.util.List.of(manager.allConfigAsJson(), manager.overridesAsJson())) {
+            var parsed = JsonMapper.defaultJsonMapper()
+                                   .readString(json, new TypeToken<java.util.Map<String, String>>() {})
+                                   .unwrap();
+
+            assertThat(parsed).containsEntry(KEY, hostile);
+        }
+    }
 
     @Test
     void removingTheNodeOverride_keepsTheClusterWideValue() {

@@ -4,7 +4,6 @@
 package org.pragmatica.dht.holder;
 
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
@@ -13,21 +12,24 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.dht.Partition;
 import org.pragmatica.dht.holder.Digest.LiveBlock;
 import org.pragmatica.dht.holder.HolderError.OutcomeUnknown;
 import org.pragmatica.dht.holder.HolderError.StoreFailed;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.FileError;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.storage.BlockId;
 import org.pragmatica.storage.StorageError;
 import org.pragmatica.storage.TierLevel;
-import org.pragmatica.testing.Pause;
+import org.pragmatica.testing.ControlledTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.holder.FakeTier.fakeTier;
@@ -41,7 +43,6 @@ import static org.pragmatica.dht.holder.HolderFixtures.bytes;
 import static org.pragmatica.dht.holder.HolderFixtures.deleteOf;
 import static org.pragmatica.dht.holder.HolderFixtures.digestFrom;
 import static org.pragmatica.dht.holder.HolderFixtures.liveOf;
-import static org.pragmatica.dht.holder.HolderFixtures.onVirtualThread;
 import static org.pragmatica.dht.holder.HolderFixtures.putOf;
 import static org.pragmatica.dht.holder.HolderFixtures.refusal;
 import static org.pragmatica.dht.holder.HolderFixtures.succeeded;
@@ -60,6 +61,11 @@ class GlobalHolderUnknownOutcomeTest {
     /// Only for a tier put that answers late, on a store reopened over a written journal: the late put forces no record
     /// (the reopen writes the genesis record again and forces it while opening, outside the call timeout).
     private static final TimeSpan LATE_PUT_TIMEOUT = timeSpan(300).millis();
+
+    /// The call limits above and the restart bound run on this clock: a test that waits one out moves time instead of
+    /// waiting, and a journal write on a library task is waited for, never counted against a limit.
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
 
     @TempDir
     Path dir;
@@ -114,7 +120,7 @@ class GlobalHolderUnknownOutcomeTest {
         var tier = fakeTier().whenPut((_, _) -> late);
         var holder = latePutHolderOver(tier);
 
-        var outcome = onVirtualThread(() -> holder.applyStorageMutation(putOf("x", 1, 1)));
+        var outcome = Promise.promise(() -> holder.applyStorageMutation(putOf("x", 1, 1))).await();
         late.resolve(Result.success(unit()));
 
         assertThat(refusal(outcome)).isInstanceOf(OutcomeUnknown.class);
@@ -343,7 +349,7 @@ class GlobalHolderUnknownOutcomeTest {
 
         refusal(holder.applyStorageMutation(digestFrom(B, 1, 0, liveOfXY())));
         assertThat(holder.isUp()).isFalse();
-        Thread.ofVirtual().start(() -> landedAfter(tier, landing, 150));
+        SharedScheduler.schedule(() -> landed(tier, landing), timeSpan(150).millis());
 
         var restarted = holder.restart();
         var rePut = holder.applyStorageMutation(putOf("x", 1, 1));
@@ -530,14 +536,12 @@ class GlobalHolderUnknownOutcomeTest {
                                              : tier.applyPut(id, content));
     }
 
-    /// The late unlink: after `millis` the tier really removes x's file, then answers the store's call. A plain pause on
-    /// purpose: the unlink lands at a time inside the restart bound, whatever the restart is doing then.
-    private static Unit landedAfter(FakeTier tier, Promise<Unit> landing, long millis) {
-        Pause.pause(Duration.ofMillis(millis));
+    /// The late unlink: the tier really removes x's file, then answers the store's call. Scheduled on purpose: the unlink
+    /// lands at a time inside the restart bound, whatever the restart is doing then.
+    @Contract
+    private static void landed(FakeTier tier, Promise<Unit> landing) {
         tier.applyDelete(block("x")).await();
         landing.resolve(Result.success(unit()));
-
-        return unit();
     }
 
     private static Map<BlockId, LiveBlock> liveOfXY() {

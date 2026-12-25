@@ -22,6 +22,7 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.storage.StorageInstance;
 import org.pragmatica.storage.TierLevel;
 
+import static org.pragmatica.aether.stream.storage.LogMark.CatchUpUnfinished.catchUpUnfinished;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.Closed.closed;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.CursorExpired.cursorExpired;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.DurableInstanceRefused.durableInstanceRefused;
@@ -30,6 +31,7 @@ import static org.pragmatica.aether.stream.storage.PartitionStorageError.General
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.General.PARTITION_BELOW_ZERO;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.MemoryConfig.BYTE_CAP_NOT_POSITIVE;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.MemoryConfig.CHUNK_BYTES_NOT_POSITIVE;
+import static org.pragmatica.aether.stream.storage.PartitionStorageError.ReadOvertakenByRestart.readOvertakenByRestart;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.SyncOvertakenByCut.syncOvertakenByCut;
 import static org.pragmatica.aether.stream.storage.PartitionStorageError.TruncateBelowSealed.truncateBelowSealed;
 import static org.pragmatica.lang.Option.none;
@@ -81,6 +83,8 @@ public final class MemoryPartitionStorage implements PartitionStorage {
     private volatile Log log;
     /// The last write sequence when a cut last removed records, -1 before any: touched under `writeLock` only.
     private long cutSeq = -1;
+    /// Set under `writeLock` only, before the restart it belongs to is visible.
+    private volatile Option<LogMark> mark = none();
 
     private MemoryPartitionStorage(StorageInstance instance,
                                    StreamUid streamUid,
@@ -180,6 +184,27 @@ public final class MemoryPartitionStorage implements PartitionStorage {
         return locked(() -> openLog().flatMap(current -> dropping(current,
                                                                   endingBelow(current, floorOffset)))).map(Log::low)
                      .async();
+    }
+
+    /// Under the lock, so an append, a cut and the snapshot of a read see the old log or the new one. The old blocks are released
+    /// after the empty log is published.
+    @Override
+    public Promise<Long> restartAt(long lowOffset, Option<OwnerEpoch> lastEpoch, OwnerEpoch orderedBy) {
+        return LogStart.logStart(lowOffset, lastEpoch)
+                       .flatMap(start -> locked(() -> openLog().flatMap(current -> restarted(current, start, orderedBy))))
+                       .async();
+    }
+
+    @Override
+    public Option<LogMark> mark() {
+        return mark;
+    }
+
+    /// Nothing is durable here, so the mark lives as long as this object. It was set by this object too, so it is never one this
+    /// build cannot read.
+    @Override
+    public Promise<Unit> catchUpFinished() {
+        return locked(() -> openLog().map(_ -> marked(none()))).async();
     }
 
     @Override
@@ -380,6 +405,22 @@ public final class MemoryPartitionStorage implements PartitionStorage {
         return publish(next);
     }
 
+    private Result<Long> restarted(Log current, LogStart start, OwnerEpoch orderedBy) {
+        return current.restartedAt(start)
+                      .onSuccessRun(() -> marked(some(catchUpUnfinished(orderedBy))))
+                      .map(next -> cutTo(next,
+                                         List.of()))
+                      .map(next -> released(next,
+                                            current.index().entries()))
+                      .map(Log::next);
+    }
+
+    private Unit marked(Option<LogMark> next) {
+        mark = next;
+
+        return unit();
+    }
+
     private Unit closing() {
         var current = log;
 
@@ -449,9 +490,10 @@ public final class MemoryPartitionStorage implements PartitionStorage {
                                                                                                  reading.from())));
     }
 
-    /// A block the index lists but the instance no longer holds was released after the read took its snapshot, by
-    /// the cap or by `close`, the only two deleters. The cap answers an expiry at the offset the log starts at now;
-    /// `close` answers [PartitionStorageError.Closed], so `CursorExpired` from a read means only "the cap released it".
+    /// A block the index lists but the instance no longer holds was released after the read took its snapshot, by a reclaim, the
+    /// cap, a restart or `close`, the only deleters. An offset below the one the log starts at now has expired;
+    /// `close` answers [PartitionStorageError.Closed]. At or above the start only a restart released the block, because the others
+    /// move the start past every block they release.
     private Promise<List<StoredRecord>> fetch(BlockIndexEntry entry, long fromOffset) {
         return instance.get(entry.blockId())
                        .flatMap(found -> found.fold(() -> releasedBlock(fromOffset),
@@ -463,7 +505,9 @@ public final class MemoryPartitionStorage implements PartitionStorage {
 
         return current.closed()
                ? closed(StreamNames.uidText(streamUid), partition).promise()
-               : cursorExpired(fromOffset, current.low()).promise();
+               : fromOffset < current.low()
+                 ? cursorExpired(fromOffset, current.low()).promise()
+                 : readOvertakenByRestart(fromOffset).promise();
     }
 
     private Promise<List<StoredRecord>> decoded(byte[] bytes) {
@@ -558,6 +602,18 @@ public final class MemoryPartitionStorage implements PartitionStorage {
                        kept.isEmpty()
                        ? sealedEpoch
                        : some(kept.getLast().epoch()),
+                       cutGeneration + 1,
+                       writeSeq);
+        }
+
+        /// The log emptied to begin at `start`.
+        Result<Log> restartedAt(LogStart start) {
+            return log(AnchorBlockIndex.empty(),
+                       0,
+                       start.lowOffset(),
+                       start.lowOffset(),
+                       start.lastEpoch(),
+                       start.lastEpoch(),
                        cutGeneration + 1,
                        writeSeq);
         }

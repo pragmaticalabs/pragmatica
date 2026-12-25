@@ -24,6 +24,8 @@ import org.pragmatica.lang.type.TypeToken;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 
+import tools.jackson.databind.DeserializationFeature;
+
 
 /// Adapter that wraps JsonMapper to implement JsonCodec interface.
 /// Bridges between Jackson-based JSON serialization and the `byte[]` codec seam.
@@ -49,11 +51,23 @@ public record JsonCodecAdapter(JsonMapper mapper) implements JsonCodec {
     ///
     /// @return JsonCodec implementation with default settings
     public static JsonCodec defaultCodec() {
-        return forMapper(JsonMapper.jsonMapper()
-                                   .withPragmaticaTypes()
-                                   .configure(builder -> builder.changeDefaultPropertyInclusion(incl -> incl.withValueInclusion(JsonInclude.Include.NON_EMPTY)
-                                                                                                            .withContentInclusion(JsonInclude.Include.NON_EMPTY)))
-                                   .build());
+        return forMapper(defaultMapper().build());
+    }
+
+    /// The default codec, except that a request body with a member its target type does not declare, at any depth, is
+    /// refused with [org.pragmatica.json.JsonError.UnknownField] instead of being read without it (#4578).
+    ///
+    /// @return JsonCodec implementation that refuses unknown members
+    public static JsonCodec strictCodec() {
+        return forMapper(defaultMapper().configure(builder -> builder.enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES))
+                                      .build());
+    }
+
+    private static JsonMapper.JsonMapperBuilder defaultMapper() {
+        return JsonMapper.jsonMapper()
+                         .withPragmaticaTypes()
+                         .configure(builder -> builder.changeDefaultPropertyInclusion(incl -> incl.withValueInclusion(JsonInclude.Include.NON_EMPTY)
+                                                                                                  .withContentInclusion(JsonInclude.Include.NON_EMPTY)));
     }
 
     /// The text of a failed serialization is fixed (#3723): the mapper's failure message quotes the value and the
