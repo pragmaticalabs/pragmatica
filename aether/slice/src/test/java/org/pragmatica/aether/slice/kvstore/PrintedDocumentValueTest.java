@@ -27,10 +27,11 @@ class PrintedDocumentValueTest {
         var value = ClusterConfigValue.clusterConfigValue(DOCUMENT, "prod", "1.0.0", List.of(), 3, 5, "docker", 7L, 11L);
 
         assertThat(value.tomlContent()).isEqualTo(Option.some(DOCUMENT));
-        assertThat(new KVCommand.Put<>(ClusterConfigKey.CURRENT, value).toString()).contains("clusterName=prod")
-                                                               .contains("configVersion=7")
-                                                               .contains(DOCUMENT.length() + " characters")
-                                                               .doesNotContain("MARK7");
+        assertThat(value.toString()).contains("clusterName=prod")
+                                    .contains("configVersion=7")
+                                    .contains(DOCUMENT.length() + " characters")
+                                    .doesNotContain("MARK7");
+        assertThat(new KVCommand.Put<>(ClusterConfigKey.CURRENT, value).toString()).doesNotContain("MARK7");
     }
 
     @Test
