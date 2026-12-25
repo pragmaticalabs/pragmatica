@@ -32,9 +32,10 @@ public sealed interface SchemaRecordWrite {
     record unused() implements SchemaRecordWrite {}
 
     /// Replaces the schema record with `updated`, provided the stored record is one of `own`. The one retry authority of a schema record
-    /// write: a submission refused by the fence, or as older than a newer write (#4334), reads the store again. A record that already is
-    /// `updated` ends the write (a refused id can have been applied before), one that is still `own` is submitted again, and one that moved
-    /// fails with [SchemaError.SchemaRecordMoved] and writes nothing. At most [DecidedWrite#MAX_SUBMISSIONS] submissions, then
+    /// write: a submission refused by the fence, or as older than a newer write (#4334), reads the store again. A record that is one of
+    /// `own` is submitted, also when it equals `updated`: a write that changes nothing still publishes. A record that is `updated` and not
+    /// one of `own` ends the write (a refused id can have been applied before), and any other fails with
+    /// [SchemaError.SchemaRecordMoved] and writes nothing. At most [DecidedWrite#MAX_SUBMISSIONS] submissions, then
     /// [SchemaError.SchemaRecordNotWritten]. A read that is behind costs a submission, never a wrong write: the applier compares the
     /// expected record. `stage` tells the operator how far the operation got.
     static Promise<Unit> replace(KVStore<AetherKey, AetherValue> store,
@@ -111,13 +112,14 @@ public sealed interface SchemaRecordWrite {
                : cause;
     }
 
-    /// None when the stored record already is `updated`.
+    /// None when the stored record already is `updated` and is none of `own`.
     private static Result<Option<LeaderTransaction<AetherKey, AetherValue>>> nextTransaction(KVStore<AetherKey, AetherValue> store,
                                                                                              List<SchemaVersionValue> own,
                                                                                              SchemaVersionValue updated,
                                                                                              String stage) {
         return committedRecord(store,
                                updated.datasourceName()).filter(updated::equals)
+                              .filter(recorded -> !own.contains(recorded))
                               .isPresent()
                ? Result.success(Option.none())
                : stillCommitted(store, own, stage).flatMap(current -> transaction(store, current, updated))

@@ -20,6 +20,7 @@ import org.pragmatica.aether.deployment.schema.AetherSchemaManager;
 import org.pragmatica.aether.deployment.schema.AetherSchemaManager.SchemaResult;
 import org.pragmatica.aether.deployment.schema.SchemaOrchestratorService;
 import org.pragmatica.aether.deployment.schema.SchemaPolicy;
+import org.pragmatica.aether.deployment.schema.SchemaRecordWrite;
 import org.pragmatica.aether.resource.artifact.ArtifactStore;
 import org.pragmatica.aether.resource.db.DatasourceConnectionProvider;
 import org.pragmatica.aether.resource.db.SqlConnector;
@@ -186,6 +187,19 @@ class SchemaStatusLateSubmissionTest {
                                                                           aware -> assertThat(aware.httpStatus()).isEqualTo(HttpStatus.CONFLICT)));
 
         assertThat(held()).as("the newer record is the one kept").isEqualTo(REPUBLISHED);
+    }
+
+    /// A retry of an unchanged PENDING record can build the very record it read (same millisecond); the dispatcher still needs the put.
+    @Test
+    void aWriteEqualToTheRecordItReplaces_isStillSubmitted() {
+        seed(SchemaStatus.PENDING);
+        var stored = held();
+
+        SchemaRecordWrite.replace(late.store, cluster()::apply, List.of(stored), stored, "before PENDING is written")
+                         .await(timeSpan(10).seconds())
+                         .onFailure(cause -> fail(cause.message()));
+
+        assertThat(submitted).containsExactly(SchemaStatus.PENDING);
     }
 
     private Result<Unit> migrate() {
