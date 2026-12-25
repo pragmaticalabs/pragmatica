@@ -292,7 +292,8 @@ public sealed interface Placement {
 
     /// #4509: the live instances on cores whose join is still open ([Liveness#isPending]). They are not placed, but a scale-up leaves their share
     /// free: a replacement placed now would make the instance a stray once its core answers. The hold ends with the core's answer, the end of its
-    /// join window or its removal. Only the scale-up reads it.
+    /// join window or its removal. A core that drains holds nothing: it accepts no new work and exits, so its share is placed on a ready peer at
+    /// once. Only the scale-up reads it.
     private static int heldByPendingCores(ClusterModel m, Artifact artifact) {
         return (int) Idx.members(m.observedByArtifact, artifact)
                         .toList()
@@ -309,6 +310,8 @@ public sealed interface Placement {
         return m.seams.countedCores()
                       .contains(node)
                && m.departed.contains(node)
+               && !m.seams.draining()
+                          .contains(node)
                && Liveness.isPending(m, node);
     }
 
