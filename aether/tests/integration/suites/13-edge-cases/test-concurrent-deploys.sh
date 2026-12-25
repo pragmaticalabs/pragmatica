@@ -36,7 +36,7 @@ deploy_blueprint_or_fail() {
         rc=$?
         log_warn "Deploy of ${artifact} failed on attempt ${i}/${attempts} (rc=${rc}): $(printf '%s' "$out" | head -c 300)"
         i=$((i + 1))
-        [ "$i" -le "$attempts" ] && sleep 2
+        [ "$i" -le "$attempts" ] && sleep 2  # sleep-ok: retry pause, deploy failed; attempts are bounded
     done
     log_fail "GAP-C: deploy of ${artifact} did not succeed after ${attempts} attempts — surfacing the deploy error (a real product deploy failure here would otherwise masquerade as a downstream artifact-isolation 'persistence=false'). Last error: $(printf '%s' "$out" | head -c 300)"
     return 1
@@ -136,14 +136,14 @@ test_concurrent_deploy() {
         if ! kill -0 "$pid_a" 2>/dev/null && ! kill -0 "$pid_b" 2>/dev/null; then
             break
         fi
-        sleep 1
+        sleep 1  # sleep-ok: poll interval of a loop with a deadline, waiting for both deploys to exit
     done
     proc_reap "$pid_a"
     proc_reap "$pid_b"
 
     # Wait for temp files to be written (filesystem flush lag after wait)
-    for i in $(seq 1 50); do [ -s "$result_a_file" ] && break; sleep 0.1; done
-    for i in $(seq 1 50); do [ -s "$result_b_file" ] && break; sleep 0.1; done
+    poll_until 5 test -s "$result_a_file" || true
+    poll_until 5 test -s "$result_b_file" || true
 
     local status_a status_b
     status_a=$(cat "$result_a_file" 2>/dev/null || echo "000")

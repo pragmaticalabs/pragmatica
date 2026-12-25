@@ -323,6 +323,7 @@ final class BackupFixtures {
                                                                                              AetherValue.Streams.GroupKind.DECLARATIVE)),
                        new Fixture(AetherKey.Streams.EntityCheckpointKey.entityCheckpointKey(uid, 1).unwrap(),
                                    AetherValue.Streams.EntityCheckpointValue.entityCheckpointValue(12L,
+                                                                                                   epoch,
                                                                                                    AetherValue.Streams.CheckpointBlockId.checkpointBlockId("ab".repeat(32)).unwrap(),
                                                                                                    99L)));
     }

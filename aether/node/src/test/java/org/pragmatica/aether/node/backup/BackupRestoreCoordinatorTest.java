@@ -939,6 +939,32 @@ class BackupRestoreCoordinatorTest {
                                 .satisfies(warning -> assertThat(warning.detail()).contains(checkpointKey.asString()));
         }
 
+        /// The checkpoint of a stream identified by its uid carries its owner epoch, and is withheld and named all the same: at restore time no
+        /// epoch start of the present term is committed, so nothing can tell whether its log is the one the fresh cluster runs.
+        @Test
+        void aBackedUpStreamEntityCheckpoint_isNotRestored_andTheWithholdingIsWarned() {
+            var remote = bareRemote(temp.resolve("remote.git"));
+            var checkpointKey = AetherKey.Streams.EntityCheckpointKey.entityCheckpointKey(StreamUid.streamUid(11L, 22L), 3).unwrap();
+            var checkpoint = AetherValue.Streams.EntityCheckpointValue.entityCheckpointValue(500L,
+                                                                                             OwnerEpoch.ownerEpoch(1, 2).unwrap(),
+                                                                                             AetherValue.Streams.CheckpointBlockId.checkpointBlockId("ab".repeat(32)).unwrap(),
+                                                                                             1_000L);
+
+            seedRemote(remote,
+                       BackupHeader.backupHeader(LINEAGE, 3, INCARNATION_ID, 40),
+                       Map.of(ConfigKey.forKey("alpha"), ALPHA, checkpointKey, checkpoint));
+            var coordinator = coordinator(Option.some(source(Option.some(remote), RestoreMode.AUTO)));
+
+            runToCompletion(coordinator);
+
+            assertThat(outcome()).isEqualTo(BackupRestoreOutcome.RESTORED);
+            assertThat(kvStore.get(ConfigKey.forKey("alpha"))).isEqualTo(Option.some(ALPHA));
+            assertThat(kvStore.get(checkpointKey)).as("the checkpoint pointer is not installed").isEqualTo(Option.none());
+            assertThat(warnings).filteredOn(warning -> warning.code() == Code.BACKUP_RESTORE_ENTITY_CHECKPOINTS_DROPPED)
+                                .singleElement()
+                                .satisfies(warning -> assertThat(warning.detail()).contains(checkpointKey.asString()));
+        }
+
         @Test
         void chunks_stayUnderTheLimit_andAnOversizedEntryTravelsAlone() {
             var sized = List.of(sized("a", 4),

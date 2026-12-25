@@ -3,19 +3,19 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.environment.docker;
 
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.environment.CloudProviderSupport;
 import org.pragmatica.aether.environment.InstanceType;
-import org.pragmatica.aether.environment.NodeGroupConfig;
 import org.pragmatica.aether.environment.ProvisionContext;
 import org.pragmatica.aether.environment.MarketOptions;
 import org.pragmatica.aether.environment.ProvisionRequest;
+import org.pragmatica.aether.environment.ProvisionSpec;
 import org.pragmatica.lang.Option;
 import org.pragmatica.aether.environment.ProvisionedNode;
 import org.pragmatica.lang.Promise;
@@ -24,10 +24,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.environment.ClusterName.maybeClusterName;
 import static org.pragmatica.aether.environment.SourceName.sourceNameOrDefault;
 
-/// #1027: `CloudProviderSupport.provisionVia` (then the docker path of the client-side wave rollout, deleted by #3925) named each node `<source>-<role>-<index>` for its caller while the
-/// provider, handed no node id, minted a different one for the container. The same node then carried two identities, and the caller's label repeated
-/// across calls (index restarts at 0) so two containers shared it. The identity the caller gets back must be the container's name, and unique.
-class DockerProvisionViaIdentityTest {
+/// #1027: the identity travels in the provision context. A node whose caller planned an id gets a container of exactly that name, so the node
+/// carries one identity, not the caller's and a second one the provider minted. The caller's attribution key (`<source>-<role>-<index>`) is not an
+/// identity: it repeats across runs. Driven through `CloudProviderSupport.provisionOne`, the call the client-side bootstrap makes.
+class DockerProvisionOneIdentityTest {
     private static final String RUNNING_INSPECT = "running\t/x\tx\tabc";
 
     /// Answers every `docker run` with a container id and every `docker inspect` as running; records the `--name` of each run.
@@ -58,52 +58,45 @@ class DockerProvisionViaIdentityTest {
         return DockerComputeProvider.dockerComputeProvider(runner, DockerConfig.dockerConfig().unwrap(), hostEnv).unwrap();
     }
 
-    /// One node provisioned with NO cluster tag, so the cluster can only come from the host environment fallback.
-    private static void provisionWithoutClusterTag(DockerComputeProvider provider) {
-        var group = NodeGroupConfig.nodeGroupConfig(sourceNameOrDefault("primary"),
-                                                    "core",
-                                                    1,
-                                                    "default",
-                                                    "default",
-                                                    Map.of("aether-source", "primary", "aether-role", "core"));
+    private static ProvisionedNode provision(DockerComputeProvider provider, String key, String cluster, Option<String> nodeId) {
+        var context = ProvisionContext.provisionContext(maybeClusterName(cluster),
+                                                        "core",
+                                                        sourceNameOrDefault("primary"),
+                                                        nodeId,
+                                                        Option.empty(),
+                                                        ProvisionContext.DEFAULT_CORE_MAX,
+                                                        ProvisionContext.PROVISIONED_BY_BOOTSTRAP,
+                                                        Map.of());
+        var spec = ProvisionSpec.provisionSpec(InstanceType.ON_DEMAND, "default", "core", context).unwrap();
 
-        CloudProviderSupport.provisionVia(provider, group).await().unwrap();
+        return CloudProviderSupport.provisionOne(provider, key, spec).await().unwrap();
     }
 
-    private static List<ProvisionedNode> provision(DockerComputeProvider provider, int count) {
-        var group = NodeGroupConfig.nodeGroupConfig(sourceNameOrDefault("primary"),
-                                                    "core",
-                                                    count,
-                                                    "default",
-                                                    "default",
-                                                    Map.of("aether-cluster", "dock", "aether-source", "primary", "aether-role", "core"));
-
-        return CloudProviderSupport.provisionVia(provider, group).await().unwrap();
+    /// One node provisioned with NO cluster in its context, so the cluster can only come from the host environment fallback.
+    private static void provisionWithoutCluster(DockerComputeProvider provider) {
+        provision(provider, "primary-core-0", "", Option.empty());
     }
 
     @Test
-    void theNodeIdTheCallerGetsIsTheContainersName() {
+    void thePlannedNodeIdInTheContextIsTheContainersName() {
         var runner = new RecordingRunner();
-        var provider = providerOn(runner);
 
-        var nodes = provision(provider, 3);
+        var node = provision(providerOn(runner), "primary-core-0", "dock", Option.some("aether-dock-node-planned"));
 
-        assertThat(nodes.stream().map(ProvisionedNode::nodeId).toList())
-            .as("one identity per node: the caller's id is the container name, not a second scheme")
-            .containsExactlyInAnyOrderElementsOf(runner.containerNames);
+        assertThat(runner.containerNames).as("one identity per node: the planned id names the container, not a second scheme")
+                                         .containsExactly("aether-dock-node-planned");
+        assertThat(node.nodeId()).as("the returned node stays keyed by the caller's attribution key").isEqualTo("primary-core-0");
     }
 
     @Test
-    void twoCalls_neverShareANodeId() {
+    void nodesWithNoPlannedId_neverShareAContainerName() {
         var runner = new RecordingRunner();
         var provider = providerOn(runner);
-        var ids = new ArrayList<String>();
 
-        provision(provider, 2).forEach(node -> ids.add(node.nodeId()));
-        provision(provider, 2).forEach(node -> ids.add(node.nodeId()));
+        IntStream.range(0, 4).forEach(_ -> provision(provider, "primary-core-0", "dock", Option.empty()));
 
-        assertThat(new HashSet<>(ids)).as("four containers, four distinct ids: " + ids).hasSize(4);
-        assertThat(ids).allMatch(id -> id.startsWith("aether-dock-node-"));
+        assertThat(new HashSet<>(runner.containerNames)).as("four containers, four distinct names: " + runner.containerNames).hasSize(4);
+        assertThat(runner.containerNames).allMatch(id -> id.startsWith("aether-dock-node-"));
     }
 
     /// Scale-down finds containers by label; the source is one of them (#1027).
@@ -112,7 +105,7 @@ class DockerProvisionViaIdentityTest {
         var runner = new RecordingRunner();
         var provider = providerOn(runner);
 
-        provision(provider, 1);
+        provision(provider, "primary-core-0", "dock", Option.some("aether-dock-node-planned"));
 
         assertThat(runner.runCommands.getFirst()).contains("aether.source=primary");
     }
@@ -124,7 +117,7 @@ class DockerProvisionViaIdentityTest {
     void ambientClusterNameIsIgnored_whenTheInjectedHostEnvironmentHasNone() {
         var runner = new RecordingRunner();
 
-        provisionWithoutClusterTag(providerOn(runner));
+        provisionWithoutCluster(providerOn(runner));
 
         assertThat(runner.runCommands.getFirst()).contains("aether.cluster=");
         assertThat(runner.runCommands.getFirst()).noneMatch(arg -> arg.startsWith("aether.cluster=") && arg.length() > "aether.cluster=".length());
@@ -134,7 +127,7 @@ class DockerProvisionViaIdentityTest {
     void injectedHostEnvironmentSuppliesTheClusterName_whenNoTagDoes() {
         var runner = new RecordingRunner();
 
-        provisionWithoutClusterTag(providerOn(runner, name -> "AETHER_CLUSTER_NAME".equals(name) ? "injected-cluster" : null));
+        provisionWithoutCluster(providerOn(runner, name -> "AETHER_CLUSTER_NAME".equals(name) ? "injected-cluster" : null));
 
         assertThat(runner.runCommands.getFirst()).contains("aether.cluster=injected-cluster");
     }

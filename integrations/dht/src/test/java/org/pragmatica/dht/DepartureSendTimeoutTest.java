@@ -60,4 +60,21 @@ class DepartureSendTimeoutTest {
         assertThat(direct.report().owed()).as("no probe passed: the acked key is not confirmed").isEqualTo(1);
         assertThat(elapsedMs).as("the run closed near its deadline").isLessThan(WINDOW_MS + 10 * RESEND_MS);
     }
+
+    /// #2073: a departure push frame buffered for a disconnected target must expire with the window the run has left, not sit
+    /// until the transport's cap.
+    @Test
+    @Timeout(20)
+    void everyPushAndProbe_carriesAnOfflineTtlWithinTheWindow() {
+        var ring = fiveNodeRing();
+        var node = dhtNode(LOCAL, memoryStorageEngine(), ring, RF1);
+        node.putLocal(soleKey(ring, "st"), value("payload")).await();
+        var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
+
+        direct(node, network, WINDOW_MS, RESEND_MS, Set::of);
+
+        assertThat(network.offlineTtls()).as("the page and the probe").hasSizeGreaterThanOrEqualTo(2)
+                                         .allSatisfy(ttl -> assertThat(ttl.millis()).isLessThanOrEqualTo(WINDOW_MS));
+        assertThat(network.offlineTtls()).hasSize(network.sends().size() + network.probes().size());
+    }
 }

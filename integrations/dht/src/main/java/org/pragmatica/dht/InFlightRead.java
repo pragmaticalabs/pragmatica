@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Deadline;
 
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.option;
@@ -45,6 +46,7 @@ final class InFlightRead {
     private final byte[] key;
     private final QuorumCollector<Option<DHTMessage.KeyValue>> collector;
     private final long deadlineNanos;
+    private final Deadline callerDeadline;
     private final int maxReissues;
     private final AtomicInteger reissues = new AtomicInteger();
     private final Set<NodeId> addressed = ConcurrentHashMap.newKeySet();
@@ -53,21 +55,26 @@ final class InFlightRead {
     private InFlightRead(byte[] key,
                          QuorumCollector<Option<DHTMessage.KeyValue>> collector,
                          long deadlineNanos,
+                         Deadline callerDeadline,
                          int maxReissues) {
         this.key = key;
         this.collector = collector;
         this.deadlineNanos = deadlineNanos;
+        this.callerDeadline = callerDeadline;
         this.maxReissues = maxReissues;
     }
 
     /// @param deadlineNanos absolute `System.nanoTime()` past which no re-issue may be made (the
     ///                      read's original operation deadline)
+    /// @param callerDeadline the caller's [Deadline] as bound when the read was started; it bounds only how long a
+    ///                       request frame may wait for its peer
     /// @param maxReissues   upper bound on replacement requests for this read
     static InFlightRead inFlightRead(byte[] key,
                                      QuorumCollector<Option<DHTMessage.KeyValue>> collector,
                                      long deadlineNanos,
+                                     Deadline callerDeadline,
                                      int maxReissues) {
-        return new InFlightRead(key, collector, deadlineNanos, maxReissues);
+        return new InFlightRead(key, collector, deadlineNanos, callerDeadline, maxReissues);
     }
 
     byte[] key() {
@@ -91,6 +98,16 @@ final class InFlightRead {
         outstanding.put(target, correlationId);
 
         return unit();
+    }
+
+    /// The read's original operation deadline, which also bounds how long any of its request frames may wait for a peer.
+    long deadlineNanos() {
+        return deadlineNanos;
+    }
+
+    /// Re-issues are sent from callbacks, where the caller's deadline is no longer bound, so the read carries it.
+    Deadline callerDeadline() {
+        return callerDeadline;
     }
 
     /// Take the outstanding correlation id of a departed target, if it still owes a reply.
