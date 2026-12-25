@@ -382,7 +382,7 @@ class DHTCatchUpGateTest {
 
     /// A holder that is leaving takes no new reads or writes, yet it is still in the ring and still has its data: here it is
     /// the only one that has the acknowledged write. The catch-up asks it like any other source and its answer ends the wait.
-    /// Only the newcomer has learned of the removal, so no holder has pushed the key: the catch-up is its one way there.
+    /// Only the newcomer has acted on the removal, so no holder has pushed the key: the catch-up is its one way there.
     @Test
     void departingHolder_isAskedLikeAnySource_whileItStillAnswers() {
         var cluster = Cluster.of(5);
@@ -393,7 +393,7 @@ class DHTCatchUpGateTest {
 
         cluster.seedOnly(departing, gained.key());
         cluster.depart(departing);
-        cluster.removeSeenOnlyBy(left, gained.newcomer());
+        cluster.removeActedOnOnlyBy(left, gained.newcomer());
 
         assertThat(cluster.member(gained.newcomer()).node().readiness(partition)).as("every source answered").isEqualTo(Readiness.SERVING);
         assertThat(cluster.holds(gained.newcomer(), gained.key())).as("the write only the departing holder has").isTrue();
@@ -439,10 +439,11 @@ class DHTCatchUpGateTest {
         var clock = new ManualClock();
         var cluster = Cluster.of(5, timeSpan(50).millis(), clock);
         var joiner = new NodeId("node-5");
-        var key = cluster.keyGainedBy(joiner, "h2-refused");
+        var phantom = new NodeId("node-6");
+        var key = cluster.keyWithPhantomPastTheWalk(joiner, phantom, "h2-refused");
 
         cluster.seedOnReplicas(key);
-        cluster.joinWithoutCatchUp(joiner);
+        cluster.bootWithPhantoms(joiner, List.of(phantom));
         cluster.member(cluster.displacedHolderOf(key)).node().closeToReadsAt(System.nanoTime());
         cluster.member(joiner).antiEntropy().catchUpNow();
 
@@ -930,10 +931,14 @@ class DHTCatchUpGateTest {
             members.get(booter).node().beginCatchUp();
         }
 
-        /// `removed` leaves and only `observer` has learned of it, so no other member has re-replicated anything yet.
-        void removeSeenOnlyBy(NodeId removed, NodeId observer) {
+        /// Every ring drops `removed`, but only `observer` has acted on it, so nothing has been re-replicated yet.
+        void removeActedOnOnlyBy(NodeId removed, NodeId observer) {
             members.remove(removed);
             silenced.add(removed);
+            members.values()
+                   .stream()
+                   .filter(member -> !member.id().equals(observer))
+                   .forEach(member -> member.node().changeRing(ring -> ring.removeNode(removed)));
             pruneOn(observer, removed);
         }
 
@@ -1099,6 +1104,26 @@ class DHTCatchUpGateTest {
             }
 
             throw new AssertionError("no key gained by " + joiner.id());
+        }
+
+        /// A key `booter` becomes a replica of, with `phantom` past the first RF + 1 positions of its walk. A core that
+        /// left before the booter booted is never heard from, which keeps every walk of the booter one position longer than
+        /// the replica set: the displaced holder stays a source however many others have been heard from.
+        byte[] keyWithPhantomPastTheWalk(NodeId booter, NodeId phantom, String prefix) {
+            var after = ringWith(booter);
+
+            after.addNode(phantom);
+
+            for (int i = 0; i < 20_000; i++) {
+                var candidate = bytes(prefix + "-" + i);
+                var walk = after.nodesFor(candidate, 4);
+
+                if (walk.subList(0, 3).contains(booter) && !walk.contains(phantom)) {
+                    return candidate;
+                }
+            }
+
+            throw new AssertionError("no key gained by " + booter.id());
         }
 
         /// A key whose whole replica set, once the joiners are in the ring, is the joiners.
