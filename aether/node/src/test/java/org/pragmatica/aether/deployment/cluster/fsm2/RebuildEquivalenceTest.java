@@ -1917,7 +1917,7 @@ class RebuildEquivalenceTest {
         publishNext(h, "1.0.0", "a1", Option.none(), ORDERS, BILLING);
         publishOther(h, OTHER_NEXT, "o2", Option.none(), UNSHARED);
         changeLeader(h, Order.SORTED);
-        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0"))).isPresent()).as("control: the apply of 1.0.0 is open").isTrue();
+        assertRefusedApplyFailed(h);
         assertThat(versionOf(h, ORDERS)).as("control: nobody holds ORDERS, the other slice of 1.0.0").isEqualTo(Option.none());
         play(h, SETTLED, List.of(ORDERS, BILLING, UNSHARED));
         assertTarget(h, BILLING, 1, Option.none());
@@ -2015,6 +2015,13 @@ class RebuildEquivalenceTest {
                 h.seed(put.key(), (AetherValue) put.value());
             }
         }
+    }
+
+    /// The new leader ends the apply of the refused 1.0.0 as the refusal of the publish does: an apply must not stay open for ever.
+    private static void assertRefusedApplyFailed(FsmHarness h) {
+        assertThat(h.store.get(new DeploymentApplyKey(app("1.0.0")))).as("the apply of 1.0.0 has ended").isEqualTo(Option.none());
+        assertThat(outcomeOf(h, "1.0.0").status()).isEqualTo(DeploymentOutcomeStatus.FAILED);
+        assertThat(outcomeOf(h, "1.0.0").cause()).isEqualTo(Blueprints.REJECTED);
     }
 
     private static void assertRefusedForOther(FsmHarness h) {

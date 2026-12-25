@@ -12,8 +12,11 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.lang.Option;
 
@@ -404,13 +407,24 @@ class BlueprintOwnershipTest {
         return slice(artifact, 1, 1, Set.of());
     }
 
-    /// The other application is refused, and a new leader has indexed it; its apply is still open.
+    /// The other application is refused, and a new leader has indexed it and ended its apply.
     private static void assertRefusedAndIndexed(FsmHarness h) {
         assertThat(h.warns("blueprint-rejected")).as("control: the other application is refused").hasSize(1);
         changeLeader(h);
         assertThat(h.model().blueprints.containsKey(blueprintId(FOREIGN))).as("control: the new leader indexed it")
                   .isTrue();
-        assertThat(applyIsOpen(h, FOREIGN)).as("control: its apply is open").isTrue();
+        assertRefusedApplyFailed(h);
+    }
+
+    /// The new leader ends the apply of a refused blueprint as the refusal of the publish does: an apply must not stay open for ever.
+    private static void assertRefusedApplyFailed(FsmHarness h) {
+        var outcome = (DeploymentOutcomeValue) h.store.get(new DeploymentOutcomeKey(blueprintId(FOREIGN)))
+                                                      .unwrap();
+
+        assertThat(applyIsOpen(h, FOREIGN)).as("the apply of the refused blueprint has ended").isFalse();
+        assertThat(outcome.status()).isEqualTo(DeploymentOutcomeStatus.FAILED);
+        assertThat(outcome.cause()).isEqualTo(Blueprints.REJECTED);
+        assertThat(outcome.attemptId()).isEqualTo("attempt-9");
     }
 
     private static void ticks(FsmHarness h, int count) {
@@ -507,7 +521,7 @@ class BlueprintOwnershipTest {
         delete(h, V1);
         h.policy = FsmHarness.SettlePolicy.APPLY;
         changeLeader(h);
-        assertThat(applyIsOpen(h, FOREIGN)).as("control: the apply of the refused blueprint is open").isTrue();
+        assertRefusedApplyFailed(h);
         h.clearLog();
         ticks(h, 10);
         assertOwner(h, V1);
