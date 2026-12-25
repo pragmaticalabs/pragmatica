@@ -1691,12 +1691,12 @@ class CrossBlueprintDependencyTest {
     @Test
     void sliceTaken_betweenTheReadAndTheWriteOfAPublish_thePublishIsRefused() {
         nodesFollowTheirGoals();
-        assertThat(targetOf(ORDERS)).as("control: the slice has no target before").isEqualTo(Option.none());
+        assertThat(targetOf(STOCK)).as("control: the slice has no target before").isEqualTo(Option.none());
 
-        beforeTheNextWrite = () -> h.seed(new SliceTargetKey(ORDERS.base()),
-                                          SliceTargetValue.sliceTargetValue(ORDERS.version(), 2, 1, Option.some(blueprintId(PAYMENTS))));
+        beforeTheNextWrite = () -> h.seed(new SliceTargetKey(STOCK.base()),
+                                          SliceTargetValue.sliceTargetValue(STOCK.version(), 2, 1, Option.some(blueprintId(PAYMENTS))));
         var before = recordsOf(SHOP);
-        var published = publishText(SHOP, ORDERS);
+        var published = publishText(SHOP, STOCK);
 
         published.onFailure(cause -> assertThat(cause).isInstanceOf(SliceOwnershipConflict.class));
         assertRefusedAndUnchanged(published, SHOP, before);
