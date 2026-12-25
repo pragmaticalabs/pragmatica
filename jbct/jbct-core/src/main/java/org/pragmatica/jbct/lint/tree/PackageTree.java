@@ -94,6 +94,15 @@ public record PackageTree(String root, List<Pattern> excludes) {
                : none();
     }
 
+    /// The package above the first `io` or `shared` segment after the first one; none for a package without such a
+    /// segment, the only kind that can be a root package.
+    public static Option<String> aboveRole(String candidate) {
+        return afterFirst(segmentsOf(candidate)).stream()
+                         .anyMatch(PackageTree::isRoleSegment)
+               ? some(prefixBeforeFirstRoleSegment(candidate))
+               : none();
+    }
+
     /// An import from package `importer` of package `target` is not sideways.
     public boolean allowed(String importer, String target) {
         return ! own(target) || anc(target, importer) || anc(importer, target) || isVisibleThroughRole(importer, target);
