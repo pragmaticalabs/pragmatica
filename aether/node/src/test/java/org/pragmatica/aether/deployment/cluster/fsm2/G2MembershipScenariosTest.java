@@ -172,7 +172,8 @@ class G2MembershipScenariosTest {
         assertThat(w.recordOf(W1).isPresent()).isFalse();
         assertThat(w.present(new ActivationDirectiveKey(W1))).as("control: the directive stands until C17b").isTrue();
         w.h.policy = FsmHarness.SettlePolicy.APPLY;
-        w.h.advance(30_000L);
+        // The worker's hold counts from the commit of the re-derived departure (#4678).
+        w.h.advance(30_000L + w.h.settings.workerStopBound().millis());
         assertThat(footprintPresent(w)).as("the footprint goes with the record").isFalse();
         assertThat(w.h.submits(SubmitKind.CLEANUP)).as("C17b was issued after the re-derived departure").isNotEmpty();
         assertThat(w.present(new ActivationDirectiveKey(W1))).as("C17b retired the directive").isFalse();

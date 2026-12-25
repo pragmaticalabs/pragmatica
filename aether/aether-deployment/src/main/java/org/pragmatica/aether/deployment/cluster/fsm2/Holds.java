@@ -21,7 +21,7 @@ import org.pragmatica.lang.Option;
 /// stop bound has passed. The verdict says only that the worker is not heard from; the worker itself runs its slices until its own fence stops it, at the latest
 /// `Settings.workerStopBound` after it lost the core. A goal written earlier would run two instances of the slice side by side.
 ///
-/// The one rule for the record (#4678), which every remover and every admission of a worker asks here ([#isHeld], [#mayAdmit]): while a
+/// The one rule for the record (#4678), which every remover and every admission of a departed worker asks here ([#isHeld], [#mayAdmit]): while a
 /// DEPARTED record of a worker that may still be running is committed, no core removes it or admits that worker until the worker's stop bound has
 /// passed since the cores could first have gone silent towards it, unless the same process is back.
 ///
