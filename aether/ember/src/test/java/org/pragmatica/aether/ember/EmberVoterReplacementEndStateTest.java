@@ -121,7 +121,8 @@ class EmberVoterReplacementEndStateTest {
                             EXIT_BOUND,
                             POLL)
                  .assertMet("the returned voter exits; " + picture());
-        assertThat(cluster.exitCodeOf(victim.self().id())).as("refused, not drained").isEqualTo(Option.some(AetherNode.EXIT_IDENTITY_REFUSED));
+        assertThat(cluster.exitCodeOf(victim.self().id())).as("refused, not drained")
+                  .isEqualTo(Option.some(AetherNode.EXIT_IDENTITY_REFUSED));
         releaseTheReplacement();
         assertSettlesAtTarget();
         assertVoterReplaced(victim);
@@ -137,10 +138,15 @@ class EmberVoterReplacementEndStateTest {
         PollUntil.pollUntil(() -> stateOn(leader, victim), "Departing"::equals, VERDICT_BOUND, POLL).assertMet("the leader has the silent voter as departing");
         victim.blackhole(false);
         PollUntil.pollUntil(() -> takenBack(victim), Boolean::booleanValue, RETURN_BOUND, POLL).assertMet("the voter is taken back; " + seenByTheLeader(victim));
-        // Longer than the silent voter would have needed to be declared dead.
-        var lost = PollUntil.pollUntil(() -> takenBack(victim), held -> !held, STABLE_WINDOW, POLL);
+        // Longer than the silent voter would have needed to be declared dead. A suspicion another node raised before the
+        // return may still reach the leader by gossip; it can be refuted, so it is not a loss.
+        var lost = PollUntil.pollUntil(() -> standingOf(victim),
+                                       standing -> !standing.keepsItsSeat(),
+                                       STABLE_WINDOW,
+                                       POLL);
 
-        assertThat(lost.met()).as("the voter stays; %s; %s", lost.describe("losing it"), picture()).isFalse();
+        assertThat(lost.met()).as("the voter stays; %s", lost.describe("losing it")).isFalse();
+        PollUntil.pollUntil(() -> takenBack(victim), Boolean::booleanValue, RETURN_BOUND, POLL).assertMet("the voter ends as a member; " + seenByTheLeader(victim));
         // The end state alone cannot tell a voter taken back from one declared dead and then let in again.
         assertThat(statesEntered(leader, victim)).as("the leader's journal of the fault").contains("Departing");
         assertThat(cluster.allNodes()).filteredOn(node -> !node.self()
@@ -225,12 +231,35 @@ class EmberVoterReplacementEndStateTest {
         assertThat(reapedWhileVoter).as("a node was terminated while it was an installed voter").isEmpty();
     }
 
-    /// The leader counts the voter as a member, the cluster is at its target and nothing was asked of the provider.
+    /// The leader has the voter as a member, the cluster is at its target and nothing was asked of the provider.
     private boolean takenBack(AetherNode victim) {
-        return "Member".equals(stateOn(leaderOtherThan(victim), victim))
-               && createsRequested.get() == 0
+        return "Member".equals(stateOn(leaderOtherThan(victim), victim)) && nothingChanged();
+    }
+
+    /// No replacement was asked for, and the voter sets, the core members and the machines are still the target ones.
+    private boolean nothingChanged() {
+        return createsRequested.get() == 0
                && settledAtTarget()
                && machinesMatchNodes();
+    }
+
+    private Standing standingOf(AetherNode victim) {
+        var state = stateOn(leaderOtherThan(victim), victim);
+
+        return Standing.standing(state, nothingChanged(), picture());
+    }
+
+    /// One sample of a returned voter as the leader sees it.
+    private record Standing(String stateOnLeader, boolean nothingChanged, String picture) {
+        private static final Set<String> SEATED_STATES = Set.of("Member", "Suspect");
+
+        static Standing standing(String stateOnLeader, boolean nothingChanged, String picture) {
+            return new Standing(stateOnLeader, nothingChanged, picture);
+        }
+
+        boolean keepsItsSeat() {
+            return SEATED_STATES.contains(stateOnLeader) && nothingChanged;
+        }
     }
 
     /// The states `observer`'s membership view has moved `subject` into, from its transition journal.
