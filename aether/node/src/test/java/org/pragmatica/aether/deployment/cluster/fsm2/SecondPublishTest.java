@@ -357,7 +357,9 @@ class SecondPublishTest {
                  .onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(HttpStatusAware.class,
                                                                               refusal -> assertThat(refusal.httpStatus()).isEqualTo(HttpStatus.CONFLICT)))
                  .onFailure(cause -> assertThat(cause.message()).as("open blueprint and attempt in the answer")
-                                               .contains(SHOP_V2, attempt, "aether blueprints abort " + SHOP_V2 + " --attempt " + attempt));
+                                               .contains(SHOP_V2,
+                                                         attempt,
+                                                         "aether blueprints abort " + SHOP_V2 + " --attempt " + attempt));
         assertThat(recordsOfTheShop()).as("records of the application").isEqualTo(before);
     }
 
