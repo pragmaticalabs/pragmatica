@@ -203,10 +203,10 @@ class DhtDeparturePushTest {
         collector.onClusterSyncPing(drainPing(Set.of(SELF, CO_DRAINER)));
 
         var started = System.nanoTime();
-        var window = new DrainWindow(started + TimeSpan.timeSpan(150).millis().nanos(),
-                                     started + TimeSpan.timeSpan(10).seconds().nanos(),
-                                     System.currentTimeMillis(),
-                                     () -> false);
+        var window = DrainWindow.drainWindow(started + TimeSpan.timeSpan(10).seconds().nanos(),
+                                             System.currentTimeMillis(),
+                                             () -> false)
+                                .withDeadline(started + TimeSpan.timeSpan(150).millis().nanos());
         DhtDeparturePush.dhtDeparturePush(rebalancer, collector, SELF, () -> _ -> slowAtRisk(atRiskCalls))
                         .apply(window)
                         .await();
