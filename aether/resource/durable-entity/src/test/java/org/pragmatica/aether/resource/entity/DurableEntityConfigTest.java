@@ -3,7 +3,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.resource.entity;
 
-import java.util.Map;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -12,7 +11,7 @@ import org.pragmatica.aether.slice.ReplicationFactorsError;
 import org.pragmatica.config.ConfigError;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.config.ProviderBasedConfigService;
-import org.pragmatica.config.source.MapConfigSource;
+import org.pragmatica.config.source.TomlConfigSource;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 
@@ -123,11 +122,14 @@ class DurableEntityConfigTest {
         }
 
         private static Result<DurableEntityConfig> bindWith(String key) {
-            var values = Map.of("entities.orders.keyspace", KEYSPACE,
-                                "entities.orders.partition_count", "8",
-                                "entities.orders." + key, "warn");
-            var source = MapConfigSource.mapConfigSource("test", values).unwrap();
-            var provider = ConfigurationProvider.builder().withSource(source).build();
+            // The strict check reads only the keys of a file-backed source, so a map source would accept every key.
+            var source = TomlConfigSource.tomlConfigSource("""
+                                                           [entities.orders]
+                                                           keyspace = "%s"
+                                                           partition_count = 8
+                                                           %s = "warn"
+                                                           """.formatted(KEYSPACE, key)).unwrap();
+            var provider = ConfigurationProvider.configurationProvider(source);
 
             return ProviderBasedConfigService.providerBasedConfigService(provider)
                                              .config("entities.orders", DurableEntityConfig.class);
