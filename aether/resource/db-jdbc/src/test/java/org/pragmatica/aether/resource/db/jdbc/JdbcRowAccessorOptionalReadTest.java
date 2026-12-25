@@ -34,6 +34,7 @@ class JdbcRowAccessorOptionalReadTest {
                                         + " DATE '2026-01-02' AS date_value,"
                                         + " TIMESTAMP '2026-01-02 03:04:05' AS time_value,"
                                         + " TIMESTAMP WITH TIME ZONE '2026-01-02 03:04:05+00' AS instant_value";
+
     private static final String NULL_SQL = "SELECT CAST(NULL AS VARCHAR) AS text_value,"
                                          + " CAST(NULL AS INTEGER) AS int_value, CAST(NULL AS BIGINT) AS long_value,"
                                          + " CAST(NULL AS SMALLINT) AS short_value,"
@@ -124,7 +125,8 @@ class JdbcRowAccessorOptionalReadTest {
 
     @Test
     void getOptional_unconvertibleValue_fails() throws SQLException {
-        assertConversionFailure(row(ROW_SQL).getOptional("text_value", Integer.class), "getOptional(text_value, Integer)");
+        assertConversionFailure(row(ROW_SQL).getOptional("text_value", Integer.class),
+                                "getOptional(text_value, Integer)");
     }
 
     @Test
@@ -142,8 +144,7 @@ class JdbcRowAccessorOptionalReadTest {
     }
 
     private static <V> void assertPresent(Option<V> value, V expected) {
-        value.onEmpty(() -> fail("Expected " + expected))
-             .onPresent(actual -> assertThat(actual).isEqualTo(expected));
+        value.onEmpty(() -> fail("Expected " + expected)).onPresent(actual -> assertThat(actual).isEqualTo(expected));
     }
 
     private static <T> void assertConversionFailure(Result<T> result, String context) {

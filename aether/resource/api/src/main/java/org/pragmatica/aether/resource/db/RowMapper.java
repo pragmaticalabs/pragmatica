@@ -25,7 +25,7 @@ public interface RowMapper<T> {
         /// it. A generated row mapper reads an `Option<T>` record component through it.
         ///
         /// The default refuses: an accessor that cannot tell NULL from a failed read would otherwise turn one
-        /// into the other. The PostgreSQL async connector and the slice test kit's fake implement it.
+        /// into the other. The PostgreSQL async and JDBC connectors and the slice test kit's fake implement it.
         default <V> Result<Option<V>> getOptional(String column, Class<V> type) {
             return DatabaseConnectorError.queryFailed("getOptional(" + column + ")",
                                                       getClass().getName() + " does not support nullable reads")
