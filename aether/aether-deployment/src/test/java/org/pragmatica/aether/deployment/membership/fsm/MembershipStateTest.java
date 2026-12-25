@@ -270,8 +270,8 @@ class MembershipStateTest {
             assertThat(suspect.state()).isInstanceOf(MembershipState.Suspect.class);
         }
 
-        /// H2 (Wave 7): DEPARTING absorbs everything except `Stopped` and a STRICTLY-NEWER-incarnation
-        /// `SwimHealthy`. A same-incarnation `SwimHealthy` (mere liveness while draining) and all
+        /// H2 (Wave 7): DEPARTING absorbs everything except `Stopped`, `DrainUnacknowledged` and, for a departure
+        /// from silence, a STRICTLY-NEWER-incarnation `SwimHealthy`. A same-incarnation `SwimHealthy` (mere liveness while draining) and all
         /// other signals are absorbed.
         @Test
         void departing_absorbsNonStopSignals_atKnownIncarnation() {
@@ -287,25 +287,72 @@ class MembershipStateTest {
             h.dispatch(new UpHysteresisMet());
 
             assertThat(h.state())
-                    .as("DEPARTING absorbs everything but Stopped and a NEWER-incarnation SwimHealthy")
+                    .as("DEPARTING absorbs mere liveness at the known incarnation")
                     .isInstanceOf(MembershipState.Departing.class);
         }
 
         /// H2 (Wave 7): a `SwimHealthy` carrying a STRICTLY HIGHER incarnation than the high-water
-        /// mark recovers a DEPARTING member back to MEMBER (recovered mid-drain — fresh evidence of
-        /// life, mirroring the DEAD rejoin fence).
+        /// mark recovers a member that departs from SILENCE back to MEMBER (fresh evidence of life,
+        /// mirroring the DEAD rejoin fence).
         @Test
-        void departing_swimHealthyNewerIncarnation_recoversToMember() {
+        void silentDeparture_swimHealthyNewerIncarnation_recoversToMember() {
+            var h = silentlyDepartingHarness(50);
+
+            h.dispatch(new SwimHealthy(51));
+
+            assertThat(h.state()).isInstanceOf(MembershipState.Member.class);
+            assertThat(h.state().countsTowardEffective()).isTrue();
+        }
+
+        /// #4648: a sign of life of the same process does not undo a departure that was ORDERED. The newer incarnation is
+        /// recorded, so the DEAD edge that follows carries it and a repeat of it is a stale echo.
+        @Test
+        void orderedDeparture_swimHealthyNewerIncarnation_staysDepartingAndRecordsIt() {
             var h = harnessInMember();
             h.dispatch(new SwimSuspect(50));   // high-water mark = 50
             h.dispatch(new SwimHealthy(50));
             h.dispatch(new DrainRequested());
-            assertThat(h.state()).isInstanceOf(MembershipState.Departing.class);
 
-            h.dispatch(new SwimHealthy(51));   // strictly higher — recovered mid-drain
+            h.dispatch(new SwimHealthy(51));
+
+            assertThat(h.state()).isInstanceOf(MembershipState.Departing.class);
+            assertThat(h.state().countsTowardEffective()).isFalse();
+
+            h.dispatch(new Stopped());
+
+            assertThat(((MembershipState.Dead) h.state()).terminalIncarnation()).isEqualTo(51);
+
+            h.dispatch(new SwimHealthy(51));
+
+            assertThat(h.state()).as("the incarnation learned while departing does not reopen the record")
+                                 .isInstanceOf(MembershipState.Dead.class);
+        }
+
+        /// #4648: an order is an order from every state it can arrive in; the first sighting of a member drained before
+        /// it was seen alive is a newer incarnation too.
+        @Test
+        void orderedDeparture_fromObservedAndSuspect_newerIncarnationStaysDeparting() {
+            var observed = observedHarness();
+            var suspect = suspectHarness();
+
+            observed.dispatch(new DrainRequested());
+            suspect.dispatch(new DrainRequested());
+            observed.dispatch(new SwimHealthy(7));
+            suspect.dispatch(new SwimHealthy(7));
+
+            assertThat(observed.state()).isInstanceOf(MembershipState.Departing.class);
+            assertThat(suspect.state()).isInstanceOf(MembershipState.Departing.class);
+        }
+
+        /// #4648: the way back from an ordered departure stays the withdrawal verdict, whatever incarnation was learned.
+        @Test
+        void orderedDeparture_newerIncarnationThenDrainUnacknowledged_withdrawsToMember() {
+            var h = departingHarness();
+
+            h.dispatch(new SwimHealthy(51));
+            h.dispatch(new DrainUnacknowledged());
 
             assertThat(h.state()).isInstanceOf(MembershipState.Member.class);
-            assertThat(h.state().countsTowardEffective()).isTrue();
         }
 
         /// H2 fence: a LOWER-incarnation `SwimHealthy` (stale gossip echo) never recovers DEPARTING.
@@ -409,6 +456,15 @@ class MembershipStateTest {
     private static FsmTestHarness<MembershipState, MembershipEvent> suspectHarness() {
         var h = harnessInMember();
         h.dispatch(new SwimSuspect(1));
+        return h;
+    }
+
+    /// DEPARTING from silence, not from an order, with the incarnation high-water mark at `incarnation`.
+    private static FsmTestHarness<MembershipState, MembershipEvent> silentlyDepartingHarness(long incarnation) {
+        var h = harnessInMember();
+        h.dispatch(new SwimSuspect(incarnation));
+        h.dispatch(new DownHysteresisMet());
+        assertThat(h.state()).isInstanceOf(MembershipState.Departing.class);
         return h;
     }
 
