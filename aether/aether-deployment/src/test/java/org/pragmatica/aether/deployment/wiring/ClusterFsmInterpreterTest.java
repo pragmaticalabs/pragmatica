@@ -8,6 +8,7 @@ import java.lang.reflect.RecordComponent;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Nested;
@@ -492,9 +493,21 @@ class ClusterFsmInterpreterTest {
 
         /// Whether `batch` holds an ADMITTED write of core-2's record.
         private static boolean admitsCore2(List<KVCommand<AetherKey>> batch) {
+            return admissionsOfCore2(batch) > 0;
+        }
+
+        /// The ADMITTED writes of core-2's record in `batch`: two that leave in one batch count twice.
+        private static long admissionsOfCore2(List<KVCommand<AetherKey>> batch) {
             return batch.stream()
-                        .anyMatch(command -> command instanceof KVCommand.LeaderTransaction<?, ?> tx
-                                             && tx.mutations().stream().anyMatch(CoreAnswers::isAdmissionOfCore2));
+                        .flatMap(CoreAnswers::mutationsOf)
+                        .filter(CoreAnswers::isAdmissionOfCore2)
+                        .count();
+        }
+
+        private static Stream<KVCommand.Mutation<?, ?>> mutationsOf(KVCommand<AetherKey> command) {
+            return command instanceof KVCommand.LeaderTransaction<?, ?> tx
+                   ? tx.mutations().stream().map(mutation -> mutation)
+                   : Stream.empty();
         }
 
         private static boolean isAdmissionOfCore2(KVCommand.Mutation<?, ?> mutation) {
@@ -521,12 +534,16 @@ class ClusterFsmInterpreterTest {
                 assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("the first answer").isTrue();
                 assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("the repeat, queued behind it").isTrue();
                 rig.release();
+                // The first answer's step queues the Flush that submits the admission: a barrier delivered once both answers are stepped is
+                // behind that Flush, and one delivered earlier can overtake it.
+                rig.awaitThat(() -> rig.countOf("CoreAnswered") == 2);
                 rig.settle();
                 assertThat(rig.countOf("CoreAnswered")).as("control: both answers were stepped").isEqualTo(2);
                 assertThat(model(rig).record(ClusterRig.CORE_2).map(AetherValue.NodeDepartureValue::state)).as("control: the admission is still in flight")
                                                                                                              .isEqualTo(Option.some(AetherValue.DepartureState.DEPARTED));
 
-                assertThat(rig.cluster.applied.stream().filter(CoreAnswers::admitsCore2)).as("one ADMITTED write for both answers").hasSize(1);
+                assertThat(rig.cluster.applied.stream().mapToLong(CoreAnswers::admissionsOfCore2).sum()).as("one ADMITTED write for both answers")
+                                                                                                       .isOne();
                 assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("the next pong: the write already joined the core").isFalse();
             }
         }
