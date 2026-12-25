@@ -4,6 +4,11 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.ember;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -19,9 +24,17 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.aether.config.TimeoutsConfig;
 import org.pragmatica.aether.deployment.membership.ntt.QuorumLossSnapshot;
+import org.pragmatica.aether.e2e.slice.EchoService;
+import org.pragmatica.aether.invoke.InvocationAdmission;
 import org.pragmatica.aether.node.AetherNode;
+import org.pragmatica.aether.slice.Artifact;
+import org.pragmatica.aether.slice.MethodHandle;
+import org.pragmatica.aether.slice.SliceInvokerFacade;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.type.TypeToken;
+import org.pragmatica.lang.utils.Causes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -103,6 +116,9 @@ class EmberPartitionedCoreSelfFenceTest {
     private static final long PONG_RESET_WAIT_MS = FLAP_PING_INTERVAL.millis() + 1_000L;
     private static final int FLAP_CYCLES = 5;
 
+    private static final Artifact HTTP_PROBE = Artifact.artifact("org.example:serving-gate-http-probe:1.0.0").unwrap();
+    private static final Duration HTTP_BOUND = Duration.ofSeconds(10);
+
     private EmberCluster cluster;
 
     @AfterEach
@@ -134,6 +150,34 @@ class EmberPartitionedCoreSelfFenceTest {
         startCluster();
 
         assertGatesWithoutDraining(cluster.currentLeader().unwrap());
+    }
+
+    /// #4317: app HTTP takes the gate through the production assembly. An app request invokes the local router, not the slice
+    /// bridge, so the probe slice of the other tests does not see whether HTTP admission carries the gate. The route is a
+    /// real generated one ([EchoService]), published through the node's own route publisher before the black-hole.
+    @Test
+    @Timeout(660)
+    void blackholedCore_answersAppHttpWith503_whileItsServingGateIsClosed() {
+        startCluster();
+        var target = follower();
+        var node = cluster.getNode(target).unwrap();
+
+        registerProbe(node);
+        publishPingRoute(node);
+        awaitCondition("control: " + target + " serves GET /ping while its gate is open",
+                       60_000L,
+                       () -> ping(node).statusCode() == 200);
+        var blackholedAt = System.currentTimeMillis();
+
+        cluster.blackhole(target).await(STOP_BOUND);
+        assertThat(awaitGateClosed(target, node, blackholedAt)).as("black-holed core %s closes its gate", target)
+                                                               .isBetween(0L, FENCE_BOUND_MS);
+        var refused = ping(node);
+
+        assertThat(refused.statusCode()).as("GET /ping on the closed core %s: %s", target, refused.body())
+                                        .isEqualTo(503);
+        assertThat(refused.body()).as("the refusal is the serving gate's")
+                                  .contains(InvocationAdmission.Error.QUORUM_UNAVAILABLE.message());
     }
 
     /// The false-fence guard for the #1560 re-check: a healthy five-core cluster in which ONE non-leader
@@ -236,6 +280,55 @@ class EmberPartitionedCoreSelfFenceTest {
         }
 
         return new Armed(suspected, below);
+    }
+
+    private String follower() {
+        var leader = cluster.currentLeader().unwrap();
+
+        return cluster.allNodes()
+                      .stream()
+                      .map(node -> node.self().id())
+                      .filter(id -> !id.equals(leader))
+                      .findFirst()
+                      .orElseThrow();
+    }
+
+    /// The route never calls out, so the invoker facade it is published with is never used.
+    private static void publishPingRoute(AetherNode node) {
+        var published = node.appHttpServer()
+                            .httpRoutePublisher()
+                            .unwrap()
+                            .publishRoutes(HTTP_PROBE,
+                                           EchoService.class.getClassLoader(),
+                                           EchoService.echoService(),
+                                           new NoCalls())
+                            .await(STOP_BOUND);
+
+        assertThat(published.isSuccess()).as("the echo routes are published: %s", published).isTrue();
+    }
+
+    private static final class NoCalls implements SliceInvokerFacade {
+        @Override
+        public <R, T> Result<MethodHandle<R, T>> methodHandle(String sliceArtifact,
+                                                              String methodName,
+                                                              TypeToken<T> requestType,
+                                                              TypeToken<R> responseType) {
+            return Causes.cause("the echo slice calls no other slice").result();
+        }
+    }
+
+    private static HttpResponse<String> ping(AetherNode node) {
+        var port = node.appHttpServer().boundPort().unwrap();
+        var request = HttpRequest.newBuilder()
+                                 .uri(URI.create("http://localhost:" + port + "/ping"))
+                                 .timeout(HTTP_BOUND)
+                                 .GET()
+                                 .build();
+
+        try (var client = HttpClient.newHttpClient()) {
+            return client.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+                         .join();
+        }
     }
 
     private void startCluster() {

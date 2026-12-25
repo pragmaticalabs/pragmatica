@@ -52,6 +52,9 @@ class EmberServingGateOutageTest {
     /// Three suspicion holds, plus the time a report counts, so a report sent at the end of the third hold is evaluated inside the window.
     private static final Duration HEAL_WINDOW = HOLD.multipliedBy(3).plusMillis(Timing.DEFAULT.suspicionExpiry());
 
+    /// Bound on a core's gate reopening, measured from the heal of the all-core outage. Provisional, for measurement.
+    private static final Duration REOPEN_BOUND = Duration.ofSeconds(30);
+
     private static final Duration REPLACED_DEADLINE = Duration.ofSeconds(180);
     /// The split timeout after which a core without an armed gate drains on quorum loss.
     private static final long SPLIT_TIMEOUT_MS = 15_000L;
@@ -89,6 +92,7 @@ class EmberServingGateOutageTest {
                   .allSatisfy(core -> assertCutOff(running, core, cores));
         var outageMs = elapsedMs(cut);
         var healed = System.nanoTime();
+        var healedAtMs = System.currentTimeMillis();
 
         cores.forEach(core -> core.blackhole(false));
         var clearing = PollUntil.pollUntil(() -> departed(cores),
@@ -104,17 +108,26 @@ class EmberServingGateOutageTest {
                                          HEAL_WINDOW.minusMillis(Math.min(clearingMs, HEAL_WINDOW.toMillis() - 1)),
                                          POLL_INTERVAL);
 
+        var reopening = PollUntil.pollUntil(() -> stillClosed(cores, healedAtMs),
+                                            List::isEmpty,
+                                            REOPEN_BOUND,
+                                            POLL_INTERVAL);
+        var reopenedAfterMs = cores.stream()
+                                   .collect(Collectors.toMap(AetherNode::self,
+                                                             core -> reopenedAfter(core.self(), healedAtMs)));
+
         System.out.println("all-core outage: lasted " + outageMs
                           + " ms, Dead verdicts cleared " + clearingMs
                           + " ms after the heal (hold " + HOLD.toMillis()
                           + " ms), window " + elapsedMs(healed)
-                          + " ms, reopened " + cores.stream()
-                                                    .map(core -> core.self() + "=" + gateLog.reopenedAt(core.self()))
-                                                    .toList());
+                          + " ms, reopened after the heal (ms) " + reopenedAfterMs);
         assertThat(clearing.finalValue()).as("cores with a DEPARTED record while the verdicts cleared").isEmpty();
         assertThat(window.finalValue()).as("cores with a DEPARTED record within three holds of the heal").isEmpty();
         assertThat(clearing.met()).as("every Dead verdict clears after the heal").isTrue();
         assertThat(clearingMs).as("clearing time against the suspicion hold").isLessThan(HOLD.toMillis());
+        assertThat(reopening.met()).as("every core logs a reopening edge after the heal: %s", reopening).isTrue();
+        assertThat(reopenedAfterMs.values()).as("heal to reopening, per core: %s", reopenedAfterMs)
+                  .allSatisfy(after -> assertThat(after.or(Long.MAX_VALUE)).isLessThanOrEqualTo(REOPEN_BOUND.toMillis()));
         assertThat(cores).as("every core serves again").allSatisfy(core -> assertServesAgain(running, core));
     }
 
@@ -176,6 +189,22 @@ class EmberServingGateOutageTest {
         assertThat(running.exitCodeOf(core.self().id())).as("%s did not exit", core.self()).isEqualTo(none());
         assertThat(gateLog.reopenedAt(core.self())).as("the gate of %s reopened", core.self()).isNotEmpty();
         assertThat(probe(core).isSuccess()).as("%s executes the probe slice", core.self()).isTrue();
+    }
+
+    /// Milliseconds from `healedAtMs` to the first reopening edge `node` logged after it.
+    private Option<Long> reopenedAfter(NodeId node, long healedAtMs) {
+        return Option.from(gateLog.reopenedAt(node)
+                                  .stream()
+                                  .filter(at -> at >= healedAtMs)
+                                  .map(at -> at - healedAtMs)
+                                  .findFirst());
+    }
+
+    private List<NodeId> stillClosed(List<AetherNode> cores, long healedAtMs) {
+        return cores.stream()
+                    .map(AetherNode::self)
+                    .filter(node -> reopenedAfter(node, healedAtMs).isEmpty())
+                    .toList();
     }
 
     private static boolean holdsOthersDead(AetherNode core, List<AetherNode> cores) {
