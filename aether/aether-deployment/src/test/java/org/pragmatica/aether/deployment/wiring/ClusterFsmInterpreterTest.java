@@ -472,7 +472,7 @@ class ClusterFsmInterpreterTest {
                 rig.activate();
                 rig.interpreter.refreshSeams(listing(Set.of(SELF, ClusterRig.CORE_2)));
                 rig.settle();
-                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("the first listing: fed").isTrue();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("the first listing: fed").isTrue();
                 rig.settle();
                 assertThat(Liveness.isPending(model(rig), ClusterRig.CORE_2)).as("control: the first answer joined the core").isFalse();
 
@@ -484,7 +484,7 @@ class ClusterFsmInterpreterTest {
                 rig.settle();
                 assertThat(Liveness.isPending(model(rig), ClusterRig.CORE_2)).as("control: listed again, its join is open").isTrue();
 
-                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("the second listing: fed again").isTrue();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("the second listing: fed again").isTrue();
                 rig.settle();
                 assertThat(model(rig).isDeparted(ClusterRig.CORE_2)).as("joined with no time elapsed").isFalse();
             }
@@ -518,8 +518,8 @@ class ClusterFsmInterpreterTest {
                 rig.holdConsumerAt("Flush");
                 rig.interpreter.deliver(new ClusterInput.Flush());
                 rig.awaitThat(() -> rig.countOf("Flush") > flushes);
-                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("the first answer").isTrue();
-                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("the repeat, queued behind it").isTrue();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("the first answer").isTrue();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("the repeat, queued behind it").isTrue();
                 rig.release();
                 rig.settle();
                 assertThat(rig.countOf("CoreAnswered")).as("control: both answers were stepped").isEqualTo(2);
@@ -527,7 +527,37 @@ class ClusterFsmInterpreterTest {
                                                                                                              .isEqualTo(Option.some(AetherValue.DepartureState.DEPARTED));
 
                 assertThat(rig.cluster.applied.stream().filter(CoreAnswers::admitsCore2)).as("one ADMITTED write for both answers").hasSize(1);
-                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("the next pong: the write already joined the core").isFalse();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("the next pong: the write already joined the core").isFalse();
+            }
+        }
+
+        // Red when: a sample that is queued behind an answer replaces the one the answer was given under, so the core is joined under a view that does
+        // not list it as ready.
+        @Test
+        void anAnswer_isSteppedUnderItsOwnSample_whenALaterOneIsQueuedBehindIt() {
+            try (var rig = new ClusterRig()) {
+                var ready = listing(Set.of(SELF, ClusterRig.CORE_2));
+
+                rig.activate();
+                rig.interpreter.refreshSeams(ready.withReady(Set.of(SELF)));
+                rig.settle();
+                var flushes = rig.countOf("Flush");
+
+                rig.holdConsumerAt("Flush");
+                rig.interpreter.deliver(new ClusterInput.Flush());
+                rig.awaitThat(() -> rig.countOf("Flush") > flushes);
+                rig.interpreter.refreshSeams(ready);
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, ready)).as("precondition: fed").isTrue();
+                rig.interpreter.refreshSeams(ready.withDraining(Set.of(ClusterRig.CORE_3)));
+                rig.releaseUntil("CoreAnswered");
+                rig.awaitThat(() -> rig.countOf("CoreAnswered") == 1);
+                var atTheAnswer = model(rig).seams();
+                var pending = Liveness.isPending(model(rig), ClusterRig.CORE_2);
+
+                rig.release();
+                assertThat(atTheAnswer.draining()).as("precondition: the later sample is not stepped yet").isEmpty();
+                assertThat(atTheAnswer.ready()).as("the view the core is joined under").isEqualTo(ready.ready());
+                assertThat(pending).as("the core is joined by the same step").isFalse();
             }
         }
 
@@ -537,7 +567,7 @@ class ClusterFsmInterpreterTest {
         void anAnswer_isFedWhileTheJoinIsOpen_andNotBeforeTheListing() {
             try (var rig = new ClusterRig()) {
                 rig.activate();
-                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("unlisted: not fed").isFalse();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("unlisted: not fed").isFalse();
                 rig.interpreter.refreshSeams(listing(Set.of(SELF, ClusterRig.CORE_2)));
                 rig.settle();
                 var flushes = rig.countOf("Flush");
@@ -545,19 +575,19 @@ class ClusterFsmInterpreterTest {
                 rig.holdConsumerAt("Flush");
                 rig.interpreter.deliver(new ClusterInput.Flush());
                 rig.awaitThat(() -> rig.countOf("Flush") > flushes);
-                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("listed: fed").isTrue();
-                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("the next pong, before the first is stepped").isTrue();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("listed: fed").isTrue();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("the next pong, before the first is stepped").isTrue();
                 rig.release();
                 rig.settle();
                 assertThat(rig.countOf("CoreAnswered")).isEqualTo(2);
-                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("joined: not fed").isFalse();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("joined: not fed").isFalse();
 
                 rig.interpreter.deactivate();
                 rig.settle();
-                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("Dormant: not fed").isFalse();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("Dormant: not fed").isFalse();
                 rig.supplied = listing(Set.of(SELF, ClusterRig.CORE_2));
                 rig.activate();
-                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("a new activation").isTrue();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L, listing(Set.of(SELF, ClusterRig.CORE_2)))).as("a new activation").isTrue();
             }
         }
     }

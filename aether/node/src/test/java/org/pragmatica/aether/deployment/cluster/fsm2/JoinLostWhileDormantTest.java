@@ -98,7 +98,7 @@ class JoinLostWhileDormantTest {
     }
 
     private static ClusterInput answer(MbWorld w, long incarnation) {
-        return new ClusterInput.CoreAnswered(CORE_2, TOKEN_2, incarnation);
+        return new ClusterInput.CoreAnswered(CORE_2, TOKEN_2, incarnation, w.h.seams);
     }
 
     // Red when: a core that answered this leader's ping after Rebuild still waits for coreSuspicion (#4509).
@@ -116,8 +116,8 @@ class JoinLostWhileDormantTest {
         var w = returnedWhileDormant();
         var incarnation = w.h.model().incarnation();
 
-        w.h.deliver(new ClusterInput.CoreAnswered(CORE_1, 0x1111L, incarnation));
-        w.h.deliver(new ClusterInput.CoreAnswered(CORE_3, 0x3333L, incarnation));
+        w.h.deliver(new ClusterInput.CoreAnswered(CORE_1, 0x1111L, incarnation, w.h.seams));
+        w.h.deliver(new ClusterInput.CoreAnswered(CORE_3, 0x3333L, incarnation, w.h.seams));
         w.h.advance(FLAP_TEST_BOUND_MS);
         assertThat(w.present(LOST_GOAL)).as("core-2 answered nothing").isFalse();
     }
@@ -150,7 +150,7 @@ class JoinLostWhileDormantTest {
     void answerWithoutABootToken_isIgnored() {
         var w = returnedWhileDormant();
 
-        w.h.deliver(new ClusterInput.CoreAnswered(CORE_2, 0L, w.h.model().incarnation()));
+        w.h.deliver(new ClusterInput.CoreAnswered(CORE_2, 0L, w.h.model().incarnation(), w.h.seams));
         w.h.advance(FLAP_TEST_BOUND_MS);
         assertThat(w.present(LOST_GOAL)).isFalse();
     }
@@ -176,7 +176,7 @@ class JoinLostWhileDormantTest {
     void answerWithAnotherTokenThanTheKnownOne_joinsAndTeachesNothing_andTheWindowDecides() {
         var w = returnedWhileDormant();
 
-        w.h.deliver(new ClusterInput.CoreAnswered(CORE_2, OTHER_TOKEN_2, w.h.model().incarnation()));
+        w.h.deliver(new ClusterInput.CoreAnswered(CORE_2, OTHER_TOKEN_2, w.h.model().incarnation(), w.h.seams));
         assertThat(w.h.model().isDeparted(CORE_2)).as("not joined").isTrue();
         assertThat(knownToken(w)).as("the known token stands").isEqualTo(TOKEN_2);
         w.h.advance(ms(w.h.settings.bounds().coreSuspicion()) + TICK_MS);
@@ -194,7 +194,7 @@ class JoinLostWhileDormantTest {
         w.h.admissions.put(CORE_2, Admission.UNKNOWN);
         w.activate();
         assertThat(knownToken(w)).as("control: no token is known").isZero();
-        w.h.deliver(new ClusterInput.CoreAnswered(CORE_2, OTHER_TOKEN_2, w.h.model().incarnation()));
+        w.h.deliver(new ClusterInput.CoreAnswered(CORE_2, OTHER_TOKEN_2, w.h.model().incarnation(), w.h.seams));
         assertThat(knownToken(w)).as("learned").isEqualTo(OTHER_TOKEN_2);
         assertThat(w.recordOf(CORE_2).map(NodeDepartureValue::state)).isEqualTo(Option.some(DepartureState.ADMITTED));
         assertThat(w.recordOf(CORE_2).map(record -> record.process().bootToken())).as("admitted as the answering process")

@@ -88,7 +88,7 @@ class StaleActiveRowAdoptionTest {
         var w = departedAndListedAgain();
         var row = w.stored(ROW);
 
-        w.h.deliver(new ClusterInput.CoreAnswered(CORE_3, TOKEN_3, w.h.model().incarnation()));
+        w.h.deliver(new ClusterInput.CoreAnswered(CORE_3, TOKEN_3, w.h.model().incarnation(), w.h.seams));
 
         var goal = w.stored(GOAL).map(SliceDesiredValue.class::cast);
 

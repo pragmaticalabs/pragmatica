@@ -95,7 +95,7 @@ public final class SeamPoller {
         boolean processKnown(NodeId node, long token);
         /// Whether the active FSM still waits for the answer of `node`: the join of that core is open.
         boolean awaitsAnswer(NodeId node);
-        boolean coreAnswered(NodeId node, long token);
+        boolean coreAnswered(NodeId node, long token, Seams seams);
         /// The incarnation of the FSM that is Active now, 0 while none is.
         long activeIncarnation();
     }
@@ -194,7 +194,7 @@ public final class SeamPoller {
     @Contract
     private synchronized void sampleThenAnswer(NodeId node, long token) {
         poll();
-        sink.coreAnswered(node, token);
+        sink.coreAnswered(node, token, sample());
     }
 
     /// One sample and, if it or the active incarnation changed, its delivery.

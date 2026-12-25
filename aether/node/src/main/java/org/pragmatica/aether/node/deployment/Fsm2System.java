@@ -347,8 +347,8 @@ public final class Fsm2System {
             }
 
             @Override
-            public boolean coreAnswered(NodeId node, long token) {
-                return cluster.coreAnswered(node, token);
+            public boolean coreAnswered(NodeId node, long token, Seams seams) {
+                return cluster.coreAnswered(node, token, seams);
             }
 
             @Override

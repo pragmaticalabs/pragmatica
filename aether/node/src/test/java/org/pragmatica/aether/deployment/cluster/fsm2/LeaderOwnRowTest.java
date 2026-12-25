@@ -283,7 +283,7 @@ class LeaderOwnRowTest {
     }
 
     private static void answers(MbWorld w, NodeId node, long token) {
-        w.h.deliver(new ClusterInput.CoreAnswered(node, token, w.h.model().incarnation()));
+        w.h.deliver(new ClusterInput.CoreAnswered(node, token, w.h.model().incarnation(), w.h.seams));
     }
 
     private static void assertKeptAndNoneCondemned(MbWorld w) {

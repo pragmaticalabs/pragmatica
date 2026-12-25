@@ -13,6 +13,7 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -45,6 +46,8 @@ class SeamPollerTest {
     private final AtomicReference<Map<NodeId, String>> memberSources = new AtomicReference<>(Map.of());
     private final AtomicLong activeIncarnation = new AtomicLong();
     private final AtomicReference<Set<NodeId>> awaited = new AtomicReference<>(Set.of());
+    private final AtomicBoolean takesAnswers = new AtomicBoolean(true);
+    private final List<Seams> answered = Collections.synchronizedList(new ArrayList<>());
     private final ManualClock clock = new ManualClock();
     private final SeamPoller.Sink sink = new SeamPoller.Sink() {
         @Override
@@ -68,10 +71,11 @@ class SeamPollerTest {
         }
 
         @Override
-        public boolean coreAnswered(NodeId node, long token) {
+        public boolean coreAnswered(NodeId node, long token, Seams seams) {
             log.add("CoreAnswered:" + node.id() + ":" + token);
+            answered.add(seams);
 
-            return true;
+            return takesAnswers.get();
         }
 
         @Override
@@ -189,8 +193,8 @@ class SeamPollerTest {
             }
 
             @Override
-            public boolean coreAnswered(NodeId node, long token) {
-                return sink.coreAnswered(node, token);
+            public boolean coreAnswered(NodeId node, long token, Seams seams) {
+                return sink.coreAnswered(node, token, seams);
             }
 
             @Override
@@ -269,9 +273,10 @@ class SeamPollerTest {
         assertThat(order).containsExactly("deliver:NodeJoined", "sample", "deliver:NodeRemoved", "sample");
     }
 
-    /// #4509. Red when: the answer of a core is enqueued ahead of the sample taken for it, or without one.
+    /// #4509. Red when: the answer of a core does not carry the sample taken for it, that sample is enqueued on its own, or it is not recorded as
+    /// delivered: the next poll then repeats it, or keeps back a view that is what it was before the answer.
     @Test
-    void aCoreAnswer_isDeliveredBehindTheSampleTakenForIt() {
+    void aCoreAnswer_carriesTheSampleTakenForIt() {
         var poller = poller();
 
         poller.poll();
@@ -279,8 +284,30 @@ class SeamPollerTest {
         counted.set(Set.of(SELF, PEER, OTHER));
         poller.coreAnswered(PEER, 7L);
 
-        assertThat(log).containsExactly("SeamsRefreshed", "SeamsRefreshed", "CoreAnswered:core-2:7");
-        assertThat(refreshed.get(1).countedCores()).as("sampled at the answer").contains(OTHER);
+        assertThat(log).containsExactly("SeamsRefreshed", "CoreAnswered:core-2:7");
+        assertThat(answered.getFirst().countedCores()).as("sampled at the answer").contains(OTHER);
+
+        poller.poll();
+        assertThat(refreshed).as("the FSM holds this view").hasSize(1);
+        counted.set(Set.of(SELF, PEER));
+        poller.poll();
+        assertThat(refreshed).as("the view changed back").hasSize(2);
+    }
+
+    /// #4509. Red when: the sample of an answer the FSM did not take counts as delivered.
+    @Test
+    void theSampleOfAnAnswerThatIsNotTaken_isDeliveredByTheNextPoll() {
+        var poller = poller();
+
+        poller.poll();
+        awaited.set(Set.of(PEER));
+        takesAnswers.set(false);
+        counted.set(Set.of(SELF, PEER, OTHER));
+        poller.coreAnswered(PEER, 7L);
+        poller.poll();
+
+        assertThat(refreshed).hasSize(2);
+        assertThat(refreshed.getLast().countedCores()).contains(OTHER);
     }
 
     /// #4509. Red when: every pong of a core that is already joined samples the views.
