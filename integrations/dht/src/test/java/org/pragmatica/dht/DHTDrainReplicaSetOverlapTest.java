@@ -13,8 +13,9 @@ import static org.pragmatica.dht.DurableDeleteCluster.bytes;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #4457: an acknowledged write (W=2 of 3) is seen by every later read (R=2) from any node, also while a node is being
-/// drained. The overlap 2+2>3 holds only when the writer and the reader compute the same replica set. The DEPARTING edge
-/// of a commanded drain is raised on the leader alone, so only the leader's ring leaves the draining node out.
+/// drained. The overlap 2+2>3 holds only when the writer and the reader compute the same replica set. A commanded drain is
+/// seen by the leader alone, so it changes no ring. The rings differ only while the removal of the node reaches one node
+/// before another, and by then the draining node answers no read.
 class DHTDrainReplicaSetOverlapTest {
     private static final DHTConfig RF3 = new DHTConfig(3, 2, 2, timeSpan(2).seconds());
     private static final byte[] KEY = bytes("overwritten-during-a-drain");
@@ -26,34 +27,39 @@ class DHTDrainReplicaSetOverlapTest {
         scenario.leaderSeesDrain();
 
         assertThat(scenario.replicasSeenBy(scenario.leader))
-            .as("instrument: the leader's set has the newcomer in place of the draining node")
-            .containsExactlyInAnyOrder(scenario.stale, scenario.leader, scenario.newcomer);
+            .as("instrument: the leader's set still has the draining node")
+            .containsExactly(scenario.draining, scenario.stale, scenario.leader);
         assertThat(scenario.replicasSeenBy(scenario.reader))
             .as("instrument: the reader's set still has the draining node")
             .containsExactly(scenario.draining, scenario.stale, scenario.leader);
 
         scenario.overwriteThroughLeader();
 
-        assertThat(scenario.valueHeldBy(scenario.newcomer))
-            .as("instrument: the newcomer's acknowledgement counted for the overwrite").isEqualTo("new");
+        assertThat(scenario.valueHeldBy(scenario.draining))
+            .as("instrument: the draining node's acknowledgement counted for the overwrite").isEqualTo("new");
         assertThat(scenario.readThroughReader())
             .as("#4457: a read after the acknowledged overwrite").isEqualTo("new");
     }
 
-    /// The leaving node's push has ended: it answers no read any more, although the reader's set still has it.
+    /// The leaving node's push has ended and the leader has removed it, the reader not yet: the leader writes to the newcomer
+    /// instead, and the leaving node answers no read any more, although the reader's set still has it.
     @Test
     void readThroughAnotherNode_drainingNodeClosedToReads_returnsTheAcknowledgedOverwrite() {
         var scenario = new Scenario();
 
         scenario.leaderSeesDrain();
+        scenario.drainingNodeClosesToReads();
+        scenario.leaderRemovesDrainingNode();
+        assertThat(scenario.replicasSeenBy(scenario.leader))
+            .as("instrument: the leader's set has the newcomer in place of the draining node")
+            .containsExactlyInAnyOrder(scenario.stale, scenario.leader, scenario.newcomer);
+
         scenario.overwriteThroughLeader();
+
         assertThat(scenario.valueHeldBy(scenario.draining))
             .as("instrument: the draining node holds the old value").isEqualTo("old");
         assertThat(scenario.replicasSeenBy(scenario.reader))
             .as("instrument: the reader still asks the draining node").contains(scenario.draining);
-
-        scenario.drainingNodeClosesToReads();
-
         assertThat(scenario.readThroughReader()).isEqualTo("new");
     }
 
@@ -92,9 +98,14 @@ class DHTDrainReplicaSetOverlapTest {
                 .as("setup: all three replicas hold the first value").containsOnly("old");
         }
 
-        /// The leader's DEPARTING edge through its real listener. No other node sees one until the draining node is gone.
+        /// The leader's drain command through its real listener. No other node sees one until the draining node is gone.
         void leaderSeesDrain() {
-            cluster.member(leader).listener().onNodeDeparting(draining);
+            cluster.member(leader).listener().onNodeDraining(draining);
+        }
+
+        /// The removal reaches the leader first.
+        void leaderRemovesDrainingNode() {
+            cluster.member(leader).listener().onNodeRemoved(DurableDeleteCluster.removed(draining));
         }
 
         /// The put to `stale` does not arrive; the other two replicas of the leader's set acknowledge.
