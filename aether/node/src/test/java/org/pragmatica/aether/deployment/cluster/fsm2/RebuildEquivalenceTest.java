@@ -1057,7 +1057,13 @@ class RebuildEquivalenceTest {
     /// The worker's DEPARTED record stands, because the cleanup that retires it did not commit.
     private static void cleanupLost(FsmHarness h) {
         workers(h);
-        holding(h, SubmitKind.CLEANUP, RebuildEquivalenceTest::workerLeaves);
+        holding(h, SubmitKind.CLEANUP, RebuildEquivalenceTest::workerLeavesAndItsHoldEnds);
+    }
+
+    /// C17b is submitted once the hold of the departed worker is over (#3374), which one reconcile period covers.
+    private static void workerLeavesAndItsHoldEnds(FsmHarness h) {
+        workerLeaves(h);
+        tick(h);
     }
 
     private static void holding(FsmHarness h, SubmitKind kind, Consumer<FsmHarness> step) {
