@@ -249,12 +249,13 @@ class BlueprintOwnershipTest {
     // Red when: the target of a deleted version is left as it was beside a version that is still deploying: that one takes the slice over.
     @Test
     void failedRemoval_besideAVersionStillDeploying_leavesTheSliceToThatVersion() {
-        var h = active();
+        var h = running();
 
-        deploy(h, V2, "attempt-1", ORDERS_V2);
-        deploy(h, V1, "attempt-2", ORDERS);
-        runs(h, V1, ORDERS);
+        h.holdKinds = Set.of(SubmitKind.TARGETS);
+        deploy(h, V2, "attempt-2", ORDERS_V2);
+        h.holdKinds = Set.of();
         assertThat(applyIsOpen(h, V2)).as("control: the apply of 2.0.0 is open").isTrue();
+        assertOwner(h, V1);
         h.policy = FsmHarness.SettlePolicy.FAIL_AND_HOLD;
         delete(h, V1);
         h.policy = FsmHarness.SettlePolicy.APPLY;
