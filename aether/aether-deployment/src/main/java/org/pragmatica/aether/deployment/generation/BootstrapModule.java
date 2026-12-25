@@ -281,8 +281,8 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
         var commandCount = batch.size();
 
         clusterNode.apply(List.copyOf(batch))
-                    .withFailure(cause -> onCoreWriteFailed(term, countedIn, cause, MAX_RESUBMISSIONS))
-                    .withSuccess(_ -> onLeaderChangeBootstrapCommitted(term, hasCore, provisional, commandCount));
+                   .withFailure(cause -> onCoreWriteFailed(term, countedIn, cause, MAX_RESUBMISSIONS))
+                   .withSuccess(_ -> onLeaderChangeBootstrapCommitted(term, hasCore, provisional, commandCount));
     }
 
     private boolean leaderEpochChanged(Option<Long> captured) {
@@ -494,8 +494,7 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
 
         if (cause instanceof SubmissionRefusal && resubmissionsLeft > 0) {
             log.info("Core DhtPartitionOwnership bootstrap is decided again: {}", cause.message());
-            react.get()
-                 .react("bootstrap-resubmit", () -> decideCoreAgain(term, resubmissionsLeft - 1));
+            react.get().react("bootstrap-resubmit", () -> decideCoreAgain(term, resubmissionsLeft - 1));
 
             return;
         }
@@ -667,8 +666,8 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
         var countedIn = countProvisionalMint(plan.provisional());
 
         clusterNode.apply(List.of(plan.command()))
-                    .withFailure(cause -> onCoreWriteFailed(term, countedIn, cause, resubmissionsLeft))
-                    .withSuccess(_ -> onCoreBootstrapCommitted(term,
+                   .withFailure(cause -> onCoreWriteFailed(term, countedIn, cause, resubmissionsLeft))
+                   .withSuccess(_ -> onCoreBootstrapCommitted(term,
                                                               plan.provisional()));
     }
 
