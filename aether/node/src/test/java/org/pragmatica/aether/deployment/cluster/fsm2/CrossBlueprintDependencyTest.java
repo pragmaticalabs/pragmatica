@@ -1363,12 +1363,16 @@ class CrossBlueprintDependencyTest {
                                                                        .isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
     }
 
-    /// No slice has a target, and the start of 2.0.0 cannot know the first publish of 3.0.0, which commits between its read and its write: neither
-    /// refuses the other. STOCK is not in the rollout. Red when: the failure of STOCK takes back a record the rollout uses.
+    /// The target of ORDERS names no owner, so a publish does not write it again, and the start of 2.0.0 cannot know the first publish of 3.0.0,
+    /// which commits between its read and its write: neither refuses the other. STOCK is not in the rollout. Red when: the failure of STOCK takes
+    /// back a record the rollout uses.
     @ParameterizedTest(name = "3.0.0 declares {0}")
     @ValueSource(strings = {"stock", "stock and the orders of the rollout", "stock and other orders"})
     void rolloutActive_besideAPublishAcceptedWithItsStart_theFailureOfAnotherSliceChangesNothingOfTheRollout(String declared) throws IOException {
         emptyCluster();
+        h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, Option.none()));
+        h.drain();
+        nodesFollowTheirGoals();
         publishArtifact(SHOP_V2, true).onFailure(cause -> Assertions.fail(cause.message()));
         h.drain();
         var manager = manager();
