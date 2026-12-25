@@ -48,6 +48,16 @@ class MemoryStorageEngineTombstoneTest {
     }
 
     @Test
+    void liveCopyAtTheTombstoneVersion_losesToTheTombstone() {
+        var storage = memoryStorageEngine();
+
+        storage.removeVersioned(KEY, NOW, 0L, 0L, 0L).await();
+
+        assertThat(storage.putReplica(KEY, VALUE, NOW, 0L, 0L, 0L).await().or(true)).isFalse();
+        assertThat(entry(storage).tombstone()).isTrue();
+    }
+
+    @Test
     void newerPut_supersedesTheTombstone() {
         var storage = memoryStorageEngine();
 

@@ -18,6 +18,7 @@ import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.ReplicaFilter;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
@@ -300,6 +301,7 @@ class ReplicaFilterTripwireTest {
                                           AetherKey.Streams.StreamDefKey.streamDefKey(uid),
                                           AetherKey.Streams.PartitionMetaKey.partitionMetaKey(uid, 0).unwrap(),
                                           AetherKey.Streams.LandingMarkKey.landingMarkKey(uid, 0).unwrap(),
+                                          AetherKey.Streams.DeclaredLossKey.declaredLossKey(uid, 0, OwnerEpoch.ownerEpoch(1L, 1L).unwrap()).unwrap(),
                                           AetherKey.BackupRemoteKey.INSTANCE,
                                           AetherKey.Streams.ConsumerGroupKey.consumerGroupKey(uid, group),
                                           AetherKey.Streams.EntityCheckpointKey.entityCheckpointKey(uid, 0).unwrap(),
