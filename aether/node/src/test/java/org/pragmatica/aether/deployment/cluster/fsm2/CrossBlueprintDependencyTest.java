@@ -507,27 +507,27 @@ class CrossBlueprintDependencyTest {
     }
 
     @Test
-    void probe1_control_sameLeader_deleteOldVersion() throws IOException {
+    void deletingTheOlderVersion_underTheSameLeader_keepsTheNewerRunning() throws IOException {
         twoVersionsRun("org.example:shop:1.9.0", "org.example:shop:1.10.0");
         deleteOlder("org.example:shop:1.9.0", "org.example:shop:1.10.0");
     }
 
     @Test
-    void probe2_control_newLeader_deleteOldVersion_idsInVersionOrder() throws IOException {
+    void deletingTheOlderVersion_afterALeaderChange_keepsTheNewerRunning() throws IOException {
         twoVersionsRun("org.example:shop:1.0.0", "org.example:shop:2.0.0");
         changeLeader(() -> {});
         deleteOlder("org.example:shop:1.0.0", "org.example:shop:2.0.0");
     }
 
     @Test
-    void probe3_newLeader_deleteOldVersion_1_9_after_1_10() throws IOException {
+    void deletingVersion1_9_afterALeaderChange_keepsVersion1_10Running() throws IOException {
         twoVersionsRun("org.example:shop:1.9.0", "org.example:shop:1.10.0");
         changeLeader(() -> {});
         deleteOlder("org.example:shop:1.9.0", "org.example:shop:1.10.0");
     }
 
     @Test
-    void probe4_sameLeader_deleteOnlyRegisteredNextVersion() {
+    void deletingARegisteredNextVersion_keepsTheRunningVersion() {
         nodesFollowTheirGoals();
         assertThat(running(ORDERS)).as("control: the shop runs").isNotEmpty();
         LcSupport.publish(h, blueprint(SHOP_V2, true, "attempt-v2", slice(ORDERS_V2, 3, 2, Set.of())));
@@ -556,21 +556,21 @@ class CrossBlueprintDependencyTest {
     }
 
     @Test
-    void probe5_control_ownerIsNotRefused() throws IOException {
+    void newLeader_overStoredRecords_refusesTheFailedBlueprintOnly() throws IOException {
         legacyRecords();
         assertThat(Blueprints.isRefused(h.model(), blueprintId(SHOP))).as("shop refused").isFalse();
         assertThat(Blueprints.isRefused(h.model(), blueprintId(PAYMENTS))).as("payments refused").isTrue();
     }
 
     @Test
-    void probe7_removalOfTheFailedBlueprintKeepsTheSlice() throws IOException {
+    void removalOfTheFailedBlueprint_keepsTheOwnersSlice() throws IOException {
         legacyRecords();
         h.seedRemove(new AppBlueprintKey(blueprintId(PAYMENTS)));
         h.advanceBySeconds(30);
         assertThat(targetOf(ORDERS)).as("the shop's slice target").isEqualTo(Option.some(ORDERS.version()));
     }
 
-    // ver4437b: the outcome write of a refusal
+    // The outcome write of a refusal.
     private static AppBlueprintValue paymentsBefore() {
         return blueprint(PAYMENTS_BEFORE, false, "attempt-b", slice(BILLING, 3, 2, Set.of()));
     }
@@ -621,7 +621,7 @@ class CrossBlueprintDependencyTest {
     }
 
     @Test
-    void probeA1_lostOutcomeWrite_isRepeatedAndCounted() throws IOException {
+    void lostOutcomeWrite_ofARefusal_isRepeatedAndCounted() throws IOException {
         emptyCluster();
         h.clearLog();
         leaderWithout(Set.of(ClusterModel.SubmitKind.OUTCOME), Set.of(), () -> refusedOpenApply(true, true), 120);
@@ -635,12 +635,12 @@ class CrossBlueprintDependencyTest {
     }
 
     @Test
-    void probeA2_failedOutcomeWrite_isRepeated() throws IOException {
+    void failedOutcomeWrite_ofARefusal_isRepeated() throws IOException {
         settledOnce(submit -> new Settlement.Failed("injected"));
     }
 
     @Test
-    void probeA3_refusedOutcomeWrite_isRepeated() throws IOException {
+    void refusedOutcomeWrite_ofARefusal_isRepeated() throws IOException {
         settledOnce(submit -> h.refused(submit));
     }
 
@@ -657,7 +657,7 @@ class CrossBlueprintDependencyTest {
     }
 
     @Test
-    void probeB_lostOutcomeWrite_thenLeaderChange_isRefusedAgain() throws IOException {
+    void lostOutcomeWrite_thenLeaderChange_isRefusedAgain() throws IOException {
         emptyCluster();
         leaderWithout(Set.of(ClusterModel.SubmitKind.OUTCOME), Set.of(), () -> refusedOpenApply(true, true), 60);
         assertStillOpen();
@@ -668,7 +668,7 @@ class CrossBlueprintDependencyTest {
     }
 
     @Test
-    void probeC_noApplyNoOutcome_ownersTargetPresent_isRefused() throws IOException {
+    void noApplyNoOutcome_ownersTargetCommitted_refusesTheOtherBlueprint() throws IOException {
         emptyCluster();
         leaderWithout(Set.of(), Set.of(), () -> refusedOpenApply(true, false), 120);
         assertThat(Blueprints.isRefused(h.model(), blueprintId(PAYMENTS))).as("payments refused").isTrue();
@@ -678,7 +678,7 @@ class CrossBlueprintDependencyTest {
 
     /// The owner's apply is open and its target is not committed yet; payments has neither an apply nor an outcome.
     @Test
-    void probeD_noApplyNoOutcome_noTarget_ownerKeepsTheSlice() throws IOException {
+    void noCommittedTarget_ownersOpenApply_keepsTheSlice() throws IOException {
         emptyCluster();
         leaderWithout(Set.of(),
                       Set.of(),
@@ -740,7 +740,7 @@ class CrossBlueprintDependencyTest {
     }
 
     @Test
-    void probeE0_control_outcomeLands_pastTheApplyDeadline_ownersTargetStays() throws IOException {
+    void outcomeWritten_pastTheApplyDeadline_keepsTheOwnersTarget() throws IOException {
         emptyCluster();
         leaderWithout(Set.of(), Set.of(), () -> refusedOpenApply(true, true), 1_000);
         assertThat(targetOf(ORDERS)).as("the shop's target").isEqualTo(Option.some(ORDERS.version()));
@@ -749,7 +749,7 @@ class CrossBlueprintDependencyTest {
 
     /// Every outcome write is lost until the apply deadline (15 min) passes.
     @Test
-    void probeE1_outcomeLostUntilTheApplyDeadline_ownersTargetStays() throws IOException {
+    void outcomeLostUntilTheApplyDeadline_keepsTheOwnersTarget() throws IOException {
         emptyCluster();
         leaderWithout(Set.of(ClusterModel.SubmitKind.OUTCOME), Set.of(), () -> refusedOpenApply(true, true), 1_000);
         assertThat(targetOf(ORDERS)).as("the shop's target; payments closed as " + causeOfPayments())
