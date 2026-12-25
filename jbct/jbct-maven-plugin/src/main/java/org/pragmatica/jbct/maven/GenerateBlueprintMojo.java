@@ -107,7 +107,6 @@ public class GenerateBlueprintMojo extends AbstractMojo {
         }
 
         GeneratedCodeGate.requireCurrent(project, reactorProjects);
-
         var localManifests = loadLocalManifests();
         var dependencyManifests = loadDependencyManifests(localManifests);
 

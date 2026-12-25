@@ -77,7 +77,6 @@ public class PackageBlueprintMojo extends AbstractMojo {
         }
 
         GeneratedCodeGate.requireCurrent(project, reactorProjects);
-
         if (!blueprintFile.exists()) {
             getLog().info("No blueprint.toml found at " + blueprintFile + " - skipping blueprint packaging");
 

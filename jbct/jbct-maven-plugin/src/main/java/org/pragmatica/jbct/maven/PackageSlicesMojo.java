@@ -122,7 +122,6 @@ public class PackageSlicesMojo extends AbstractMojo {
         }
 
         GeneratedCodeGate.requireCurrent(project, reactorProjects);
-
         var manifestDir = new File(classesDirectory, "META-INF/slice");
 
         if (!manifestDir.exists() || !manifestDir.isDirectory()) {

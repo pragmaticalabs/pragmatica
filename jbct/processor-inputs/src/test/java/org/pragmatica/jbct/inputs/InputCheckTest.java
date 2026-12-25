@@ -3,15 +3,11 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.jbct.inputs;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assertions.fail;
-
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
-
 import javax.annotation.processing.AbstractProcessor;
 import javax.annotation.processing.RoundEnvironment;
 import javax.annotation.processing.SupportedAnnotationTypes;
@@ -28,6 +24,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.fail;
+
+
 /// Every test follows the order of a build: resources are copied, the processor records, the project is edited,
 /// resources are copied again (Maven overwrites, it never deletes), and the check runs without a new compilation.
 class InputCheckTest {
@@ -36,6 +36,7 @@ class InputCheckTest {
 
     @TempDir
     Path base;
+
     private MavenProject app;
 
     @BeforeEach
@@ -56,10 +57,8 @@ class InputCheckTest {
     void check_changedFile_refusedInBothDirections() throws IOException {
         edit(app, ROUTES, "default = \"authenticated\"");
         assertRefused(app, "app: sample/routes.toml was changed", "mvn clean package");
-
         compile(app, "sample.Orders", ROUTES);
         InputCheck.check(app, List.of(app)).onFailure(cause -> fail(cause.message()));
-
         edit(app, ROUTES, "default = \"public\"");
         assertRefused(app, "app: sample/routes.toml was changed");
     }
@@ -67,7 +66,6 @@ class InputCheckTest {
     @Test
     void check_removedFile_refusedThoughMavenKeepsTheCopy() throws IOException {
         Files.delete(source(app).resolve(ROUTES));
-
         assertThat(output(app).resolve(ROUTES)).exists();
         assertRefused(app, "app: sample/routes.toml was removed", "declare its directory as a <resource>");
     }
@@ -76,35 +74,30 @@ class InputCheckTest {
     void check_addedFile_refused() throws IOException {
         edit(app, "sample/routes-base.toml", "prefix = \"/v1\"");
         edit(app, "schema/V002__more.sql", "create table b (id int);");
-
         assertRefused(app, "sample/routes-base.toml was added", "schema/V002__more.sql was added");
     }
 
     @Test
     void check_changedMigration_refused() throws IOException {
         edit(app, "schema/V001__init.sql", "create table a (id bigint);");
-
         assertRefused(app, "schema/V001__init.sql was changed");
     }
 
     @Test
     void check_fileTheProcessorDoesNotRead_passes() throws IOException {
         edit(app, "logback.xml", "<configuration/>");
-
         InputCheck.check(app, List.of(app)).onFailure(cause -> fail(cause.message()));
     }
 
     @Test
     void check_sliceWithoutRecord_refused() throws IOException {
         Files.delete(output(app).resolve(InputRecord.DIRECTORY + "sample.Orders"));
-
         assertRefused(app, "no record of the files sample.Orders was generated from", "mvn clean package");
     }
 
     @Test
     void check_terraSliceWithoutRecord_refused() throws IOException {
         write(output(app).resolve("META-INF/services/org.pragmatica.terra.TerraFactory"), "sample.BillingTerraFactory\n");
-
         assertRefused(app, "no record of the files sample.Billing was generated from");
     }
 
@@ -115,7 +108,6 @@ class InputCheckTest {
         write(deps, "a=1");
         compile(app, "sample.Orders", "slice-deps.properties");
         InputCheck.check(app, List.of(app)).onFailure(cause -> fail(cause.message()));
-
         write(deps, "a=2");
         assertRefused(app, "slice-deps.properties was changed");
     }
@@ -129,7 +121,6 @@ class InputCheckTest {
         app.getBuild().addResource(extra);
         write(base.resolve("app/config/routes.toml"), "default = \"public\"");
         Files.delete(source(app).resolve(ROUTES));
-
         InputCheck.check(app, List.of(app)).onFailure(cause -> fail(cause.message()));
     }
 
@@ -139,16 +130,22 @@ class InputCheckTest {
 
         edit(app, ROUTES, "default = \"authenticated\"");
         InputCheck.check(assembly, List.of(app, assembly)).onFailure(cause -> fail(cause.message()));
-
-        assembly.setArtifacts(Set.of(new DefaultArtifact("sample", "app", "1.0", "compile", "jar", null,
+        assembly.setArtifacts(Set.of(new DefaultArtifact("sample",
+                                                         "app",
+                                                         "1.0",
+                                                         "compile",
+                                                         "jar",
+                                                         null,
                                                          new DefaultArtifactHandler("jar"))));
-        InputCheck.check(assembly, List.of(app, assembly))
+        InputCheck.check(assembly,
+                         List.of(app, assembly))
                   .onSuccess(_ -> fail("a stale module of the same build must be refused"))
                   .onFailure(cause -> assertThat(cause.message()).contains("app: sample/routes.toml was changed"));
     }
 
     private static void assertRefused(MavenProject project, String... parts) {
-        InputCheck.check(project, List.of(project))
+        InputCheck.check(project,
+                         List.of(project))
                   .onSuccess(_ -> fail("stale generated code must be refused"))
                   .onFailure(cause -> assertThat(cause.message()).contains(parts));
     }
@@ -193,7 +190,11 @@ class InputCheckTest {
 
         write(java, "interface Probe {}");
         try (var files = compiler.getStandardFileManager(null, null, null)) {
-            var task = compiler.getTask(null, files, null, List.of("-d", output(project).toString()), null,
+            var task = compiler.getTask(null,
+                                        files,
+                                        null,
+                                        List.of("-d", output(project).toString()),
+                                        null,
                                         files.getJavaFileObjects(java));
 
             task.setProcessors(List.of(new Recorder(name, List.of(inputs))));

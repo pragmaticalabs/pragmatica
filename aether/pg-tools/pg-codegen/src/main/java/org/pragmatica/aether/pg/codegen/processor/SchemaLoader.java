@@ -91,10 +91,7 @@ public final class SchemaLoader {
     /// Leaves the record that packaging compares with the project files: the migrations of every schema the queries
     /// were checked against, and the manifest beside them.
     public Result<Unit> recordInputs() {
-        return Result.allOf(requested.stream()
-                                     .map(this::recordInputs)
-                                     .toList())
-                     .mapToUnit();
+        return Result.allOf(requested.stream().map(this::recordInputs).toList()).mapToUnit();
     }
 
     private Result<Unit> recordInputs(String configPath) {

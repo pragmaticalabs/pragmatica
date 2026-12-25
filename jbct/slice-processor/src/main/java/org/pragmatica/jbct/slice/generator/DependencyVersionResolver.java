@@ -27,6 +27,7 @@ import org.pragmatica.lang.Option;
 public class DependencyVersionResolver {
     /// Written into the class output by `jbct:collect-slice-deps` before the compiler runs.
     public static final String SLICE_DEPS_FILE = "slice-deps.properties";
+
     private final ProcessingEnvironment env;
     private final Properties sliceDeps;
     private String currentSlicePackage;
@@ -193,8 +194,7 @@ public class DependencyVersionResolver {
         var props = new Properties();
 
         try {
-            FileObject resource = env.getFiler()
-                                     .getResource(StandardLocation.CLASS_OUTPUT, "", SLICE_DEPS_FILE);
+            FileObject resource = env.getFiler().getResource(StandardLocation.CLASS_OUTPUT, "", SLICE_DEPS_FILE);
 
             try (var reader = resource.openReader(true)) {
                 props.load(reader);
