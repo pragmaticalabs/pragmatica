@@ -51,7 +51,7 @@ class DHTDepartureConcurrentJoinTest {
     /// which must lose nothing get a window a loaded host does not exhaust. The control sends to departed nodes, never
     /// gets their acks and waits its whole window out, so it keeps a short one. All resend as fast as in the short one:
     /// a push here ends only after a resend round.
-    private static final TimeSpan DELIVERING_WINDOW = TimeSpan.timeSpan(5).seconds();
+    private static final TimeSpan DELIVERING_WINDOW = TimeSpan.timeSpan(2).seconds();
     private static final TimeSpan CONTROL_WINDOW = TimeSpan.timeSpan(50).millis();
 
     /// 480 topologies. The limit is for a departure push that never resolves (a page or probe awaited for ever); a heavily
@@ -59,10 +59,11 @@ class DHTDepartureConcurrentJoinTest {
     @Test
     @Timeout(300)
     void concurrentJoinAndDrain_receiverKnowsJoinersThePusherDoesNot() {
-        int lostWithJoins = 0, lostWideExact = 0, controlTotal = 0;
-        for (int joins = 0; joins <= 3; joins++) {
+        int controlTotal = 0;
+        // Most joiners first: that is where a loss shows, and a faulty push can wait its window out in topology after topology.
+        for (int joins = 3; joins >= 0; joins--) {
             var rnd = new Random(1820);
-            int trials = 0, lost = 0, wideExact = 0, control = 0;
+            int trials = 0, control = 0;
             for (int t = 0; t < 120; t++) {
                 int n = 5 + rnd.nextInt(5);
                 var names = new ArrayList<String>();
@@ -75,23 +76,23 @@ class DHTDepartureConcurrentJoinTest {
                 var joiners = new ArrayList<String>();
                 for (int j = 0; j < joins; j++) joiners.add("join-" + Integer.toString(rnd.nextInt(1 << 20), 36));
                 trials++;
-                lost += losses(names, joiners, drainers, drainers, MemoryStorageEngine::memoryStorageEngine, DELIVERING_WINDOW);
+                assertThat(losses(names, joiners, drainers, drainers, MemoryStorageEngine::memoryStorageEngine, DELIVERING_WINDOW))
+                    .as("joiners known to receivers but not to the pusher lose no key (joins=%d, topology %d)", joins, t)
+                    .isZero();
 
                 if (t % CONTROL_EVERY == 0) {
                     var wide = Set.copyOf(shuffled.subList(0, CONFIG.effectiveReplicationFactor(n) + 1));
 
-                    wideExact += losses(names, joiners, wide, wide, MemoryStorageEngine::memoryStorageEngine, DELIVERING_WINDOW);
+                    assertThat(losses(names, joiners, wide, wide, MemoryStorageEngine::memoryStorageEngine, DELIVERING_WINDOW))
+                        .as("the control's drain with the exact set loses nothing (joins=%d, topology %d)", joins, t)
+                        .isZero();
                     control += losses(names, joiners, wide, Set.of(), () -> neverClosed(memoryStorageEngine()), CONTROL_WINDOW);
                 }
             }
-            System.out.printf("joins=%d trials=%d lost=%d wideExact=%d control(no co-drain exclusion)=%d%n", joins, trials, lost, wideExact, control);
-            lostWithJoins += lost;
-            lostWideExact += wideExact;
+            System.out.printf("joins=%d trials=%d control(no co-drain exclusion)=%d%n", joins, trials, control);
             controlTotal += control;
         }
         assertThat(controlTotal).as("positive control: the harness can see a loss").isPositive();
-        assertThat(lostWideExact).as("the control's drain with the exact set loses nothing").isZero();
-        assertThat(lostWithJoins).as("joiners known to receivers but not to the pusher lose no key").isZero();
     }
 
     /// Joiners are known to every non-draining receiver and to themselves, but not to the drainers (pushers).
