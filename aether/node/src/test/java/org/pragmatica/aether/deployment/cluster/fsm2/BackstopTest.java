@@ -299,9 +299,11 @@ class BackstopTest {
         assertThat(w.h.warns("departure-inferred")).hasSize(1);
         assertThat(w.h.warns("departure-inferred-confirmed")).as("not while the record stands").isEmpty();
         // #4678: a STALE worker is held, so C17b is the one remover of its record, also when its directive goes first.
-        w.h.loseKinds = Set.of();
         w.h.seedRemove(new ActivationDirectiveKey(W1));
         w.h.drain();
+        assertThat(w.recordOf(W1).isPresent()).as("the record stands after the directive is gone").isTrue();
+        assertThat(w.h.warns("departure-inferred-confirmed")).as("and nothing is confirmed yet").isEmpty();
+        w.h.loseKinds = Set.of();
         w.evolve(C, GOV, ALIVE_WITHOUT_W1, WITHOUT_W1, PAST_A_LOST_CLEANUP_MS);
         assertThat(w.recordOf(W1).isEmpty()).as("the identity is retired").isTrue();
         var confirmed = w.h.warns("departure-inferred-confirmed");
