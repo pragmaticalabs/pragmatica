@@ -245,6 +245,7 @@ class DHTSameEpochSweepTest {
         for (var deposed : List.of(A, Z)) {
             var xAcked = 0;
             var wAcked = 0;
+            var differing = 0;
 
             for (var order : permutations(List.of(0, 1, 2, 3))) {
                 for (int advanceAt = 0; advanceAt <= 4; advanceAt++) {
@@ -262,6 +263,9 @@ class DHTSameEpochSweepTest {
                         wAcked++;
                         checkHeld(race.cluster(), "W", w, schedule, violations);
                     }
+                    if (holdsDifferentEntries(race.cluster())) {
+                        differing++;
+                    }
                     checkConverged(race.cluster(), schedule, violations);
                 }
             }
@@ -270,6 +274,11 @@ class DHTSameEpochSweepTest {
                                + deposed.id() + " xAcked=" + xAcked + " wAcked=" + wAcked + " violations=" + violations.size());
             assertThat(xAcked).as("arming: some schedules acknowledge X, deposed=%s", deposed.id()).isGreaterThan(0);
             assertThat(wAcked).as("arming: some schedules acknowledge W, deposed=%s", deposed.id()).isGreaterThan(0);
+            if (stepMs == FAST_STEP_MS) {
+                assertThat(differing).as("arming: some schedules reach the exchange with two different entries, deposed=%s",
+                                         deposed.id())
+                                     .isGreaterThan(0);
+            }
         }
 
         violations.stream().limit(5).forEach(v -> System.out.println("SWEEP   " + v));
@@ -284,6 +293,15 @@ class DHTSameEpochSweepTest {
         if (atOrAbove < 2) {
             violations.add(schedule + " acknowledged " + name + "@" + acked + " atOrAbove=" + atOrAbove + " " + cluster.dump());
         }
+    }
+
+    /// Two replicas hold entries that are not the same; a replica holding nothing does not count.
+    private static boolean holdsDifferentEntries(Cluster cluster) {
+        return cluster.ids.stream()
+                          .flatMap(id -> cluster.entryOf(id).stream())
+                          .map(Cluster::render)
+                          .distinct()
+                          .count() > 1;
     }
 
     /// Offers every replica every replica's copy through the replica-copy apply that migration and repair use.

@@ -39,6 +39,7 @@ class ReadRepairRollbackTest {
         advanced.addAll(cluster.members().stream().map(DurableDeleteCluster.Member::id).toList());
 
         assertCopyStays(WRITER, false);
+        assertRepairRefused();
     }
 
     /// The repair stored the entry itself, so `written` alone cannot tell the two copies apart: catch-up counted its own as held.
@@ -47,6 +48,7 @@ class ReadRepairRollbackTest {
         advanced.addAll(replicas.subList(1, replicas.size()));
 
         assertCopyStays(WRITER, true);
+        assertRepairRefused();
     }
 
     /// Control: an entry of another writer at the same clock reading has another version.
@@ -92,6 +94,11 @@ class ReadRepairRollbackTest {
 
         assertThat(read.await().unwrap().isPresent()).as("the read answers the stray copy's value").isTrue();
         assertThat(versionAtReader()).as("the copy is still on the reader").isEqualTo(placed.version());
+    }
+
+    /// Without the refusal there is no rollback, and the invariant tests would check nothing.
+    private void assertRepairRefused() {
+        assertThat(cluster.holdsLive(replicas.get(1), KEY)).as("arming: an advanced replica refused the repair").isFalse();
     }
 
     private WriteVersion versionAtReader() {
