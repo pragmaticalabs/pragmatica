@@ -18,6 +18,7 @@ package org.pragmatica.dht;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Time;
 
 import java.util.Set;
 
@@ -59,7 +60,7 @@ final class DeparturePushes {
                                              Set<NodeId> drainSet,
                                              DeparturePushObserver observer) {
         var tuning = tuningFor(budget);
-        var deadline = System.nanoTime() + budget.nanos() + tuning.eventDeliveryWait().nanos();
+        var deadline = Time.nanos() + budget.nanos() + tuning.eventDeliveryWait().nanos();
 
         return rebalancer.pushOnDeparture(DepartureWindow.departureWindow(deadline), tuning, () -> drainSet, observer);
     }

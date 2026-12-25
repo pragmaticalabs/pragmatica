@@ -221,6 +221,19 @@ public interface NodeLifecycleManager extends ProviderLifecycle {
         return instancesForNode(nodeId, source);
     }
 
+    /// The instance the node's capacity reservation records, and the account (`binding`) the reservation was made in.
+    record RecordedInstance(String id, String binding) {
+        static RecordedInstance recordedInstance(String id, String binding) {
+            return new RecordedInstance(id, binding);
+        }
+    }
+
+    /// The instance recorded in the node's OBSERVED reservation (#2146: the operator's clear reads it, whatever id the operator attests). None without a
+    /// reservation, in any other phase, or when no instance was recorded. A read of committed state, never a provider call. Default: nothing recorded.
+    default Option<RecordedInstance> recordedInstance(NodeId nodeId) {
+        return Option.none();
+    }
+
     /// Returns the capacity the node's CONFIRMED reservation holds, for an operator's clear. It asks the provider again (#2146): the slot is returned only when
     /// the node's label listing is empty and the read of the instance recorded for it says not found or terminated. Without both answers it succeeds and the
     /// reservation stays, for the inventory pass to decide; a listing that fails fails the call. Idempotent; a node with no matching reservation succeeds

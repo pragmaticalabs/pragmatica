@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
@@ -68,13 +69,15 @@ class ClusterTopologyManagerDroppedReplacementTest {
     private final Map<Integer, Promise<List<InstanceInfo>>> listingSwitchesAt = new java.util.concurrent.ConcurrentHashMap<>();
     private final AtomicBoolean terminateRemoves = new AtomicBoolean(true);
     private final AtomicReference<Set<NodeId>> swimAlive = new AtomicReference<>(Set.of());
+    /// The instance the node's reservation records, as the capacity boundary answers it.
+    private final AtomicReference<Option<NodeLifecycleManager.RecordedInstance>> recorded = new AtomicReference<>(Option.none());
     private LogCapture appender;
     private ClusterTopologyManager ctm;
 
     @BeforeEach
     void setUp() {
         attachAppender();
-        ctm = ctmOver(new SourcedLifecycle(NodeLifecycleManager.nodeLifecycleManager(Option.some(new FakeProvider()))));
+        ctm = ctmOver(new SourcedLifecycle(NodeLifecycleManager.nodeLifecycleManager(Option.some(new FakeProvider())), recorded::get));
         ctm.setRetirementRefusal(_ -> Option.none());
         ctm.activate();
     }
@@ -229,6 +232,20 @@ class ClusterTopologyManagerDroppedReplacementTest {
         assertThat(warned("no instance exists")).isFalse();
     }
 
+    /// C-2146-ID for a dropped replacement: the reservation still records an instance after the last empty listing, so the listings confirm nothing.
+    /// Red when: the empty label listings alone end the check quietly while the recorded instance may run.
+    @Test
+    void droppedFailedCreate_whoseReservationStillRecordsAnInstance_isNotConfirmedAbsent_andEndsInTheUnconfirmedEvent() {
+        sources().put(DROPPED, SourceName.DEFAULT);
+        recorded.set(Option.some(NodeLifecycleManager.RecordedInstance.recordedInstance("i-recorded-1", "binding")));
+
+        ctm.reapDroppedReplacement(DROPPED, "its create failed: readiness timeout", DroppedInstance.MAYBE);
+
+        await().atMost(Duration.ofSeconds(10)).until(() -> warned("instance-termination-unconfirmed"));
+        assertThat(warned("in-flight replacement", DROPPED.id(), "i-recorded-1", "not confirmed absent")).as("the WARN names the recorded instance").isTrue();
+        assertThat(sources()).as("the source is kept for the reap").containsKey(DROPPED);
+    }
+
     /// A listing that fails is not an answer: it is neither "absent" nor the end of the check. The failure bound counts CONSECUTIVE failures.
     private void assertQuietAfter(java.util.Collection<Integer> failures, int expectedListings) {
         failingListings.addAll(failures);
@@ -322,7 +339,7 @@ class ClusterTopologyManagerDroppedReplacementTest {
     /// The next absence check is a second away (a six second window): the join lands between two listings, deterministically.
     private void parkBetweenTwoListings() {
         ctm.deactivate();
-        ctm = ctmOver(new SourcedLifecycle(NodeLifecycleManager.nodeLifecycleManager(Option.some(new FakeProvider()))), 6_000);
+        ctm = ctmOver(new SourcedLifecycle(NodeLifecycleManager.nodeLifecycleManager(Option.some(new FakeProvider())), recorded::get), 6_000);
         ctm.setRetirementRefusal(_ -> Option.none());
         ctm.activate();
         ctm.reapDroppedReplacement(DROPPED, "its create failed: timeout", DroppedInstance.MAYBE);
@@ -410,7 +427,12 @@ class ClusterTopologyManagerDroppedReplacementTest {
     }
 
     /// The production lifecycle's `sourceOf` is total (a source is always named); the single-provider record names none, so this names the default.
-    private record SourcedLifecycle(NodeLifecycleManager delegate) implements NodeLifecycleManager {
+    private record SourcedLifecycle(NodeLifecycleManager delegate, Supplier<Option<RecordedInstance>> recorded) implements NodeLifecycleManager {
+        @Override
+        public Option<RecordedInstance> recordedInstance(NodeId nodeId) {
+            return recorded.get();
+        }
+
         @Override
         public Promise<ActionResult> executeAction(NodeAction action) {
             return delegate.executeAction(action);

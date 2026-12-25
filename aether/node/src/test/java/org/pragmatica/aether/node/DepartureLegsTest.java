@@ -19,6 +19,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.utils.Time;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -67,7 +68,7 @@ class DepartureLegsTest {
         var legs = DepartureLegs.composed(capturing(seen, DepartureOutcome.COMPLETED),
                                           () -> Option.some(movement(Promise.success(Unit.unit()))),
                                           BUDGET);
-        var deadline = System.nanoTime() + TimeSpan.timeSpan(4).seconds().nanos();
+        var deadline = Time.nanos() + TimeSpan.timeSpan(4).seconds().nanos();
 
         legs.apply(DrainWindow.drainWindow(deadline, 1_700_000_000_000L, () -> false)).await(SETTLE);
 
