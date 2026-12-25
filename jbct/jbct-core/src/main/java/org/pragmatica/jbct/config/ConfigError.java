@@ -12,7 +12,7 @@ import org.pragmatica.lang.Cause;
 public sealed interface ConfigError extends Cause {
     /// One config layer (`~/.jbct/config.toml`, a `jbct.toml`, or the explicit `--config` file) that
     /// could not be read, parsed or typed. The message names the file and carries the origin's text
-    /// (syntax error with its line, or the wrong-typed key with its value): this cause is shown to the
+    /// (syntax error with its line, or the wrong-typed key with its expected and found type): this cause is shown to the
     /// person running the tool, not to a remote client, so the origin is deliberately printed.
     record LayerInvalid(Path layer, Cause origin, String message) implements ConfigError, Cause.Wrapped {
         public static LayerInvalid layerInvalid(Path layer, Cause origin) {

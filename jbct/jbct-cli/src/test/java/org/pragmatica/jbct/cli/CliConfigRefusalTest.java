@@ -121,6 +121,11 @@ class CliConfigRefusalTest {
         assertThat(err.toString(UTF_8)).contains(config.toString())
                                        .contains("format.maxLineLength")
                                        .doesNotContain("wide");
+        // The whole printed text: it names the file, the full key and the expected type, and the found type for the value.
+        assertThat(err.toString(UTF_8)).isEqualTo("Error: Invalid JBCT configuration " + config
+                                                  + ": Config value(s) present but not of the expected type: "
+                                                  + "format.maxLineLength: expected integer, got a string"
+                                                  + System.lineSeparator());
     }
 
     @ParameterizedTest
