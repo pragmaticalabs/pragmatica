@@ -32,7 +32,6 @@ import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -175,7 +174,6 @@ class EmberRolloutKeepsReplacedVersionTest {
     private EmberCluster stagedCluster(int basePort) {
         var created = EmberCluster.emberCluster(CORES, basePort, basePort + MGMT_OFFSET, basePort + APP_OFFSET, "t4328");
 
-        created.withDeploymentEngine(DeploymentEngine.FSM2);
         created.withReconciliationIntervalForNewNodes(TimeSpan.timeSpan(5).seconds());
         assertThat(created.withSliceRepositories(List.of(RepositoryType.Staged.staged(repository, Set.of(OLD, NEW)))).isSuccess()).isTrue();
 
@@ -187,7 +185,7 @@ class EmberRolloutKeepsReplacedVersionTest {
         var slice = ResolvedSlice.resolvedSlice(NEW, CORES, CORES, false, Set.of()).unwrap();
         var expanded = ExpandedBlueprint.expandedBlueprint(NEW_APP, List.of(slice), Option.none());
         List<KVCommand<AetherKey>> registration = List.of(new KVCommand.Put<AetherKey, AetherValue>(AetherKey.AppBlueprintKey.appBlueprintKey(NEW_APP),
-                                                                                                    AetherValue.AppBlueprintValue.appBlueprintValue(expanded, true)));
+                                                                                                    AetherValue.AppBlueprintValue.appBlueprintValue(expanded, true, 1L)));
 
         leader().<Object> apply(registration).await(CALL_BOUND).onFailure(cause -> failed("the blueprint of 2.0.0 must commit: " + cause.message()));
 

@@ -53,8 +53,8 @@ public sealed interface Orphans {
     /// removed. This is the level-triggered half of the blueprint delete: a removal batch lost with its leader's term leaves no event for
     /// a new leader to act on. At most one scan per tick. A target is removed only after `ORPHAN_TARGET_TICKS` consecutive
     /// observations and is never removed while it could still be owned (see `isOrphanTarget`). The removal is a mutation expecting the
-    /// target at the value observed, so a target that moved is not removed; it is not parked: a lost or refused removal is derived again
-    /// two ticks later, until the target is gone.
+    /// target at the value observed, so a target that moved is not removed, and it witnesses the owner absent. It is not parked: a lost or
+    /// refused removal is derived again two ticks later, until the target is gone or its owner is back.
     static ClusterModel runTargets(ClusterModel m) {
         if (m.orphanTargetScanTick == m.tickCount) {
             return m;
@@ -98,10 +98,21 @@ public sealed interface Orphans {
         removal(m, base).onPresent(mutation -> Outbox.direct(m,
                                                              TxDraft.draft(SubmitKind.ORPHAN_TARGET,
                                                                            mutation.key(),
-                                                                           List.of(mutation))));
+                                                                           List.of(mutation))
+                                                                    .withGuards(ownerAbsent(m, base))));
         m.orphanTargets = m.orphanTargets.put(base, m.tickCount);
 
         return m;
+    }
+
+    /// #4049: the removal commits only while the owner the target names is still absent, so it never deletes the target of an owner published
+    /// again since the scan.
+    private static List<KVCommand.ReadWitness<AetherKey>> ownerAbsent(ClusterModel m, ArtifactBase base) {
+        return m.targets.get(base)
+                        .flatMap(target -> target.owningBlueprint())
+                        .map(owner -> Blueprints.ownerWitness(m, owner))
+                        .stream()
+                        .toList();
     }
 
     private static Option<KVCommand.Mutation<AetherKey, AetherValue>> removal(ClusterModel m, ArtifactBase base) {
@@ -111,16 +122,17 @@ public sealed interface Orphans {
                                                                                       Option.none()));
     }
 
-    /// The target names an owner that the mirror does not hold, and no other holder is recorded: `ownerByBase` has no entry for the
-    /// base (it holds the blueprint that last indexed the base, as a different-id restore re-owning the kept slices does, G2 6.5; the
-    /// entry is cleared when that blueprint is removed, even while another present blueprint still declares the base), no put of it is
-    /// in flight, and no rolling update names it. A target with no owner at all was set by an operator and is not an orphan.
+    /// The target names an owner that the mirror does not hold, and nothing else holds the base: no published blueprint claims it (as a
+    /// different-id restore re-owning the kept slices does, G2 6.5), no other version of the owner declares what runs, no put of it is in
+    /// flight, and no rolling update names it. A replaced version that is still published does not hold it (#4049). A target with no
+    /// owner at all was set by an operator and is not an orphan.
     private static boolean isOrphanTarget(ClusterModel m, ArtifactBase base) {
         return m.targets.get(base)
                         .flatMap(target -> target.owningBlueprint())
                         .map(owner -> !m.blueprints.containsKey(owner))
                         .or(false)
-               && !m.ownerByBase.containsKey(base)
+               && Blueprints.claimant(m, base).isEmpty()
+               && Blueprints.successor(m, base).isEmpty()
                && !m.pendingTargetPuts.containsKey(base)
                && !m.routings.containsKey(base);
     }

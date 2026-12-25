@@ -191,9 +191,10 @@ public interface SliceInvoker extends SliceInvokerFacade {
     Promise<Unit> stop();
     int pendingCount();
     long DEFAULT_TIMEOUT_MS = 20_000;
-    /// Default bound on NotSent re-routes of one typed [#invoke(Artifact, MethodName, Object, TypeToken)] call (#2807),
+    /// Default bound on the re-routes of one typed [#invoke(Artifact, MethodName, Object, TypeToken)] call (#2807),
     /// the default of `timeouts.invocation.max_retries`. A re-route sends to ANOTHER instance only a request the
-    /// transport provably refused to write; nothing is ever re-sent.
+    /// transport provably refused to write, or one this node picked itself for and holds no instance to run (#4049);
+    /// nothing is ever re-sent.
     int DEFAULT_MAX_RETRIES = 3;
 
     /// #275: membership-liveness narrowing for slice-to-slice endpoint selection, the same
@@ -680,7 +681,7 @@ class SliceInvokerImpl implements SliceInvoker {
     private <R> Promise<R> invokeAt(RouteAttempt<R> attempt, Endpoint endpoint) {
         return endpoint.nodeId()
                        .equals(self)
-               ? invokeLocal(attempt.slice(), attempt.method(), attempt.request(), attempt.responseType())
+               ? invokeOwnInstance(attempt)
                : this.<R> sendRequestResponse(endpoint,
                                               attempt.slice(),
                                               attempt.method(),
@@ -690,6 +691,24 @@ class SliceInvokerImpl implements SliceInvoker {
                                                                            endpoint.nodeId(),
                                                                            cause),
                                                  Promise::success));
+    }
+
+    /// #4049: this node's row can read ACTIVE while its instance is not registered (after a quorum return). The lookup comes
+    /// BEFORE the call, so a miss proves nothing ran. The cause of a failed call proves nothing: a nested local call fails
+    /// with the same one.
+    private <R> Promise<R> invokeOwnInstance(RouteAttempt<R> attempt) {
+        return invocationHandler.localSlice(attempt.slice())
+                                .fold(() -> rerouteMissing(attempt),
+                                      bridge -> invokeObserved(attempt.slice(),
+                                                               bridge,
+                                                               attempt.method(),
+                                                               attempt.request()));
+    }
+
+    private <R> Promise<R> rerouteMissing(RouteAttempt<R> attempt) {
+        return mayReroute(attempt)
+               ? reroute(attempt.refusedBy(self), self, SLICE_NOT_FOUND)
+               : SLICE_NOT_FOUND.promise();
     }
 
     /// #2807: only a request the transport provably refused to write ([ForwardError.NotSent]) goes to another instance.
@@ -715,8 +734,11 @@ class SliceInvokerImpl implements SliceInvoker {
     }
 
     private boolean isReroutable(RouteAttempt<?> attempt, Cause cause) {
-        return cause instanceof ForwardError.NotSent
-               && attempt.reroutesLeft() > 0
+        return cause instanceof ForwardError.NotSent && mayReroute(attempt);
+    }
+
+    private boolean mayReroute(RouteAttempt<?> attempt) {
+        return attempt.reroutesLeft() > 0
                && !attempt.deadline()
                           .expired()
                && !stopped.get();
@@ -927,12 +949,11 @@ class SliceInvokerImpl implements SliceInvoker {
     public <R> Promise<R> invokeLocal(Artifact slice, MethodName method, Object request, TypeToken<R> responseType) {
         return invocationHandler.localSlice(slice)
                                 .async(SLICE_NOT_FOUND)
-                                .flatMap(bridge -> ObservabilityCells.around(bridge,
-                                                                             method.name(),
-                                                                             () -> invokeViaBridge(slice,
-                                                                                                   bridge,
-                                                                                                   method,
-                                                                                                   request)));
+                                .flatMap(bridge -> invokeObserved(slice, bridge, method, request));
+    }
+
+    private <R> Promise<R> invokeObserved(Artifact slice, SliceBridge bridge, MethodName method, Object request) {
+        return ObservabilityCells.around(bridge, method.name(), () -> invokeViaBridge(slice, bridge, method, request));
     }
 
     /// Same local resolution as [#invokeLocal] and the same observability wrapping; no network path.

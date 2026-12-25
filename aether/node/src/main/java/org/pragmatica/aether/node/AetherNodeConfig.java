@@ -29,7 +29,6 @@ import org.pragmatica.aether.invoke.ObservabilityConfig;
 import org.pragmatica.aether.slice.SliceActionConfig;
 import org.pragmatica.aether.slice.blueprint.DeploymentConfig;
 import org.pragmatica.aether.slice.blueprint.DeploymentConfig.CanaryStageConfig;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.rabia.ProtocolConfig;
@@ -76,77 +75,11 @@ public record AetherNodeConfig(TopologyConfig topology,
                                Option<ClusterName> clusterName,
                                Option<StorageEncryptionConfig> storageEncryption,
                                Option<AlertConfig> alerts,
-                               Option<String> clusterSecret,
-                               DeploymentEngine deploymentEngine) {
+                               Option<String> clusterSecret) {
     /// #3525 L2: this node's own topology entry carries its `[backup]` stamp, whichever way the configuration was assembled
     /// (`Main`, Ember, a test) and through every `with*` copy; see [BackupAgreement].
     public AetherNodeConfig {
         topology = BackupAgreement.stamped(topology, backupConfig);
-    }
-
-    /// The configuration without a deployment engine: the engine is FSM2, the default of every node since the flip (FSM replacement plan F6,
-    /// #2767). LEGACY stays reachable through [#withDeploymentEngine] until it is deleted (F7).
-    public AetherNodeConfig(TopologyConfig topology,
-                            ProtocolConfig protocol,
-                            SliceActionConfig sliceAction,
-                            SliceConfig sliceConfig,
-                            int managementPort,
-                            DHTConfig artifactRepo,
-                            DHTConfig cache,
-                            Option<TlsConfig> tls,
-                            TlsConfig quicTls,
-                            AppHttpConfig appHttp,
-                            ControllerConfig controllerConfig,
-                            Option<ConfigurationProvider> configProvider,
-                            Option<EnvironmentIntegration> environment,
-                            AutoHealConfig autoHeal,
-                            ObservabilityConfig observability,
-                            DeploymentAtomicity atomicity,
-                            boolean activationGated,
-                            TimeoutsConfig timeouts,
-                            Option<CertificateProvider> certificateProvider,
-                            Option<WorkerConfig> workerConfig,
-                            DeploymentDefaults deploymentDefaults,
-                            HttpProtocol managementHttpProtocol,
-                            Map<String, StorageConfig> storageConfig,
-                            Option<BackupConfig> backupConfig,
-                            Option<MembershipConfig> membership,
-                            StreamingConfig streaming,
-                            Option<ClusterName> clusterName,
-                            Option<StorageEncryptionConfig> storageEncryption,
-                            Option<AlertConfig> alerts,
-                            Option<String> clusterSecret) {
-        this(topology,
-             protocol,
-             sliceAction,
-             sliceConfig,
-             managementPort,
-             artifactRepo,
-             cache,
-             tls,
-             quicTls,
-             appHttp,
-             controllerConfig,
-             configProvider,
-             environment,
-             autoHeal,
-             observability,
-             atomicity,
-             activationGated,
-             timeouts,
-             certificateProvider,
-             workerConfig,
-             deploymentDefaults,
-             managementHttpProtocol,
-             storageConfig,
-             backupConfig,
-             membership,
-             streaming,
-             clusterName,
-             storageEncryption,
-             alerts,
-             clusterSecret,
-             DeploymentEngine.FSM2);
     }
 
     /// Cluster-wide deployment defaults. `canaryEvaluationInterval` / `defaultCanaryStages` drive
@@ -273,8 +206,7 @@ public record AetherNodeConfig(TopologyConfig topology,
                                     clusterName,
                                     storageEncryption,
                                     alerts,
-                                    clusterSecret,
-                                    deploymentEngine);
+                                    clusterSecret);
     }
 
     /// #420 — replace the timeouts after construction; `timeouts` sits fourteen stages past
@@ -309,8 +241,7 @@ public record AetherNodeConfig(TopologyConfig topology,
                                     clusterName,
                                     storageEncryption,
                                     alerts,
-                                    clusterSecret,
-                                    deploymentEngine);
+                                    clusterSecret);
     }
 
     public AetherNodeConfig withClusterName(Option<ClusterName> clusterName) {
@@ -343,8 +274,7 @@ public record AetherNodeConfig(TopologyConfig topology,
                                     clusterName,
                                     storageEncryption,
                                     alerts,
-                                    clusterSecret,
-                                    deploymentEngine);
+                                    clusterSecret);
     }
 
     /// #253 — the `[storage.encryption]` keyring, when configured. Same post-build shape as
@@ -381,8 +311,7 @@ public record AetherNodeConfig(TopologyConfig topology,
                                     clusterName,
                                     storageEncryption,
                                     alerts,
-                                    clusterSecret,
-                                    deploymentEngine);
+                                    clusterSecret);
     }
 
     /// #957 — the `[alerts]` section: hysteresis margin (#969) and webhook delivery config. Same
@@ -419,8 +348,7 @@ public record AetherNodeConfig(TopologyConfig topology,
                                     clusterName,
                                     storageEncryption,
                                     alerts,
-                                    clusterSecret,
-                                    deploymentEngine);
+                                    clusterSecret);
     }
 
     /// #980 — this node's cluster secret, from which `BootstrapAdminKeyLeg` derives the
@@ -463,45 +391,7 @@ public record AetherNodeConfig(TopologyConfig topology,
                                     clusterName,
                                     storageEncryption,
                                     alerts,
-                                    clusterSecret,
-                                    deploymentEngine);
-    }
-
-    /// Phase-3 design 8.2 — the deployment engine this node is constructed with. Post-build like the other stamps: the engine is a test
-    /// and development switch with no TOML key in phase 3, and the staged builder stops before it. A committed engine marker
-    /// makes the choice cluster-wide, and a node whose engine disagrees with it refuses itself.
-    public AetherNodeConfig withDeploymentEngine(DeploymentEngine deploymentEngine) {
-        return new AetherNodeConfig(topology,
-                                    protocol,
-                                    sliceAction,
-                                    sliceConfig,
-                                    managementPort,
-                                    artifactRepo,
-                                    cache,
-                                    tls,
-                                    quicTls,
-                                    appHttp,
-                                    controllerConfig,
-                                    configProvider,
-                                    environment,
-                                    autoHeal,
-                                    observability,
-                                    atomicity,
-                                    activationGated,
-                                    timeouts,
-                                    certificateProvider,
-                                    workerConfig,
-                                    deploymentDefaults,
-                                    managementHttpProtocol,
-                                    storageConfig,
-                                    backupConfig,
-                                    membership,
-                                    streaming,
-                                    clusterName,
-                                    storageEncryption,
-                                    alerts,
-                                    clusterSecret,
-                                    deploymentEngine);
+                                    clusterSecret);
     }
 
     /// #980 — the generated `toString()` rendered the cluster secret in PLAINTEXT, and after this
@@ -553,7 +443,6 @@ public record AetherNodeConfig(TopologyConfig topology,
              + ", storageEncryption=" + storageEncryption
              + ", alerts=" + alerts
              + ", clusterSecret=" + redactedSecret()
-             + ", deploymentEngine=" + deploymentEngine
              + "]";
     }
 

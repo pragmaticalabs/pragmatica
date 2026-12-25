@@ -253,7 +253,7 @@ public class RabiaEngine<C extends Command> {
 
     /// One failed restore of a responder snapshot: who sent it, the phase it claims, the SHA-256 of its bytes and the
     /// cause (#2316).
-    private record FailedRestore(NodeId responder, Phase phase, String digest, String cause) {}
+    private record FailedRestore(NodeId responder, Phase phase, String digest, Cause cause) {}
 
     /// The failed responder restores since the last successful restore (#2316).
     ///
@@ -318,6 +318,7 @@ public class RabiaEngine<C extends Command> {
                  + ", phase " + latest.phase()
                  + ", digest " + latest.digest()
                  + "): " + latest.cause()
+                                 .message()
                  + ". This node stays in Syncing until a responder snapshot restores";
         }
     }
@@ -3143,7 +3144,7 @@ public class RabiaEngine<C extends Command> {
         var failure = new FailedRestore(response.sender(),
                                         response.state().lastCommittedPhase(),
                                         snapshotDigest(response.state().snapshot()),
-                                        cause.message());
+                                        cause);
         var failures = restoreFailures.fold(() -> RestoreFailures.first(failure), prior -> prior.next(failure));
 
         restoreFailures = Option.some(failures);
