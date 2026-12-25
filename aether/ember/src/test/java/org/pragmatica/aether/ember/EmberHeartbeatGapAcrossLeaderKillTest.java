@@ -20,7 +20,6 @@ import java.util.function.Supplier;
 
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.kvstore.AetherKey.QuorumHeartbeatKey;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.AetherValue.QuorumHeartbeatValue;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.io.TimeSpan;
@@ -89,7 +88,7 @@ class EmberHeartbeatGapAcrossLeaderKillTest {
     @Test
     @Timeout(600)
     void leaderKill_underFsm2_heartbeatsResumeOnEverySurvivor_andTheGapIsLogged() {
-        cluster = EmberTestPorts.startedCluster(PORTS, EmberHeartbeatGapAcrossLeaderKillTest::fsm2Cluster, START_BOUND);
+        cluster = EmberTestPorts.startedCluster(PORTS, EmberHeartbeatGapAcrossLeaderKillTest::heartbeatCluster, START_BOUND);
         awaitCondition(() -> "a leader", LEADER_BUDGET_MS, () -> cluster.currentLeader().isPresent());
         sampler = new Sampler(cluster);
         sampler.start();
@@ -130,12 +129,8 @@ class EmberHeartbeatGapAcrossLeaderKillTest {
         assertThat(spanning.keySet()).as("a spanning gap was measured on every survivor").hasSize(CORES - 1);
     }
 
-    private static EmberCluster fsm2Cluster(int basePort) {
-        var created = emberCluster(CORES, basePort, basePort + MGMT_OFFSET, basePort + APP_HTTP_OFFSET, "hbgap");
-
-        created.withDeploymentEngine(DeploymentEngine.FSM2);
-
-        return created;
+    private static EmberCluster heartbeatCluster(int basePort) {
+        return emberCluster(CORES, basePort, basePort + MGMT_OFFSET, basePort + APP_HTTP_OFFSET, "hbgap");
     }
 
     private static void awaitCondition(Supplier<String> what, long budgetMs, BooleanSupplier condition) {

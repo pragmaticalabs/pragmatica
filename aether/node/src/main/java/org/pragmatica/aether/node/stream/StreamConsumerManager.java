@@ -655,7 +655,7 @@ public interface StreamConsumerManager {
                                    key.streamName(),
                                    key.partition(),
                                    key.consumerGroup(),
-                                   cause.message());
+                                   cause);
         }
 
         /// #1333, level-triggered: a subscription whose committed epoch is STRICTLY newer than the one its

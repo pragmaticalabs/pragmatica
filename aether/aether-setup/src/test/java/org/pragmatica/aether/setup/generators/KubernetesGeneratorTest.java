@@ -20,6 +20,30 @@ import static org.assertj.core.api.Assertions.fail;
 /// tag) rather than the stale hard-coded `ghcr.io/siy/aether-node:latest` it emitted before — the
 /// K8s sibling of the S4 default-image fix.
 class KubernetesGeneratorTest {
+    @Test
+    void generate_permissionChangeRefused_failsNamingTheScripts(@TempDir Path tempDir) {
+        RefusedPermissions.assertGenerationFails(new KubernetesGenerator(),
+                                                 AetherConfig.aetherConfig(Environment.KUBERNETES),
+                                                 tempDir,
+                                                 "apply.sh",
+                                                 "delete.sh");
+    }
+
+    /// #4551: every node addresses its peers through the headless service, and a node becomes ready only with a quorum,
+    /// so the peer names must resolve before the pods are ready. The client-facing service keeps the default and routes to
+    /// ready pods only.
+    @Test
+    void generate_headlessService_publishesAddressesOfPodsThatAreNotReady(@TempDir Path outputDir) throws Exception {
+        new KubernetesGenerator().generate(AetherConfig.aetherConfig(Environment.KUBERNETES), outputDir)
+                                 .onFailure(cause -> fail(cause.message()));
+        var headless = Files.readString(outputDir.resolve("manifests/service-headless.yaml"));
+        var client = Files.readString(outputDir.resolve("manifests/service.yaml"));
+
+        assertThat(headless).contains("spec:\n  clusterIP: None\n  publishNotReadyAddresses: true\n");
+        assertThat(client).as("control: the client-facing service is rendered").contains("kind: Service")
+                  .doesNotContain("publishNotReadyAddresses");
+    }
+
     /// JEP 519: the ConfigMap's JAVA_OPTS default starts with the flag, so an operator's later
     /// `-XX:-UseCompactObjectHeaders` in the same variable turns it off.
     @Test

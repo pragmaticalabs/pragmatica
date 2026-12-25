@@ -1,0 +1,2 @@
+### Fixed (2026-12-24 — #4551: generated Kubernetes peers could not resolve each other before they were ready)
+- **The generated headless service sets `publishNotReadyAddresses: true`.** Nodes address their peers through it, and a node becomes ready only with a quorum, so without the setting a new cluster's peer names would not resolve. The client-facing service keeps the default. Not yet run on a real Kubernetes cluster. [verified: `KubernetesGeneratorTest.generate_headlessService_publishesAddressesOfPodsThatAreNotReady`]

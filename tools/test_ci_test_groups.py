@@ -275,7 +275,9 @@ class RepositoryGroupsTest(unittest.TestCase):
     def test_the_aggregate_fails_unless_every_needed_job_passed(self):
         job = groups.CI.read_text().split("\n  build-and-test:\n", 1)[1].split("\n  forge-tests:\n", 1)[0]
         self.assertIn("    if: always() && github.event.pull_request.draft != true && needs.push-dedupe.outputs.skip != 'true' && needs.push-dedupe.outputs.skip_tests != 'true'\n", job)  # always() without it a failed group SKIPS the required check, which passes
-        self.assertIn('[ "${{ needs.static-gates.result }}" = success ] && [ "${{ needs.test-group.result }}" = success ]', job)
+        # static-gates always; test-group must pass unless the run is light (test_ci_push_dedupe runs these lines)
+        self.assertIn('[ "${{ needs.static-gates.result }}" = success ] || exit 1\n', job)
+        self.assertIn('[ "${{ needs.test-group.result }}" = success ]\n', job)
 
     def test_a_skipped_duplicate_push_run_never_posts_a_required_context_name(self):
         # a skipped check run named like a required context satisfies it (seen on #2657); the single-instance required jobs rename

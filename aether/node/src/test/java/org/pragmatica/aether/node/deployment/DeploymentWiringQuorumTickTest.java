@@ -32,7 +32,7 @@ import static org.awaitility.Awaitility.await;
 
 
 /// Lane L7h (v4271a F2): the PRODUCTION quorum tick, through the real wiring. A node assembled and started the way `AetherNode`
-/// does it ([DeploymentWiring#start]) arms the 1 s `NodeQuorumTick` under an FSM2 core only, the tick reaches the core's quorum
+/// does it ([DeploymentWiring#start]) arms the 1 s `NodeQuorumTick` on a core only, the tick reaches the core's quorum
 /// monitor, and [DeploymentWiring#stop] cancels it. Mutant: `start()` arming no tick (`filter(_ -> false)`) goes red here.
 class DeploymentWiringQuorumTickTest {
     private static final Duration TICK_BOUND = Duration.ofSeconds(10);
@@ -56,16 +56,6 @@ class DeploymentWiringQuorumTickTest {
     void quorumTimeout_isNotLongerThanTheDefaultSplitTimeout() {
         assertThat(MembershipConfig.DEFAULT_SPLIT_TIMEOUT.millis()).as("splitTimeout >= quorum timeout ticks * tick")
                   .isGreaterThanOrEqualTo(DeploymentWiring.QUORUM_TIMEOUT.ticks() * DeploymentWiring.QUORUM_TICK_MS);
-    }
-
-    @Test
-    void start_legacyCore_armsNoQuorumTick() {
-        try (var harness = Fsm2Harness.production(DeploymentEngine.LEGACY).assembled()) {
-            assertThat(harness.wiring.quorumServingMonitor().isPresent()).as("a LEGACY core still builds its monitor; only the engine disarms the tick")
-                      .isTrue();
-            assertThat(harness.wiring.quorumTicks().isPresent()).as("start() under LEGACY arms no quorum tick")
-                      .isFalse();
-        }
     }
 
     @Test
