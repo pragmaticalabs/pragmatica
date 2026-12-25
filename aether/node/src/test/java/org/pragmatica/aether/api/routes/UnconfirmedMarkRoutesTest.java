@@ -94,7 +94,7 @@ class UnconfirmedMarkRoutesTest {
         var defaulted = mapper.readString("{\"instance\":\"i-42\"}", ClearRequest.class).unwrap();
 
         assertThat(parsed).isEqualTo(new ClearRequest("i-42", Option.some(true)));
-        assertThat(defaulted.force()).as("force is optional").isNull();
+        assertThat(defaulted.force()).as("force is optional").isEqualTo(Option.none());
     }
 
     @Test

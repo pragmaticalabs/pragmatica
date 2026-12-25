@@ -86,7 +86,8 @@ class WebSocketAuthenticatorTest {
         authenticator.onOpen(session);
         authenticator.onMessage(session, message, () -> {});
 
-        assertThat(session.sent).containsExactly("{\"type\":\"AUTH_FAILED\",\"reason\":\"missing_key\"}");
+        assertThat(session.sent).containsExactly("{\"type\":\"AUTH_REQUIRED\"}",
+                                             "{\"type\":\"AUTH_FAILED\",\"reason\":\"missing_key\"}");
         assertThat(session.isOpen()).isFalse();
         assertThat(authenticator.isAuthenticated(session.id())).isFalse();
     }
