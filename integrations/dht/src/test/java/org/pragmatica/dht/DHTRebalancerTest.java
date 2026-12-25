@@ -1432,7 +1432,8 @@ class DHTRebalancerTest {
                                                               Set::of,
                                                               recorder)
                                              .await();
-            awaitQuietly(new CountDownLatch(1), 800);
+            time.never(() -> network.sends().size() > 1 || !recorder.atRisk().isEmpty() || !recorder.incomplete().isEmpty(),
+                       timeSpan(800).millis());
 
             assertThat(network.sends()).hasSize(1);
             assertThat(recorder.atRisk()).isEmpty();
