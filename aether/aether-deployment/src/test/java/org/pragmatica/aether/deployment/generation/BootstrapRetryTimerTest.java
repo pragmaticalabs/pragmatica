@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.generation;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.aether.deployment.generation.BootstrapModuleTest.RecordingClusterNode;
@@ -22,6 +23,7 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.testing.PollUntil;
+import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.utility.react.ReactExecutor;
 
 import java.time.Duration;
@@ -51,6 +53,7 @@ class BootstrapRetryTimerTest {
     private final RecordingClusterNode cluster = new RecordingClusterNode();
     private final ManualScheduler scheduler = new ManualScheduler();
     private final AtomicLong incarnation = new AtomicLong(INCARNATION);
+    private final AtomicLong clockNanos = new AtomicLong();
     private final AtomicLong leaderEpoch = new AtomicLong(1L);
     /// The leader epoch moves right after each of this many next reads.
     private final AtomicInteger leaderEpochMoves = new AtomicInteger();
@@ -328,6 +331,48 @@ class BootstrapRetryTimerTest {
     }
 
     @Test
+    void lastingFailure_warnsAtOnce_thenAtMostOnceAMinute_withTheCauseAndTheFailureCount() {
+        try (var logged = LogCapture.capture(BootstrapFailureLog.class, Level.INFO, false)) {
+            var module = module();
+
+            cluster.failCoreWrites(Integer.MAX_VALUE, Causes.cause("disk on fire"));
+            module.onLeaderGained();
+            assertThat(logged.messages(Level.WARN)).as("the first failure").hasSize(1);
+
+            fireAfter(Duration.ZERO);
+            fireAfter(Duration.ofSeconds(59));
+            assertThat(logged.messages(Level.WARN)).as("within a minute of the first WARN").hasSize(1);
+
+            fireAfter(Duration.ofSeconds(1));
+            fireAfter(Duration.ofSeconds(59));
+
+            assertThat(logged.messages(Level.WARN)).as("one more after the minute").hasSize(2);
+            assertThat(logged.messages(Level.WARN).getFirst()).contains("1 failed attempts", "disk on fire");
+            assertThat(logged.messages(Level.WARN).getLast()).contains("4 failed attempts", "disk on fire");
+            assertThat(logged.messages(Level.INFO)).as("nothing succeeded").isEmpty();
+        }
+    }
+
+    @Test
+    void successAfterFailures_isOneInfo_withTheFailureCount() {
+        try (var logged = LogCapture.capture(BootstrapFailureLog.class, Level.INFO, false)) {
+            var module = module();
+
+            cluster.failCoreWrites(3);
+            module.onLeaderGained();
+            fireAfter(Duration.ZERO);
+            fireAfter(Duration.ZERO);
+            assertThat(logged.messages(Level.INFO)).as("every write failed so far").isEmpty();
+
+            fireAfter(Duration.ZERO);
+            module.retryIfNeeded();
+
+            assertThat(logged.messages(Level.INFO)).hasSize(1);
+            assertThat(logged.messages(Level.INFO).getFirst()).contains("after 3 failed attempts");
+        }
+    }
+
+    @Test
     void leaderEpochMovesWhilePlanningTheFirstWrite_theSkippedWriteIsRetried() {
         var module = module();
 
@@ -372,6 +417,11 @@ class BootstrapRetryTimerTest {
         assertThat(scheduler.delaysMillis()).containsExactly(500L, 1_000L, 2_000L, 4_000L, 8_000L, 16_000L, 30_000L, 30_000L, 500L);
     }
 
+    private void fireAfter(Duration elapsed) {
+        clockNanos.addAndGet(elapsed.toNanos());
+        scheduler.fireNext();
+    }
+
     private void replacedByAnotherLeader(BootstrapModule module) {
         module.onLeaderLost();
         module(OTHER).onLeaderGained();
@@ -400,7 +450,8 @@ class BootstrapRetryTimerTest {
                                                () -> self,
                                                () -> new BootstrapModule.ClusterConfigBaseline(1, 1, 0),
                                                cluster,
-                                               scheduler);
+                                               scheduler,
+                                               clockNanos::get);
     }
 
     private BootstrapModule productionModule() {

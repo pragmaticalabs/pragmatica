@@ -16,7 +16,7 @@ import org.pragmatica.lang.io.TimeSpan;
 ///
 /// Every leadership edge ([#nextTerm]) and the stop ([#stop]) cancel the pending retry and end the current term. A cancel can lose
 /// to a retry that is already firing, so the term, not the cancel, is what makes that retry void: the holder reads [#isCurrent]
-/// when the retry runs and again before it submits a write. A stop is terminal.
+/// when the retry runs and asks [#startWrite] before it submits a write. A stop is terminal.
 ///
 /// Every operation holds this object's monitor, so a retry that fires while [#schedule] is still recording it waits for the record.
 /// The retry itself runs outside the monitor.
@@ -61,13 +61,38 @@ final class BootstrapRetryTimer {
         return term;
     }
 
-    /// Cancels the pending retry and restarts the backoff; the term goes on.
+    /// Clears a write of `ofTerm` for submission, and cancels the pending retry, whose place that write takes. False once `ofTerm` has
+    /// ended. The backoff goes on: a failure of the write is retried after the next step, not after the first one.
+    synchronized boolean startWrite(long ofTerm) {
+        if (!isCurrent(ofTerm)) {
+            return false;
+        }
+
+        cancelPending();
+
+        return true;
+    }
+
+    /// A write of `ofTerm` succeeded: the next failure starts the backoff again. The pending retry stays, because it can belong to a
+    /// later write that failed.
     @Contract
-    synchronized void reset() {
+    synchronized void restartBackoff(long ofTerm) {
+        if (isCurrent(ofTerm)) {
+            nextBackoff = INITIAL_BACKOFF;
+        }
+    }
+
+    @Contract
+    private void reset() {
+        cancelPending();
+        nextBackoff = INITIAL_BACKOFF;
+    }
+
+    @Contract
+    private void cancelPending() {
         pending.onPresent(retry -> retry.future()
                                         .cancel(false));
         pending = Option.none();
-        nextBackoff = INITIAL_BACKOFF;
     }
 
     @Contract
