@@ -267,9 +267,9 @@ class SecondPublishTest {
         assertThat(runningOrders()).as("orders after the refusal").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
     }
 
-    /// Payments 0.9.0 runs STOCK. The start of payments 1.0.0 adds BILLING, and 2.0.0 of the shop, which declares it too, is published between the read and the write of that
-    /// start: neither refuses the other. Red when: the shop waits for the rollout of payments before it goes back to 1.0.0, or its rollback
-    /// changes a record of that rollout.
+    /// Payments 0.9.0 runs STOCK. The start of payments 1.0.0 adds BILLING, and 2.0.0 of the shop, which declares BILLING too, is published
+    /// between the read and the write of that start: neither refuses the other. Red when: the shop waits for the rollout of payments before it
+    /// goes back to 1.0.0, or its rollback changes a record of that rollout.
     @Test
     void rollbackOfARefusedPublish_whileAnotherApplicationRollsOutASliceItDeclares_doesNotWait() {
         runs(SHOP, ORDERS);
@@ -291,7 +291,9 @@ class SecondPublishTest {
         h.drain();
         h.advanceBySeconds(16 * 60);
         assertThat(rolloutActive(rollout)).as("control: the rollout still runs").isTrue();
-        assertThat(statusOf(SHOP_V2)).as("end of 2.0.0 during the rollout of payments").isEqualTo("ROLLED_BACK");
+        assertThat(statusOf(SHOP_V2)).as("end of 2.0.0 during the rollout of payments, engine warnings %s",
+                                         warnings())
+                  .isEqualTo("ROLLED_BACK");
         assertThat(recordsOfTheRollout(rollout)).as("records of the rollout").isEqualTo(before);
         nodesFollowTheirGoals();
         assertThat(runningOrders()).as("orders after the rollback").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
@@ -373,6 +375,13 @@ class SecondPublishTest {
                        h.store.get(new VersionRoutingKey(BILLING.base())),
                        h.store.get(new AppBlueprintKey(blueprintId(PAYMENTS))),
                        h.store.get(new DeploymentKey(rollout.deploymentId())));
+    }
+
+    private Set<String> warnings() {
+        return h.effects(ClusterEffect.Warn.class)
+                .stream()
+                .map(ClusterEffect.Warn::code)
+                .collect(Collectors.toSet());
     }
 
     private String statusOf(String id) {
