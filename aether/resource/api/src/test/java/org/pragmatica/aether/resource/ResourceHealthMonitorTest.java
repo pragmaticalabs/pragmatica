@@ -29,6 +29,7 @@ import static org.pragmatica.aether.resource.HealthFixtures.providerOf;
 import static org.pragmatica.aether.resource.ResourceHealthListener.Change.RECOVERED;
 import static org.pragmatica.aether.resource.ResourceHealthListener.Change.RELEASED;
 import static org.pragmatica.aether.resource.ResourceHealthListener.Change.UNHEALTHY;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
@@ -163,6 +164,25 @@ class ResourceHealthMonitorTest {
         running.succeed(ResourceHealth.Healthy.healthy());
         ticks(monitor, 1);
         assertThat(factory.checks).hasValue(2);
+    }
+
+    /// The wait joins the running check and is behind the monitor in its queue, so the monitor has settled when it ends.
+    @Test
+    void tick_countsCheckThatNeverEnds_asFailureAndAsksAgain() {
+        open("a");
+        factory.answer = Promise::promise;
+        ticks(monitor, 1);
+        var ended = provider.provisionedResources()
+                            .getFirst()
+                            .check()
+                            .apply()
+                            .map(health -> health);
+
+        assertThat(ended.await(timeSpan(12).seconds()).isSuccess()).isTrue();
+        factory.answer = () -> dead("gone");
+        ticks(monitor, 2);
+        assertThat(factory.checks).hasValue(3);
+        assertThat(changes).containsExactly(UNHEALTHY);
     }
 
     @Test

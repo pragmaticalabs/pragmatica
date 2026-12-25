@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.pragmatica.aether.slice.ProvisioningContext;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.lang.Functions.Fn0;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -36,6 +37,8 @@ final class HealthFixtures {
         final List<Store> opened = new CopyOnWriteArrayList<>();
         final AtomicInteger checks = new AtomicInteger();
         volatile Fn0<Promise<ResourceHealth>> answer = HealthFixtures::healthy;
+        volatile Fn1<Promise<Store>, Store> opening = Promise::success;
+        volatile Runnable onClose = () -> {};
 
         @Override
         public Class<Store> resourceType() {
@@ -53,12 +56,13 @@ final class HealthFixtures {
 
             opened.add(store);
 
-            return Promise.success(store);
+            return opening.apply(store);
         }
 
         @Override
         public Promise<Unit> close(Store resource) {
             resource.closes().incrementAndGet();
+            onClose.run();
 
             return Promise.unitPromise();
         }
@@ -73,6 +77,9 @@ final class HealthFixtures {
 
     /// Shared by every slice whose section has the same endpoint.
     static final class SharedStoreFactory extends StoreFactory implements NodeShareable<Store, StoreConfig> {
+        /// What closes each view handed out, in the order of the acquires.
+        final List<Fn0<Promise<Unit>>> viewReleases = new CopyOnWriteArrayList<>();
+
         @Override
         public Option<Object> shareKey(StoreConfig config) {
             return Option.some(config.endpoint());
@@ -80,6 +87,8 @@ final class HealthFixtures {
 
         @Override
         public Store view(Store pool, Fn0<Promise<Unit>> release) {
+            viewReleases.add(release);
+
             return new Store(pool.config(), pool.closes());
         }
 
@@ -111,14 +120,24 @@ final class HealthFixtures {
                                                        (section, _) -> Causes.cause("no composite for " + section).result());
     }
 
-    static Result<Store> provide(SpiResourceProvider provider, String slice, String section, Map<String, String> keys) {
+    static Promise<Store> provideLater(SpiResourceProvider provider,
+                                       String slice,
+                                       String section,
+                                       Map<String, String> keys) {
         var composite = ConfigurationProvider.builder().withDefaults(keys).build();
         var context = ProvisioningContext.provisioningContext()
                                          .withExtension(String.class, slice)
                                          .withExtension(ConfigurationProvider.class, composite);
 
-        return provider.provide(Store.class, section, context)
-                       .await(TIMEOUT);
+        return provider.provide(Store.class, section, context);
+    }
+
+    static Promise<Store> provideLater(SpiResourceProvider provider, String slice, String section, String health) {
+        return provideLater(provider, slice, section, Map.of(section + ".endpoint", "one", section + ".health", health));
+    }
+
+    static Result<Store> provide(SpiResourceProvider provider, String slice, String section, Map<String, String> keys) {
+        return provideLater(provider, slice, section, keys).await(TIMEOUT);
     }
 
     static Result<Store> provide(SpiResourceProvider provider, String slice, String section) {

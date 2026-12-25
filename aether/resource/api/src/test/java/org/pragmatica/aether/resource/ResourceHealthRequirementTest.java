@@ -11,15 +11,18 @@ import org.pragmatica.aether.resource.HealthFixtures.StoreFactory;
 import org.pragmatica.aether.slice.ProvisioningContext;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.utils.Causes;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.aether.resource.HealthFixtures.TIMEOUT;
 import static org.pragmatica.aether.resource.HealthFixtures.provide;
+import static org.pragmatica.aether.resource.HealthFixtures.provideLater;
 import static org.pragmatica.aether.resource.HealthFixtures.providerOf;
 import static org.pragmatica.aether.resource.HealthRequirement.REQUIRED;
 import static org.pragmatica.aether.resource.HealthRequirement.WARN;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
@@ -114,6 +117,117 @@ class ResourceHealthRequirementTest {
         factory.answer = () -> HealthFixtures.dead("down");
         assertThat(provide(provider, "a", "store", "required").isSuccess()).isTrue();
         assertThat(provider.provisionedResources().getFirst().required()).isTrue();
+    }
+
+    /// The check at load and the monitor's check are the same check when they meet.
+    @Test
+    void provide_joinsRunningCheck_ofSharedPool() {
+        var factory = new SharedStoreFactory();
+        var provider = providerOf(factory);
+        var running = Promise.<ResourceHealth> promise();
+
+        assertThat(provide(provider, "a", "store").isSuccess()).isTrue();
+        factory.answer = () -> running;
+        var second = provideLater(provider, "b", "store", "required");
+        var third = provideLater(provider, "c", "store", "required");
+        var asked = provider.provisionedResources()
+                            .getFirst()
+                            .check()
+                            .apply();
+
+        assertThat(factory.checks).hasValue(1);
+        running.succeed(ResourceHealth.Healthy.healthy());
+        assertThat(second.await(TIMEOUT).isSuccess()).isTrue();
+        assertThat(third.await(TIMEOUT).isSuccess()).isTrue();
+        assertThat(asked.await(TIMEOUT).isSuccess()).isTrue();
+        factory.answer = HealthFixtures::healthy;
+        assertThat(provide(provider, "d", "store", "required").isSuccess()).isTrue();
+        assertThat(factory.checks).hasValue(2);
+    }
+
+    /// A check that never ends is an answer after the time limit: the resource has a check and is dead right now.
+    @Test
+    void provide_ends_whenCheckNeverDoes() {
+        var factory = new StoreFactory();
+        var provider = providerOf(factory);
+
+        factory.answer = Promise::promise;
+        assertThat(provideLater(provider, "a", "store", "required").await(timeSpan(12).seconds())
+                                                                   .isSuccess()).isTrue();
+    }
+
+    /// Nobody else releases it: the unwind of a failed load does not reach the provider of the slice's own class loader.
+    @Test
+    void provide_closesPool_whenItsOnlyHolderIsRefused() {
+        var factory = new SharedStoreFactory();
+        var provider = providerOf(factory);
+
+        factory.answer = HealthFixtures::notChecked;
+        assertThat(provide(provider, "a", "store", "required").isFailure()).isTrue();
+        assertThat(factory.opened.getFirst().closes()).hasValue(1);
+        provider.releaseAll("a").await(TIMEOUT);
+        assertThat(factory.opened.getFirst().closes()).hasValue(1);
+    }
+
+    @Test
+    void provide_keepsPoolOpen_whenRefusedSliceHoldsItThroughAnotherSection() {
+        var factory = new SharedStoreFactory();
+        var provider = providerOf(factory);
+
+        factory.answer = HealthFixtures::notChecked;
+        assertThat(provide(provider, "a", "store").isSuccess()).isTrue();
+        assertThat(provide(provider, "a", "other", "required").isFailure()).isTrue();
+        assertThat(factory.opened.getFirst().closes()).hasValue(0);
+        assertThat(onlyHolders(provider)).containsExactly(ResourceHolder.resourceHolder("a", "store", WARN));
+    }
+
+    @Test
+    void provisionedResources_forgetsSection_whenSliceClosedItsViewAndTookPoolAgain() {
+        var factory = new SharedStoreFactory();
+        var provider = providerOf(factory);
+
+        assertThat(provide(provider, "a", "store", "required").isSuccess()).isTrue();
+        assertThat(provide(provider, "b", "store").isSuccess()).isTrue();
+        factory.viewReleases.getFirst().apply().await(TIMEOUT);
+        assertThat(provide(provider, "a", "other").isSuccess()).isTrue();
+        assertThat(onlyHolders(provider)).containsExactly(ResourceHolder.resourceHolder("a", "other", WARN),
+                                                          ResourceHolder.resourceHolder("b", "store", WARN));
+    }
+
+    /// The close of the old pool runs inside the release, so the slice takes the pool again before the release has ended.
+    @Test
+    void provisionedResources_listsPool_takenAgainDuringReleaseOfTheSameSlice() {
+        var factory = new SharedStoreFactory();
+        var provider = providerOf(factory);
+
+        assertThat(provide(provider, "a", "store").isSuccess()).isTrue();
+        factory.onClose = () -> provideLater(provider, "a", "store", "required");
+        provider.releaseAll("a").await(TIMEOUT);
+        assertThat(factory.opened).hasSize(2);
+        assertThat(onlyHolders(provider)).containsExactly(ResourceHolder.resourceHolder("a", "store", REQUIRED));
+    }
+
+    /// Two calls of one slice wait for the same pool; the first one retries before the second one has seen the failure.
+    @Test
+    void provisionedResources_listsPool_openedByRetryOfFailedProvide() {
+        var factory = new SharedStoreFactory();
+        var provider = providerOf(factory);
+        var pending = Promise.<HealthFixtures.Store> promise();
+
+        factory.opening = _ -> pending;
+        var first = provideLater(provider, "a", "store", "warn").withFailure(_ -> reopen(factory, provider));
+        var second = provideLater(provider, "a", "store", "warn");
+
+        pending.fail(Causes.cause("refused"));
+        assertThat(first.await(TIMEOUT).isFailure()).isTrue();
+        assertThat(second.await(TIMEOUT).isFailure()).isTrue();
+        assertThat(factory.opened).hasSize(2);
+        assertThat(onlyHolders(provider)).containsExactly(ResourceHolder.resourceHolder("a", "store", REQUIRED));
+    }
+
+    private static void reopen(SharedStoreFactory factory, SpiResourceProvider provider) {
+        factory.opening = Promise::success;
+        provideLater(provider, "a", "store", "required");
     }
 
     @Test
