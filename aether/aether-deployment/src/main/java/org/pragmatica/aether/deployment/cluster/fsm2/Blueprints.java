@@ -1170,8 +1170,20 @@ public sealed interface Blueprints {
 
     private static boolean ownerMayWriteTarget(ClusterModel m, ArtifactBase base, SliceTargetValue pending) {
         return pending.owningBlueprint()
-                      .filter(owner -> mayWriteTarget(m, owner, base))
+                      .flatMap(m.blueprints::get)
+                      .filter(value -> mayWriteTarget(m, value, base))
                       .isPresent();
+    }
+
+    /// No other application holds the committed target ([#targetHolder]); a slice without a target is free to get one.
+    private static boolean mayWriteTarget(ClusterModel m, AppBlueprintValue value, ArtifactBase base) {
+        var application = value.blueprint().id().base();
+
+        return targetHolder(m,
+                            base,
+                            publishedBefore(value)).map(holder -> holder.base()
+                                                                        .equals(application))
+                           .or(true);
     }
 
     private static ClusterModel forgetPending(ClusterModel m, Ctx ctx, Artifact artifact, String why) {
