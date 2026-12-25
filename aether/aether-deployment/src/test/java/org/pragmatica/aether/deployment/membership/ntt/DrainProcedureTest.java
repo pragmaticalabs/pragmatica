@@ -15,6 +15,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Time;
 import org.pragmatica.testing.ControlledTime;
+import org.pragmatica.testing.PollUntil;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.testlogging.LogCapture;
 
@@ -847,15 +848,19 @@ class DrainProcedureTest {
             return procedure;
         }
 
+        private static void awaitCount(AtomicInteger counter, String what) {
+            PollUntil.pollUntil(counter::get, count -> count == 1, timeSpan(10).seconds().duration()).assertMet(what);
+        }
+
         @Test
         void aCommandedDrain_haltsOnlyOnceItsReportWasAnswered() {
             var procedure = procedure(timeSpan(60).seconds());
 
             procedure.initiate(DrainReason.COMMANDED);
-            await().atMost(Duration.ofSeconds(10)).until(() -> settled.get() == 1);
-            await().during(Duration.ofMillis(300))
-                   .atMost(Duration.ofSeconds(10))
-                   .until(() -> exits.get() == 0);
+            awaitCount(settled, "the report is latched");
+            var early = PollUntil.pollUntil(exits::get, count -> count > 0, timeSpan(300).millis().duration());
+
+            assertThat(early.met()).as("no halt before the report was answered").isFalse();
 
             procedure.onSettledReportAnswered();
 
@@ -868,7 +873,7 @@ class DrainProcedureTest {
 
             procedure.initiate(DrainReason.COMMANDED);
 
-            await().atMost(Duration.ofSeconds(10)).until(() -> exits.get() == 1);
+            awaitCount(exits, "the node halts");
         }
 
         @Test
@@ -877,7 +882,7 @@ class DrainProcedureTest {
 
             procedure.initiate(DrainReason.QUORUM_LOSS);
 
-            await().atMost(Duration.ofSeconds(10)).until(() -> exits.get() == 1);
+            awaitCount(exits, "the node halts");
         }
     }
 }
