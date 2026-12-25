@@ -7,6 +7,8 @@ import java.time.Duration;
 import java.util.List;
 
 import org.pragmatica.aether.resource.ResourceFactory;
+import org.pragmatica.aether.resource.ResourceHealth;
+import org.pragmatica.aether.resource.db.ConnectionHealth;
 import org.pragmatica.aether.resource.db.PgSqlConnectorView;
 import org.pragmatica.lang.Functions.Fn0;
 import org.pragmatica.aether.resource.db.SharedPoolSupport;
@@ -21,6 +23,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.postgres.net.Connectible;
+import org.pragmatica.postgres.net.netty.ConnectionProbe;
 import org.pragmatica.postgres.net.netty.NettyConnectibleBuilder;
 
 import static org.pragmatica.postgres.net.ReleaseChain.releasingOnFailure;
@@ -91,6 +94,13 @@ public final class PgSqlConnectorFactory implements ResourceFactory<PgSqlConnect
         return SharedPoolSupport.probe(pool).map(probe -> probe.mapError(PgPoolSettings::typedProbeFailure));
     }
 
+    /// Asks the server over a connection of its own, with the settings the pool connects with.
+    @Override
+    public Promise<ResourceHealth> health(PgSqlConnector connector) {
+        return ConnectionHealth.health(() -> ConnectionProbe.probe(probeBuilder(connector.config()),
+                                                                   ConnectionHealth.LIMIT));
+    }
+
     /// BER (#3635): `builder.pool()` holds a lease from the moment it returns, so a failure of everything built after it
     /// (the dedicated `plain()` Connectible, the connector) closes that pool before the failure is reported. Guarantee
     /// earned: no pool lease outlives a failed assembly; the close outcome is dropped, the assembly failure is the result.
@@ -112,6 +122,16 @@ public final class PgSqlConnectorFactory implements ResourceFactory<PgSqlConnect
                                                                                                                 pool,
                                                                                                                 builder.plain())),
                                               pool);
+    }
+
+    /// The validation query is part of it: a server that fails it hands out no pool connection either.
+    private static NettyConnectibleBuilder probeBuilder(DatabaseConnectorConfig config) {
+        var builder = new NettyConnectibleBuilder();
+
+        configureConnection(builder, config);
+        configurePool(builder, config);
+
+        return builder;
     }
 
     private static void configureConnection(NettyConnectibleBuilder builder, DatabaseConnectorConfig config) {
@@ -176,11 +196,6 @@ public final class PgSqlConnectorFactory implements ResourceFactory<PgSqlConnect
         @Override
         public DatabaseType databaseType() {
             return delegate.databaseType();
-        }
-
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return delegate.isHealthy();
         }
 
         @Override

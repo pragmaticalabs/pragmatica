@@ -257,8 +257,9 @@ with #4408 on one 3-core, 3-worker Ember cluster per run, 3 runs per measured ca
 The grant also needs a peer with direct READY proof, so these are times at which a replacement
 becomes possible, not a promise that one exists.
 
-The inequality core_absence < community_absence is an operational margin, not an exclusive
-ownership proof. Asymmetric loss, scheduling pauses and delayed packets must be covered by
+The inequality worker stop bound < community_absence is an operational margin, not an exclusive
+ownership proof. The stop bound is core_absence + 2 x ping_interval + a 5 s drain grace (17 s at the
+defaults); the leader also leaves the slots of a worker declared Dead empty for that long (#3374). Asymmetric loss, scheduling pauses and delayed packets must be covered by
 effect fencing and tested explicitly.
 
 ## 9. Metrics and bounded information flow

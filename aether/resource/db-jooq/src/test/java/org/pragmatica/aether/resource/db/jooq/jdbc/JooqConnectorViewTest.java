@@ -60,13 +60,13 @@ class JooqConnectorViewTest {
         view.close().await(TIMEOUT);
         view.stop().await(TIMEOUT);
 
-        assertThat(view.isHealthy().await(TIMEOUT).isFailure()).isTrue();
+        assertThat(view.fetch(null).await(TIMEOUT).isFailure()).isTrue();
         assertThat(view.execute(null).await(TIMEOUT).isFailure()).isTrue();
         assertThat(releases.get()).isEqualTo(1);
         assertThat(poolCalls.get()).as("nothing reached the pool, stop() included").isZero();
     }
 
-    /// Every async method of [JooqConnector] (fetchOne, fetchOptional, fetch, execute, transactional, isHealthy) fails
+    /// Every async method of [JooqConnector] (fetchOne, fetchOptional, fetch, execute, transactional) fails
     /// with `HandleReleased` after the release, on a pool whose every call succeeds; before it, each reaches the pool.
     @Test
     void afterRelease_everyAsyncMethodFailsWithHandleReleased_onASucceedingPool() throws Exception {
@@ -82,7 +82,7 @@ class JooqConnectorViewTest {
                             .filter(method -> !List.of("stop", "close").contains(method.getName()))
                             .toList();
 
-        assertThat(methods).as("the instrument sees the interface's async methods").hasSizeGreaterThanOrEqualTo(6);
+        assertThat(methods).as("the instrument sees the interface's async methods").hasSizeGreaterThanOrEqualTo(5);
 
         for (var method : methods) {
             assertThat(call(method, view).isSuccess()).as("%s before release", method.getName()).isTrue();

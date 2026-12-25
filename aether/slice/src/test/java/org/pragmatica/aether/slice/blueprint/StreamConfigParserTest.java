@@ -262,6 +262,22 @@ class StreamConfigParserTest {
                                 .onFailure(cause -> assertThat(cause.message()).contains("did you mean 'confirmation_factor'"));
         }
 
+        /// #3943: the key `health` is the resource provider's and allowed in every resource's section.
+        @Test
+        void acceptsHealthKey_onOwnAndExternalSection() {
+            var toml = """
+                    [streams.orders]
+                    version = "1.0.0"
+                    health = "warn"
+
+                    [streams.audit]
+                    source = "io.acme.inventory:stock-updates:2.0.0"
+                    health = "warn"
+                    """;
+
+            parseResources(toml, ReplicationFactors.BUILT_IN).onFailure(cause -> fail(cause.message()));
+        }
+
         @Test
         void rejectsUnknownKey_onAnExternalSection() {
             var toml = """

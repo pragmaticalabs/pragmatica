@@ -2100,7 +2100,7 @@ public final class MembershipFsm {
             }
 
             if (!wasDead && isDead()) {
-                enteredDead(event, emissions);
+                enteredDead(event, isDrainedDead(), emissions);
             }
 
             if (!wasReachable && everReachable) {
@@ -2191,8 +2191,11 @@ public final class MembershipFsm {
         /// fires only from OBSERVED, so the event check uniquely identifies it; the other DEAD paths
         /// — graceful `SwimDeparted`, co-confirmed eviction, DEPARTING timeout — do NOT fire it), and
         /// emit the REMOVED delta for a previously-JOINED member (clearing `everJoined` so a fenced
-        /// rejoin re-emits JOINED).
-        private synchronized void enteredDead(MembershipEvent triggeringEvent, List<Runnable> emissions) {
+        /// rejoin re-emits JOINED). `commanded` (#3374) says the member died in the DEPARTING tenure of a drain it had
+        /// acknowledged ([`MembershipState.Dead#drained`]); a member that recovered and then died was not drained.
+        private synchronized void enteredDead(MembershipEvent triggeringEvent,
+                                              boolean commanded,
+                                              List<Runnable> emissions) {
             cancelEvictionBackstop();
             cancelJoinGrace();
             emissions.add(() -> onEnteredDead.accept(id));
@@ -2212,7 +2215,8 @@ public final class MembershipFsm {
                 var edge = new MembershipDeltaEdge(id,
                                                    MembershipDeltaEdge.Kind.REMOVED,
                                                    incarnation(),
-                                                   descriptor.role());
+                                                   descriptor.role(),
+                                                   commanded);
 
                 emissions.add(() -> deltaSink.accept(edge));
 
@@ -2297,6 +2301,11 @@ public final class MembershipFsm {
         private synchronized void cancelRejoinReoffer() {
             rejoinReofferHandle.onPresent(future -> future.cancel(false));
             rejoinReofferHandle = Option.none();
+        }
+
+        /// An acknowledged drain ran to its end (#4648): the member had stopped taking work before it left (#3374).
+        private synchronized boolean isDrainedDead() {
+            return fsm.current() instanceof MembershipState.Dead dead && dead.drained();
         }
 
         private synchronized boolean isDeparting() {

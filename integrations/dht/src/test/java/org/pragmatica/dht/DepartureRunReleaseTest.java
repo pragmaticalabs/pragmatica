@@ -23,6 +23,7 @@ import org.pragmatica.dht.DHTRebalancerTest.Reply;
 import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Time;
 
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -68,7 +69,7 @@ class DepartureRunReleaseTest {
         var rebalancer = dhtRebalancer(node, network, RF1);
         network.ackVia(rebalancer::onMigrationDataAck);
         var tuning = new DeparturePushTuning(ms(100), ms(400), DeparturePushTuning.DEFAULT.reportAfter(), ms(200));
-        var report = rebalancer.pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + ms(1_500).nanos()),
+        var report = rebalancer.pushOnDeparture(DepartureWindow.departureWindow(Time.nanos() + ms(1_500).nanos()),
                                                 tuning,
                                                 Set::of,
                                                 new EventRecorder(() -> {}))
@@ -99,7 +100,7 @@ class DepartureRunReleaseTest {
                                            ScriptedNetwork network,
                                            ConcurrentHashMap<String, DeparturePushRun.Page> registry) {
         var tuning = new DeparturePushTuning(ms(100), ms(400), DeparturePushTuning.DEFAULT.reportAfter(), ms(200));
-        var t0 = System.nanoTime();
+        var t0 = Time.nanos();
         var window = DepartureWindow.departureWindow(t0 + ms(600).nanos() + tuning.eventDeliveryWait().nanos(), () -> false);
         var run = DeparturePushRun.departurePushRun(node, network, registry, 1, Set::of, t0, window, tuning, new EventRecorder(() -> {}));
         network.ackVia(ack -> Option.option(registry.get(ack.requestId())).onPresent(page -> page.onAck(ack)));

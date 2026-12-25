@@ -366,8 +366,7 @@ class EmberDrainedNodeRefutationTest {
                    .map(NodeId::id)
                    .equals(running.currentLeader())
                && held.size() == CORES
-               && node.connectedPeerIds()
-                      .size() == CORES - 1
+               && node.connectedNodeCount() == CORES - 1
                && held.values()
                       .stream()
                       .allMatch(value -> value.phase() == NodePhase.ACTIVE);

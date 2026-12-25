@@ -135,14 +135,7 @@ sealed interface JdkValueCodecs {
 
     // A corrupt length must not allocate more than the frame holds.
     private static BigInteger readBigInteger(ByteBuf buf) {
-        var length = readCompact(buf);
-
-        if (length < 1 || length > buf.readableBytes()) {
-            throw new IllegalArgumentException("BigInteger length " + length
-                                              + " is not in [1, " + buf.readableBytes()
-                                              + "] bytes left in the frame");
-        }
-
+        var length = readLength(buf, 1, "BigInteger length");
         var bytes = new byte[length];
 
         buf.readBytes(bytes);

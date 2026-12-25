@@ -321,6 +321,57 @@ class MembershipFsmTest {
             assertThat(removedEdges(deltas)).as("an acknowledged, silent drainer is removed exactly once").hasSize(1);
         }
 
+        /// #3374: the end of an acknowledged drain is the one death the leader does not have to wait out.
+        @Test
+        void acknowledgedDrain_thenDead_removedEdgeIsCommanded() {
+            var manager = departureTimeoutManager(FIRING_TIMEOUT);
+            var deltas = new ArrayList<MembershipDeltaEdge>();
+
+            manager.onMembershipDelta(deltas::add);
+            promoteCoreMember(manager, A);
+            manager.onDrainRequested(A);
+            manager.onDrainAcknowledged(A);
+            expire();
+            awaitDead(manager, A);
+            assertThat(removedEdges(deltas)).extracting(MembershipDeltaEdge::commanded).containsExactly(true);
+        }
+
+        /// #3374: a member nobody saw acknowledge its drain may still run, so its death reads as Dead.
+        @Test
+        void unacknowledgedDrain_thenDead_removedEdgeIsNotCommanded() {
+            var manager = departureTimeoutManager(LONG_TIMEOUT);
+            var deltas = new ArrayList<MembershipDeltaEdge>();
+
+            manager.onMembershipDelta(deltas::add);
+            promoteCoreMember(manager, A);
+            manager.onDrainRequested(A);
+            manager.onSwimDeparted(A, 2L);
+            awaitDead(manager, A);
+            assertThat(removedEdges(deltas)).extracting(MembershipDeltaEdge::commanded).containsExactly(false);
+        }
+
+        /// #4648 with #3374: a sign of life after the acknowledgement does not reopen the drain, so the death that follows carries no
+        /// hold: the edge is commanded and the record stays closed.
+        @Test
+        void acknowledgedDrain_signOfLifeThenDead_recordStaysClosedAndRemovedEdgeIsCommanded() {
+            var manager = departureTimeoutManager(FIRING_TIMEOUT);
+            var deltas = new ArrayList<MembershipDeltaEdge>();
+
+            manager.onMembershipDelta(deltas::add);
+            promoteCoreMember(manager, A);
+            manager.onDrainRequested(A);
+            manager.onDrainAcknowledged(A);
+            manager.onSwimHealthy(A, 2L);
+            manager.onSwimFaulty(A, 3L);
+            manager.onLivenessGone(A);
+            assertThat(manager.memberStates()).as("the acknowledged drain goes on").containsEntry(A, "Departing");
+            expire();
+            awaitDead(manager, A);
+            manager.onSwimHealthy(A, 4L);
+            assertThat(manager.memberStates()).as("the record stays closed").containsEntry(A, "Dead");
+            assertThat(removedEdges(deltas)).extracting(MembershipDeltaEdge::commanded).containsExactly(true);
+        }
+
         /// #4648: an acknowledged drain is not undone by the drainee's own refutation, neither while it departs nor after its
         /// record ended: the DEAD edge carries the incarnation learned meanwhile, and no later one reopens the record. The
         /// process is on its way out; a NEW process under this node id is refused by its boot token before it gets here.
