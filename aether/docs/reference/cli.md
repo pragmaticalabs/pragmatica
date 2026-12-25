@@ -735,6 +735,8 @@ datasource.
 
 Unified deployment management. Supports immediate, canary, blue-green, and rolling strategies through a single command.
 
+**A plain publish has downtime.** `aether deploy` with no strategy flag does not keep the old version of a changed slice serving while the new one loads. See [What a plain publish does to traffic](../guides/deploy-guide.md#what-a-plain-publish-does-to-traffic).
+
 **Rollouts do not split traffic by percentage yet.** Canary, blue-green and rolling run the old and new versions side by side, and the new version does real work before any `promote`. See [What a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic).
 
 ```bash

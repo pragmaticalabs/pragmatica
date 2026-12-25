@@ -31,7 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class JbctModeFixtureTest {
     private static final String USER_HOME = "user.home";
     private static final String MODE = "jbct.mode";
-    private static final String ARCH_02 = "[JBCT-ARCH-02]";
+    private static final String IO_02 = "[JBCT-IO-02]";
     private static final String RET_03 = "[JBCT-RET-03]";
 
     private static final String UNFORMATTED = """
@@ -185,10 +185,10 @@ class JbctModeFixtureTest {
         var module = module("biz", JbctMode.BUSINESS);
 
         assertThat(fails(wire(new LintMojo(), module, new Properties()))).isTrue();
-        assertThat(all()).contains(ARCH_02, RET_03).contains("mode=business (from ", "root=" + root(module), "2 files; lint: 2 linted");
+        assertThat(all()).contains(IO_02, RET_03).contains("mode=business (from ", "root=" + root(module), "2 files; lint: 2 linted");
         logs.clear();
         assertThat(fails(wire(new CheckMojo(), module, new Properties()))).isTrue();
-        assertThat(all()).contains(ARCH_02, RET_03, price(module, "biz").toString());
+        assertThat(all()).contains(IO_02, RET_03, price(module, "biz").toString());
         logs.clear();
         assertThat(fails(wire(new FormatCheckMojo(), module, new Properties()))).isTrue();
         assertThat(all()).contains(price(module, "biz").toString());
@@ -198,7 +198,7 @@ class JbctModeFixtureTest {
     void business_formatAndProcess_writeTheFile_andScoreScoresIt() throws Exception {
         var module = module("biz", JbctMode.BUSINESS);
 
-        assertThat(run(wire(new ProcessMojo(), module, new Properties()))).contains(ARCH_02, RET_03);
+        assertThat(run(wire(new ProcessMojo(), module, new Properties()))).contains(IO_02, RET_03);
         assertThat(statementIndent(price(module, "biz"))).isEqualTo(8);
         assertThat(run(wire(new ScoreMojo(), module, new Properties()))).doesNotContain("Not scored");
     }
@@ -210,11 +210,11 @@ class JbctModeFixtureTest {
         var module = module("infra", JbctMode.INFRASTRUCTURE);
 
         assertThat(fails(wire(new LintMojo(), module, new Properties()))).isTrue();
-        assertThat(all()).contains(RET_03).doesNotContain(ARCH_02)
+        assertThat(all()).contains(RET_03).doesNotContain(IO_02)
                          .contains("mode=infrastructure (from ", "root=" + root(module), "2 files; lint: 2 linted", "structure checks off");
         logs.clear();
         assertThat(fails(wire(new CheckMojo(), module, new Properties()))).isTrue();
-        assertThat(all()).contains(RET_03, price(module, "infra").toString()).doesNotContain(ARCH_02);
+        assertThat(all()).contains(RET_03, price(module, "infra").toString()).doesNotContain(IO_02);
     }
 
     @Test
@@ -222,7 +222,7 @@ class JbctModeFixtureTest {
         var module = module("infra", JbctMode.INFRASTRUCTURE);
         var text = run(wire(new ProcessMojo(), module, new Properties()));
 
-        assertThat(text).contains(RET_03).doesNotContain(ARCH_02);
+        assertThat(text).contains(RET_03).doesNotContain(IO_02);
         assertThat(statementIndent(price(module, "infra"))).isEqualTo(8);
     }
 

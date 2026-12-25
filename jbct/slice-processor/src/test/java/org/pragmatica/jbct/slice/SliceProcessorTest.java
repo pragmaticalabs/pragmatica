@@ -583,6 +583,11 @@ class SliceProcessorTest {
 
         assertThat(diagnostics).doesNotContain("would be dropped");
         assertThat(diagnostics).contains("Generated routes: UploadService");
+        // The one resource no parameter declares: a routed slice's factory provisions `[json]`, the manifest names it.
+        assertThat(Files.readString(classes.resolve(Path.of("upload", "UploadServiceFactory.java"))))
+            .contains("provide(JsonCodecSettings.class, \"json\")");
+        assertThat(Files.readString(classes.resolve(Path.of("META-INF", "slice", "UploadService.manifest"))))
+            .contains("json.settings.section=json");
     }
 
     /// F2: the same silent drop existed for every body that cannot carry parameters, not only `byte[]`.

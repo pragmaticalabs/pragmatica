@@ -638,8 +638,16 @@ public interface StreamConfigParser {
                                                     "hot.max_bytes",
                                                     "hot.max_count");
 
+    /// The key every resource section may carry; the resource provider reads it, not this parser. Mirrors
+    /// `HealthRequirement.KEY` (resource-api), which this module cannot see.
+    String HEALTH_KEY = "health";
+
     /// Every key a stream section may carry, for the unknown-key refusal and its nearest-key suggestion.
-    List<String> KNOWN_KEYS = Stream.concat(STREAM_SECTION_KEYS.stream(), DECLARATION_SECTION_KEYS.stream()).toList();
+    List<String> KNOWN_KEYS = Stream.of(STREAM_SECTION_KEYS,
+                                        DECLARATION_SECTION_KEYS,
+                                        List.of(HEALTH_KEY))
+                                    .flatMap(List::stream)
+                                    .toList();
 
     /// The sub-sections of the storage declaration model (stream-storage-design 2.1), whose keys [#DECLARATION_SECTION_KEYS]
     /// lists in dotted form.

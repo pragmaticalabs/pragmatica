@@ -14,7 +14,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 
-import conduit.adapter.random.Randomness;
+import conduit.io.random.Randomness;
 import conduit.domain.ArticleBody;
 import conduit.domain.ArticleId;
 import conduit.domain.Caller.Authenticated;
@@ -29,8 +29,8 @@ import conduit.domain.Title;
 import conduit.persistence.ArticlePersistenceFactory;
 import conduit.persistence.TagPersistenceFactory;
 import conduit.persistence.TagVocabularyFactory;
-import conduit.persistence.Transaction;
-import conduit.shared.Articles;
+import conduit.io.persistence.Transaction;
+import conduit.io.persistence.Articles;
 import conduit.view.ArticleResponse;
 import conduit.view.ArticleView;
 

@@ -23,7 +23,7 @@ import conduit.domain.ConduitError.Unauthorized;
 import conduit.domain.Slug;
 import conduit.persistence.ArticlePersistenceFactory;
 import conduit.persistence.CommentPersistenceFactory;
-import conduit.persistence.Transaction;
+import conduit.io.persistence.Transaction;
 import conduit.persistence.UserPersistenceFactory;
 import conduit.shared.Ownership;
 import conduit.shared.Views;

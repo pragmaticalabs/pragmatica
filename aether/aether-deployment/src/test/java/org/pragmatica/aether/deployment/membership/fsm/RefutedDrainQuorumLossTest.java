@@ -10,13 +10,16 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Time;
 import org.pragmatica.statemachine.FsmObserver;
+import org.pragmatica.testing.ControlledTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 
 /// #2936 — a node that cannot write to the quorum (it says so on its SWIM self-ALIVE) is not re-admitted
 /// DEPARTING→MEMBER by a refuted drain (nor reopened from DEAD by a newer incarnation) and does not pass the forward filter ([`MembershipFsm#forwardableMembers`]),
@@ -35,6 +38,17 @@ class RefutedDrainQuorumLossTest {
 
     private final Set<NodeId> reporting = ConcurrentHashMap.newKeySet();
 
+    private final List<MembershipFsm> survivors = new ArrayList<>();
+
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
+
+    /// Before the clock is released: a survivor's timers were armed on the held clock.
+    @AfterEach
+    void closeSurvivors() {
+        survivors.forEach(MembershipFsm::close);
+    }
+
     @Test
     void r6Timeline_quorumlessRefutation_isNotReadmittedOnAnySurvivor_norForwardable() {
         var futureLeader = survivor(LONG_WINDOW);
@@ -48,8 +62,8 @@ class RefutedDrainQuorumLossTest {
         futureLeader.onSwimHealthy(SUSPECT, 1L);
         futureLeader.onSwimFaulty(SUSPECT, 1L);
         futureLeader.onLivenessGone(SUSPECT);
-        await().atMost(2, TimeUnit.SECONDS)
-               .untilAsserted(() -> assertThat(futureLeader.memberStates()).containsEntry(SUSPECT, "Dead"));
+        time.until(() -> "Dead".equals(futureLeader.memberStates().get(SUSPECT)), TimeSpan.timeSpan(2).seconds());
+        assertThat(futureLeader.memberStates()).containsEntry(SUSPECT, "Dead");
         // ... the other two only reach DEPARTING (FAULTY contradicted by a live transport link).
         enterDepartingWithoutDeath(survivorThree);
         enterDepartingWithoutDeath(survivorFour);
@@ -113,9 +127,8 @@ class RefutedDrainQuorumLossTest {
         enterDepartingWithoutDeath(survivor);
         reporting.add(SUSPECT);
         survivor.onSwimHealthy(SUSPECT, 2L);
-        await().atMost(2, TimeUnit.SECONDS)
-               .untilAsserted(() -> assertThat(survivor.memberStates()).as("held DEPARTING is not a trap")
-                                                                       .containsEntry(SUSPECT, "Dead"));
+        time.until(() -> "Dead".equals(survivor.memberStates().get(SUSPECT)), TimeSpan.timeSpan(2).seconds());
+        assertThat(survivor.memberStates()).as("held DEPARTING is not a trap").containsEntry(SUSPECT, "Dead");
 
         survivor.onSwimHealthy(SUSPECT, 3L);
         assertThat(survivor.memberStates()).as("a quorumless refutation does not reopen the DEAD identity")
@@ -141,29 +154,28 @@ class RefutedDrainQuorumLossTest {
         enterDepartingWithoutDeath(survivor);
         reporting.add(SUSPECT);
         survivor.onSwimHealthy(SUSPECT, 2L);
-        await().atMost(2, TimeUnit.SECONDS)
-               .untilAsserted(() -> assertThat(survivor.memberStates()).containsEntry(SUSPECT, "Dead"));
+        time.until(() -> "Dead".equals(survivor.memberStates().get(SUSPECT)), TimeSpan.timeSpan(2).seconds());
+        assertThat(survivor.memberStates()).containsEntry(SUSPECT, "Dead");
         survivor.onSwimHealthy(SUSPECT, 3L);
         assertThat(survivor.memberStates()).as("refused while the member reports quorum loss").containsEntry(SUSPECT, "Dead");
 
         reporting.remove(SUSPECT);
 
-        await().atMost(6, TimeUnit.SECONDS)
-               .untilAsserted(() -> assertThat(survivor.memberStates()).as("quorum regained: the refused incarnation is re-offered")
-                                                                       .containsEntry(SUSPECT, "Member"));
+        time.until(() -> "Member".equals(survivor.memberStates().get(SUSPECT)), TimeSpan.timeSpan(6).seconds());
+        assertThat(survivor.memberStates()).as("quorum regained: the refused incarnation is re-offered").containsEntry(SUSPECT, "Member");
     }
 
     @Test
-    void rejoinRefusedDuringQuorumLoss_staysDeadWhileTheReportHolds() throws InterruptedException {
+    void rejoinRefusedDuringQuorumLoss_staysDeadWhileTheReportHolds() {
         var survivor = survivor(SHORT_DEPARTURE);
 
         enterDepartingWithoutDeath(survivor);
         reporting.add(SUSPECT);
         survivor.onSwimHealthy(SUSPECT, 2L);
-        await().atMost(2, TimeUnit.SECONDS)
-               .untilAsserted(() -> assertThat(survivor.memberStates()).containsEntry(SUSPECT, "Dead"));
+        time.until(() -> "Dead".equals(survivor.memberStates().get(SUSPECT)), TimeSpan.timeSpan(2).seconds());
+        assertThat(survivor.memberStates()).containsEntry(SUSPECT, "Dead");
         survivor.onSwimHealthy(SUSPECT, 3L);
-        Thread.sleep(4500);
+        time.advance(TimeSpan.timeSpan(4500).millis());
 
         assertThat(survivor.memberStates()).as("the re-offer is refused again while the report holds").containsEntry(SUSPECT, "Dead");
     }
@@ -171,38 +183,36 @@ class RefutedDrainQuorumLossTest {
     /// #3028 S3 pin (mutant f9): the pending flag is released when the timer fires, so a re-offer refused AGAIN schedules
     /// the next one; otherwise the first refused re-offer ends the chain and the regained quorum is never noticed.
     @Test
-    void rejoinRefusedDuringQuorumLoss_chainSurvivesARefusedReoffer() throws InterruptedException {
+    void rejoinRefusedDuringQuorumLoss_chainSurvivesARefusedReoffer() {
         var survivor = deadWhileReporting(survivor(SHORT_DEPARTURE));
 
         survivor.onSwimHealthy(SUSPECT, 3L);
-        Thread.sleep(2600);
+        time.advance(TimeSpan.timeSpan(2600).millis());
         assertThat(survivor.memberStates()).as("first re-offer refused: still reporting").containsEntry(SUSPECT, "Dead");
 
         reporting.remove(SUSPECT);
 
-        await().atMost(6, TimeUnit.SECONDS)
-               .untilAsserted(() -> assertThat(survivor.memberStates()).as("the chain continued after the refused re-offer")
-                                                                       .containsEntry(SUSPECT, "Member"));
+        time.until(() -> "Member".equals(survivor.memberStates().get(SUSPECT)), TimeSpan.timeSpan(6).seconds());
+        assertThat(survivor.memberStates()).as("the chain continued after the refused re-offer").containsEntry(SUSPECT, "Member");
     }
 
     /// #3028 S3 pin (mutant f3): an offer at or below the incarnation the identity died at is stale gossip, not a refusal
     /// to re-offer. A stale offer must not start the timer: the refused newer offer 1.4s later owns it and fires 2s
     /// after ITS offer.
     @Test
-    void staleOfferWhileReporting_doesNotStartTheReofferTimer() throws InterruptedException {
+    void staleOfferWhileReporting_doesNotStartTheReofferTimer() {
         var survivor = deadWhileReporting(survivor(SHORT_DEPARTURE));
 
         survivor.onSwimHealthy(SUSPECT, 2L);
-        Thread.sleep(1400);
+        time.advance(TimeSpan.timeSpan(1400).millis());
         survivor.onSwimHealthy(SUSPECT, 3L);
 
-        var refusedAt = System.nanoTime();
+        var refusedAt = Time.nanos();
 
         reporting.remove(SUSPECT);
-        await().atMost(6, TimeUnit.SECONDS)
-               .until(() -> "Member".equals(survivor.memberStates().get(SUSPECT)));
+        time.until(() -> "Member".equals(survivor.memberStates().get(SUSPECT)), TimeSpan.timeSpan(6).seconds());
 
-        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - refusedAt))
+        assertThat(TimeUnit.NANOSECONDS.toMillis(Time.nanos() - refusedAt))
             .as("the timer was started by the newer offer (2s), not by the stale one 1.4s earlier")
             .isGreaterThanOrEqualTo(1500);
     }
@@ -210,19 +220,18 @@ class RefutedDrainQuorumLossTest {
     /// #3028 S3 pin (mutant f5): one re-offer timer per member. A second refused offer while one is pending must not
     /// start a second chain; with two chains offset by 1.4s the regained quorum would be noticed at the earlier phase.
     @Test
-    void secondRefusedOffer_doesNotStartASecondChain() throws InterruptedException {
+    void secondRefusedOffer_doesNotStartASecondChain() {
         var survivor = deadWhileReporting(survivor(SHORT_DEPARTURE));
-        var start = System.nanoTime();
+        var start = Time.nanos();
 
         survivor.onSwimHealthy(SUSPECT, 3L);
-        Thread.sleep(1400);
+        time.advance(TimeSpan.timeSpan(1400).millis());
         survivor.onSwimHealthy(SUSPECT, 4L);
-        sleepUntilMillisAfter(start, 2500);
+        advanceUntilMillisAfter(start, 2500);
         reporting.remove(SUSPECT);
-        await().atMost(8, TimeUnit.SECONDS)
-               .until(() -> "Member".equals(survivor.memberStates().get(SUSPECT)));
+        time.until(() -> "Member".equals(survivor.memberStates().get(SUSPECT)), TimeSpan.timeSpan(8).seconds());
 
-        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start))
+        assertThat(TimeUnit.NANOSECONDS.toMillis(Time.nanos() - start))
             .as("only the first chain (fires at 2s, 4s) exists: the 3.4s phase of a second chain would admit earlier")
             .isGreaterThanOrEqualTo(3800);
     }
@@ -238,8 +247,8 @@ class RefutedDrainQuorumLossTest {
         survivor.onSwimHealthy(SUSPECT, 4L);
         survivor.onSwimHealthy(SUSPECT, 3L);
         reporting.remove(SUSPECT);
-        await().atMost(6, TimeUnit.SECONDS)
-               .untilAsserted(() -> assertThat(survivor.memberStates()).containsEntry(SUSPECT, "Member"));
+        time.until(() -> "Member".equals(survivor.memberStates().get(SUSPECT)), TimeSpan.timeSpan(6).seconds());
+        assertThat(survivor.memberStates()).containsEntry(SUSPECT, "Member");
 
         survivor.onSwimSuspect(SUSPECT, 1L);
         survivor.onDownHysteresisMet(SUSPECT);
@@ -252,7 +261,7 @@ class RefutedDrainQuorumLossTest {
     /// #3028 S3 pin (mutant f7): a pending re-offer is dropped when the identity left DEAD meanwhile. Here it reopens on
     /// a further bump, then turns SUSPECT; a stale re-offer of the refused incarnation would recover it to MEMBER.
     @Test
-    void pendingReoffer_isDroppedWhenTheIdentityLeftDead() throws InterruptedException {
+    void pendingReoffer_isDroppedWhenTheIdentityLeftDead() {
         var survivor = deadWhileReporting(survivor(SHORT_DEPARTURE));
 
         survivor.onSwimHealthy(SUSPECT, 3L);
@@ -261,7 +270,7 @@ class RefutedDrainQuorumLossTest {
         assertThat(survivor.memberStates()).containsEntry(SUSPECT, "Member");
         survivor.onSwimSuspect(SUSPECT, 5L);
         assertThat(survivor.memberStates()).containsEntry(SUSPECT, "Suspect");
-        Thread.sleep(3000);
+        time.advance(TimeSpan.timeSpan(3000).millis());
 
         assertThat(survivor.memberStates()).as("the pending re-offer found the identity out of DEAD and did nothing")
                                            .containsEntry(SUSPECT, "Suspect");
@@ -280,26 +289,25 @@ class RefutedDrainQuorumLossTest {
         survivor.onSwimHealthy(SUSPECT, 3L);
         assertThat(survivor.memberStates()).as("refused at the DEAD check: the report held then").containsEntry(SUSPECT, "Dead");
 
-        await().atMost(6, TimeUnit.SECONDS)
-               .untilAsserted(() -> assertThat(survivor.memberStates()).as("quorum regained: the refused incarnation is re-offered")
-                                                                       .containsEntry(SUSPECT, "Member"));
+        time.until(() -> "Member".equals(survivor.memberStates().get(SUSPECT)), TimeSpan.timeSpan(6).seconds());
+        assertThat(survivor.memberStates()).as("quorum regained: the refused incarnation is re-offered").containsEntry(SUSPECT, "Member");
     }
 
     private MembershipFsm deadWhileReporting(MembershipFsm survivor) {
         enterDepartingWithoutDeath(survivor);
         reporting.add(SUSPECT);
         survivor.onSwimHealthy(SUSPECT, 2L);
-        await().atMost(2, TimeUnit.SECONDS)
-               .untilAsserted(() -> assertThat(survivor.memberStates()).containsEntry(SUSPECT, "Dead"));
+        time.until(() -> "Dead".equals(survivor.memberStates().get(SUSPECT)), TimeSpan.timeSpan(2).seconds());
+        assertThat(survivor.memberStates()).containsEntry(SUSPECT, "Dead");
 
         return survivor;
     }
 
-    private static void sleepUntilMillisAfter(long startNanos, long millis) throws InterruptedException {
-        var remaining = millis - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+    private void advanceUntilMillisAfter(long startNanos, long millis) {
+        var remaining = millis - TimeUnit.NANOSECONDS.toMillis(Time.nanos() - startNanos);
 
         if (remaining > 0) {
-            Thread.sleep(remaining);
+            time.advance(TimeSpan.timeSpan(remaining).millis());
         }
     }
 
@@ -318,13 +326,14 @@ class RefutedDrainQuorumLossTest {
 
     private MembershipFsm survivor(TimeSpan departureTimeout) {
         var fsm = MembershipFsm.membershipFsm(FsmObserver.noop(),
-                                              System::currentTimeMillis,
+                                              Time::millis,
                                               NO_HINT_DECAY,
                                               SHORT_BACKSTOP,
                                               departureTimeout,
                                               LONG_WINDOW);
 
         fsm.setQuorumLossReport(reporting::contains);
+        survivors.add(fsm);
 
         return fsm;
     }

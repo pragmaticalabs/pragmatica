@@ -39,37 +39,51 @@ public interface AnalyticsSlice {
 
     Promise<HighValueSummary> getHighValueSummary(EmptyRequest request);
 
-    static AnalyticsSlice analyticsSlice(@Sql SqlConnector db) {
-        record analyticsSlice(SqlConnector db) implements AnalyticsSlice {
-            private static final String INSERT_ORDER = "INSERT INTO high_value_orders (product_id, quantity, total_cents, region_code) VALUES (?, ?, ?, ?)";
+    @FunctionalInterface
+    interface InsertOrder {
+        Promise<Unit> insert(HighValueOrderEvent event);
 
-            private static final String SELECT_HOURLY = "SELECT EXTRACT(HOUR FROM created_at) AS hr, COUNT(*) AS order_count, SUM(total_cents) AS revenue"
-                                                      + " FROM high_value_orders WHERE created_at >= CURRENT_DATE"
-                                                      + " GROUP BY EXTRACT(HOUR FROM created_at) ORDER BY hr";
+        static InsertOrder insertOrder(@Sql SqlConnector db) {
+            return event -> db.update("INSERT INTO high_value_orders (product_id, quantity, total_cents, region_code) VALUES (?, ?, ?, ?)",
+                                      event.productId(),
+                                      event.quantity(),
+                                      event.totalCents(),
+                                      event.regionCode())
+                              .mapToUnit();
+        }
+    }
 
-            private static final RowMapper<HourlyBucket> BUCKET_MAPPER = analyticsSlice::mapBucket;
+    @FunctionalInterface
+    interface LoadHourlyBuckets {
+        Promise<List<HourlyBucket>> today();
 
-            private static Result<HourlyBucket> mapBucket(RowMapper.RowAccessor row) {
-                return Result.all(row.getInt("hr"),
-                                  row.getInt("order_count"),
-                                  row.getLong("revenue"))
-                             .map(HourlyBucket::new);
-            }
+        static LoadHourlyBuckets loadHourlyBuckets(@Sql SqlConnector db) {
+            var selectHourly = "SELECT EXTRACT(HOUR FROM created_at) AS hr, COUNT(*) AS order_count, SUM(total_cents) AS revenue"
+                             + " FROM high_value_orders WHERE created_at >= CURRENT_DATE"
+                             + " GROUP BY EXTRACT(HOUR FROM created_at) ORDER BY hr";
 
+            return () -> db.queryList(selectHourly, LoadHourlyBuckets::mapBucket);
+        }
+
+        private static Result<HourlyBucket> mapBucket(RowMapper.RowAccessor row) {
+            return Result.all(row.getInt("hr"),
+                              row.getInt("order_count"),
+                              row.getLong("revenue"))
+                         .map(HourlyBucket::new);
+        }
+    }
+
+    static AnalyticsSlice analyticsSlice(InsertOrder insertOrder, LoadHourlyBuckets loadHourlyBuckets) {
+        record analyticsSlice(InsertOrder insertOrder, LoadHourlyBuckets loadHourlyBuckets) implements AnalyticsSlice {
             @Override
             public Promise<Unit> onHighValueOrder(HighValueOrderEvent event) {
-                return insertOrder(event.productId(), event.quantity(), event.totalCents(), event.regionCode());
-            }
-
-            private Promise<Unit> insertOrder(String productId, int quantity, int totalCents, String regionCode) {
-                return db.update(INSERT_ORDER, productId, quantity, totalCents, regionCode)
-                         .mapToUnit();
+                return insertOrder.insert(event);
             }
 
             @Override
             public Promise<HighValueSummary> getHighValueSummary(EmptyRequest request) {
-                return db.queryList(SELECT_HOURLY, BUCKET_MAPPER)
-                         .map(analyticsSlice::toSummary);
+                return loadHourlyBuckets.today()
+                                        .map(analyticsSlice::toSummary);
             }
 
             private static HighValueSummary toSummary(List<HourlyBucket> buckets) {
@@ -80,6 +94,6 @@ public interface AnalyticsSlice {
             }
         }
 
-        return new analyticsSlice(db);
+        return new analyticsSlice(insertOrder, loadHourlyBuckets);
     }
 }

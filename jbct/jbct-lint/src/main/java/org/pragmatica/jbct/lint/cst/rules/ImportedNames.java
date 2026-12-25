@@ -22,7 +22,7 @@ import static org.pragmatica.lang.Option.option;
 /// variable a statically imported field. Names of on-demand imports are unknown and are not here.
 record ImportedNames(Map<String, Binding> bindings, Set<String> types, Set<String> methods, Set<String> variables) {
     private static final String ON_DEMAND = ".*";
-    private static final String STATIC_DECLARATION = "importstatic";
+    static final String STATIC_DECLARATION = "importstatic";
     private static final Pattern LEADING_NAME = Pattern.compile("^\\s*([A-Za-z_$][\\w$]*)");
     private static final Pattern TRAILING_NAME = Pattern.compile("([A-Za-z_$][\\w$]*)(?:\\s*\\[\\s*\\])*\\s*$");
     private static final Pattern ANY_NAME = Pattern.compile("([A-Za-z_$][\\w$]*)");

@@ -87,9 +87,4 @@ final class GatedConnector implements SqlConnector {
     public DatabaseConnectorConfig config() {
         return delegate.config();
     }
-
-    @Override
-    public Promise<Boolean> isHealthy() {
-        return delegate.isHealthy();
-    }
 }

@@ -40,11 +40,6 @@ class DatabaseConnectorCloseTest {
         }
 
         @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.success(Boolean.TRUE);
-        }
-
-        @Override
         public Promise<Unit> stop() {
             stopped.set(true);
 
