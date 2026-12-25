@@ -927,8 +927,7 @@ public final class SwimProtocol implements SwimMessageHandler {
             return;
         }
 
-        option(members.get(peer)).filter(member -> member.state() == MemberState.FAULTY)
-              .onPresent(this::sendFaultyPing);
+        option(members.get(peer)).filter(member -> member.state() == MemberState.FAULTY).onPresent(this::sendFaultyPing);
     }
 
     /// Apply a transport `IdentityRefuted` observation (#1830): a dial to `peer`'s address was answered
