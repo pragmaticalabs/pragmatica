@@ -241,6 +241,48 @@ class SecondPublishTest {
         assertThat(runningOrders()).as("orders after 2.0.0 failed").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
     }
 
+    /// The publish of 3.0.0 reads an application that runs nothing, and commits after 1.0.0 was deployed and has completed. Red when: 3.0.0
+    /// commits with the predecessor of its first read, none, so its failure leaves the application without 1.0.0.
+    @ParameterizedTest(name = "from an artifact: {0}")
+    @ValueSource(booleans = {false, true})
+    void firstVersionCompleted_betweenTheReadAndTheWriteOfAPublish_thatVersionComesBack(boolean fromArtifact) {
+        beforeTheNextWrite = () -> runs(SHOP, ORDERS);
+        accepted(publishAny(SHOP_V3, ORDERS_V3, fromArtifact));
+        h.drain();
+        fail(ORDERS_V3);
+        assertThat(statusOf(SHOP_V3)).as("control: 3.0.0 failed").isEqualTo("ROLLED_BACK");
+        assertThat(runningOrders()).as("orders after 3.0.0 failed").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+    }
+
+    /// The publish of 3.0.0 reads that 1.0.0 runs, and commits after 2.0.0 was deployed and has completed. Red when: the failure of 3.0.0 brings
+    /// back 1.0.0, the predecessor of its first read.
+    @ParameterizedTest(name = "from an artifact: {0}")
+    @ValueSource(booleans = {false, true})
+    void nextVersionCompleted_betweenTheReadAndTheWriteOfAPublish_thatVersionComesBack(boolean fromArtifact) {
+        runs(SHOP, ORDERS);
+        beforeTheNextWrite = () -> runs(SHOP_V2, ORDERS_V2);
+        accepted(publishAny(SHOP_V3, ORDERS_V3, fromArtifact));
+        h.drain();
+        fail(ORDERS_V3);
+        assertThat(statusOf(SHOP_V3)).as("control: 3.0.0 failed").isEqualTo("ROLLED_BACK");
+        assertThat(runningOrders()).as("orders after 3.0.0 failed").isEqualTo("2.0.0 of " + SHOP_V2 + " on 3 nodes");
+    }
+
+    /// Accepted limit, #4505 changes it: a publish records one predecessor. 1.0.0 runs orders and billing, 2.0.0 replaces orders only, so two
+    /// versions run when 1.0.0 is published again. Its failure brings back the newer one, 2.0.0, and removes billing.
+    @Test
+    void olderVersionPublishedAgain_thatFails_besideASliceOnlyItDeclares_thatSliceIsRemoved() {
+        runs(SHOP, ORDERS, BILLING);
+        runs(SHOP_V2, ORDERS_V2);
+        assertThat(runningOrders()).as("control: 2.0.0 runs").isEqualTo("2.0.0 of " + SHOP_V2 + " on 3 nodes");
+        assertThat(ownerOf(BILLING)).as("control: billing still runs for 1.0.0").isEqualTo(Option.some(blueprintId(SHOP)));
+        publish(SHOP, ORDERS, BILLING);
+        fail(ORDERS);
+        assertThat(statusOf(SHOP)).as("control: the publish failed").isEqualTo("ROLLED_BACK");
+        assertThat(runningOrders()).as("orders after 1.0.0 failed").isEqualTo("2.0.0 of " + SHOP_V2 + " on 3 nodes");
+        assertThat(targetOf(BILLING)).as("target of billing, #4505 changes it").isEqualTo(Option.none());
+    }
+
     // -- a publish the engine refuses after its commit ------------------------------------------------------------------------
     /// Payments deploys STOCK while its target is not committed yet, so the publish of 2.0.0 is accepted and only the engine refuses it. Red
     /// when: that ends 2.0.0 in another way than a rollback, or its blueprint stays stored.
@@ -307,8 +349,8 @@ class SecondPublishTest {
         assertOpen(SHOP_V2);
     }
 
-    private void runs(String id, Artifact slice) {
-        publish(id, slice);
+    private void runs(String id, Artifact... slices) {
+        publish(id, slices);
         nodesFollowTheirGoals();
         assertThat(statusOf(id)).as("control: %s completed", id).isEqualTo("SUCCEEDED");
     }
