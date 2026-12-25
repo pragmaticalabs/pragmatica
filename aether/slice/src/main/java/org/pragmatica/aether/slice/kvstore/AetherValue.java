@@ -6046,8 +6046,8 @@ public sealed interface AetherValue {
         /// a reason. A restored `|isr|` may be below `cf`.
         ///
         /// The fence holds only while the key exists: a removal followed by a first write is not fenced, so an old step would be admitted
-        /// again. No production code writes or removes this value yet. A future remover must remove it together with the stream definition,
-        /// and a proposer must not re-stamp an old step over an absent key.
+        /// again. The only writer, `PartitionMetaWriter`, is not wired yet, and nothing removes this value. A future remover must remove it
+        /// together with the stream definition, and a proposer must not re-stamp an old step over an absent key.
         record PartitionMetaValue(StorageId owner,
                                   StorageId activeOwner,
                                   OwnerEpoch epoch,

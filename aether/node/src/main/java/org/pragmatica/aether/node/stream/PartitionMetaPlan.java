@@ -40,6 +40,9 @@ import static org.pragmatica.lang.Option.some;
 /// What the leader has to write so that every partition of every active stream has an owner that may serve it: a pure function of the committed
 /// rows and one [StorageView]. At most one step per partition; the next one is planned from the value the first one left.
 ///
+/// Not covered yet: an owner which restarted within the present term gets no new epoch from this writer, because no input tells the plan of the
+/// restart.
+///
 /// [#decide] distinguishes these inputs and no others. *Term* is the present term ([PresentTerm]), *epoch* the committed one of the row:
 ///
 /// | Term | Row | Owner | Decision |
@@ -48,7 +51,7 @@ import static org.pragmatica.lang.Option.some;
 /// | known | absent | - | first row in epoch `(term, 1)` when at least `rf` candidates are eligible, else [Reason#TOO_FEW_ELIGIBLE_STORAGES] |
 /// | below the epoch's | present | any | [Reason#TERM_BEHIND_EPOCH] |
 /// | the epoch's or above | present | unknown | [Reason#OWNER_UNKNOWN] |
-/// | the epoch's | present | eligible | nothing to do |
+/// | the epoch's | present | eligible | nothing to do, also when the owner restarted within the term (not covered yet) |
 /// | above the epoch's | present | eligible | restart bump: same owner, epoch `(term, 1)` |
 /// | the epoch's | present | not eligible | move to an eligible member of the ISR, epoch `(term, seq + 1)`, else [Reason#NO_ELIGIBLE_ISR_MEMBER] |
 /// | above the epoch's | present | not eligible | the same move, epoch `(term, 1)` |
