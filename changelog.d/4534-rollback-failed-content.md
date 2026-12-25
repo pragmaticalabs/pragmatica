@@ -1,0 +1,3 @@
+### Fixed (2026-12-25 — #4534: a rollback could bring back blueprint content that had already been rolled back as failed)
+- **A rollback no longer redeploys content that failed.** A newer apply records a copy of the version before it. If that version was then rolled back itself, the copy still held the failed content, and rolling back the newer version deployed it again.
+- The recorded previous record now only names a version: when a rollback has put another record of that version back since, the stored record is the one deployed. [verified: `RebuildEquivalenceTest#rollback_recordedPreviousWasRolledBackItself_deploysWhatTheVersionHolds`]
