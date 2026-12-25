@@ -415,11 +415,6 @@ class SchemaOrchestratorLockClaimRaceTest {
             }
 
             @Override
-            public Promise<Boolean> isHealthy() {
-                return Promise.success(true);
-            }
-
-            @Override
             public <T> Promise<T> queryOne(String sql, RowMapper<T> mapper, Object... params) {
                 return Causes.cause("Not supported in this stub").promise();
             }

@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Timeout;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.DHTRebalancerTest.Reply;
 import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
+import org.pragmatica.lang.utils.Time;
 
 import java.util.Set;
 
@@ -96,9 +97,9 @@ class DepartureExitWaitsForChainsTest {
         var k = soleKey(ring, "ef");
         node.putLocal(k, value("payload")).await();
         var network = ScriptedNetwork.scripted((_, _) -> Reply.ASYNC_ACK);
-        var started = System.nanoTime();
+        var started = Time.nanos();
         var direct = direct(node, network, 3_000, RESEND_MS, Set::of);
-        var elapsedMs = (System.nanoTime() - started) / 1_000_000;
+        var elapsedMs = (Time.nanos() - started) / 1_000_000;
 
         assertThat(network.sends()).as("control: one page, acked later").hasSize(1);
         assertThat(direct.run().exitAttempts()).as("the chain's end started an exit").isPositive();

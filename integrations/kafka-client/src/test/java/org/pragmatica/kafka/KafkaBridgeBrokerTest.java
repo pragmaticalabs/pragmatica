@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -62,6 +63,32 @@ class KafkaBridgeBrokerTest {
                              .unwrap();
     }
 
+    /// Waits for every send and reports all the failed ones with their causes (#4690).
+    private static void assertAllSent(List<Promise<SendReceipt>> sends) {
+        var failures = IntStream.range(0, sends.size())
+                                .mapToObj(i -> sendFailure(i, sends.get(i)))
+                                .flatMap(Option::stream)
+                                .toList();
+
+        assertThat(failures).as("failed sends of %d", sends.size()).isEmpty();
+    }
+
+    /// Waits for the send before the caller issues the next one; [#assertAllSent] reports its outcome.
+    private static Promise<SendReceipt> settled(Promise<SendReceipt> send) {
+        send.await();
+        return send;
+    }
+
+    private static Option<String> sendFailure(int index, Promise<SendReceipt> send) {
+        return send.await()
+                   .fold(cause -> Option.some("send " + index + ": " + withOrigin(cause)), _ -> Option.none());
+    }
+
+    /// The bridge's message names the class of failure only; the broker's or client's reason is in the source.
+    private static String withOrigin(Cause cause) {
+        return cause.message() + cause.source().map(origin -> ": " + origin.message()).or("");
+    }
+
     private static List<InboundRecord> pollUntil(KafkaConsumerClient consumer, int expected) {
         var all = new ArrayList<InboundRecord>();
         var deadline = System.nanoTime() + 30_000_000_000L;
@@ -83,7 +110,7 @@ class KafkaBridgeBrokerTest {
             sends.add(producer.send(record(topic, i % 3, "p" + (i % 3) + "-" + i)));
         }
 
-        sends.forEach(p -> assertThat(p.await().isSuccess()).isTrue());
+        assertAllSent(sends);
         var partitions = List.of(Partition.partition(topic, 0).unwrap(),
                                  Partition.partition(topic, 1).unwrap(),
                                  Partition.partition(topic, 2).unwrap());
@@ -137,9 +164,13 @@ class KafkaBridgeBrokerTest {
         var topic = newTopic(2);
         var producer = KafkaProducerClient.kafkaProducerClient(config).unwrap();
 
+        var sends = new ArrayList<Promise<SendReceipt>>();
+
         for (var i = 0; i < 4; i++) {
-            producer.send(record(topic, 1, "v" + i)).await();
+            sends.add(settled(producer.send(record(topic, 1, "v" + i))));
         }
+
+        assertAllSent(sends);
 
         var p0 = Partition.partition(topic, 0).unwrap();
         var p1 = Partition.partition(topic, 1).unwrap();
@@ -163,9 +194,13 @@ class KafkaBridgeBrokerTest {
         var topic = newTopic(1);
         var producer = KafkaProducerClient.kafkaProducerClient(config).unwrap();
 
+        var sends = new ArrayList<Promise<SendReceipt>>();
+
         for (var i = 0; i < 5; i++) {
-            producer.send(record(topic, 0, "v" + i)).await();
+            sends.add(settled(producer.send(record(topic, 0, "v" + i))));
         }
+
+        assertAllSent(sends);
 
         var partition = Partition.partition(topic, 0).unwrap();
         var consumer = KafkaConsumerClient.kafkaConsumerClient(config, "g-" + topic).unwrap();

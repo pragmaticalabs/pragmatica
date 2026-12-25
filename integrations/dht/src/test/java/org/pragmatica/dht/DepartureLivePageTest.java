@@ -23,6 +23,7 @@ import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.dht.DHTRebalancerTest.Reply;
 import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
 import org.pragmatica.dht.DHTRebalancerTest.TimedSend;
+import org.pragmatica.lang.utils.Time;
 
 import java.util.Arrays;
 import java.util.List;
@@ -73,9 +74,9 @@ class DepartureLivePageTest {
         var network = ScriptedNetwork.scripted((index, sent) -> index == 0
                                                                 ? joinAtFirstSend(ring, joiner, handle, Reply.DROP)
                                                                 : sent.target().equals(joiner) ? Reply.ACK : Reply.DROP);
-        var started = System.nanoTime();
+        var started = Time.nanos();
         var direct = direct(node, network, WINDOW_MS, RESEND_MS, Set::of, handle);
-        var elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        var elapsedMs = TimeUnit.NANOSECONDS.toMillis(Time.nanos() - started);
         var toSilent = network.sends().stream().filter(sent -> sent.target().equals(silent)).toList();
 
         assertThat(network.sends().getFirst().response().entries()).as("one two-key page to D first").hasSize(2);

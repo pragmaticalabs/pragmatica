@@ -4,11 +4,18 @@
 package org.pragmatica.aether.resource;
 
 import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 
 import org.junit.jupiter.api.Test;
@@ -32,6 +39,43 @@ class SharedPoolsCloseAllTest {
         @Override
         public boolean isEmpty() {
             return lied.compareAndSet(false, true) || super.isEmpty();
+        }
+    }
+
+    /// A walk returns every entry twice, as a walk over the concurrent map can when a key is removed and added again behind it.
+    private static final class RepeatingMap extends ConcurrentHashMap<Object, Object> {
+        @Override
+        public Set<Map.Entry<Object, Object>> entrySet() {
+            return new LinkedHashSet<>(super.entrySet()) {
+                @Override
+                public Object[] toArray() {
+                    return twice().toArray();
+                }
+
+                @Override
+                public <T> T[] toArray(T[] target) {
+                    return twice().toArray(target);
+                }
+
+                @Override
+                public Iterator<Map.Entry<Object, Object>> iterator() {
+                    return twice().iterator();
+                }
+
+                private List<Map.Entry<Object, Object>> twice() {
+                    var entries = new ArrayList<Map.Entry<Object, Object>>();
+
+                    super.iterator().forEachRemaining(entry -> entries.addAll(List.of(entry, entry)));
+
+                    return entries;
+                }
+            };
+        }
+
+        @Override
+        public void forEach(BiConsumer<? super Object, ? super Object> action) {
+            super.forEach(action);
+            super.forEach(action);
         }
     }
 
@@ -134,6 +178,28 @@ class SharedPoolsCloseAllTest {
 
         assertThat(closes.get()).as("the scope's pool must be released although isEmpty() lied").isEqualTo(1);
         assertThat(pools.size()).isZero();
+    }
+
+    @Test
+    void current_whenIsEmptyLiesOnce_stillListsTheHeldPool() throws Exception {
+        assertThat(currentOver(new LyingMap())).containsOnlyKeys("k");
+    }
+
+    @Test
+    void current_whenTheWalkRepeatsAKey_listsItOnce() throws Exception {
+        assertThat(currentOver(new RepeatingMap())).containsOnlyKeys("k");
+    }
+
+    private Map<Object, SharedPools.SharedEntry> currentOver(ConcurrentHashMap<Object, Object> held) throws Exception {
+        var pools = SharedPools.sharedPools(this::closePool);
+        var entries = SharedPools.class.getDeclaredField("entries");
+
+        acquire(pools, "slice-a").await(TIMEOUT);
+        entries.setAccessible(true);
+        held.putAll((ConcurrentHashMap<?, ?>) entries.get(pools));
+        entries.set(pools, held);
+
+        return pools.current();
     }
 
     @Test

@@ -114,7 +114,7 @@ cluster TOML under `[rollback] cooldown` (see the deploy guide).
 |----------|---------|-------------|
 | `period` | `1s` | SWIM protocol round period |
 | `probe_timeout` | `500ms` | Timeout for direct and indirect SWIM probes |
-| `suspect_timeout` | `10s` | Duration a node stays in SUSPECT state before being declared DEAD |
+| `suspect_timeout` | `10s` | Duration a node stays in SUSPECT state before being declared FAULTY |
 
 ### `[timeouts.observability]`
 
@@ -257,15 +257,31 @@ keeps the full per-layer defaults.
 
 ### SWIM Failure Detection
 
-SWIM provides failure detection with sub-second accuracy:
+SWIM is the failure detector: it probes peers over UDP.
 
 ```
-period (1s)  ──> probe_timeout (500ms) ──> suspect_timeout (10s) ──> DEAD
+period (1s)  ──> probe_timeout (500ms) ──> SUSPECT ──> suspect_timeout (10s) ──> FAULTY
 ```
 
-Every `period`, each node probes one random peer. If the direct probe fails within `probe_timeout`, indirect probes are sent through K other nodes. If all probes fail, the target enters SUSPECT state. After `suspect_timeout` without a successful probe, the node is declared DEAD and removed from the cluster.
+Every `period`, each node probes one random peer. If the direct probe fails within `probe_timeout`, indirect probes are sent through K other nodes. If all probes fail, the target enters SUSPECT state. After `suspect_timeout` without a successful probe, the node is declared FAULTY. The nominal time for SWIM to declare a dead node is about 10.5 s (see [guarantees](guarantees.md)).
 
-Typical detection latency: 1-2 seconds (vs 15s-2min with TCP disconnect detection).
+#### Time to Dead for a silent node that is still connected
+
+A node can stop answering while its connections stay open (a hung process, a partial network failure). A node is *Dead* for an observer when the observer's membership view no longer counts it, and that time differs from observer to observer. The times below hold for default settings only. They move with `ping_interval` (`[timeouts.cluster]`, default 1 s), [`split_timeout`](../architecture/14-consistency-and-partitions.md) (default 15 s), `swim.period`, `swim.probe_timeout` and `swim.suspect_timeout`. Several detectors race to produce the result, so no formula is given for another value of these settings. The threshold of three missed pings, the 3 s suspicion window and the 1 s presence sample are fixed.
+
+**Measured, 5 repetitions per cell, simulated silence.** The values are approximate; they are not a guaranteed bound.
+
+| Before the silence | Observer | With default settings | Measured |
+|---|---|---|---|
+| Node was healthy | Leader | about 9 s or less | 5.2-8.3 s |
+| Node was healthy | Every other node | about 20 s | 16.0-18.9 s |
+| Node was never seen healthy (measured at cluster start) | Every node, leader included | about 16-17 s, counted from the first connection | 15.9-16.3 s |
+
+For the other survivors, with the default `suspect_timeout`, a node reads Dead about `split_timeout` after that observer first suspects it. A shorter `suspect_timeout` can make it much earlier (about 5.5 s measured at 3 s).
+
+A shorter `suspect_timeout` makes the cluster replace a node's work sooner, but the silent node itself stops no sooner than its `split_timeout` (default 15 s), so both can work for longer at the same time (scheduled tasks can overlap).
+
+Conditions: 3 and 5 core nodes in one process over loopback, default SWIM and `split_timeout` settings on the observers, `ping_interval` 1 s. The silent node's health probes and application traffic were dropped while its connections and timers kept running. The silent node's own `split_timeout` was raised so that it did not drain itself during the measurement. Other hardware, load or settings give other values.
 
 ### Leader Election
 
@@ -344,7 +360,8 @@ max_retries = 2
 [timeouts.swim]
 period = "500ms"
 probe_timeout = "250ms"
-suspect_timeout = "2s"
+# Default. No shorter value is measured, and a shorter one widens the overlap described under "Time to Dead".
+suspect_timeout = "10s"
 
 [timeouts.cluster]
 hello = "3s"

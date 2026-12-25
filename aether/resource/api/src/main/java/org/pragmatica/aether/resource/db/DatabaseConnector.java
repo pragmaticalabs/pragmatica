@@ -30,8 +30,6 @@ public interface DatabaseConnector extends AsyncCloseable {
         return config().effectiveType();
     }
 
-    Promise<Boolean> isHealthy();
-
     default Promise<Unit> stop() {
         return Promise.success(Unit.unit());
     }
