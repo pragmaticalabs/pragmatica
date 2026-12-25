@@ -53,6 +53,7 @@ import static org.pragmatica.aether.management.route.ManagementRoute.*;
 import static org.pragmatica.lang.Option.empty;
 import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.Option.some;
+import static org.pragmatica.config.RuntimeSecretKeys.printedValue;
 import static org.pragmatica.config.toml.PrintedKey.printedKey;
 
 
@@ -3474,7 +3475,7 @@ public class AetherCli implements Runnable {
 
                 return OutputFormatter.printAction(response,
                                                    configParent.parent.outputOptions(),
-                                                   "Config set: " + printedKey(key) + " = " + value);
+                                                   "Config set: " + printedKey(key) + " = " + printedValue(key, value));
             }
 
             @SuppressWarnings("JBCT-UTIL-02")

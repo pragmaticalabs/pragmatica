@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import org.pragmatica.config.toml.PrintedKey;
+
 
 /// The runtime-owned secret keys of one runtime: the credentials the runtime itself reads (its signing and cluster
 /// secrets, API keys, cloud credentials, key material), as they appear in the runtime's configuration provider.
@@ -83,6 +85,22 @@ public final class RuntimeSecretKeys {
                                               .anyMatch(key::startsWith) || patterns.stream()
                                                                                     .anyMatch(pattern -> pattern.matcher(key)
                                                                                                                 .matches());
+    }
+
+    /// The printed form of the value of a key: `<redacted>` when a runtime owns the key as a secret, as a whole table of
+    /// secrets, or the key stands at or under `api-keys`; the value itself for every other key.
+    ///
+    /// @param key   Provider key
+    /// @param value Text to print for the key
+    /// @return The text a message shows
+    public static String printedValue(String key, String value) {
+        return isSecret(key) || isSecret(key + ".")
+               ? PrintedKey.REDACTED
+               : value;
+    }
+
+    private static boolean isSecret(String key) {
+        return AETHER.owns(key) || TERRA.owns(key) || PrintedKey.holdsSecretNames(key) || !PrintedKey.printedKey(key).equals(key);
     }
 
     /// The provider without the runtime-owned secrets: what the slice-visible provider is composed from.
