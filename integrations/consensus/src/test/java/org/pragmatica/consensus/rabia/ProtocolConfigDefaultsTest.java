@@ -19,12 +19,20 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.io.TimeSpan;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assumptions.assumeThat;
 
-/// The shipped defaults, asserted on the constant: an environment variable overrides what `defaultConfig()` returns,
-/// and the node module's tests set it.
+/// The shipped sync retry interval. An environment variable overrides what `defaultConfig()` returns and the node
+/// module's tests set it, so the value is pinned here, where it is unset.
 class ProtocolConfigDefaultsTest {
     @Test
     void defaultSyncRetryInterval_isFiveSeconds() {
         assertThat(ProtocolConfig.DEFAULT_SYNC_RETRY_INTERVAL).isEqualTo(TimeSpan.timeSpan(5).seconds());
+    }
+
+    @Test
+    void defaultConfig_retriesSyncEveryFiveSeconds_whenTheVariableIsUnset() {
+        assumeThat(System.getenv("SYNC_RETRY_INTERVAL_MS")).isNull();
+
+        assertThat(ProtocolConfig.defaultConfig().syncRetryInterval()).isEqualTo(TimeSpan.timeSpan(5).seconds());
     }
 }
