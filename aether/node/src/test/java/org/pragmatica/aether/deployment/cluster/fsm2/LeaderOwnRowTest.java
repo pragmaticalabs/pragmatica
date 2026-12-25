@@ -4,15 +4,18 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
+import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.KvPut;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
@@ -22,6 +25,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.BootToken;
 import org.pragmatica.aether.slice.kvstore.NodePhase;
 import org.pragmatica.aether.slice.kvstore.NodeRecordRole;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 
@@ -118,6 +122,19 @@ class LeaderOwnRowTest {
         return w.recordOf(node).map(record -> record.process().bootToken());
     }
 
+    /// A node record is fenced: only a leader's transaction writes it, a bare put is refused.
+    private static void commitMembershipDeparture(MbWorld w) {
+        var key = NodeRecordKey.nodeRecordKey(CORE_3);
+        var departure = new KVCommand.Mutation<AetherKey, AetherValue>(key, Option.none(), Option.some(departedByMembership()));
+
+        w.h.applyCommand(new KVCommand.LeaderTransaction<AetherKey, AetherValue>(key,
+                                                                                 "membership-departure",
+                                                                                 w.h.committedLeader().unwrap(),
+                                                                                 List.of(),
+                                                                                 List.of(departure)));
+        assertThat(w.present(key)).as("precondition: the membership record is committed").isTrue();
+    }
+
     private static NodeRecordValue departedByMembership() {
         return NodeRecordValue.nodeRecordValue(1L,
                                                NodePhase.DEPARTED,
@@ -168,7 +185,7 @@ class LeaderOwnRowTest {
     void aLeader_whoseMembershipRecordDepartedBeforeTheActivation_doesNotJoinItself() {
         var w = elected(earlierLeaderRemoves(CORE_3), TOKEN_3);
 
-        w.h.seedQuietly(NodeRecordKey.nodeRecordKey(CORE_3), departedByMembership());
+        commitMembershipDeparture(w);
         activated(w);
         assertStaysDeparted(w);
     }
@@ -179,7 +196,7 @@ class LeaderOwnRowTest {
         var w = departedCoreBecomesLeader(TOKEN_3);
 
         assertThat(w.counts(CORE_3)).as("precondition: it joined itself").isTrue();
-        w.h.seed(NodeRecordKey.nodeRecordKey(CORE_3), departedByMembership());
+        commitMembershipDeparture(w);
         w.h.drain();
         assertStaysDeparted(w);
     }
