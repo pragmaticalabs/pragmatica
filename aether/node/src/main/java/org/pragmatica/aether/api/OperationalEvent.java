@@ -19,6 +19,7 @@ public sealed interface OperationalEvent extends Message.Local {
                         String requiredRole,
                         String requestId,
                         long timestamp) implements OperationalEvent {
+        /// The path may name a configuration key: the event carries it in its printed form.
         public static AccessDenied accessDenied(String principal,
                                                 String method,
                                                 String path,
@@ -27,7 +28,7 @@ public sealed interface OperationalEvent extends Message.Local {
                                                 String requestId) {
             return new AccessDenied(principal,
                                     method,
-                                    path,
+                                    printedKey(path),
                                     actualRole,
                                     requiredRole,
                                     requestId,
