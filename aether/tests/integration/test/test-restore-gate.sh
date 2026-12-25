@@ -198,7 +198,7 @@ case "${method} ${path}" in
         k="${sel%%=*}"; v=""; has=0
         [ "$k" != "$sel" ] && { v="${sel#*=}"; has=1; }
         jq --arg r "$res" --arg k "$k" --arg v "$v" --arg has "$has" \
-           '{($r): [ (.[$r] // [])[] | select(if $has == "1" then .labels[$k] == $v else (.labels | has($k)) end) ]}' \
+           '{($r): [ (.[$r] // [])[] | select(if $has == "1" then .labels[$k] == $v else (.labels | has($k)) end) ], meta: {pagination: {next_page: null}}}' \
            "$K_WORLD" > "$out" ;;
     "GET firewalls/"*) printf '{"firewall":{"applied_to":[]}}' > "$out" ;;
     "DELETE "*)
