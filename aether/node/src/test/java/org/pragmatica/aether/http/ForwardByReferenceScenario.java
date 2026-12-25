@@ -273,7 +273,7 @@ final class ForwardByReferenceScenario {
         tier.deleteEntered().await(WAIT);
         var answered = fault == Fault.PEER_UNREACHABLE_SLOW_DELETE && answeredWithinWindow(pending);
 
-        tier.release();
+        tier.releaseDeletes();
 
         return answered;
     }

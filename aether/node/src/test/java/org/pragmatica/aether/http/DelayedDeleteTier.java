@@ -36,7 +36,7 @@ final class DelayedDeleteTier implements StorageTier {
         this.delegate = delegate;
     }
 
-    /// Once armed, no delete ends before [#release].
+    /// Once armed, no delete ends before [#releaseDeletes].
     void holdDeletes() {
         holdDeletes.set(true);
     }
@@ -46,7 +46,7 @@ final class DelayedDeleteTier implements StorageTier {
         return deleteEntered;
     }
 
-    void release() {
+    void releaseDeletes() {
         released.resolve(Result.unitResult());
     }
 
