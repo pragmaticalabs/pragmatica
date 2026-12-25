@@ -8,14 +8,26 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.serialization.Codec;
 
 
+/// The text of a command (`toString`) names its kind and key and never a value: consensus logs print whole commands and
+/// batches, and a value can be a credential. A record here that holds a value overrides `toString`.
 @Codec
 public sealed interface KVCommand<K extends StructuredKey> extends Command {
     K key();
 
-    record Put<K extends StructuredKey, V>(K key, V value) implements KVCommand<K> {}
+    record Put<K extends StructuredKey, V>(K key, V value) implements KVCommand<K> {
+        @Override
+        public String toString() {
+            return "Put[key=" + key + "]";
+        }
+    }
 
     @Codec
-    record ReadWitness<K extends StructuredKey>(K key, Option<Object> expected) {}
+    record ReadWitness<K extends StructuredKey>(K key, Option<Object> expected) {
+        @Override
+        public String toString() {
+            return "ReadWitness[key=" + key + "]";
+        }
+    }
 
     /// A command that carries the id its [TransactionResult] answers to. [WriteEvidence#submit] matches a reply to the write by this id, so it
     /// takes exactly the commands that have one.
@@ -65,7 +77,12 @@ public sealed interface KVCommand<K extends StructuredKey> extends Command {
 
     /// An absent replacement deletes the key. Every mutation carries its exact previous value.
     @Codec
-    record Mutation<K extends StructuredKey, V>(K key, Option<V> expected, Option<V> replacement) {}
+    record Mutation<K extends StructuredKey, V>(K key, Option<V> expected, Option<V> replacement) {
+        @Override
+        public String toString() {
+            return "Mutation[key=" + key + ", delete=" + replacement.isEmpty() + "]";
+        }
+    }
 
     /// A result is matched on its transaction ID; callers must select their own.
     /// A refused transaction carries its [Refusal]: the first check that failed and, where the check names one, the key it
@@ -154,6 +171,11 @@ public sealed interface KVCommand<K extends StructuredKey> extends Command {
         /// fenced key is rejected; supply the current committed value as the witness to delete it.
         public Remove(K key) {
             this(key, Option.none());
+        }
+
+        @Override
+        public String toString() {
+            return "Remove[key=" + key + ", witnessed=" + witness.isPresent() + "]";
         }
     }
 }

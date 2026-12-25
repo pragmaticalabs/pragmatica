@@ -30,16 +30,19 @@ import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.utils.Time;
 import org.pragmatica.swim.SwimMember.MemberState;
 import org.pragmatica.swim.SwimMessage.Ack;
 import org.pragmatica.swim.SwimMessage.MembershipUpdate;
 import org.pragmatica.swim.SwimMessage.Ping;
 import org.pragmatica.swim.SwimTransport.SwimMessageHandler;
+import org.pragmatica.testing.ControlledTime;
 import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
@@ -244,6 +247,9 @@ class SwimDeathPathCoConfirmationTest {
     /// state is injected.
     @Nested
     class OriginAwareTransportHints {
+        @RegisterExtension
+        final ControlledTime time = ControlledTime.controlledTime();
+
         private static final long SUSPECT_TIMEOUT_MS = 8_000L;
         private static final long FLOOR_MS = 3_000L;
         private static final String SWIM_LOGGER = "org.pragmatica.swim.SwimProtocol";
@@ -295,12 +301,9 @@ class SwimDeathPathCoConfirmationTest {
 
             protocol.start();
             try {
-                await().during(Duration.ofMillis(3_800))
-                       .atMost(Duration.ofSeconds(5))
-                       .until(() -> !listener.faultyCalls.contains(new FaultyCall(NODE_A, true)));
-                await().atMost(Duration.ofSeconds(15))
-                       .until(() -> listener.faultyCalls.contains(new FaultyCall(NODE_A, true))
-                                           && !forPeer(SwimObservation.UnknownObserved.class, NODE_A).isEmpty());
+                time.never(() -> listener.faultyCalls.contains(new FaultyCall(NODE_A, true)), timeSpan(3_800).millis());
+                time.until(() -> listener.faultyCalls.contains(new FaultyCall(NODE_A, true))
+                                           && !forPeer(SwimObservation.UnknownObserved.class, NODE_A).isEmpty(), timeSpan(15).seconds());
             } finally {
                 protocol.stop();
             }
@@ -331,12 +334,9 @@ class SwimDeathPathCoConfirmationTest {
 
             protocol.start();
             try {
-                await().during(Duration.ofMillis(3_800))
-                       .atMost(Duration.ofSeconds(5))
-                       .until(() -> !listener.faultyCalls.contains(new FaultyCall(NODE_A, true)));
-                await().atMost(Duration.ofSeconds(15))
-                       .until(() -> listener.faultyCalls.contains(new FaultyCall(NODE_A, true))
-                                           && !forPeer(SwimObservation.UnknownObserved.class, NODE_A).isEmpty());
+                time.never(() -> listener.faultyCalls.contains(new FaultyCall(NODE_A, true)), timeSpan(3_800).millis());
+                time.until(() -> listener.faultyCalls.contains(new FaultyCall(NODE_A, true))
+                                           && !forPeer(SwimObservation.UnknownObserved.class, NODE_A).isEmpty(), timeSpan(15).seconds());
             } finally {
                 protocol.stop();
             }
@@ -351,18 +351,17 @@ class SwimDeathPathCoConfirmationTest {
         void linkLostHint_linkStillDown_floorsAndVetoes() {
             seenHealthy(protocol, NODE_A, ADDR_A);
             protocol.recordTransportHint(NODE_A, linkLost(NODE_A));
-            var hintedAt = System.currentTimeMillis();
+            var hintedAt = Time.millis();
             assertThat(windowOf(NODE_A)).isEqualTo(FLOOR_MS);
 
             protocol.start();
             try {
-                await().atMost(Duration.ofMillis(SUSPECT_TIMEOUT_MS))
-                       .until(() -> !forPeer(SwimObservation.DepartedObserved.class, NODE_A).isEmpty());
+                time.until(() -> !forPeer(SwimObservation.DepartedObserved.class, NODE_A).isEmpty(), timeSpan(SUSPECT_TIMEOUT_MS).millis());
             } finally {
                 protocol.stop();
             }
 
-            assertThat(System.currentTimeMillis() - hintedAt)
+            assertThat(Time.millis() - hintedAt)
                 .as("A link that is still down keeps the 3s floor — real transport-confirmed death is not slowed")
                 .isLessThan(SUSPECT_TIMEOUT_MS);
             assertThat(forPeer(SwimObservation.DepartedObserved.class, NODE_A))
@@ -376,7 +375,7 @@ class SwimDeathPathCoConfirmationTest {
             // Hung peer: the QUIC link stays CONNECTED throughout, but the peer misses pongs.
             liveTransport.add(NODE_A);
             protocol.recordTransportHint(NODE_A, peerUnresponsive(NODE_A));
-            var hintedAt = System.currentTimeMillis();
+            var hintedAt = Time.millis();
             assertThat(stateOf(NODE_A)).isEqualTo(MemberState.SUSPECT);
             // A reachable event (catch-up or reconnect) says nothing about a connected-but-silent peer.
             protocol.recordTransportHint(NODE_A, new TransportObservation.PeerReachable(NODE_A));
@@ -386,13 +385,12 @@ class SwimDeathPathCoConfirmationTest {
 
             protocol.start();
             try {
-                await().atMost(Duration.ofMillis(SUSPECT_TIMEOUT_MS))
-                       .until(() -> !forPeer(SwimObservation.DepartedObserved.class, NODE_A).isEmpty());
+                time.until(() -> !forPeer(SwimObservation.DepartedObserved.class, NODE_A).isEmpty(), timeSpan(SUSPECT_TIMEOUT_MS).millis());
             } finally {
                 protocol.stop();
             }
 
-            assertThat(System.currentTimeMillis() - hintedAt).isLessThan(SUSPECT_TIMEOUT_MS);
+            assertThat(Time.millis() - hintedAt).isLessThan(SUSPECT_TIMEOUT_MS);
             assertThat(forPeer(SwimObservation.DepartedObserved.class, NODE_A))
                 .as("A PEER_UNRESPONSIVE hint still corroborates the lone first-hand FAULTY with the link CONNECTED")
                 .hasSize(1);
@@ -442,7 +440,7 @@ class SwimDeathPathCoConfirmationTest {
             // Eviction #2 of the replacement link is delivered, then the delayed PeerReachable of
             // reconnect #1 arrives while the link is DOWN (#1061 R-d, review S2).
             protocol.recordTransportHint(NODE_A, linkLost(NODE_A));
-            var hintedAt = System.currentTimeMillis();
+            var hintedAt = Time.millis();
             protocol.recordTransportHint(NODE_A, new TransportObservation.PeerReachable(NODE_A));
             assertThat(windowOf(NODE_A))
                 .as("A late PeerReachable must not erase a current link-loss hint")
@@ -450,13 +448,12 @@ class SwimDeathPathCoConfirmationTest {
 
             protocol.start();
             try {
-                await().atMost(Duration.ofMillis(SUSPECT_TIMEOUT_MS))
-                       .until(() -> !forPeer(SwimObservation.DepartedObserved.class, NODE_A).isEmpty());
+                time.until(() -> !forPeer(SwimObservation.DepartedObserved.class, NODE_A).isEmpty(), timeSpan(SUSPECT_TIMEOUT_MS).millis());
             } finally {
                 protocol.stop();
             }
 
-            assertThat(System.currentTimeMillis() - hintedAt).isLessThan(SUSPECT_TIMEOUT_MS);
+            assertThat(Time.millis() - hintedAt).isLessThan(SUSPECT_TIMEOUT_MS);
             assertThat(forPeer(SwimObservation.DepartedObserved.class, NODE_A))
                 .as("The link is down: the current link loss still corroborates the lone first-hand FAULTY")
                 .hasSize(1);
@@ -480,12 +477,9 @@ class SwimDeathPathCoConfirmationTest {
 
             protocol.start();
             try {
-                await().during(Duration.ofMillis(3_800))
-                       .atMost(Duration.ofSeconds(5))
-                       .until(() -> !listener.faultyCalls.contains(new FaultyCall(NODE_A, true)));
-                await().atMost(Duration.ofSeconds(15))
-                       .until(() -> listener.faultyCalls.contains(new FaultyCall(NODE_A, true))
-                                           && !forPeer(SwimObservation.UnknownObserved.class, NODE_A).isEmpty());
+                time.never(() -> listener.faultyCalls.contains(new FaultyCall(NODE_A, true)), timeSpan(3_800).millis());
+                time.until(() -> listener.faultyCalls.contains(new FaultyCall(NODE_A, true))
+                                           && !forPeer(SwimObservation.UnknownObserved.class, NODE_A).isEmpty(), timeSpan(15).seconds());
             } finally {
                 protocol.stop();
             }
@@ -532,8 +526,7 @@ class SwimDeathPathCoConfirmationTest {
 
             protocol.start();
             try {
-                await().atMost(Duration.ofSeconds(4))
-                       .until(() -> isAliveAfterAckingLatestProbe(NODE_A, ADDR_A));
+                time.until(() -> isAliveAfterAckingLatestProbe(NODE_A, ADDR_A), timeSpan(4).seconds());
             } finally {
                 protocol.stop();
             }
@@ -601,8 +594,7 @@ class SwimDeathPathCoConfirmationTest {
             seenHealthy(held, NODE_A, ADDR_A);
             held.start();
             try {
-                await().atMost(Duration.ofSeconds(10))
-                       .until(() -> warnings.stream().anyMatch(warning -> warning.subject().equals(NODE_A.id())));
+                time.until(() -> warnings.stream().anyMatch(warning -> warning.subject().equals(NODE_A.id())), timeSpan(10).seconds());
             } finally {
                 held.stop();
             }
