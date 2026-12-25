@@ -38,7 +38,6 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.PreviousVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.AetherValue.PreviousVersionValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.stream.SystemStreams;
@@ -260,7 +259,6 @@ class AutoRollbackOnAllInstancesFailedTest {
             basePort = freeBasePort(attempted);
             attempted.add(basePort);
             cluster = EmberCluster.emberCluster(NODES, basePort, basePort + MGMT_OFFSET, basePort + APP_OFFSET, prefix);
-            engineOverride().onPresent(cluster::withDeploymentEngine);
             var starting = cluster.start();
             var outcome = starting.await(LifecycleAwait.LIFECYCLE_BOUND).fold(Cause::message, _ -> "started");
 
@@ -324,12 +322,6 @@ class AutoRollbackOnAllInstancesFailedTest {
                                AetherValue.SliceObservedValue.class)
                      .filter(value -> value.state() == AetherValue.SliceObservedState.ACTIVE)
                      .isPresent();
-    }
-
-    /// The deployment engine this suite forces, over the global selector; none here, FSM2 in
-    /// [AutoRollbackOnAllInstancesFailedFsm2Test].
-    Option<DeploymentEngine> engineOverride() {
-        return Option.none();
     }
 
     private Option<String> committedClusterToml() {

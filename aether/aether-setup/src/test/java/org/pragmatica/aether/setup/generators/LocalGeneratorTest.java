@@ -18,6 +18,16 @@ import static org.assertj.core.api.Assertions.fail;
 
 
 class LocalGeneratorTest {
+    @Test
+    void generate_permissionChangeRefused_failsNamingTheScripts(@TempDir Path tempDir) {
+        RefusedPermissions.assertGenerationFails(new LocalGenerator(),
+                                                 AetherConfig.aetherConfig(Environment.LOCAL),
+                                                 tempDir,
+                                                 "start.sh",
+                                                 "stop.sh",
+                                                 "status.sh");
+    }
+
     /// #966 — the local `start.sh` launches real node JVMs, so it is a node launcher and carries
     /// `-XX:+ExitOnOutOfMemoryError` on the `java` token like every other one: a node that exhausts
     /// its heap must exit (code 3) rather than hang answering SWIM pings while holding its membership
