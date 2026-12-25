@@ -6,6 +6,7 @@ package org.pragmatica.aether.slice.kvstore;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 import io.netty.buffer.ByteBuf;
@@ -15,6 +16,7 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.ConsumerGroupKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.CursorKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.DeclaredLossKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.PartitionMetaKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamDefKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamHolderKey;
@@ -22,6 +24,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamNameIndexKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.ConsumerGroupValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.CursorValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.GroupKind;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamHolderValue;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
@@ -189,7 +192,8 @@ class StreamKeysFenceTest {
         var keys = List.<StructuredKey>of(PartitionMetaKey.partitionMetaKey(UID, 0).unwrap(),
                                           StreamDefKey.streamDefKey(UID),
                                           StreamNameIndexKey.streamNameIndexKey(ADDRESS),
-                                          ConsumerGroupKey.consumerGroupKey(UID, GROUP));
+                                          ConsumerGroupKey.consumerGroupKey(UID, GROUP),
+                                          lossKey());
 
         keys.forEach(key -> apply(new KVCommand.Put<>(key, declaredValue(key))));
 
@@ -202,12 +206,34 @@ class StreamKeysFenceTest {
         var keys = List.<StructuredKey>of(PartitionMetaKey.partitionMetaKey(UID, 0).unwrap(),
                                           StreamDefKey.streamDefKey(UID),
                                           StreamNameIndexKey.streamNameIndexKey(ADDRESS),
-                                          ConsumerGroupKey.consumerGroupKey(UID, GROUP));
+                                          ConsumerGroupKey.consumerGroupKey(UID, GROUP),
+                                          lossKey());
 
         keys.forEach(key -> assertThat(leaderWrite(key, declaredValue(key))).as(key.toString()).isTrue());
         keys.forEach(key -> apply(new KVCommand.Remove<StructuredKey>(key, Option.none())));
 
         assertThat(keys).as("a bare Remove of a leader-authorized key").allMatch(this::stored);
+    }
+
+    /// `ValueTypedKey` on `PartitionMetaKey`: without it a value of another type passes the table of legal steps unjudged, because the table is
+    /// asked through the value.
+    @Test
+    void leaderTransaction_ofAnotherValueType_underAPartitionMetaKey_isRefused() {
+        var key = PartitionMetaKey.partitionMetaKey(UID, 0).unwrap();
+
+        assertThat(leaderWrite(key, "leader")).as("over an absent key").isFalse();
+        assertThat(stored(key)).isFalse();
+        assertThat(leaderWrite(key, firstRow())).as("control: its own type").isTrue();
+    }
+
+    private static PartitionMetaValue firstRow() {
+        var node = StorageId.storageId("00000000-0000-0000-0000-000000000001").unwrap();
+
+        return PartitionMetaValue.partitionMetaValue(node, node, EPOCH, Set.of(node), Set.of(node), List.of(), Option.none(), 1, 1L);
+    }
+
+    private static DeclaredLossKey lossKey() {
+        return DeclaredLossKey.declaredLossKey(UID, 0, EPOCH).unwrap();
     }
 
     /// A value of the type the write rule table names for the key, so that a drop is not decided by the type.

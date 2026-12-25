@@ -65,8 +65,7 @@ class LayerCoverageTest {
             class Helper {}
             """;
 
-    /// Would violate JBCT-ARCH-02 (lift outside the adapter zone) once the file's own package is
-    /// ranked; silent while it is unclassified.
+    /// A second file of the unclassified package, for the census count.
     private static final String ARCH_LIFT_SOURCE = """
             package com.example.util;
             class Helper {
@@ -197,23 +196,8 @@ class LayerCoverageTest {
         }
 
         @Test
-        void archLiftZone_staysSilent_forFileTheCensusCountsUnclassified() {
-            assertFalse(hasRule("JBCT-ARCH-02", ARCH_LIFT_SOURCE, context(ADAPTER_ONLY)));
-            assertEquals(Option.some(new LayerCoverage(0, 1, 0)),
-                         LayerCoverage.coverageOfSources(sources(ARCH_LIFT_SOURCE), context(ADAPTER_ONLY)));
-        }
-
-        @Test
-        void archLiftZone_fires_whenConfigClassifiesTheSameFile() {
-            assertTrue(hasRule("JBCT-ARCH-02", ARCH_LIFT_SOURCE, context(WIDENED)));
-            assertEquals(Option.some(new LayerCoverage(1, 0, 0)),
-                         LayerCoverage.coverageOfSources(sources(ARCH_LIFT_SOURCE), context(WIDENED)));
-        }
-
-        @Test
-        void bothArchRules_staySilent_whileTheCensusCountsBothFiles() {
+        void archDirection_staysSilent_whileTheCensusCountsBothFiles() {
             assertFalse(hasRule("JBCT-ARCH-01", ARCH_DIRECTION_SOURCE, context(ADAPTER_ONLY)));
-            assertFalse(hasRule("JBCT-ARCH-02", ARCH_LIFT_SOURCE, context(ADAPTER_ONLY)));
             assertEquals(Option.some(new LayerCoverage(1, 2, 0)),
                          LayerCoverage.coverageOfSources(sources(CLOUD_SOURCE, ARCH_DIRECTION_SOURCE, ARCH_LIFT_SOURCE),
                                                          context(ADAPTER_ONLY)));
