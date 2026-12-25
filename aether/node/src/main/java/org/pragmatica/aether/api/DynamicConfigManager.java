@@ -298,9 +298,9 @@ public class DynamicConfigManager {
             if (!first) sb.append(",");
 
             sb.append("\"")
-              .append(escapeJson(entry.getKey()))
+              .append(JsonText.escape(entry.getKey()))
               .append("\":\"")
-              .append(escapeJson(redactIfSensitive(entry.getKey(),
+              .append(JsonText.escape(redactIfSensitive(entry.getKey(),
                                                    entry.getValue())))
               .append("\"");
             first = false;
@@ -309,20 +309,6 @@ public class DynamicConfigManager {
         sb.append("}");
 
         return sb.toString();
-    }
-
-    // RET-06: defensive null-coalescing when serializing a possibly-absent string field to JSON.
-    @SuppressWarnings("JBCT-RET-06")
-    private String escapeJson(String s) {
-        if (s == null) return "";
-
-        return s.replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t")
-                .replace("\b", "\\b")
-                .replace("\f", "\\f");
     }
 
     private static String redactIfSensitive(String key, String value) {
