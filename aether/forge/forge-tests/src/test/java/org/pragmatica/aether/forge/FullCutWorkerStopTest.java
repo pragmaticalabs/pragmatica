@@ -97,7 +97,8 @@ class FullCutWorkerStopTest {
         assertThat(delay).as("the fence fired within coreAbsence + ping interval + tick + margin of the cut")
                   .isLessThanOrEqualTo(FENCE_BOUND);
         awaitGone(id);
-        log.info("FULL-CUT-DRAIN work=none drainMs={}", Duration.ofNanos(System.nanoTime() - fencedAt).toMillis());
+        log.info("FULL-CUT-DRAIN work=none drainMs={}",
+                 Duration.ofNanos(System.nanoTime() - fencedAt).toMillis());
         assertNothingKeepsRunningOn(id);
     }
 
@@ -109,7 +110,8 @@ class FullCutWorkerStopTest {
         var worker = cluster.getNode(id.id()).unwrap();
         var events = worker.eventAggregator();
 
-        assertThat(worker.inFlightRequestTracker().tryEnter()).as("the worker accepted the request that never ends").isTrue();
+        assertThat(worker.inFlightRequestTracker().tryEnter()).as("the worker accepted the request that never ends")
+                  .isTrue();
         var cutAt = cutEveryLink(id);
 
         awaitFence(events);
@@ -119,7 +121,9 @@ class FullCutWorkerStopTest {
         var goneAt = System.nanoTime();
         var drain = Duration.ofNanos(goneAt - fencedAt);
 
-        log.info("FULL-CUT-DRAIN work=never-ending drainMs={} stopMs={}", drain.toMillis(), Duration.ofNanos(goneAt - cutAt).toMillis());
+        log.info("FULL-CUT-DRAIN work=never-ending drainMs={} stopMs={}",
+                 drain.toMillis(),
+                 Duration.ofNanos(goneAt - cutAt).toMillis());
         assertThat(drain).as("the request held the drain open").isGreaterThan(Duration.ofSeconds(3));
         assertThat(Duration.ofNanos(goneAt - cutAt)).as("stopped within coreAbsence + ping interval + tick + drain grace + margin of the cut")
                   .isLessThanOrEqualTo(FENCE_BOUND.plus(DRAIN_GRACE));
@@ -138,7 +142,8 @@ class FullCutWorkerStopTest {
         await().alias("the drain of the worker ended")
              .atMost(STOP_WAIT_TIMEOUT)
              .pollInterval(Duration.ofMillis(20))
-             .until(() -> cluster.getNode(id.id()).isEmpty());
+             .until(() -> cluster.getNode(id.id())
+                                 .isEmpty());
     }
 
     /// Admits two peer workers (a WORKERS_ONLY slice needs at least its minimum of 2 instances placeable), targets the echo

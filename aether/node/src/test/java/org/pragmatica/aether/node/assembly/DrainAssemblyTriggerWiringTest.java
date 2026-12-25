@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.assembly;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -49,6 +50,7 @@ import org.pragmatica.dht.DHTTopologyListener;
 import org.pragmatica.dht.DeparturePushReport;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.testing.Pause;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -156,14 +158,14 @@ class DrainAssemblyTriggerWiringTest {
     }
 
     @Test
-    void quorumLossIntent_withWorkThatNeverEnds_isStillDrainingPastTheShortGrace() throws InterruptedException {
+    void quorumLossIntent_withWorkThatNeverEnds_isStillDrainingPastTheShortGrace() {
         var fixture = new Fixture();
         var detector = Mockito.mock(QuorumLossDetector.class);
         var drain = fixture.quorumLossDrain(detector, Mockito.mock(ClusterSyncCollector.class));
 
         fixture.infrastructure.inFlightTrackerForDrain().enter();
         captured(detector).accept(new QuorumLossIntent(0L, 1, 2));
-        Thread.sleep(8_000L);
+        Pause.pause(Duration.ofSeconds(8));
 
         assertThat(fixture.infrastructure.drainProcedure().state()).isEqualTo(DrainProcedure.DrainState.DRAINING);
         assertThat(fixture.exits.get()).isZero();

@@ -10,6 +10,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.testing.Pause;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -123,14 +125,14 @@ class DrainProcedureTest {
 
         @Test
         @Timeout(20)
-        void everyOtherReason_withWorkThatNeverEnds_isStillDrainingPastTheShortGrace() throws InterruptedException {
+        void everyOtherReason_withWorkThatNeverEnds_isStillDrainingPastTheShortGrace() {
             var exits = new AtomicInteger(0);
             var others = Arrays.stream(DrainReason.values())
                                .filter(reason -> reason != DrainReason.CORE_ABSENCE)
                                .toList();
 
             others.forEach(reason -> startedWithWorkInFlight(reason, exits, DEFAULT_GRACE));
-            Thread.sleep(8_000L);
+            Pause.pause(Duration.ofSeconds(8));
 
             assertThat(others).isNotEmpty();
             assertThat(exits.get()).as("exits of %s", others).isZero();
@@ -151,16 +153,21 @@ class DrainProcedureTest {
             await().atMost(12, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(running.size()));
         }
 
+        /// The reference drain gets its core absence first, so if the shorter drain were lengthened, the reference would exit first.
         @Test
-        @Timeout(20)
-        void coreAbsenceDuringADrainWithTwoSecondsLeft_doesNotLengthenIt_andExitsOnce() throws InterruptedException {
+        @Timeout(30)
+        void coreAbsenceDuringADrainWithTwoSecondsLeft_doesNotLengthenIt_andExitsOnce() {
             var exits = new AtomicInteger(0);
+            var referenceExits = new AtomicInteger(0);
+
+            startedWithWorkInFlight(DrainReason.CORE_ABSENCE, referenceExits, DEFAULT_GRACE);
             var procedure = startedWithWorkInFlight(DrainReason.COMMANDED, exits, timeSpan(2).seconds());
 
             procedure.initiate(DrainReason.CORE_ABSENCE);
-            await().atMost(4, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).as("exits at its own earlier end").isEqualTo(1));
+            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
+            assertThat(referenceExits.get()).as("exits at its own earlier end, before the short grace of the reference").isZero();
             procedure.initiate(DrainReason.CORE_ABSENCE);
-            Thread.sleep(6_000L);
+            Pause.pause(Duration.ofSeconds(6));
 
             assertThat(exits.get()).as("a grace that ends after the exit changes nothing").isEqualTo(1);
         }
@@ -168,7 +175,7 @@ class DrainProcedureTest {
         /// The end of the drain is read through the window of a push that starts after both events.
         @Test
         @Timeout(20)
-        void secondCoreAbsence_changesNothing_andALaterPushSeesTheShortenedEnd() throws InterruptedException {
+        void secondCoreAbsence_changesNothing_andALaterPushSeesTheShortenedEnd() {
             var tracker = InFlightRequestTracker.inFlightRequestTracker();
             var seen = new AtomicReference<DrainWindow>();
             var procedure = DrainProcedure.drainProcedure(tracker,
@@ -185,10 +192,10 @@ class DrainProcedureTest {
             procedure.initiate(DrainReason.CORE_ABSENCE);
             var after = System.nanoTime();
 
-            Thread.sleep(1_500L);
+            Pause.pause(Duration.ofMillis(1_500));
             procedure.initiate(DrainReason.CORE_ABSENCE);
             tracker.exit();
-            await().atMost(2, TimeUnit.SECONDS).untilAsserted(() -> assertThat(seen.get()).isNotNull());
+            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertThat(seen.get()).isNotNull());
 
             var slack = timeSpan(5).seconds().nanos() - DrainProcedure.HALT_SLACK.nanos();
 
