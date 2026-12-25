@@ -198,7 +198,7 @@ The limits are cumulative per month, so a second release in the same month needs
 | `jbct/jbct-maven-plugin` | `org.pragmatica-lite:jbct-maven-plugin` | maven-plugin | publish | template build plugin: `format-check`, `lint`, `collect-slice-deps`, `package-slices`, `generate-blueprint`, `install-slices`, `verify-slice` |
 | `jbct/jbct-parser` | `org.pragmatica-lite:jbct-parser` | jar | skip | shaded into jbct-maven-plugin (owner T6) |
 | `jbct/jbct-platform` | `org.pragmatica-lite:jbct-platform` | jar | publish | compile/runtime dependency of jbct-maven-plugin and slice-processor |
-| `jbct/processor-inputs` | `org.pragmatica-lite:processor-inputs` | jar | publish | compile/runtime dependency of slice-processor and pg-codegen; also shaded into jbct-maven-plugin |
+| `jbct/processor-inputs` | `org.pragmatica-lite:processor-inputs` | jar | publish | compile/runtime dependency of slice-processor and pg-codegen; also shaded into jbct-maven-plugin, and used by terra/maven-plugin |
 | `jbct/slice-processor` | `org.pragmatica-lite:slice-processor` | jar | publish | template dependency (provided) and the compiler `annotationProcessorPaths` entry |
 | `jbct/slice-processor-tests` | `org.pragmatica-lite:slice-processor-tests` | jar | skip | build gate or build instrument; produces no consumer-facing artifact |
 | `port-bind-gate` | `org.pragmatica-lite:port-bind-gate` | jar | skip | build gate or build instrument; produces no consumer-facing artifact |

@@ -156,7 +156,7 @@ mvn clean compile
 
 **Error:**
 ```
-The generated code does not match the project files: orders: org/example/orders/routes.toml was changed. Run `mvn clean package`.
+The generated code does not match the project files: [orders: org/example/orders/routes.toml was changed]. Run `mvn clean package`.
 ```
 
 **Cause:** The annotation processors turn `routes.toml`, `routes-base.toml`, the topic durability in `resources.toml` and the
@@ -165,6 +165,10 @@ the class output still holds the code, and the route security, of the old conten
 
 **Fix:** Run `mvn clean package`. If the message says a file was removed but a build plugin generates it straight into
 `target/classes`, declare the directory it comes from as a `<resource>` of the project.
+
+**`no record of the files <slice> was generated from`** in this message means that an earlier `slice-processor` compiled the
+slice. After an upgrade, run `mvn clean package` once. If the message stays, the project still uses the earlier processor:
+`slice-processor` and `jbct-maven-plugin` must have the same version.
 
 ### "Circular dependency detected"
 
