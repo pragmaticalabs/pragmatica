@@ -33,8 +33,9 @@ import org.pragmatica.serialization.FrameworkCodecs;
 
 import org.junit.jupiter.api.Test;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #1723 F2: in production the state writer is asynchronous consensus and the reader is the COMMITTED registry, so a
 /// late response can land after a fire's UNKNOWN row was submitted but before it committed. Every other test applies
@@ -63,8 +64,12 @@ class ScheduledTaskManagerLateRaceTest {
                                                                 new ScheduledTaskManagerTest.TestLeaderManager(self));
 
         stub.unknownWithLateOutcome.set(true);
-        registry.onScheduledTaskPut(new ValuePut<>(new KVCommand.Put<>(ScheduledTaskKey.scheduledTaskKey("cache", artifact, method),
-                                                                       ScheduledTaskValue.intervalTask(self, "1s", ExecutionMode.ALL)),
+        registry.onScheduledTaskPut(new ValuePut<>(new KVCommand.Put<>(ScheduledTaskKey.scheduledTaskKey("cache",
+                                                                                                         artifact,
+                                                                                                         method),
+                                                                       ScheduledTaskValue.intervalTask(self,
+                                                                                                       "1s",
+                                                                                                       ExecutionMode.ALL)),
                                                    Option.none()));
         manager.onQuorumStateChange(ClusterStateNotification.active());
         var deadline = System.currentTimeMillis() + 6_000;
@@ -72,8 +77,8 @@ class ScheduledTaskManagerLateRaceTest {
         while (submitted.size() < 2 && System.currentTimeMillis() < deadline) {
             Thread.sleep(10);
         }
-        manager.stop();
 
+        manager.stop();
         assertThat(submitted).hasSizeGreaterThanOrEqualTo(2);
         assertThat(submitted.get(1).fireSeq()).as("fire 2 follows fire 1").isEqualTo(2);
         assertThat(submitted.get(1).completionTimeouts()).as("both timeouts are counted").isEqualTo(2);
@@ -98,15 +103,19 @@ class ScheduledTaskManagerLateRaceTest {
             }
         };
         var manager = (ScheduledTaskManager.ScheduledTaskManagerAdapter) ScheduledTaskManager.scheduledTaskManager(registry,
-                                                                                                                  stub,
-                                                                                                                  self,
-                                                                                                                  writer,
-                                                                                                                  k -> Option.option(committed.get(k)),
-                                                                                                                  new ScheduledTaskManagerTest.TestLeaderManager(self));
+                                                                                                                   stub,
+                                                                                                                   self,
+                                                                                                                   writer,
+                                                                                                                   k -> Option.option(committed.get(k)),
+                                                                                                                   new ScheduledTaskManagerTest.TestLeaderManager(self));
 
         stub.unknownWithLateOutcome.set(true);
-        registry.onScheduledTaskPut(new ValuePut<>(new KVCommand.Put<>(ScheduledTaskKey.scheduledTaskKey("cache", artifact, method),
-                                                                       ScheduledTaskValue.intervalTask(self, "1s", ExecutionMode.ALL)),
+        registry.onScheduledTaskPut(new ValuePut<>(new KVCommand.Put<>(ScheduledTaskKey.scheduledTaskKey("cache",
+                                                                                                         artifact,
+                                                                                                         method),
+                                                                       ScheduledTaskValue.intervalTask(self,
+                                                                                                       "1s",
+                                                                                                       ExecutionMode.ALL)),
                                                    Option.none()));
         manager.onQuorumStateChange(ClusterStateNotification.active());
         var deadline = System.currentTimeMillis() + 6_000;
@@ -114,15 +123,15 @@ class ScheduledTaskManagerLateRaceTest {
         while (submitted.isEmpty() && System.currentTimeMillis() < deadline) {
             Thread.sleep(10);
         }
+
         manager.stop();
-
         assertThat(submitted).isNotEmpty();
-        assertThat(manager.currentRowFor(key).or((ScheduledTaskStateValue) null)).as("the commit lags: the submitted row is what decisions build on").isEqualTo(submitted.getLast());
+        assertThat(manager.currentRowFor(key).or((ScheduledTaskStateValue) null)).as("the commit lags: the submitted row is what decisions build on")
+                  .isEqualTo(submitted.getLast());
         assertThat(manager.submittedRowCount()).as("kept while the commit lags").isEqualTo(1);
-
         committed.put(key, submitted.getLast());
-
-        assertThat(manager.currentRowFor(key).or((ScheduledTaskStateValue) null)).as("caught up: the committed row").isEqualTo(submitted.getLast());
+        assertThat(manager.currentRowFor(key).or((ScheduledTaskStateValue) null)).as("caught up: the committed row")
+                  .isEqualTo(submitted.getLast());
         assertThat(manager.submittedRowCount()).as("the entry is gone once the commit caught up").isZero();
     }
 
@@ -149,7 +158,8 @@ class ScheduledTaskManagerLateRaceTest {
                     stub.unknownWithLateOutcome.set(false);
                     stub.setCompletionFailure(Option.some(boom));
                 } else if (submitted.size() == 2) {
-                    stub.lateOutcomes.getFirst().succeed(Unit.unit());
+                    stub.lateOutcomes.getFirst()
+                                     .succeed(Unit.unit());
                 }
             }
         };
@@ -161,8 +171,12 @@ class ScheduledTaskManagerLateRaceTest {
                                                                 new ScheduledTaskManagerTest.TestLeaderManager(self));
 
         stub.unknownWithLateOutcome.set(true);
-        registry.onScheduledTaskPut(new ValuePut<>(new KVCommand.Put<>(ScheduledTaskKey.scheduledTaskKey("cache", artifact, method),
-                                                                       ScheduledTaskValue.intervalTask(self, "1s", ExecutionMode.ALL)),
+        registry.onScheduledTaskPut(new ValuePut<>(new KVCommand.Put<>(ScheduledTaskKey.scheduledTaskKey("cache",
+                                                                                                         artifact,
+                                                                                                         method),
+                                                                       ScheduledTaskValue.intervalTask(self,
+                                                                                                       "1s",
+                                                                                                       ExecutionMode.ALL)),
                                                    Option.none()));
         manager.onQuorumStateChange(ClusterStateNotification.active());
         var deadline = System.currentTimeMillis() + 6_000;
@@ -170,15 +184,17 @@ class ScheduledTaskManagerLateRaceTest {
         while (submitted.size() < 3 && System.currentTimeMillis() < deadline) {
             Thread.sleep(10);
         }
-        manager.stop();
 
-        assertThat(submitted).as("premise: fire 1 UNKNOWN, fire 2 FAILURE, the resolution").hasSizeGreaterThanOrEqualTo(3);
+        manager.stop();
+        assertThat(submitted).as("premise: fire 1 UNKNOWN, fire 2 FAILURE, the resolution")
+                  .hasSizeGreaterThanOrEqualTo(3);
         var fire2 = submitted.get(1);
         var resolved = submitted.get(2);
 
         assertThat(fire2.lastOutcome()).as("premise: fire 2 failed").isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
         assertThat(resolved.fireSeq()).as("the sequence never goes backwards").isGreaterThanOrEqualTo(fire2.fireSeq());
-        assertThat(resolved.lastOutcome()).as("the newer fire's FAILURE stands").isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
+        assertThat(resolved.lastOutcome()).as("the newer fire's FAILURE stands")
+                  .isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
         assertThat(resolved.consecutiveFailures()).as("its streak is not reset").isEqualTo(fire2.consecutiveFailures());
         assertThat(resolved.lateResolutions()).as("fire 1 is still counted as answered").isEqualTo(1);
     }
@@ -197,14 +213,26 @@ class ScheduledTaskManagerLateRaceTest {
         var committed = new ConcurrentHashMap<ScheduledTaskStateKey, ScheduledTaskStateValue>();
 
         committed.put(key,
-                      new ScheduledTaskStateValue(0, 0, 0, 3, "", 0, 0, ScheduledTaskStateValue.OUTCOME_UNKNOWN, 5, 100L, 1, 0));
+                      new ScheduledTaskStateValue(0,
+                                                  0,
+                                                  0,
+                                                  3,
+                                                  "",
+                                                  0,
+                                                  0,
+                                                  ScheduledTaskStateValue.OUTCOME_UNKNOWN,
+                                                  5,
+                                                  100L,
+                                                  1,
+                                                  0));
         var submitted = new CopyOnWriteArrayList<ScheduledTaskStateValue>();
         Consumer<KVCommand<AetherKey>> writer = command -> {
             if (command instanceof KVCommand.Put<AetherKey, ?> put && put.value() instanceof ScheduledTaskStateValue value) {
                 submitted.add(value);
                 if (submitted.size() == 1) {
                     // the callee's response arrives just after the timeout, before this Put commits
-                    stub.lateOutcomes.getLast().succeed(Unit.unit());
+                    stub.lateOutcomes.getLast()
+                                     .succeed(Unit.unit());
                 }
             }
         };
@@ -216,8 +244,12 @@ class ScheduledTaskManagerLateRaceTest {
                                                                 new ScheduledTaskManagerTest.TestLeaderManager(self));
 
         stub.unknownWithLateOutcome.set(true);
-        registry.onScheduledTaskPut(new ValuePut<>(new KVCommand.Put<>(ScheduledTaskKey.scheduledTaskKey("cache", artifact, method),
-                                                                       ScheduledTaskValue.intervalTask(self, "1s", ExecutionMode.ALL)),
+        registry.onScheduledTaskPut(new ValuePut<>(new KVCommand.Put<>(ScheduledTaskKey.scheduledTaskKey("cache",
+                                                                                                         artifact,
+                                                                                                         method),
+                                                                       ScheduledTaskValue.intervalTask(self,
+                                                                                                       "1s",
+                                                                                                       ExecutionMode.ALL)),
                                                    Option.none()));
         manager.onQuorumStateChange(ClusterStateNotification.active());
         var deadline = System.currentTimeMillis() + 5_000;
@@ -225,8 +257,8 @@ class ScheduledTaskManagerLateRaceTest {
         while (submitted.size() < 2 && System.currentTimeMillis() < deadline) {
             Thread.sleep(10);
         }
-        manager.stop();
 
+        manager.stop();
         assertThat(submitted).as("premise: the UNKNOWN row, then the resolution").hasSizeGreaterThanOrEqualTo(2);
         var unknown = submitted.get(0);
         var resolved = submitted.get(1);
@@ -234,7 +266,8 @@ class ScheduledTaskManagerLateRaceTest {
         assertThat(unknown.fireSeq()).as("premise: fire 6").isEqualTo(6);
         assertThat(unknown.completionTimeouts()).as("premise: fires 5 and 6 timed out").isEqualTo(2);
         assertThat(resolved.fireSeq()).as("the sequence never goes backwards").isEqualTo(6);
-        assertThat(resolved.completionTimeouts()).as("fire 6's timeout is kept: the row is built on the UNKNOWN row it wrote").isEqualTo(2);
+        assertThat(resolved.completionTimeouts()).as("fire 6's timeout is kept: the row is built on the UNKNOWN row it wrote")
+                  .isEqualTo(2);
         assertThat(resolved.lateResolutions()).as("only fire 6 is resolved").isEqualTo(1);
         assertThat(resolved.totalExecutions()).as("fire 6 was an execution").isEqualTo(4);
         assertThat(resolved.lastOutcome()).as("fire 6 is the newest").isEqualTo(ScheduledTaskStateValue.OUTCOME_SUCCESS);
@@ -269,11 +302,11 @@ class ScheduledTaskManagerLateRaceTest {
 
         oldStub.unknownWithLateOutcome.set(true);
         startSingleModeTask(oldRegistry, oldLeader, taskKey, oldNode);
-        awaitUntil(() -> applier.getTyped(stateKey, ScheduledTaskStateValue.class).isPresent());
+        awaitUntil(() -> applier.getTyped(stateKey, ScheduledTaskStateValue.class)
+                                .isPresent());
         oldLeader.stop();
         oldStub.lateOutcomes.getFirst().succeed(Unit.unit());
         awaitUntil(() -> !heldLate.isEmpty());
-
         var newStub = new ScheduledTaskManagerTest.StubSliceInvoker(new CopyOnWriteArrayList<>(), Option.none());
         var newRegistry = ScheduledTaskRegistry.scheduledTaskRegistry();
         var newLeader = singleModeManager(newRegistry, newStub, newNode, store::write, applier, store);
@@ -284,33 +317,31 @@ class ScheduledTaskManagerLateRaceTest {
                                 .map(row -> row.fireSeq() == 2)
                                 .or(false));
         newLeader.stop();
-
         var newer = applier.getTyped(stateKey, ScheduledTaskStateValue.class).unwrap();
         var newerClaim = applier.getTyped(claimKey, ScheduledTaskClaimValue.class).unwrap();
 
-        assertThat(newer.lastOutcome()).as("premise: the newer fire failed").isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
+        assertThat(newer.lastOutcome()).as("premise: the newer fire failed")
+                  .isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
         assertThat(newerClaim.holder()).as("premise: the new leader acquired the claim").isEqualTo(newNode);
-
         store.write(heldLate.getFirst());
-
         var after = applier.getTyped(stateKey, ScheduledTaskStateValue.class).unwrap();
 
         assertThat(applier.getTyped(claimKey, ScheduledTaskClaimValue.class).unwrap()).isEqualTo(newerClaim);
         assertThat(after).as("fireSeq, outcome, streak, message, timeouts, executions, late resolutions")
-                         .extracting(ScheduledTaskStateValue::fireSeq,
-                                     ScheduledTaskStateValue::lastOutcome,
-                                     ScheduledTaskStateValue::consecutiveFailures,
-                                     ScheduledTaskStateValue::lastFailureMessage,
-                                     ScheduledTaskStateValue::completionTimeouts,
-                                     ScheduledTaskStateValue::totalExecutions,
-                                     ScheduledTaskStateValue::lateResolutions)
-                         .containsExactly(newer.fireSeq(),
-                                          newer.lastOutcome(),
-                                          newer.consecutiveFailures(),
-                                          newer.lastFailureMessage(),
-                                          newer.completionTimeouts(),
-                                          newer.totalExecutions() + 1,
-                                          newer.lateResolutions() + 1);
+                  .extracting(ScheduledTaskStateValue::fireSeq,
+                              ScheduledTaskStateValue::lastOutcome,
+                              ScheduledTaskStateValue::consecutiveFailures,
+                              ScheduledTaskStateValue::lastFailureMessage,
+                              ScheduledTaskStateValue::completionTimeouts,
+                              ScheduledTaskStateValue::totalExecutions,
+                              ScheduledTaskStateValue::lateResolutions)
+                  .containsExactly(newer.fireSeq(),
+                                   newer.lastOutcome(),
+                                   newer.consecutiveFailures(),
+                                   newer.lastFailureMessage(),
+                                   newer.completionTimeouts(),
+                                   newer.totalExecutions() + 1,
+                                   newer.lateResolutions() + 1);
     }
 
     private static boolean isLateResolution(KVCommand<AetherKey> command) {
@@ -325,12 +356,16 @@ class ScheduledTaskManagerLateRaceTest {
                                                           Consumer<KVCommand<AetherKey>> writer,
                                                           KVStore<AetherKey, AetherValue> applier,
                                                           ScheduledClaimStore store) {
+        var leaderManager = new ScheduledTaskManagerTest.TestLeaderManager(self);
+
+        leaderManager.setLeader(true);
+
         return ScheduledTaskManager.scheduledTaskManager(registry,
                                                          invoker,
                                                          self,
                                                          writer,
                                                          key -> applier.getTyped(key, ScheduledTaskStateValue.class),
-                                                         new ScheduledTaskManagerTest.TestLeaderManager(self),
+                                                         leaderManager,
                                                          timeSpan(30).seconds(),
                                                          ScheduledFireObserver.NONE,
                                                          store);
@@ -355,6 +390,7 @@ class ScheduledTaskManagerLateRaceTest {
         while (!condition.getAsBoolean() && System.currentTimeMillis() < deadline) {
             Thread.sleep(10);
         }
+
         assertThat(condition.getAsBoolean()).as("premise reached in time").isTrue();
     }
 }
