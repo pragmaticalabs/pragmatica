@@ -109,10 +109,14 @@ Status mapping is provider-specific:
 
 | Provider | PROVISIONING | RUNNING | STOPPING | TERMINATED |
 |----------|-------------|---------|----------|------------|
-| Hetzner | initializing, starting | running | stopping, off | deleted |
-| AWS EC2 | pending | running | stopping, stopped | shutting-down, terminated |
-| GCP | PROVISIONING, STAGING | RUNNING | STOPPING, SUSPENDED | TERMINATED |
+| Hetzner | initializing, starting | running | stopping, off, deleting | — |
+| AWS EC2 | pending | running | shutting-down, stopping, stopped | terminated |
+| GCP | PROVISIONING, STAGING | RUNNING | STOPPING, SUSPENDED, TERMINATED | — |
 | Azure | VM starting, Provisioning | VM running | VM deallocated, VM stopped | — |
+
+Only TERMINATED (or a provider that no longer knows the instance) returns the capacity slot of a recorded instance (#4478): a machine that is
+still stopping may run again, or still be running. A termination that is not confirmed within about 2 minutes raises an operator warning, which
+closes when a later check (about every 5 minutes) finds the machine gone.
 
 ### LoadBalancerProvider
 

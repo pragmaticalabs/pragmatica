@@ -1149,8 +1149,9 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                                                                                                               .isPresent()));
     }
 
-    /// The release of an OBSERVED reservation of a node the operator started. It records no instance, so there is nothing to read by id and #2146 does not
-    /// apply to it. A reservation with a provider binding is never released here.
+    /// The operator's clear of an OBSERVED reservation of a node the operator started ([#releaseCleared]). It records no instance, so there is nothing to
+    /// read by id and #2146 does not apply to it. A listing never releases it, an empty one included (#4478). A reservation with a provider binding is never
+    /// released here.
     private Promise<Unit> releaseExternalHold(NodeId node, SourceName source, String binding) {
         return release(node,
                        heldReservation(node, source, binding, CapacityReservationPhase.OBSERVED).filter(value -> isExternalBinding(value.sourceBinding())));
@@ -1258,20 +1259,15 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
         }
 
         var settled = instances.isEmpty()
-                      ? releaseEmpty(node, source, binding, instances)
+                      ? releaseUnlisted(node, source, binding, instances)
                       : observeBound(instances, source, binding);
 
         return settled.map(_ -> instances);
     }
 
-    private Promise<Unit> releaseEmpty(NodeId node, SourceName source, String binding, List<InstanceInfo> listing) {
-        return isExternalBinding(binding)
-               ? releaseExternalHold(node, source, binding)
-               : releaseUnlisted(node, source, binding, listing);
-    }
-
     /// The labels list nothing for the node: its recorded instance is read by id, and the slot is returned only on an [AbsenceProof] (#2146).
-    /// A node that is listed is not asked about, and a reservation with no recorded instance cannot be proven gone: both are kept.
+    /// A node that is listed is not asked about, and a reservation with no recorded instance (an external node's among them) cannot be proven gone: both are
+    /// kept (#4478).
     private Promise<Unit> releaseUnlisted(NodeId node, SourceName source, String binding, List<InstanceInfo> listing) {
         return heldReservation(node, source, binding, CapacityReservationPhase.OBSERVED).filter(_ -> listing.isEmpty())
                               .flatMap(CapacityReservationValue::instanceId)
