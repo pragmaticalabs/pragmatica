@@ -247,24 +247,24 @@ class CrossBlueprintDependencyTest {
         assertThat(h.warns("blueprint-rejected")).hasSize(1);
     }
 
-    /// No target is committed, so the apply that opened first decides, in both directions. Red when: the owner depends on the order in which
+    /// No target is committed, so the publish order decides, in both directions. Red when: the owner depends on the order in which
     /// the stored blueprints are read.
     @Test
-    void newLeader_withNoTargetCommitted_givesTheSliceToTheApplyOpenedFirst() throws IOException {
+    void newLeader_withNoTargetCommitted_givesTheSliceToTheFirstInPublishOrder() throws IOException {
         emptyCluster();
         changeLeader(() -> {
-            storeOpen(payments("attempt-p"), 2L);
-            storeOpen(shop("attempt-s", Set.of()), 1L);
+            storeOpen(publishedAt(payments("attempt-p"), 2L), 2L);
+            storeOpen(publishedAt(shop("attempt-s", Set.of()), 1L), 1L);
         });
-        assertThat(ownerOf(ORDERS)).as("the shop opened first").isEqualTo(Option.some(blueprintId(SHOP)));
+        assertThat(ownerOf(ORDERS)).as("the shop published first").isEqualTo(Option.some(blueprintId(SHOP)));
         assertThat(targetOf(BILLING)).isEqualTo(Option.none());
 
         emptyCluster();
         changeLeader(() -> {
-            storeOpen(shop("attempt-s", Set.of()), 2L);
-            storeOpen(payments("attempt-p"), 1L);
+            storeOpen(publishedAt(shop("attempt-s", Set.of()), 2L), 2L);
+            storeOpen(publishedAt(payments("attempt-p"), 1L), 1L);
         });
-        assertThat(ownerOf(ORDERS)).as("payments opened first").isEqualTo(Option.some(blueprintId(PAYMENTS)));
+        assertThat(ownerOf(ORDERS)).as("payments published first").isEqualTo(Option.some(blueprintId(PAYMENTS)));
         assertThat(targetOf(BILLING)).isEqualTo(Option.some(BILLING.version()));
     }
 
@@ -532,7 +532,7 @@ class CrossBlueprintDependencyTest {
             h.seed(new AppBlueprintKey(blueprintId(SHOP)),
                    blueprint(SHOP, false, "attempt-s", slice(stock, 3, 2, Set.of()), slice(ORDERS, 3, 2, Set.of())));
             h.seed(new DeploymentOutcomeKey(blueprintId(SHOP)), DeploymentOutcomeValue.succeeded(h.wallMs, 2L, "attempt-s"));
-            h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
+            h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), publishedAt(payments("attempt-p"), 2L));
             h.seed(new DeploymentOutcomeKey(blueprintId(PAYMENTS)),
                    DeploymentOutcomeValue.failed(List.of(BILLING.asString()), "apply-deadline-exceeded", h.wallMs, 2L, "attempt-p"));
         });
@@ -673,7 +673,7 @@ class CrossBlueprintDependencyTest {
                       Set.of(),
                       () -> {
                           storeOpen(shop("attempt-s", Set.of()), h.wallMs);
-                          h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), payments("attempt-p"));
+                          h.seed(new AppBlueprintKey(blueprintId(PAYMENTS)), publishedAt(payments("attempt-p"), 2L));
                       },
                       120);
         assertThat(Blueprints.isRefused(h.model(), blueprintId(SHOP))).as("shop refused").isFalse();
