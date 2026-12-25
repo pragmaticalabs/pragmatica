@@ -848,14 +848,14 @@ class DrainProcedureTest {
         }
 
         @Test
-        void aCommandedDrain_haltsOnlyOnceItsReportWasAnswered() throws InterruptedException {
+        void aCommandedDrain_haltsOnlyOnceItsReportWasAnswered() {
             var procedure = procedure(timeSpan(60).seconds());
 
             procedure.initiate(DrainReason.COMMANDED);
             await().atMost(Duration.ofSeconds(10)).until(() -> settled.get() == 1);
-            Thread.sleep(300);
-
-            assertThat(exits.get()).isZero();
+            await().during(Duration.ofMillis(300))
+                   .atMost(Duration.ofSeconds(10))
+                   .until(() -> exits.get() == 0);
 
             procedure.onSettledReportAnswered();
 
