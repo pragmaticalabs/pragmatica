@@ -257,7 +257,8 @@ class NodeReplacementEnvTest {
         states.put(OLD, "Dead");
         passes(3);
 
-        assertThat(committedRecord().reason()).isEmpty();
+        assertThat(committedAt(0).phase()).isEqualTo(NodeReplacementPhase.RETIRING_OLD);
+        assertThat(committedAt(0).reason()).isEmpty();
         verifyDeleted();
     }
 
