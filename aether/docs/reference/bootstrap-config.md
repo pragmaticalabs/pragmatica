@@ -406,14 +406,26 @@ quorums capped at the ring size. Unlike a stream, the DHT applies a changed valu
   retryable `NotCaughtUp`, never "absent". This includes a value written at the old quorum by a node that had not
   applied the change yet
   [verified: integrations/dht/src/test/java/org/pragmatica/dht/DHTReplicationChangeTest.java, in-JVM].
-  A partition that is catching up refuses reads until it has caught up, and the catch-up runs twice per change.
+- **Reads are refused during the change:** once a node applies the new factors it refuses every read with a retryable
+  `NotCaughtUp`. A key reads again once enough of its replicas have finished catch-up; a replica finishes a partition
+  when every node it copies that partition from has answered or is known dead. Catch-up runs twice per change, so a key
+  that reads again can be refused once more.
+  Measured in one process (5 nodes, in-memory storage, no network, no consensus delay, one run per case), from the
+  applied change: with about 100 MB stored, every probed key read again within 0.7 s (3/2 to 3/3) and 1.4 s (3/2 to
+  5/3); with an empty store, within 0.6 s. These include the wait for the next 1 s catch-up round. Not measured on a real
+  cluster [verified: DHTReplicationChangeTest fixtures, temporary measurement, not committed].
+- **Operator procedure:** change the factors only when all nodes are healthy, at a quiet time and with no deployment
+  running. If `DHT_REPLICATION_UNSETTLED` appears and names a node that does not answer, stop that node.
 - **Liveness cost:** a member that never reports keeps the change unsettled. Reads then stay at the stricter
   transitional quorum: they fail sooner when replicas are down, but they never return a false "absent". A member stops
   being waited for once the leader's membership view holds it `Dead`. During the change, a put from a writer that has
   not applied it yet is refused (retryable) by replicas that have.
 - **Operator event:** a change still unsettled after 5 minutes emits `DHT_REPLICATION_UNSETTLED` (WARNING). When it
   settles, or a newer change replaces it, `DHT_REPLICATION_SETTLED` (INFO) follows. Each is published at most once: it
-  is missed if the cluster-events owner cannot publish at that moment. See the management API event list.
+  is missed if the cluster-events owner cannot publish at that moment. See the management API event list. The reason of
+  the warning ends with `; <node> has no catch-up answer from [<nodes>]` when the publishing node has waited out a
+  catch-up round without an answer. It names only what that node sees: a silent node that the publisher does not copy
+  from, and a silent worker that reports nothing, are not named, and the reason may name no node at all.
 
 Idempotency's dedup records live in this replicated DHT; only the cache uses `[cache]`. A node refuses DHT operations
 (retryable `ReplicationUnresolved`) until it
