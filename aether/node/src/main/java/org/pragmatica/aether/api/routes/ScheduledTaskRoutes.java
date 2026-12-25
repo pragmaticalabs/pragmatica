@@ -401,12 +401,12 @@ public final class ScheduledTaskRoutes implements RouteSource {
                                     ScheduledTaskStateValue written,
                                     UnaryOperator<ScheduledTaskStateValue> resolution) {
         var node = nodeSupplier.get();
-        // FER: a late answer that cannot be recorded is dropped with a warning; only the old fire's counters stay
-        // incomplete, and nothing newer is lost.
+        // FER: a late answer that cannot be recorded is dropped with a warning; the old fire's counters stay incomplete
+        // and, if it is still the newest fire, its outcome stays UNKNOWN.
         ScheduledClaimStore.scheduledClaimStore(node.kvStore(),
                                                 node::apply)
                            .resolveLate(stateKey, written, resolution)
-                           .onFailure(cause -> log.warn("Injected fire {} late answer not recorded, counters incomplete: {}",
+                           .onFailure(cause -> log.warn("Injected fire {} late answer may not be recorded, counters may be incomplete: {}",
                                                         stateKey,
                                                         cause.message()));
     }

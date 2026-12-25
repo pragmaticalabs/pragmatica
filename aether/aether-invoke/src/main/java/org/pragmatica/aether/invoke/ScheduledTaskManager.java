@@ -382,7 +382,7 @@ public interface ScheduledTaskManager {
         }
 
         /// The newer, by `fireSeq`, of the committed row and the last row this manager submitted (the submitted one on a
-        /// tie: it carries every write this manager has made since).
+        /// tie, unless the committed one carries a late answer it lacks: see [#caughtUp]).
         Option<ScheduledTaskStateValue> currentRow(ScheduledTaskStateKey key) {
             var committed = stateReader.apply(key);
             var mine = Option.option(submitted.get(key));
@@ -396,11 +396,18 @@ public interface ScheduledTaskManager {
                              Option::some);
         }
 
-        /// The commit has caught up with what this manager submitted: the committed row IS it, or a newer fire's. The
-        /// entry has nothing left to protect and is dropped, so the map stays as small as the writes in flight.
+        /// The commit has caught up with what this manager submitted: the committed row IS it, a newer fire's, or the same
+        /// fire's with more late answers. A late answer is written past `submitted`, so a remembered row lacking it is stale
+        /// even when the submission of that write reported failure and [#committedLate] never ran. The entry has nothing
+        /// left to protect and is dropped, so the map stays as small as the writes in flight.
         private static boolean caughtUp(ScheduledTaskStateValue own, Option<ScheduledTaskStateValue> committed) {
-            return committed.map(row -> row.equals(own) || row.fireSeq() > own.fireSeq())
+            return committed.map(row -> row.equals(own) || supersedes(row, own))
                             .or(false);
+        }
+
+        private static boolean supersedes(ScheduledTaskStateValue row, ScheduledTaskStateValue own) {
+            return row.fireSeq() > own.fireSeq()
+                   || row.fireSeq() == own.fireSeq() && row.lateResolutions() > own.lateResolutions();
         }
 
         /// One fire in flight: when it started, whether the operator was told a tick was skipped for it, and how it ended.
@@ -1081,8 +1088,10 @@ public interface ScheduledTaskManager {
         /// the applier refuses one made after a newer acquisition is committed, so a superseded fire cannot overwrite the
         /// row of the fire that replaced it (#1155). The late resolution of an UNKNOWN outcome ([#resolveLate]) is not bound,
         /// on purpose: it normally arrives after the claim has moved on. It is a compare-and-set on the committed row instead
-        /// ([ScheduledClaimStore#resolveLate]). Accepted limit: a later normal write by the new leader built on the
-        /// pre-late-answer row may drop the old fire's counters; nothing newer is lost.
+        /// ([ScheduledClaimStore#resolveLate]). Accepted limit: any ordinary write built on the row from before the late
+        /// answer and still in flight (a skipped tick, the next fire, an injected fire, also from the same leader) may drop
+        /// the answered fire's counters and, while it is the newest fire, its outcome, until the next completed run. It
+        /// affects status and events only; no start depends on it.
         private static void writeSuccessState(Context ctx,
                                               ScheduledTask task,
                                               Option<String> holder,
@@ -1147,10 +1156,10 @@ public interface ScheduledTaskManager {
                                         UnaryOperator<ScheduledTaskStateValue> resolution) {
             var key = stateKeyFor(ctx, task);
             // FER: a late answer that cannot be recorded is dropped with a warning. It is not retried past the store's own
-            // rounds: only the old fire's counters stay incomplete, and nothing newer is lost.
+            // rounds: the old fire's counters stay incomplete and, if it is still the newest fire, its outcome stays UNKNOWN.
             ctx.claimStore.resolveLate(key, written, resolution)
                           .onSuccess(applied -> applied.onPresent(row -> lateRecorded(ctx, task, key, row)))
-                          .onFailure(cause -> log.warn("Scheduled task {}.{} late answer not recorded, counters incomplete: {}",
+                          .onFailure(cause -> log.warn("Scheduled task {}.{} late answer may not be recorded, counters may be incomplete: {}",
                                                        task.configSection(),
                                                        task.methodName().name(),
                                                        cause.message()));

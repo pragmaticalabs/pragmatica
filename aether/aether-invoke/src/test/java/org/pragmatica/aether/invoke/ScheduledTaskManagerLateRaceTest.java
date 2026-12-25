@@ -34,6 +34,7 @@ import org.pragmatica.consensus.StateMachine.Batch;
 import org.pragmatica.consensus.leader.LeaderNotification;
 import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -51,6 +52,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// late response can land after a fire's UNKNOWN row was submitted but before it committed. Every other test applies
 /// writes synchronously and cannot see that window. Here commits are deferred and the response wins the race.
 class ScheduledTaskManagerLateRaceTest {
+    private static final Cause LATE_WRITE_TIMED_OUT = () -> "submission timed out";
     /// Commits never land during the test: every fire's prior must still include the rows this manager already submitted,
     /// or the second fire reuses the first fire's sequence (and so its event ids) and loses its timeout count.
     @Test
@@ -146,9 +148,9 @@ class ScheduledTaskManagerLateRaceTest {
     }
 
     /// F2b: fire 1 times out and its UNKNOWN commits; fire 2 FAILS and its row is submitted but not yet committed; then
-    /// fire 1's late success arrives. The committed row still says "fire 1 is the newest", but this manager has already
-    /// submitted fire 2's row: the resolution must build on THAT (the newer, by sequence), so fire 2's failure is not
-    /// overwritten with fire 1's success and the sequence does not go from 2 back to 1.
+    /// fire 1's late success arrives. The resolution is a compare-and-set on the COMMITTED row, and the store applies the
+    /// in-flight write first, as consensus does: the answer lands on fire 2's row, so fire 2's failure is not overwritten
+    /// with fire 1's success and the sequence does not go from 2 back to 1.
     @Test
     void olderFireLateAnswer_whileTheNewerFiresRowIsInFlight_neverOverwritesIt() throws Exception {
         var registry = ScheduledTaskRegistry.scheduledTaskRegistry();
@@ -165,7 +167,7 @@ class ScheduledTaskManagerLateRaceTest {
                                                                     committed,
                                                                     () -> inFlight.forEach(row -> committed.put(key, row)),
                                                                     submitted::add);
-        org.pragmatica.lang.Cause boom = () -> "fire 2 failed";
+        Cause boom = () -> "fire 2 failed";
         Consumer<KVCommand<AetherKey>> writer = command -> {
             if (command instanceof KVCommand.Put<AetherKey, ?> put && put.value() instanceof ScheduledTaskStateValue value) {
                 submitted.add(value);
@@ -347,11 +349,13 @@ class ScheduledTaskManagerLateRaceTest {
         var newRegistry = ScheduledTaskRegistry.scheduledTaskRegistry();
         var newLeader = singleModeManager(newRegistry, newStub, newNode, store::write, applier, store);
 
+        var seqAtStop = applier.getTyped(stateKey, ScheduledTaskStateValue.class).unwrap().fireSeq();
+
         commitLeader(applier, newNode, 2);
         newStub.setCompletionFailure(Option.some(() -> "newer fire failed"));
         startSingleModeTask(newRegistry, newLeader, taskKey, newNode);
         awaitUntil(() -> applier.getTyped(stateKey, ScheduledTaskStateValue.class)
-                                .map(row -> row.fireSeq() == 2)
+                                .map(row -> row.fireSeq() > seqAtStop)
                                 .or(false));
         newLeader.stop();
         var newer = applier.getTyped(stateKey, ScheduledTaskStateValue.class).unwrap();
@@ -423,6 +427,105 @@ class ScheduledTaskManagerLateRaceTest {
         assertThat(outcome.isFailure()).as("given up").isTrue();
         assertThat(swaps.get()).isEqualTo(ScheduledClaimStore.LATE_ROUNDS);
         assertThat(accepted).isEmpty();
+    }
+
+    /// The newer row can carry the LOWER number (its writer saw neither of the older fire's UNKNOWNs): it is still the
+    /// base, because it started later.
+    @Test
+    void resolutionBase_ofALaterRowCarryingALowerNumber_isTheCommittedRow() {
+        var first = ScheduledTaskStateValue.unknownOutcomeState(Option.none(), 0L, 100L);
+        var fired = ScheduledTaskStateValue.unknownOutcomeState(Option.some(first), 0L, 200L);
+        var newer = ScheduledTaskStateValue.failureState(Option.none(), 0L, 300L, "newer fire failed");
+
+        assertThat(newer.fireSeq()).as("premise: the number is lower").isLessThan(fired.fireSeq());
+        assertThat(ScheduledTaskStateValue.resolutionBase(newer, fired)).isEqualTo(newer);
+    }
+
+    /// The manager's committed view does not show the late write yet: only the row it keeps from the answer carries it.
+    @Test
+    void nextFire_keepsTheLateAnswer_whileTheCommittedViewLags() {
+        var row = rowAfterLateAnswerThenNextFire(LateWrite.NOT_YET_VISIBLE);
+
+        assertThat(row.lateResolutions()).isEqualTo(1);
+        assertThat(row.totalExecutions()).isEqualTo(2);
+    }
+
+    /// The late write is applied but its submission reports failure, so the manager is never told. The row it remembers
+    /// predates the answer and must not win over the committed one.
+    @Test
+    void nextFire_keepsTheLateAnswer_whoseSubmissionReportedFailure() {
+        var row = rowAfterLateAnswerThenNextFire(LateWrite.REPORTED_FAILED);
+
+        assertThat(row.lateResolutions()).isEqualTo(1);
+        assertThat(row.totalExecutions()).isEqualTo(2);
+    }
+
+    private enum LateWrite {
+        NOT_YET_VISIBLE,
+        REPORTED_FAILED
+    }
+
+    /// One manager: fire 1 ends UNKNOWN and commits, its late success is applied, then fire 2 completes.
+    private static ScheduledTaskStateValue rowAfterLateAnswerThenNextFire(LateWrite lateWrite) {
+        var node = new NodeId("node-self");
+        var artifact = Artifact.artifact("org.example:my-slice:1.0.0").unwrap();
+        var method = MethodName.methodName("cleanup").unwrap();
+        var taskKey = ScheduledTaskKey.scheduledTaskKey("cache", artifact, method);
+        var stateKey = ScheduledTaskStateKey.scheduledTaskStateKey("cache", artifact, method);
+        var codec = FrameworkCodecs.frameworkCodecs();
+        var applier = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), codec, codec);
+        var store = ScheduledClaimStore.scheduledClaimStore(applier, commands -> {
+            var applied = process(applier, commands);
+
+            return lateWrite == LateWrite.REPORTED_FAILED && isLateStateWrite(commands.getFirst())
+                   ? LATE_WRITE_TIMED_OUT.promise()
+                   : Promise.success(applied);
+        });
+        var view = new ConcurrentHashMap<ScheduledTaskStateKey, ScheduledTaskStateValue>();
+        Consumer<KVCommand<AetherKey>> writer = command -> {
+            store.write(command);
+            applier.getTyped(stateKey, ScheduledTaskStateValue.class)
+                   .onPresent(row -> view.put(stateKey, row));
+        };
+        var stub = new ScheduledTaskManagerTest.StubSliceInvoker(new CopyOnWriteArrayList<>(), Option.none());
+        var registry = ScheduledTaskRegistry.scheduledTaskRegistry();
+        var leaderManager = new ScheduledTaskManagerTest.TestLeaderManager(node);
+
+        leaderManager.setLeader(true);
+        var manager = ScheduledTaskManager.scheduledTaskManager(registry,
+                                                                stub,
+                                                                node,
+                                                                writer,
+                                                                key -> lateWrite == LateWrite.NOT_YET_VISIBLE
+                                                                       ? Option.option(view.get(key))
+                                                                       : applier.getTyped(key,
+                                                                                          ScheduledTaskStateValue.class),
+                                                                leaderManager,
+                                                                timeSpan(30).seconds(),
+                                                                ScheduledFireObserver.NONE,
+                                                                store);
+
+        commitLeader(applier, node, 1);
+        stub.unknownWithLateOutcome.set(true);
+        startSingleModeTask(registry, manager, taskKey, node);
+        awaitUntil(() -> applier.getTyped(stateKey, ScheduledTaskStateValue.class)
+                                .isPresent());
+        stub.unknownWithLateOutcome.set(false);
+        stub.lateOutcomes.getFirst().succeed(Unit.unit());
+        awaitUntil(() -> applier.getTyped(stateKey, ScheduledTaskStateValue.class)
+                                .map(row -> row.lateResolutions() == 1 && row.fireSeq() == 1)
+                                .or(false));
+        awaitUntil(() -> applier.getTyped(stateKey, ScheduledTaskStateValue.class)
+                                .map(row -> row.fireSeq() == 2)
+                                .or(false));
+        manager.stop();
+
+        return applier.getTyped(stateKey, ScheduledTaskStateValue.class).unwrap();
+    }
+
+    private static boolean isLateStateWrite(KVCommand<AetherKey> command) {
+        return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
+               && transaction.key() instanceof ScheduledTaskStateKey;
     }
 
     private record HeldWrite(List<KVCommand<AetherKey>> commands, Promise<List<Object>> pending) {
