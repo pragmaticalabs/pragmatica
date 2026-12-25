@@ -7,6 +7,7 @@ import java.util.Map;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey.ConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ConfigValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.GossipKeyRotationValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.LogLevelValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
@@ -41,10 +42,27 @@ class PrintedConfigKeyTest {
 
     @Test
     void printedValue_masksTheSegment_andKeepsTheKeyExact() {
-        var value = ConfigValue.configValue(KEY, "admin");
+        var value = ConfigValue.configValue(KEY, "planted-value");
 
-        assertThat(value.toString()).contains("key=" + MASKED).contains("value=admin").doesNotContain(SEGMENT);
+        assertThat(value.toString()).contains("key=" + MASKED).doesNotContain(SEGMENT).doesNotContain("planted-value");
         assertThat(value.key()).isEqualTo(KEY);
+        assertThat(value.value()).isEqualTo("planted-value");
+    }
+
+    @Test
+    void printedRotation_namesTheKeyIds_notTheKeys() {
+        var value = new GossipKeyRotationValue(7, "planted-current", 6, "planted-previous", 1L);
+
+        assertThat(value.toString()).contains("currentKeyId=7").contains("previousKeyId=6").doesNotContain("planted");
+    }
+
+    @Test
+    void printedDocument_countsTheEntries_withoutPrintingThem() {
+        var entries = Map.<AetherKey, AetherValue> of(ConfigKey.forKey("a.b"), ConfigValue.configValue("a.b", "planted-value"));
+
+        assertThat(CODEC.encode(1L, entries).flatMap(CODEC::decode).unwrap().toString()).contains("entries=1")
+                                                                                       .doesNotContain("a.b")
+                                                                                       .doesNotContain("planted-value");
     }
 
     @Test

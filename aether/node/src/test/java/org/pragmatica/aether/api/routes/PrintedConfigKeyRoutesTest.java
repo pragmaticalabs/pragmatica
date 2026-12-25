@@ -123,6 +123,20 @@ class PrintedConfigKeyRoutesTest {
     }
 
     @Test
+    void writes_logTheKey_notTheValue() {
+        var manager = manager(Promise.success(List.of()));
+        var key = ConfigKey.forKey("database.url");
+
+        manager.setConfig("database.url", "planted-value").await();
+        manager.setNodeConfig("database.url", "planted-value", SELF).await();
+        manager.onConfigPut(new ValuePut<>(new KVCommand.Put<>(key, ConfigValue.configValue("database.url", "planted-value")), Option.none()));
+
+        assertThat(managerLog.messages()).noneMatch(line -> line.contains("planted-value"))
+                                         .filteredOn(line -> line.contains("database.url"))
+                                         .hasSize(3);
+    }
+
+    @Test
     void auditedRequestPath_isPrintedMasked() {
         var path = "/api/v1/config/" + KEY;
 
