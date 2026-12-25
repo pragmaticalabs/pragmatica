@@ -22,12 +22,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
-import org.assertj.core.api.SoftAssertions;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.config.RepositoryType;
 import org.pragmatica.aether.ember.MinorityWorkFactory.Run;
@@ -43,15 +37,23 @@ import org.pragmatica.config.source.MapConfigSource;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.type.TypeToken;
 
 import io.micrometer.core.instrument.Counter;
+import org.assertj.core.api.SoftAssertions;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.ember.StreamTripwireSupport.awaitUntil;
 import static org.pragmatica.aether.ember.StreamTripwireSupport.engineKey;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #3857: five cores split 2|3, with the leader on the side of two. Once a node of that side has lost quorum, its slice instance starts no more
 /// work, of any kind: no stream event, no topic message, no scheduled task (the kind every node runs and the kind only the leader starts), no
@@ -75,12 +77,14 @@ class EmberMinorityRunsNoSliceWorkTest {
     private static final int SLOTS = 2 * CORES;
     private static final int MGMT_OFFSET = 40;
     private static final int APP_OFFSET = 80;
+
     private static final EmberTestPorts.Block PORTS = new EmberTestPorts.Block(EmberTestPorts.POOL_FIRST,
                                                                                EmberTestPorts.POOL_LAST,
                                                                                EmberTestPorts.POOL_STEP,
                                                                                SLOTS,
                                                                                MGMT_OFFSET,
                                                                                APP_OFFSET);
+
     private static final TimeSpan START_BOUND = TimeSpan.timeSpan(180).seconds();
     private static final TimeSpan STOP_BOUND = TimeSpan.timeSpan(60).seconds();
     private static final TimeSpan CALL_BOUND = TimeSpan.timeSpan(10).seconds();
@@ -102,11 +106,11 @@ class EmberMinorityRunsNoSliceWorkTest {
     /// The incarnation of the injected verdict: no refutation exceeds it.
     private static final long UNREFUTABLE = Long.MAX_VALUE;
     private static final int EXIT_DRAINED = AetherNode.EXIT_DRAINED;
-
     private static final Artifact SLICE = Artifact.artifact("org.example:minority-work-slice:1.0.0").unwrap();
     private static final String STREAM = "minority-work";
     private static final String GROUP = "minority-work-group";
     private static final String TOPIC = "ember:minority-topic:1.0.0";
+
     private static final TypeToken<Unit> UNIT = new TypeToken<>() {};
 
     @TempDir
@@ -114,20 +118,30 @@ class EmberMinorityRunsNoSliceWorkTest {
 
     private final Queue<Offer> offers = new ConcurrentLinkedQueue<>();
     private final ScheduledExecutorService offering = Executors.newSingleThreadScheduledExecutor();
-
     private EmberCluster cluster;
 
     /// One piece of work a test thread asked a node to do.
     private record Offer(Work work, NodeId node, long atNs, Promise<Unit> answer) {
+        static Offer offer(Work work, NodeId node, long atNs, Promise<Unit> answer) {
+            return new Offer(work, node, atNs, answer);
+        }
+
         String outcome() {
             return answer.isResolved()
-                   ? answer.await().fold(cause -> cause.getClass().getSimpleName(), _ -> "accepted")
+                   ? answer.await()
+                           .fold(cause -> cause.getClass()
+                                               .getSimpleName(),
+                                 _ -> "accepted")
                    : "unanswered";
         }
     }
 
     /// When a node of the side of two lost quorum and when it left.
     private record Window(long lostAtNs, long leftAtNs) {
+        static Window window(long lostAtNs, long leftAtNs) {
+            return new Window(lostAtNs, leftAtNs);
+        }
+
         boolean holds(long atNs) {
             return atNs > opensAtNs() && atNs < leftAtNs;
         }
@@ -149,7 +163,6 @@ class EmberMinorityRunsNoSliceWorkTest {
     @AfterEach
     void tearDown() {
         offering.shutdownNow();
-
         if (cluster != null) {
             cluster.allNodes().forEach(node -> node.partitionFrom(Set.of()));
             assertThat(cluster.stop().await(STOP_BOUND).fold(Cause::message, _ -> "stopped")).isEqualTo("stopped");
@@ -165,16 +178,19 @@ class EmberMinorityRunsNoSliceWorkTest {
 
         declareWork(cores);
         offerWork(cores, instances);
-        cores.forEach(node -> awaitRuns(instances.get(node.self()), Set.of(Work.TOPIC_MESSAGE, Work.EVERY_NODE_TASK, Work.LOCAL_CALL)));
-        StreamTripwireSupport.sleepQuietly(Math.max(0L, COLD_BOOT_CLEARANCE_MS - StreamTripwireSupport.elapsedMs(startedAtNs)));
+        cores.forEach(node -> awaitRuns(instances.get(node.self()),
+                                        Set.of(Work.TOPIC_MESSAGE, Work.EVERY_NODE_TASK, Work.LOCAL_CALL)));
+        StreamTripwireSupport.sleepQuietly(Math.max(0L,
+                                                    COLD_BOOT_CLEARANCE_MS - StreamTripwireSupport.elapsedMs(startedAtNs)));
         publishBacklog();
-
         var two = sideOfTwo(cores, instances);
         var three = cores.stream().filter(node -> !two.contains(node)).toList();
         var instancesOfTwo = instancesOf(two, instances);
         var instancesOfThree = instancesOf(three, instances);
 
-        awaitUntil(() -> kinds(instancesOfTwo, 0L).containsAll(List.of(Work.values())), STATE_BOUND_MS, "control: every kind of work runs on the side of two before the cut");
+        awaitUntil(() -> kinds(instancesOfTwo, 0L).containsAll(List.of(Work.values())),
+                   STATE_BOUND_MS,
+                   "control: every kind of work runs on the side of two before the cut");
         var ownedByTwo = partitionsOwnedBy(two);
         var windows = cutUntilBothLeft(two, three);
         var lastLossNs = windows.values().stream().mapToLong(Window::opensAtNs).max().orElseThrow();
@@ -182,66 +198,97 @@ class EmberMinorityRunsNoSliceWorkTest {
         awaitUntil(() -> kinds(instancesOfThree, lastLossNs).containsAll(List.of(Work.values())),
                    STATE_BOUND_MS,
                    "control: every kind of work runs on the side of three after the side of two lost quorum");
-        two.forEach(node -> assertThat(cluster.exitCodeOf(node.self().id()).or(-1)).as("%s left by its own drain", node.self()).isEqualTo(EXIT_DRAINED));
-        two.forEach(node -> System.out.println(described(node, instances.get(node.self()), windows.get(node.self()))));
+        two.forEach(node -> assertThat(cluster.exitCodeOf(node.self().id()).or(-1)).as("%s left by its own drain",
+                                                                                       node.self())
+                                      .isEqualTo(EXIT_DRAINED));
+        two.forEach(node -> System.out.println(described(node,
+                                                         instances.get(node.self()),
+                                                         windows.get(node.self()))));
         assertOfferedInside(two, windows, instances, ownedByTwo);
         assertNothingStarted(two, windows, instances);
     }
 
-    private void assertOfferedInside(List<AetherNode> two, Map<NodeId, Window> windows, Map<NodeId, String> instances, Set<Integer> ownedByTwo) {
-        two.forEach(node -> {
-            var window = windows.get(node.self());
-
-            assertThat(window.lengthMs()).as("%s: the window in ms", node.self()).isGreaterThan(MIN_WINDOW_MS);
-            for (var work : List.of(Work.LOCAL_CALL, Work.TOPIC_MESSAGE)) {
-                assertThat(offers.stream().filter(offer -> offer.work() == work && offer.node().equals(node.self()) && window.holds(offer.atNs())).count())
-                    .as("%s: offers of %s inside the window", node.self(), work)
-                    .isGreaterThan(MIN_WINDOW_MS / OFFER_MS / 2);
-            }
-        });
+    private void assertOfferedInside(List<AetherNode> two,
+                                     Map<NodeId, Window> windows,
+                                     Map<NodeId, String> instances,
+                                     Set<Integer> ownedByTwo) {
+        two.forEach(node -> assertOfferedInside(node.self(),
+                                                windows.get(node.self())));
         var firstLossNs = windows.values().stream().mapToLong(Window::lostAtNs).min().orElseThrow();
 
-        assertThat(ownedByTwo.stream().filter(partition -> pendingAt(partition, instancesOf(two, instances), firstLossNs)).toList())
-            .as("partitions the side of two owned and consumed, with events left when it lost quorum (owned: %s)", ownedByTwo)
-            .isNotEmpty();
+        assertThat(ownedByTwo.stream()
+                             .filter(partition -> pendingAt(partition,
+                                                            instancesOf(two, instances),
+                                                            firstLossNs))
+                             .toList()).as("partitions the side of two owned and consumed, with events left when it lost quorum (owned: %s)",
+                                           ownedByTwo)
+                  .isNotEmpty();
     }
 
-    private static void assertNothingStarted(List<AetherNode> two, Map<NodeId, Window> windows, Map<NodeId, String> instances) {
+    private void assertOfferedInside(NodeId node, Window window) {
+        assertThat(window.lengthMs()).as("%s: the window in ms", node).isGreaterThan(MIN_WINDOW_MS);
+        for (var work : List.of(Work.LOCAL_CALL, Work.TOPIC_MESSAGE)) {
+            assertThat(offers.stream()
+                             .filter(offer -> offer.work() == work
+                                              && offer.node()
+                                                      .equals(node)
+                                              && window.holds(offer.atNs()))
+                             .count()).as("%s: offers of %s inside the window", node, work)
+                      .isGreaterThan(MIN_WINDOW_MS / OFFER_MS / 2);
+        }
+    }
+
+    private static void assertNothingStarted(List<AetherNode> two,
+                                             Map<NodeId, Window> windows,
+                                             Map<NodeId, String> instances) {
         var softly = new SoftAssertions();
 
         for (var node : two) {
             for (var work : Work.values()) {
                 var started = runsOf(instances.get(node.self())).stream()
-                                                                .filter(run -> run.work() == work && windows.get(node.self()).holds(run.atNs()))
-                                                                .toList();
+                                    .filter(run -> run.work() == work && windows.get(node.self())
+                                                                                .holds(run.atNs()))
+                                    .toList();
 
-                softly.assertThat(started.size()).as("%s: %s started on the side of two after it lost quorum", node.self(), work).isZero();
+                softly.assertThat(started.size())
+                      .as("%s: %s started on the side of two after it lost quorum",
+                          node.self(),
+                          work)
+                      .isZero();
             }
         }
+
         softly.assertAll();
     }
 
     /// What a node did and refused around its loss, printed with the result.
     private String described(AetherNode node, String instance, Window window) {
         var last = runsOf(instance).stream()
-                                   .collect(Collectors.toMap(Run::work,
-                                                             run -> TimeUnit.NANOSECONDS.toMillis(run.atNs() - window.lostAtNs()),
-                                                             Math::max,
-                                                             TreeMap::new));
+                         .collect(Collectors.toMap(Run::work,
+                                                   run -> TimeUnit.NANOSECONDS.toMillis(run.atNs() - window.lostAtNs()),
+                                                   Math::max,
+                                                   TreeMap::new));
         var inside = runsOf(instance).stream()
-                                     .filter(run -> window.holds(run.atNs()))
-                                     .collect(Collectors.groupingBy(Run::work, Collectors.counting()));
+                           .filter(run -> window.holds(run.atNs()))
+                           .collect(Collectors.groupingBy(Run::work,
+                                                          Collectors.counting()));
         var outcomes = offers.stream()
-                             .filter(offer -> offer.node().equals(node.self()) && window.holds(offer.atNs()))
-                             .collect(Collectors.groupingBy(offer -> offer.work() + " " + offer.outcome(), Collectors.counting()));
+                             .filter(offer -> offer.node()
+                                                   .equals(node.self()) && window.holds(offer.atNs()))
+                             .collect(Collectors.groupingBy(offer -> offer.work() + " " + offer.outcome(),
+                                                            Collectors.counting()));
 
-        return "minority-work " + node.self() + ": window " + window.lengthMs() + " ms; last start per kind, ms after the loss: " + last
-               + "; starts inside the window: " + inside + "; offers inside the window: " + outcomes;
+        return "minority-work " + node.self()
+             + ": window " + window.lengthMs()
+             + " ms; last start per kind, ms after the loss: " + last
+             + "; starts inside the window: " + inside
+             + "; offers inside the window: " + outcomes;
     }
 
     /// Cuts the six links and watches the side of two until both nodes have left.
     private Map<NodeId, Window> cutUntilBothLeft(List<AetherNode> two, List<AetherNode> three) {
-        var lossesBefore = two.stream().collect(Collectors.toMap(AetherNode::self, EmberMinorityRunsNoSliceWorkTest::losses));
+        var lossesBefore = two.stream()
+                              .collect(Collectors.toMap(AetherNode::self, EmberMinorityRunsNoSliceWorkTest::losses));
         var lostAt = new LinkedHashMap<NodeId, Long>();
         var leftAt = new LinkedHashMap<NodeId, Long>();
         var deadline = System.currentTimeMillis() + EXIT_BOUND_MS;
@@ -254,16 +301,23 @@ class EmberMinorityRunsNoSliceWorkTest {
                 if (losses(node) > lossesBefore.get(node.self())) {
                     lostAt.putIfAbsent(node.self(), System.nanoTime());
                 }
+
                 if (cluster.getNode(node.self().id()).isEmpty()) {
                     leftAt.putIfAbsent(node.self(), System.nanoTime());
                 }
             }
+
             StreamTripwireSupport.sleepQuietly(POLL_MS);
         }
-        assertThat(lostAt.keySet()).as("nodes of the side of two that lost quorum").isEqualTo(ids(two));
-        assertThat(leftAt.keySet()).as("nodes of the side of two that left within %d ms", EXIT_BOUND_MS).isEqualTo(ids(two));
 
-        return two.stream().collect(Collectors.toMap(AetherNode::self, node -> new Window(lostAt.get(node.self()), leftAt.get(node.self()))));
+        assertThat(lostAt.keySet()).as("nodes of the side of two that lost quorum").isEqualTo(ids(two));
+        assertThat(leftAt.keySet()).as("nodes of the side of two that left within %d ms", EXIT_BOUND_MS)
+                  .isEqualTo(ids(two));
+
+        return two.stream()
+                  .collect(Collectors.toMap(AetherNode::self,
+                                            node -> Window.window(lostAt.get(node.self()),
+                                                                  leftAt.get(node.self()))));
     }
 
     private static void holdCut(List<AetherNode> two, List<AetherNode> three) {
@@ -284,15 +338,19 @@ class EmberMinorityRunsNoSliceWorkTest {
 
     /// The leader, and the other core that consumed the most stream events.
     private List<AetherNode> sideOfTwo(List<AetherNode> cores, Map<NodeId, String> instances) {
-        awaitUntil(() -> MinorityWorkFactory.runs().stream().filter(run -> run.work() == Work.STREAM_EVENT).count() > PARTITIONS,
+        awaitUntil(() -> MinorityWorkFactory.runs()
+                                            .stream()
+                                            .filter(run -> run.work() == Work.STREAM_EVENT)
+                                            .count() > PARTITIONS,
                    STATE_BOUND_MS,
                    "the stream is consumed");
         var leader = leader();
         var companion = cores.stream()
-                             .filter(node -> !node.self().equals(leader.self()))
+                             .filter(node -> !node.self()
+                                                  .equals(leader.self()))
                              .max(Comparator.comparingLong(node -> runsOf(instances.get(node.self())).stream()
-                                                                                                     .filter(run -> run.work() == Work.STREAM_EVENT)
-                                                                                                     .count()))
+                                                                         .filter(run -> run.work() == Work.STREAM_EVENT)
+                                                                         .count()))
                              .orElseThrow();
 
         return List.of(leader, companion);
@@ -300,7 +358,9 @@ class EmberMinorityRunsNoSliceWorkTest {
 
     private Set<Integer> partitionsOwnedBy(List<AetherNode> nodes) {
         return IntStream.range(0, PARTITIONS)
-                        .filter(partition -> StreamTripwireSupport.committedRecord(cluster, engineKey(STREAM), partition)
+                        .filter(partition -> StreamTripwireSupport.committedRecord(cluster,
+                                                                                   engineKey(STREAM),
+                                                                                   partition)
                                                                   .filter(record -> ids(nodes).contains(record.owner()))
                                                                   .isPresent())
                         .boxed()
@@ -311,21 +371,39 @@ class EmberMinorityRunsNoSliceWorkTest {
     private static boolean pendingAt(int partition, Collection<String> instances, long atNs) {
         var handled = MinorityWorkFactory.runs()
                                          .stream()
-                                         .filter(run -> run.work() == Work.STREAM_EVENT && run.atNs() < atNs && run.input().startsWith(partition + ":"))
+                                         .filter(run -> run.work() == Work.STREAM_EVENT
+                                                        && run.atNs() < atNs
+                                                        && run.input()
+                                                              .startsWith(partition + ":"))
                                          .toList();
 
-        return handled.stream().max(Comparator.comparingLong(Run::atNs)).filter(run -> instances.contains(run.instance())).isPresent()
-               && handled.stream().map(Run::input).distinct().count() < EVENTS_PER_PARTITION;
+        return handled.stream()
+                      .max(Comparator.comparingLong(Run::atNs))
+                      .filter(run -> instances.contains(run.instance()))
+                      .isPresent() && handled.stream()
+                                             .map(Run::input)
+                                             .distinct()
+                                             .count() < EVENTS_PER_PARTITION;
     }
 
     /// Calls and publishes on every core, for as long as the test runs.
     private void offerWork(List<AetherNode> cores, Map<NodeId, String> instances) {
-        offering.scheduleAtFixedRate(() -> cores.forEach(node -> offerTo(node, instances.get(node.self()))), 0L, OFFER_MS, TimeUnit.MILLISECONDS);
+        offering.scheduleAtFixedRate(() -> cores.forEach(node -> offerTo(node,
+                                                                         instances.get(node.self()))),
+                                     0L,
+                                     OFFER_MS,
+                                     TimeUnit.MILLISECONDS);
     }
 
     private void offerTo(AetherNode node, String instance) {
-        offers.add(new Offer(Work.LOCAL_CALL, node.self(), System.nanoTime(), node.sliceInvoker().invokeLocal(SLICE, Work.LOCAL_CALL.method(), "call", UNIT)));
-        offers.add(new Offer(Work.TOPIC_MESSAGE, node.self(), System.nanoTime(), MinorityWorkFactory.publisherOf(instance).publish("message")));
+        offers.add(Offer.offer(Work.LOCAL_CALL,
+                               node.self(),
+                               System.nanoTime(),
+                               node.sliceInvoker().invokeLocal(SLICE, Work.LOCAL_CALL.method(), "call", UNIT)));
+        offers.add(Offer.offer(Work.TOPIC_MESSAGE,
+                               node.self(),
+                               System.nanoTime(),
+                               MinorityWorkFactory.publisherOf(instance).publish("message")));
     }
 
     /// The rows production writes from a slice's manifest when a node activates it, which a jar without a manifest does not carry.
@@ -333,12 +411,22 @@ class EmberMinorityRunsNoSliceWorkTest {
         var leader = leader();
         var topic = ResourceAddress.resourceAddress(TOPIC).unwrap();
 
-        StreamTripwireSupport.createStream(leader, StreamTripwireSupport.smallRingStream(STREAM, PARTITIONS, 10_000L, 3_600_000L));
+        StreamTripwireSupport.createStream(leader,
+                                           StreamTripwireSupport.smallRingStream(STREAM, PARTITIONS, 10_000L, 3_600_000L));
         WorkerConsumerSlice.commit(leader,
-                                   AetherKey.StreamRegistrationKey.streamRegistrationKey(engineKey(STREAM), "minoritystream", SLICE, Work.STREAM_EVENT.method()),
-                                   AetherValue.StreamRegistrationValue.streamRegistrationValue(leader.self(), GROUP, false, "java.lang.String"));
+                                   AetherKey.StreamRegistrationKey.streamRegistrationKey(engineKey(STREAM),
+                                                                                         "minoritystream",
+                                                                                         SLICE,
+                                                                                         Work.STREAM_EVENT.method()),
+                                   AetherValue.StreamRegistrationValue.streamRegistrationValue(leader.self(),
+                                                                                               GROUP,
+                                                                                               false,
+                                                                                               "java.lang.String"));
         cores.forEach(node -> WorkerConsumerSlice.commit(leader,
-                                                         AetherKey.TopicSubscriptionKey.topicSubscriptionKey(topic, SLICE, Work.TOPIC_MESSAGE.method(), node.self()),
+                                                         AetherKey.TopicSubscriptionKey.topicSubscriptionKey(topic,
+                                                                                                             SLICE,
+                                                                                                             Work.TOPIC_MESSAGE.method(),
+                                                                                                             node.self()),
                                                          AetherValue.TopicSubscriptionValue.topicSubscriptionValue(node.self())));
         declareTask(leader, Work.EVERY_NODE_TASK, ExecutionMode.ALL);
         declareTask(leader, Work.LEADER_TASK, ExecutionMode.SINGLE);
@@ -346,7 +434,11 @@ class EmberMinorityRunsNoSliceWorkTest {
 
     private static void declareTask(AetherNode leader, Work work, ExecutionMode mode) {
         WorkerConsumerSlice.commit(leader,
-                                   AetherKey.ScheduledTaskKey.scheduledTaskKey("minority" + work.method().name().toLowerCase(), SLICE, work.method()),
+                                   AetherKey.ScheduledTaskKey.scheduledTaskKey("minority" + work.method()
+                                                                                                .name()
+                                                                                                .toLowerCase(),
+                                                                               SLICE,
+                                                                               work.method()),
                                    AetherValue.ScheduledTaskValue.intervalTask(leader.self(), "1s", mode));
     }
 
@@ -358,16 +450,26 @@ class EmberMinorityRunsNoSliceWorkTest {
         for (var partition = 0; partition < PARTITIONS; partition++) {
             var target = partition;
             var payloads = IntStream.range(0, EVENTS_PER_PARTITION)
-                                    .mapToObj(event -> bridge.encode(target + ":" + event).await(CALL_BOUND).unwrap())
+                                    .mapToObj(event -> bridge.encode(target + ":" + event)
+                                                             .await(CALL_BOUND)
+                                                             .unwrap())
                                     .toList();
 
-            StreamTripwireSupport.publishOnceActivated(() -> router.publish(engineKey(STREAM), target, payloads.getFirst(), System.currentTimeMillis())).unwrap();
+            StreamTripwireSupport.publishOnceActivated(() -> router.publish(engineKey(STREAM),
+                                                                            target,
+                                                                            payloads.getFirst(),
+                                                                            System.currentTimeMillis())).unwrap();
             var rest = new ArrayList<Promise<Long>>();
 
-            payloads.stream().skip(1).forEach(payload -> rest.add(router.publish(engineKey(STREAM), target, payload, System.currentTimeMillis())));
+            payloads.stream()
+                    .skip(1)
+                    .forEach(payload -> rest.add(router.publish(engineKey(STREAM),
+                                                                target,
+                                                                payload,
+                                                                System.currentTimeMillis())));
             var published = Promise.allOf(rest).await(BACKLOG_BOUND).unwrap();
 
-            assertThat(published).as("the backlog of partition %d is written", target).allMatch(result -> result.isSuccess());
+            assertThat(published).as("the backlog of partition %d is written", target).allMatch(Result::isSuccess);
         }
     }
 
@@ -376,8 +478,14 @@ class EmberMinorityRunsNoSliceWorkTest {
         cluster = EmberTestPorts.startedCluster(PORTS, this::stagedCluster, START_BOUND);
         var startedAtNs = System.nanoTime();
 
-        awaitUntil(() -> cluster.currentLeader().isPresent(), STATE_BOUND_MS, "a leader");
-        var applied = StreamTripwireSupport.post(cluster.getLeaderManagementPort().unwrap(), "/api/v1/blueprints", "application/toml", """
+        awaitUntil(() -> cluster.currentLeader()
+                                .isPresent(),
+                   STATE_BOUND_MS,
+                   "a leader");
+        var applied = StreamTripwireSupport.post(cluster.getLeaderManagementPort().unwrap(),
+                                                 "/api/v1/blueprints",
+                                                 "application/toml",
+                                                 """
             id = "org.example:minority-work-app:1.0.0"
             [[slices]]
             artifact = "%s"
@@ -393,26 +501,38 @@ class EmberMinorityRunsNoSliceWorkTest {
     private EmberCluster stagedCluster(int basePort) {
         var created = EmberCluster.emberCluster(CORES, basePort, basePort + MGMT_OFFSET, basePort + APP_OFFSET, "t3857m");
 
-        assertThat(created.withSliceRepositories(List.of(RepositoryType.Staged.staged(repository, Set.of(SLICE)))).isSuccess()).isTrue();
-        assertThat(created.withConfigSource(new MapConfigSource("minority-work", Map.of(MinorityWorkFactory.TOPIC_SECTION + ".topic_name", TOPIC), 10)).isSuccess()).isTrue();
+        assertThat(created.withSliceRepositories(List.of(RepositoryType.Staged.staged(repository,
+                                                                                      Set.of(SLICE))))
+                          .isSuccess()).isTrue();
+        assertThat(created.withConfigSource(new MapConfigSource("minority-work",
+                                                                Map.of(MinorityWorkFactory.TOPIC_SECTION + ".topic_name",
+                                                                       TOPIC),
+                                                                10))
+                          .isSuccess()).isTrue();
 
         return created;
     }
 
     /// The instance each node serves, asked on the node itself.
     private static Map<NodeId, String> instances(List<AetherNode> nodes) {
-        return nodes.stream().collect(Collectors.toMap(AetherNode::self, EmberMinorityRunsNoSliceWorkTest::instance));
+        return nodes.stream()
+                    .collect(Collectors.toMap(AetherNode::self, EmberMinorityRunsNoSliceWorkTest::instance));
     }
 
     private static String instance(AetherNode node) {
-        return node.sliceInvoker()
-                   .invokeLocal(SLICE, MinorityWorkFactory.WHO, "who", MinorityWorkFactory.TEXT)
-                   .await(CALL_BOUND)
-                   .fold(cause -> { throw new AssertionError(node.self() + " does not serve the slice: " + cause.message()); }, answer -> answer);
+        var answer = node.sliceInvoker()
+                         .invokeLocal(SLICE, MinorityWorkFactory.WHO, "who", MinorityWorkFactory.TEXT)
+                         .await(CALL_BOUND);
+
+        assertThat(answer.isSuccess()).as("%s serves the slice: %s", node.self(), answer).isTrue();
+
+        return answer.unwrap();
     }
 
     private static void awaitRuns(String instance, Set<Work> kinds) {
-        awaitUntil(() -> kinds(List.of(instance), 0L).containsAll(kinds), STATE_BOUND_MS, "control: " + kinds + " run on instance " + instance + " before the cut");
+        awaitUntil(() -> kinds(List.of(instance), 0L).containsAll(kinds),
+                   STATE_BOUND_MS,
+                   "control: " + kinds + " run on instance " + instance + " before the cut");
     }
 
     private static Set<Work> kinds(Collection<String> instances, long sinceNs) {
@@ -424,15 +544,23 @@ class EmberMinorityRunsNoSliceWorkTest {
     }
 
     private static List<Run> runsOf(String instance) {
-        return MinorityWorkFactory.runs().stream().filter(run -> run.instance().equals(instance)).toList();
+        return MinorityWorkFactory.runs()
+                                  .stream()
+                                  .filter(run -> run.instance()
+                                                    .equals(instance))
+                                  .toList();
     }
 
     private static List<String> instancesOf(List<AetherNode> nodes, Map<NodeId, String> instances) {
-        return nodes.stream().map(node -> instances.get(node.self())).toList();
+        return nodes.stream()
+                    .map(node -> instances.get(node.self()))
+                    .toList();
     }
 
     private static Set<NodeId> ids(List<AetherNode> nodes) {
-        return nodes.stream().map(AetherNode::self).collect(Collectors.toSet());
+        return nodes.stream()
+                    .map(AetherNode::self)
+                    .collect(Collectors.toSet());
     }
 
     private static double losses(AetherNode node) {
@@ -447,12 +575,20 @@ class EmberMinorityRunsNoSliceWorkTest {
     }
 
     private long activeRows() {
-        return cluster.currentLeader().isPresent()
-               ? leader().deploymentMap().byArtifact(SLICE).values().stream().filter(state -> state == SliceState.ACTIVE).count()
+        return cluster.currentLeader()
+                      .isPresent()
+               ? leader().deploymentMap()
+                       .byArtifact(SLICE)
+                       .values()
+                       .stream()
+                       .filter(state -> state == SliceState.ACTIVE)
+                       .count()
                : 0L;
     }
 
     private AetherNode leader() {
-        return cluster.currentLeader().flatMap(cluster::getNode).unwrap();
+        return cluster.currentLeader()
+                      .flatMap(cluster::getNode)
+                      .unwrap();
     }
 }

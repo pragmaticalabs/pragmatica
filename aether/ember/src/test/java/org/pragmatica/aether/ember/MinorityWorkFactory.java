@@ -17,11 +17,13 @@ import org.pragmatica.aether.slice.Publisher;
 import org.pragmatica.aether.slice.Slice;
 import org.pragmatica.aether.slice.SliceCreationContext;
 import org.pragmatica.aether.slice.SliceMethod;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.type.TypeToken;
+
 
 /// The slice class of [EmberMinorityRunsNoSliceWorkTest]: one method per kind of work, each of which records that it started. Resolved from the
 /// test classpath, as [WorkerConsumerFactory] is, so every node of the test shares the statics here and the test reads them.
@@ -31,10 +33,12 @@ public final class MinorityWorkFactory {
     /// How long one stream event is held, so a partition's backlog lasts through the cut.
     static final TimeSpan EVENT_HOLD = TimeSpan.timeSpan(500).millis();
     static final String TOPIC_SECTION = "minoritytopic";
-    static final MethodName WHO = method("who");
+    static final MethodName WHO = methodNamed("who");
+
     static final TypeToken<String> TEXT = new TypeToken<>() {};
 
     private static final TypeToken<Unit> UNIT = new TypeToken<>() {};
+
     private static final AtomicInteger INSTANCES = new AtomicInteger();
     private static final Queue<Run> RUNS = new ConcurrentLinkedQueue<>();
     private static final Map<String, Publisher<String>> PUBLISHERS = new ConcurrentHashMap<>();
@@ -46,13 +50,10 @@ public final class MinorityWorkFactory {
         EVERY_NODE_TASK("everyNodeTask"),
         LEADER_TASK("leaderTask"),
         LOCAL_CALL("localCall");
-
         private final MethodName method;
-
         Work(String method) {
-            this.method = method(method);
+            this.method = methodNamed(method);
         }
-
         MethodName method() {
             return method;
         }
@@ -65,7 +66,11 @@ public final class MinorityWorkFactory {
         }
     }
 
-    private record WorkSlice(List<SliceMethod<?, ?>> methods) implements Slice {}
+    private record WorkSlice(List<SliceMethod<?, ?>> methods) implements Slice {
+        static Slice workSlice(List<SliceMethod<?, ?>> methods) {
+            return new WorkSlice(methods);
+        }
+    }
 
     private MinorityWorkFactory() {}
 
@@ -73,9 +78,10 @@ public final class MinorityWorkFactory {
         var instance = "i" + INSTANCES.incrementAndGet();
 
         return publisher(context).onSuccess(publisher -> PUBLISHERS.put(instance, publisher))
-                                 .flatMap(_ -> sliceOf(instance).async());
+                        .flatMap(_ -> sliceOf(instance).async());
     }
 
+    @Contract
     static void reset() {
         RUNS.clear();
         PUBLISHERS.clear();
@@ -91,17 +97,42 @@ public final class MinorityWorkFactory {
 
     @SuppressWarnings("unchecked")
     private static Promise<Publisher<String>> publisher(SliceCreationContext context) {
-        return context.resources().provide(Publisher.class, TOPIC_SECTION).map(publisher -> (Publisher<String>) publisher);
+        return context.resources()
+                      .provide(Publisher.class, TOPIC_SECTION)
+                      .map(publisher -> (Publisher<String>) publisher);
     }
 
     private static Result<Slice> sliceOf(String instance) {
-        return Result.all(SliceMethod.sliceMethod(WHO, (String _) -> Promise.success(instance), TEXT, TEXT),
-                          SliceMethod.sliceMethod(Work.STREAM_EVENT.method(), (String event) -> held(instance, event), UNIT, TEXT),
-                          SliceMethod.sliceMethod(Work.TOPIC_MESSAGE.method(), (String text) -> ran(Work.TOPIC_MESSAGE, instance, text), UNIT, TEXT),
-                          SliceMethod.sliceMethod(Work.EVERY_NODE_TASK.method(), (Unit _) -> ran(Work.EVERY_NODE_TASK, instance, ""), UNIT, UNIT),
-                          SliceMethod.sliceMethod(Work.LEADER_TASK.method(), (Unit _) -> ran(Work.LEADER_TASK, instance, ""), UNIT, UNIT),
-                          SliceMethod.sliceMethod(Work.LOCAL_CALL.method(), (String text) -> ran(Work.LOCAL_CALL, instance, text), UNIT, TEXT))
-                     .map((who, stream, topic, everyNode, leader, call) -> new WorkSlice(List.of(who, stream, topic, everyNode, leader, call)));
+        return Result.all(SliceMethod.sliceMethod(WHO,
+                                                  (String _) -> Promise.success(instance),
+                                                  TEXT,
+                                                  TEXT),
+                          SliceMethod.sliceMethod(Work.STREAM_EVENT.method(),
+                                                  (String event) -> held(instance, event),
+                                                  UNIT,
+                                                  TEXT),
+                          SliceMethod.sliceMethod(Work.TOPIC_MESSAGE.method(),
+                                                  (String text) -> ran(Work.TOPIC_MESSAGE, instance, text),
+                                                  UNIT,
+                                                  TEXT),
+                          SliceMethod.sliceMethod(Work.EVERY_NODE_TASK.method(),
+                                                  (Unit _) -> ran(Work.EVERY_NODE_TASK, instance, ""),
+                                                  UNIT,
+                                                  UNIT),
+                          SliceMethod.sliceMethod(Work.LEADER_TASK.method(),
+                                                  (Unit _) -> ran(Work.LEADER_TASK, instance, ""),
+                                                  UNIT,
+                                                  UNIT),
+                          SliceMethod.sliceMethod(Work.LOCAL_CALL.method(),
+                                                  (String text) -> ran(Work.LOCAL_CALL, instance, text),
+                                                  UNIT,
+                                                  TEXT))
+                     .map((who, stream, topic, everyNode, leader, call) -> WorkSlice.workSlice(List.of(who,
+                                                                                                       stream,
+                                                                                                       topic,
+                                                                                                       everyNode,
+                                                                                                       leader,
+                                                                                                       call)));
     }
 
     private static Promise<Unit> held(String instance, String event) {
@@ -117,7 +148,7 @@ public final class MinorityWorkFactory {
         return Promise.unitPromise();
     }
 
-    private static MethodName method(String name) {
+    private static MethodName methodNamed(String name) {
         return MethodName.methodName(name).unwrap();
     }
 }
