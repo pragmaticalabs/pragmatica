@@ -8,7 +8,6 @@ package org.pragmatica.consensus.leader.fsm;
 
 import static org.pragmatica.consensus.leader.fsm.LeaderInboundForTest.inbound;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -28,10 +27,11 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.statemachine.Fsm;
 import org.pragmatica.statemachine.FsmTestHarness;
+import org.pragmatica.testing.ControlledTime;
 
-import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -49,12 +49,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// it (the instrument: at least two tasks pending), and releases. The assertion reads the state that results. Each case
 /// has its control: the same tick, the episode not exited, still acts.
 class LeaderStaleTickEpisodeTest {
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
+
     private static final NodeId SELF = new NodeId("node-1");
     private static final NodeId PEER = new NodeId("node-2");
     private static final NodeId PEER_B = new NodeId("node-3");
     private static final List<NodeId> CORES = List.of(SELF, PEER, PEER_B);
     private static final TimeSpan LONG = TimeSpan.timeSpan(60).seconds();
-    private static final Duration WITHIN = Duration.ofSeconds(10);
+    private static final TimeSpan WITHIN = TimeSpan.timeSpan(10).seconds();
 
     /// The delays under test: the grace, the first election tick, the retry delay, the proposal timeout, the peer
     /// observation interval, the lease check interval and its warm-up. Everything not under test is `LONG`.
@@ -121,8 +124,8 @@ class LeaderStaleTickEpisodeTest {
         var waiting = (LeaderElectionState.AwaitingKvSync) harness.state();
         var armedFirst = waiting.graceTimeoutFuture().get();
 
-        Awaitility.await().atMost(WITHIN).until(() -> waiting.graceTimeoutFuture()
-                                                             .get() != armedFirst);
+        time.until(() -> waiting.graceTimeoutFuture()
+                                                             .get() != armedFirst, WITHIN);
         kvSyncPending.set(false);
         awaitState(LeaderElectionState.Electing.class);
     }
@@ -135,8 +138,8 @@ class LeaderStaleTickEpisodeTest {
         var waiting = (LeaderElectionState.AwaitingKvSync) harness.state();
         var armedFirst = waiting.graceTimeoutFuture().get();
 
-        Awaitility.await().atMost(WITHIN).until(() -> waiting.graceTimeoutFuture()
-                                                             .get() != armedFirst);
+        time.until(() -> waiting.graceTimeoutFuture()
+                                                             .get() != armedFirst, WITHIN);
         staleTickBehind(this::reenterAwaitingKvSyncWithTheSyncEnded);
         assertThat(harness.state()).as("the second grace of the exited episode did not reach the re-entered one")
                   .isSameAs(reentered.get());
@@ -170,7 +173,7 @@ class LeaderStaleTickEpisodeTest {
     void firstTick_ofTheCurrentEpisode_submitsTheProposal(boolean reElecting) {
         start(timings(LONG, ms(300), LONG, LONG, LONG, LONG));
         enterElection(reElecting);
-        Awaitility.await().atMost(WITHIN).until(() -> proposals.get() == 1);
+        time.until(() -> proposals.get() == 1, WITHIN);
     }
 
     @ParameterizedTest
@@ -191,7 +194,7 @@ class LeaderStaleTickEpisodeTest {
         start(timings(LONG, ms(200), ms(200), LONG, LONG, LONG));
         proposalResult.set(Causes.cause("proposal failed").promise());
         enterElection(reElecting);
-        Awaitility.await().atMost(WITHIN).until(() -> proposals.get() >= 2);
+        time.until(() -> proposals.get() >= 2, WITHIN);
     }
 
     @ParameterizedTest
@@ -200,7 +203,7 @@ class LeaderStaleTickEpisodeTest {
         start(timings(LONG, ms(300), ms(500), LONG, LONG, LONG));
         proposalResult.set(Causes.cause("proposal failed").promise());
         enterElection(reElecting);
-        Awaitility.await().atMost(WITHIN).until(() -> proposals.get() == 1);
+        time.until(() -> proposals.get() == 1, WITHIN);
         staleTickBehind(() -> reenterElection(reElecting));
         assertThat(proposals).as("the exited episode's retry tick proposed on behalf of the re-entered episode")
                   .hasValue(1);
@@ -254,14 +257,14 @@ class LeaderStaleTickEpisodeTest {
     void proposalTimeout_ofTheCurrentEpisode_retriesTheProposal() {
         start(timings(LONG, ms(200), ms(200), ms(200), LONG, LONG));
         enterElection(false);
-        Awaitility.await().atMost(WITHIN).until(() -> proposals.get() >= 2);
+        time.until(() -> proposals.get() >= 2, WITHIN);
     }
 
     @Test
     void proposalTimeout_ofAnExitedEpisode_schedulesNoRetryForTheReenteredOne() throws InterruptedException {
         start(timings(LONG, ms(200), LONG, ms(400), LONG, LONG));
         enterElection(false);
-        Awaitility.await().atMost(WITHIN).until(() -> proposals.get() == 1);
+        time.until(() -> proposals.get() == 1, WITHIN);
         staleTickBehind(this::reenterElectionProposing);
         var episode = (LeaderElectionState.Electing) harness.state();
 
@@ -354,7 +357,7 @@ class LeaderStaleTickEpisodeTest {
     }
 
     private void awaitState(Class<? extends LeaderElectionState> expected) {
-        Awaitility.await().atMost(WITHIN).until(() -> expected.isInstance(harness.state()));
+        time.until(() -> expected.isInstance(harness.state()), WITHIN);
     }
 
     /// Runs on the drainer: the state is left and entered again, as one serial task.
@@ -420,9 +423,8 @@ class LeaderStaleTickEpisodeTest {
         }
 
         inbound(ctx).serially(exitAndReenter);
-        Awaitility.await("instrument: the old episode's timer fired behind the exit task")
-                  .atMost(WITHIN)
-                  .until(() -> ctx.pendingSerialTasksForTest() >= 2);
+        // Instrument: the old episode's timer fired behind the exit task; `until` fails if it never does.
+        time.until(() -> ctx.pendingSerialTasksForTest() >= 2, WITHIN);
         held.release();
         OnDrainer.drained(ctx);
     }

@@ -16,7 +16,6 @@
 package org.pragmatica.swim;
 
 import java.net.InetSocketAddress;
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -31,20 +30,22 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.utils.Time;
 import org.pragmatica.swim.SwimMember.MemberState;
 import org.pragmatica.swim.SwimMessage.Ack;
 import org.pragmatica.swim.SwimMessage.MembershipUpdate;
 import org.pragmatica.swim.SwimMessage.Ping;
 import org.pragmatica.swim.SwimTransport.SwimMessageHandler;
+import org.pragmatica.testing.ControlledTime;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.swim.SwimConfig.swimConfig;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 
 
 /// #2724 race 2: a LIVE peer whose QUIC link to this node was closed must not be declared dead
@@ -64,6 +65,9 @@ import static org.awaitility.Awaitility.await;
 /// the tick 3 or 4 periods later. The tick runs `expireSuspectMembers` before `probeTarget`, so on
 /// the unfixed protocol the expiry precedes the refuting probe in every interleaving.
 class SwimLinkLostLivePeerTest {
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
+
     private static final NodeId SELF_ID = new NodeId("node-self");
     /// The evicting leader. Its id sorts first so it is the first probe target.
     private static final NodeId LEADER = new NodeId("node-a");
@@ -113,7 +117,7 @@ class SwimLinkLostLivePeerTest {
         startWith(Map.of(LEADER, true, NODE_B, true, NODE_C, true, NODE_D, true));
         awaitPastTheFloor();
         assertThat(forLeader(SwimObservation.DepartedObserved.class)).as("a peer that answers every probe must not get a death verdict from a LINK_LOST hint (%s since the hint)",
-                                                                         System.currentTimeMillis() - transport.hintedAt.get())
+                                                                         Time.millis() - transport.hintedAt.get())
                   .isEmpty();
         assertThat(forLeader(SwimObservation.FaultyObserved.class)).as("no FAULTY evidence for a peer that answers every probe")
                   .isEmpty();
@@ -127,10 +131,8 @@ class SwimLinkLostLivePeerTest {
     @Test
     void linkLostHint_peerSilentAfterEviction_stillDiesAtTheFloor() {
         startWith(Map.of(LEADER, false, NODE_B, true, NODE_C, true, NODE_D, true));
-        await().atMost(Duration.ofSeconds(8))
-             .pollInterval(Duration.ofMillis(10))
-             .until(() -> !forLeader(SwimObservation.DepartedObserved.class).isEmpty());
-        var diedAfter = System.currentTimeMillis() - transport.hintedAt.get();
+        time.until(() -> !forLeader(SwimObservation.DepartedObserved.class).isEmpty(), timeSpan(8).seconds());
+        var diedAfter = Time.millis() - transport.hintedAt.get();
 
         assertThat(diedAfter).as("a dead peer under a current LINK_LOST hint dies at the floor, within one period after it")
                   .isBetween(FLOOR_MS - 50, FLOOR_MS + PERIOD_MS + 500);
@@ -149,9 +151,8 @@ class SwimLinkLostLivePeerTest {
     void linkLostHint_silentPeer_hintProbeTimeoutAddsOneLhmIncrementClearedByNextAck() {
         transport.secondHint.set(true);
         startWith(Map.of(LEADER, false, NODE_B, true, NODE_C, true, NODE_D, true));
-        await().atMost(Duration.ofSeconds(5))
-             .pollInterval(Duration.ofMillis(10))
-             .until(() -> transport.hintedAt.get() > 0 && System.currentTimeMillis() - transport.hintedAt.get() >= 700);
+        time.until(() -> transport.hintedAt.get() > 0, timeSpan(5).seconds());
+        time.advance(timeSpan(700).millis());
         var lhmAfterHintProbe = protocol.lhmScoreForTest();
         var pingsToB = transport.pingsTo(ADDR_B);
 
@@ -159,13 +160,10 @@ class SwimLinkLostLivePeerTest {
                   .isZero();
         assertThat(lhmAfterHintProbe).as("one failed hint-time probe cycle = exactly one LHM increment (two hints, one probe)")
                   .isEqualTo(1);
-        await().atMost(Duration.ofSeconds(10))
-             .pollInterval(Duration.ofMillis(10))
-             .until(() -> transport.pingsTo(ADDR_B) >= 1);
-        await().atMost(Duration.ofSeconds(10))
-             .pollInterval(Duration.ofMillis(10))
-             .untilAsserted(() -> assertThat(protocol.lhmScoreForTest()).as("the next verified probe ack clears the increment")
-                                            .isZero());
+        time.until(() -> transport.pingsTo(ADDR_B) >= 1, timeSpan(10).seconds());
+        time.until(() -> protocol.lhmScoreForTest() == 0, timeSpan(10).seconds());
+        assertThat(protocol.lhmScoreForTest()).as("the next verified probe ack clears the increment")
+                  .isZero();
     }
 
     /// #2724 probe filter 1 (SUSPECT): a hint that does not leave the peer SUSPECT sends no probe.
@@ -177,10 +175,8 @@ class SwimLinkLostLivePeerTest {
     @Test
     void peerUnresponsiveHint_peerAlreadyFaulty_notProbed() {
         startWith(Map.of(LEADER, false, NODE_B, true, NODE_C, true, NODE_D, true));
-        await().atMost(Duration.ofSeconds(8))
-             .pollInterval(Duration.ofMillis(10))
-             .until(() -> !forLeader(SwimObservation.DepartedObserved.class).isEmpty());
-        pause(3 * 200L);
+        time.until(() -> !forLeader(SwimObservation.DepartedObserved.class).isEmpty(), timeSpan(8).seconds());
+        time.advance(timeSpan(3 * 200L).millis());
         var pingsBefore = transport.pingsTo(ADDR_A);
         var stateAtHint = protocol.members().get(LEADER).state();
 
@@ -201,9 +197,7 @@ class SwimLinkLostLivePeerTest {
         transport.autoHint.set(false);
         liveTransport.add(LEADER);
         startWith(Map.of(LEADER, true, NODE_B, true, NODE_C, true, NODE_D, true));
-        await().atMost(Duration.ofSeconds(10))
-             .pollInterval(Duration.ofMillis(5))
-             .until(() -> transport.pingsTo(ADDR_A) >= 1);
+        time.until(() -> transport.pingsTo(ADDR_A) >= 1, timeSpan(10).seconds());
         var pingsBefore = transport.pingsTo(ADDR_A);
 
         protocol.recordTransportHint(LEADER, linkLostHint());
@@ -218,12 +212,6 @@ class SwimLinkLostLivePeerTest {
         return new TransportObservation.PeerUnreachable(LEADER,
                                                         Causes.cause("ClusterSync missed pongs"),
                                                         TransportObservation.HintOrigin.PEER_UNRESPONSIVE);
-    }
-
-    private static void pause(long millis) {
-        await().pollDelay(Duration.ofMillis(millis))
-             .atMost(Duration.ofSeconds(10))
-             .until(() -> true);
     }
 
     private static TransportObservation.PeerUnreachable linkLostHint() {
@@ -262,10 +250,8 @@ class SwimLinkLostLivePeerTest {
     /// Past the floor AND past the tick that would probe the leader again: node-b's second probe
     /// follows the leader's slot in the rotation (b, c, d, then a or b).
     private void awaitPastTheFloor() {
-        await().atMost(Duration.ofSeconds(10))
-             .pollInterval(Duration.ofMillis(10))
-             .until(() -> transport.hintedAt.get() > 0 && transport.pingsTo(ADDR_B) >= 2);
-        assertThat(System.currentTimeMillis() - transport.hintedAt.get()).as("instrument: the observation must cover the whole floored window")
+        time.until(() -> transport.hintedAt.get() > 0 && transport.pingsTo(ADDR_B) >= 2, timeSpan(10).seconds());
+        assertThat(Time.millis() - transport.hintedAt.get()).as("instrument: the observation must cover the whole floored window")
                   .isGreaterThanOrEqualTo(FLOOR_MS);
     }
 
@@ -341,7 +327,7 @@ class SwimLinkLostLivePeerTest {
                 }
 
                 if (autoHint.get() && peer.equals(LEADER) && hinted.compareAndSet(false, true)) {
-                    hintedAt.set(System.currentTimeMillis());
+                    hintedAt.set(Time.millis());
                     pingIndexAtHint.set(pings.size());
                     protocol.get()
                             .recordTransportHint(LEADER,
