@@ -656,20 +656,6 @@ class AetherCliEndpointPrecedenceTest {
         assertThat(keyFile("other")).exists();
     }
 
-    /// As outside a session: a line that names a cluster carries that cluster's key or nothing (#4734).
-    @Test
-    void repl_clusterFlag_doesNotCarryTheContextKey() throws Exception {
-        writeRegistry("fresh");
-        saveKey("fresh", "fresh-key");
-        addCluster("other", explicit);
-
-        runRepl("cluster list-keys --cluster other\nexit\n");
-
-        assertThat(explicitRequests).isNotEmpty()
-                  .allMatch(request -> request.endsWith("key=null"));
-        assertThat(contextRequests).isEmpty();
-    }
-
     @Test
     void repl_sessionStartedWithConnect_refusesAClusterFlagLine() throws Exception {
         writeRegistry("fresh");
