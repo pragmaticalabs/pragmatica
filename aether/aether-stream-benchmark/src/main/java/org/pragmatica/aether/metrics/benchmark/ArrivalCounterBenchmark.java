@@ -35,8 +35,8 @@ import org.openjdk.jmh.infra.Blackhole;
 ///   hashes and compares its strings.
 /// - Every thread calls the same method of the same slice: the worst case for contention on one counter.
 /// - The call itself does nothing, so at 8 threads the counters are hit far more often than any real slice could.
-/// - The average is in nanoseconds per call; the sampled distribution (p99) includes the cost of reading the clock.
-@BenchmarkMode({Mode.AverageTime, Mode.SampleTime})
+/// - The result is the average in nanoseconds per call.
+@BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 @Warmup(iterations = 5, time = 1)
 @Measurement(iterations = 5, time = 2)
