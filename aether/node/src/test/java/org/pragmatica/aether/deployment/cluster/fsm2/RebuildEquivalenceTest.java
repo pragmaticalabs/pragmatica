@@ -1712,9 +1712,9 @@ class RebuildEquivalenceTest {
 
         publish(h, first, recordedBy(h.store, "0.9.0", ORDERS_OLD));
         play(h, SETTLED);
-        var second = withListRoute(h, "b0", ORDERS_V3, BILLING);
+        var second = withListRoute(h, "b0", ORDERS_OLD, BILLING);
 
-        publish(h, second, recordedBy(h.store, "0.9.0", ORDERS_V3));
+        publish(h, second, recordedBy(h.store, "0.9.0", ORDERS_OLD));
         play(h, 3, List.of(ORDERS_OLD));
         publishFound(h, "1.0.0", "a1", ORDERS);
         for (var waited = 0L; waited <= 2 * h.settings.timing().applyDeadline() && outcomeOf(h, "0.9.0").status() != DeploymentOutcomeStatus.ROLLED_BACK; waited += h.settings.timing()
@@ -1729,7 +1729,7 @@ class RebuildEquivalenceTest {
             changeLeader(h, Order.SORTED);
         }
 
-        passDeadline(h, List.of(ORDERS_OLD, ORDERS_V3, BILLING));
+        passDeadline(h, List.of(ORDERS_OLD, BILLING));
         assertThat(outcomeOf(h, "1.0.0").status()).as("control: 1.0.0 is rolled back")
                   .isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
         assertThat(contentOf(h, "0.9.0")).as("the stored content of 0.9.0").isEqualTo(first.blueprint());
