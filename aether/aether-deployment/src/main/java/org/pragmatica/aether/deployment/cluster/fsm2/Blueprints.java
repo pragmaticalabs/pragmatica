@@ -1138,7 +1138,8 @@ public sealed interface Blueprints {
         return submitTargets(m, owner, List.of(targetPut(m, base, target)));
     }
 
-    /// The committed target names the version of the pending put with the owner and the bounds the put declares. Another write of the target
+    /// The committed target names the version of the pending put with the owner and the bounds the put declares; a target that names no owner
+    /// already runs what the put declares, so its missing name does not keep the put. Another write of the target
     /// at the same version makes the store refuse the put, so the version alone does not tell that the put landed. During a rolling
     /// update it does: the put must not change a target the rollout moves.
     private static boolean landed(ClusterModel m, ArtifactBase base, SliceTargetValue pending) {
@@ -1149,8 +1150,9 @@ public sealed interface Blueprints {
     }
 
     private static boolean sameDeclaration(SliceTargetValue target, SliceTargetValue pending) {
-        return target.owningBlueprint()
-                     .equals(pending.owningBlueprint())
+        return (target.owningBlueprint()
+                      .isEmpty() || target.owningBlueprint()
+                                          .equals(pending.owningBlueprint()))
                && target.minInstances() == pending.minInstances()
                && target.maxInstances()
                         .equals(pending.maxInstances())
