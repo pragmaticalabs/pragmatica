@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.ember;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -28,6 +29,8 @@ import org.junit.jupiter.api.Timeout;
 
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.pragmatica.testing.Pause.pause;
+import static org.pragmatica.testing.PollUntil.pollUntil;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 
@@ -153,7 +156,7 @@ class SilentNodeTimeToDeadTest {
 
             assertThat(System.currentTimeMillis()).as("the silent victim attaches a channel in time")
                       .isLessThan(deadline);
-            sleep(CUT_MS);
+            pause(Duration.ofMillis(CUT_MS));
         }
 
         return attachedAt;
@@ -193,7 +196,7 @@ class SilentNodeTimeToDeadTest {
                 }
             }
 
-            sleep(SAMPLE_MS);
+            pause(Duration.ofMillis(SAMPLE_MS));
         }
 
         return new Observed(deadAt, lostAt, healthyAt, leader);
@@ -352,21 +355,6 @@ class SilentNodeTimeToDeadTest {
     }
 
     private static void await(String what, BooleanSupplier condition) {
-        var deadline = System.currentTimeMillis() + BOUND_MS;
-
-        while (!condition.getAsBoolean()) {
-            assertThat(System.currentTimeMillis()).as("timed out waiting: " + what).isLessThan(deadline);
-            sleep(SAMPLE_MS);
-        }
-    }
-
-    private static void sleep(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-
-            throw new AssertionError("interrupted", e);
-        }
+        pollUntil(condition::getAsBoolean, Boolean::booleanValue, Duration.ofMillis(BOUND_MS)).assertMet(what);
     }
 }
