@@ -978,7 +978,8 @@ class CommunityPlacementReconcilerTest {
         movedUpToTheCompletingStep();
         var directive = new AetherKey.ActivationDirectiveKey(OLD);
 
-        seed(new KVCommand.Remove<>(directive, store.get(directive)));
+        seed(new KVCommand.Remove<>(directive,
+                                    store.get(directive).map(Object.class::cast)));
         beforeCommit = () -> seedRecord(OLD, READMITTED);
         reconciler.reconcile().await();
         assertThat(current().phase()).as("refused").isEqualTo(PlacementOperationPhase.TERMINATING);
