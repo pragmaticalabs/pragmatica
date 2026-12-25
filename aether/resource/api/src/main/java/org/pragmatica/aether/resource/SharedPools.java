@@ -844,8 +844,15 @@ final class SharedPools {
 
     /// The entries as they are now, for a reader that changes nothing. Each entry is one immutable value, so its holders are
     /// consistent with each other; two entries may be read at different moments.
+    ///
+    /// Not `Map.copyOf(entries)`: it asks `isEmpty` first, which reads a count that may be behind the entries, and it
+    /// throws when a walk over a map that changes meets the same key twice.
     Map<Object, SharedEntry> current() {
-        return Map.copyOf(entries);
+        var copy = new HashMap<Object, SharedEntry>();
+
+        entries.forEach(copy::put);
+
+        return copy;
     }
 
     int size() {

@@ -471,11 +471,12 @@ public final class SpiResourceProvider implements ResourceProvider {
 
     /// The refusal fails the provide, and [#leaveFailed] gives the slot back.
     private Promise<Unit> refuseUncheckedPool(SharedHolding holding, HealthRequirement requirement) {
-        return option(sharedPools.current().get(holding.poolKey())).map(entry -> entry.pool()
-                                                                                      .flatMap(provisioned -> refuseUnchecked(provisioned,
-                                                                                                                              holding.configSection(),
-                                                                                                                              requirement)))
-                     .or(Promise::unitPromise);
+        return sharedPools.entry(holding.poolKey())
+                          .map(entry -> entry.pool()
+                                             .flatMap(provisioned -> refuseUnchecked(provisioned,
+                                                                                     holding.configSection(),
+                                                                                     requirement)))
+                          .or(Promise::unitPromise);
     }
 
     /// `health = "required"` on a resource nobody checks is a promise nobody keeps, so it fails the load. Only the answer

@@ -102,7 +102,7 @@ class ResourceHealthRequirementTest {
         assertThat(provide(provider, "b", "store", "required").isFailure()).isTrue();
         assertThat(factory.opened.getFirst().closes()).hasValue(0);
         assertThat(onlyHolders(provider)).containsExactly(ResourceHolder.resourceHolder("a", "store", WARN));
-        // The unwind of the failed load releases the scope; then the other slice's release is the last one.
+        // The refused slice has left the pool already, so its release changes nothing; the other slice's is the last one.
         provider.releaseAll("b").await(TIMEOUT);
         assertThat(factory.opened.getFirst().closes()).hasValue(0);
         provider.releaseAll("a").await(TIMEOUT);
