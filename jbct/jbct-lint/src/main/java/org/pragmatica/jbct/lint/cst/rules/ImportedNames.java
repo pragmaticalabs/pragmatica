@@ -96,11 +96,7 @@ record ImportedNames(Map<String, Binding> bindings, Set<String> types, Set<Strin
                                RuleKind.TYPED_LAMBDA_PARAM,
                                RuleKind.TOP_TYPE_PATTERN);
         var lambdaNames = names(root, ANY_NAME, RuleKind.LAMBDA_PARAMS);
-        var afterType = namesAfterType(root,
-                                       RuleKind.FOR_CTRL,
-                                       RuleKind.RESOURCE,
-                                       RuleKind.CATCH,
-                                       RuleKind.TYPE_PATTERN);
+        var afterType = namesAfterType(root, RuleKind.FOR_CTRL, RuleKind.RESOURCE, RuleKind.CATCH, RuleKind.TYPE_PATTERN);
         var constants = findAll(root, RuleKind.ENUM_CONST).stream()
                                .flatMap(node -> matches(LEADING_NAME,
                                                         ANNOTATION.matcher(text(node)).replaceAll(" ")));
