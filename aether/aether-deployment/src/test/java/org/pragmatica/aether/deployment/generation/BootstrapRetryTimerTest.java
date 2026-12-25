@@ -489,6 +489,23 @@ class BootstrapRetryTimerTest {
         assertThat(committedCoreIncarnation()).isEqualTo(Option.some(INCARNATION));
     }
 
+    /// The committed incarnation is visible to an event before the commit's own hook clears the count of the provisional mints: a write
+    /// under it does not read that count.
+    @Test
+    void eventAfterTheIncarnationCommits_beforeTheCountIsCleared_rewritesTheRecordAtTheCap() {
+        var module = module();
+
+        incarnation.set(Epoch.NO_INCARNATION);
+        heldWrite(module::onLeaderGained);
+        heldWrite(module::retryIfNeeded);
+        heldWrite(module::retryIfNeeded);
+
+        incarnation.set(INCARNATION);
+        module.retryIfNeeded();
+
+        assertThat(committedCoreIncarnation()).isEqualTo(Option.some(INCARNATION));
+    }
+
     /// An unanswered mint takes its place under the cap when it is submitted, and a failed one gives the place back.
     @Test
     void eventsWhileProvisionalMintsAreUnanswered_stayWithinTheCap_andAFailedMintGivesItsPlaceBack() {
