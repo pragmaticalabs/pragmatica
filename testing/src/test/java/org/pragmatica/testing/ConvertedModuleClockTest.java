@@ -30,7 +30,10 @@ class ConvertedModuleClockTest {
                 "aether/aether-invoke/src/main/java/org/pragmatica/aether/invoke/CronExpression.java",
                 "aether/aether-invoke/src/main/java/org/pragmatica/aether/invoke/ScheduledTaskClaims.java",
                 "aether/aether-invoke/src/main/java/org/pragmatica/aether/invoke/ScheduledTaskManager.java",
-                "aether/aether-invoke/src/main/java/org/pragmatica/aether/invoke/ScheduledTaskRegistry.java");
+                "aether/aether-invoke/src/main/java/org/pragmatica/aether/invoke/ScheduledTaskRegistry.java",
+                "integrations/dht/src/main/java/org/pragmatica/dht/DHTRebalancer.java",
+                "integrations/dht/src/main/java/org/pragmatica/dht/DeparturePushRun.java",
+                "integrations/dht/src/main/java/org/pragmatica/dht/DepartureWindow.java");
 
     private static final Pattern DIRECT = Pattern.compile(String.join("|",
                                                                       "System\\s*(\\.|::)\\s*(nanoTime|currentTimeMillis)",
