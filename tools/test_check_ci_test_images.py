@@ -349,7 +349,8 @@ class NormalisationTest(unittest.TestCase):
 
     # What test-group-g3 recorded in CI run 45352487466 (the mirror prefix is stripped by started_images): the group that first
     # showed Testcontainers' own alpine probe image (#3646); the real list must cover it for g3's modules and no other group's.
-    G3_STARTED = "alpine:3.17\nlocalstack/localstack:3.8\npostgres:16\npostgres:16-alpine\nredis:7\ntestcontainers/ryuk:0.12.0\nvalkey/valkey:8\n"
+    # postgres:16-alpine is left out of that record: its one starter, aether/aether-deployment, runs in g4 now.
+    G3_STARTED = "alpine:3.17\nlocalstack/localstack:3.8\npostgres:16\nredis:7\ntestcontainers/ryuk:0.12.0\nvalkey/valkey:8\n"
 
     def g3_plan(self):
         return {line.split()[1] for line in (REPO / check.GROUPS).read_text().splitlines()

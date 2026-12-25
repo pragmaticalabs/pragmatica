@@ -37,7 +37,8 @@ class RestoreWitnessSourceTest {
                                                              "ClusterBootstrapAssembly.java",
                                                              "ReplicaFilter.java",
                                                              "SystemTags.java",
-                                                             "WorkerMetadataIndex.java");
+                                                             "WorkerMetadataIndex.java",
+                                                             "AetherKeyWriteRule.java");
 
     private static final Pattern KEY = Pattern.compile("\\bBackupRestoreKey\\b");
 
