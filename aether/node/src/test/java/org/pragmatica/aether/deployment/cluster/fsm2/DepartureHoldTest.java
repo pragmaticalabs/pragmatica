@@ -395,6 +395,20 @@ class DepartureHoldTest {
         assertThat(w.counts(dead)).as("admitted after it").isTrue();
     }
 
+    // Red when: the listing of a departed worker during its hold is kept as a join, so that a roster from before the worker stopped admits it after
+    // the hold (#4678).
+    @Test
+    void listingDuringTheHold_isNotKeptForItsEnd() {
+        var w = recordedBeforeRebuild(DepartureCause.WORKER_LEAVE);
+
+        w.announce(COMMUNITY, survivor, survivor, dead);
+        assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("not admitted during the hold")
+                  .isEqualTo(Option.some(DepartureState.DEPARTED));
+        pass(w, JUST_BEFORE_THE_BOUND_MS + PAST_THE_BOUND_MS);
+        assertThat(w.recordOf(dead).isPresent()).as("the record goes after it").isFalse();
+        assertThat(w.present(new ActivationDirectiveKey(dead))).as("and nothing directs the worker again").isFalse();
+    }
+
     // Red when: the directive of a held worker goes and the record goes with it, because the id's receipt names a core; or the record then stays for
     // ever (#4678).
     @Test
