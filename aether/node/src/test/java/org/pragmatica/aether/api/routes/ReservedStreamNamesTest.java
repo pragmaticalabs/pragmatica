@@ -6,6 +6,7 @@ package org.pragmatica.aether.api.routes;
 
 import org.pragmatica.aether.dht.EntityPartitionArc;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
+import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.aether.slice.stream.StreamEngineKey;
 import org.pragmatica.aether.stream.topic.DurableTopicNames;
 
@@ -24,5 +25,16 @@ class ReservedStreamNamesTest {
         assertThat(StreamEngineKey.RESERVED_KIND_PREFIXES).containsExactly(ResourceAddress.SYSTEM_NAMESPACE + ":",
                                                                           DurableTopicNames.TOPIC_STREAM_PREFIX,
                                                                           EntityPartitionArc.ARC_PREFIX);
+    }
+
+    /// A stream address must name the stream the topic and entity modules create under it.
+    @Test
+    void streamAddressTexts_matchTheNamesTheOwnersCreate() {
+        assertThat(StreamAddress.streamAddress(DurableTopicNames.topicStream("orders:events:1.0.0")).unwrap())
+            .isInstanceOf(StreamAddress.Source.Topic.class);
+        assertThat(StreamAddress.streamAddress(DurableTopicNames.dlqStream("orders:events:1.0.0")).unwrap())
+            .isInstanceOf(StreamAddress.DeadLetter.class);
+        assertThat(StreamAddress.streamAddress(EntityPartitionArc.ARC_PREFIX + "orders:eu.dlq").unwrap())
+            .isInstanceOf(StreamAddress.Entity.class);
     }
 }
