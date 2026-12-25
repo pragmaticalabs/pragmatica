@@ -240,7 +240,7 @@ class SwimDeathRecordTest {
     void deathRecord_differentNonZeroToken_isAnotherProcess_admittedAndClears() {
         // A record whose token differs from the one the registry admits: only reachable when the record and the
         // registry disagree, so it is seeded directly. A different non-zero token is a new process (clear (b)).
-        protocol.putDeathRecordForTest(NODE_A, DEATH_INCARNATION, OTHER_TOKEN, System.currentTimeMillis());
+        protocol.putDeathRecordForTest(NODE_A, DEATH_INCARNATION, OTHER_TOKEN, 0L);
 
         gossip(3L, updateOfA(MemberState.ALIVE, DEATH_INCARNATION, TOKEN_A));
 
@@ -326,16 +326,29 @@ class SwimDeathRecordTest {
         var cap = 4096;
 
         for (var i = 0; i < cap; i++) {
-            protocol.putDeathRecordForTest(new NodeId("dead-" + i), 1L, TOKEN_A, 1_000L + i);
+            protocol.putDeathRecordForTest(new NodeId("dead-" + i), 1L, TOKEN_A, 10_000L - i);
         }
 
         assertThat(protocol.deathRecordCountForTest()).isEqualTo(cap);
 
-        protocol.putDeathRecordForTest(new NodeId("dead-new"), 1L, TOKEN_A, 1_000_000L);
+        protocol.putDeathRecordForTest(new NodeId("dead-new"), 1L, TOKEN_A, 0L);
 
         assertThat(protocol.deathRecordCountForTest()).as("the cap holds").isEqualTo(cap);
         assertThat(protocol.deathRecordForTest(new NodeId("dead-0")).isPresent()).as("the oldest is evicted").isFalse();
         assertThat(protocol.deathRecordForTest(new NodeId("dead-1")).isPresent()).as("only the oldest").isTrue();
         assertThat(protocol.deathRecordForTest(new NodeId("dead-new")).isPresent()).as("the newest is kept").isTrue();
+    }
+
+    /// The records a test writes and the ones the protocol writes are aged on one clock, the protocol's.
+    @Test
+    void deathRecord_capReachedByARealDeath_evictsTheOldestWrittenRecord_notTheRealOne() {
+        for (var i = 0; i < 4096; i++) {
+            protocol.putDeathRecordForTest(new NodeId("dead-" + i), 1L, TOKEN_A, 10_000L - i);
+        }
+
+        driveToFaultyResident(TOKEN_A);
+
+        assertThat(protocol.deathRecordForTest(NODE_A).isPresent()).as("the death that just happened is the newest").isTrue();
+        assertThat(protocol.deathRecordForTest(new NodeId("dead-0")).isPresent()).as("the oldest is evicted").isFalse();
     }
 }

@@ -14,6 +14,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactJudgmentKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
@@ -92,6 +93,33 @@ class RepublishAfterMarkTest {
         assertThat(h.submits(SubmitKind.ROLLBACK)).as("normal path: no rollback").isEmpty();
         assertThat(outcomeStatus(h)).as("normal path: not rolled back")
                   .isNotEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
+    }
+
+    // Red when: the publish batch of a new attempt does not carry the removal of the earlier attempt's mark (#4049), and leaves it to the
+    // stale-mark sweep.
+    @Test
+    void republishAfterMark_newAttempt_publishBatchRemovesTheMark() {
+        var h = succeededThenMarked();
+
+        publish(h, AGAIN, Option.some(FIRST));
+        assertThat(h.submits(SubmitKind.TARGETS).getLast().transaction().mutations()).as("the publish batch removes the mark")
+                  .anyMatch(mutation -> mutation.key().equals(new ArtifactJudgmentKey(ORDERS)) && mutation.replacement().isEmpty());
+        assertThat(judgment(h)).as("the mark is gone").isEqualTo(Option.none());
+    }
+
+    // Red when: a restore keeps the mark because it judged the attempt the restored value carries (#4049), here with the target absent, so that
+    // the restore declares it.
+    @Test
+    void restoreAfterMark_targetAbsent_removesTheMarkOfItsOwnAttempt() {
+        var h = succeededThenMarked();
+
+        h.seedRemove(new SliceTargetKey(ORDERS.base()));
+        h.drain();
+        assertThat(h.store.get(new SliceTargetKey(ORDERS.base()))).as("control: the target is absent").isEqualTo(Option.none());
+        h.deliver(new ClusterInput.KvPut(new AppBlueprintKey(blueprintId(APP)), FIRST));
+        h.drain();
+        assertThat(h.store.get(new SliceTargetKey(ORDERS.base())).isPresent()).as("control: the restore declared the target").isTrue();
+        assertThat(judgment(h)).as("the restore removed the mark").isEqualTo(Option.none());
     }
 
     // Red when: a tick's reconcile, run while the publish batch that removes the mark is in flight, rolls the fresh attempt back.

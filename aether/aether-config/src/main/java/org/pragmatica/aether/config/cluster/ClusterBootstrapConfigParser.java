@@ -70,6 +70,25 @@ public final class ClusterBootstrapConfigParser {
                          .flatMap(ClusterBootstrapConfigParser::fromDocument);
     }
 
+    /// The parse for a document an operator SUBMITS now: the bootstrap file and `POST /api/v1/cluster/config`. It refuses removed
+    /// keys that [#parse] must keep accepting, because clusters already store documents carrying them and re-read them at runtime.
+    public static Result<ClusterBootstrapConfig> parseSubmitted(String content) {
+        return TomlParser.parse(content)
+                         .mapError(ClusterBootstrapConfigParser::wrapError)
+                         .flatMap(ClusterBootstrapConfigParser::refuseRemovedCoreKeys)
+                         .flatMap(_ -> parse(content));
+    }
+
+    /// `[cluster.core] max_unavailable` bounded a rolling restart that no command performs (#3925).
+    private static Result<TomlDocument> refuseRemovedCoreKeys(TomlDocument doc) {
+        return doc.keys(CLUSTER_CORE_SECTION)
+                  .contains("max_unavailable")
+               ? parseFailed(PreflightRule.INERT_KEY_REFUSED.prefix()
+                            + "[cluster.core] max_unavailable was removed: no command ever used it."
+                            + " Delete the max_unavailable line (#3925).").result()
+               : success(doc);
+    }
+
     /// #1573: the `[rollback]` policy is validated here, typed, so a bad value refuses the apply; the runtime
     /// reads it back through [RollbackPolicyParser#fromClusterToml]. #1564: the `[replication]` defaults the same
     /// way, read back through [ReplicationDefaultsParser#fromClusterToml].
@@ -193,9 +212,8 @@ public final class ClusterBootstrapConfigParser {
 
         var min = doc.getInt(CLUSTER_CORE_SECTION, "min");
         var max = doc.getInt(CLUSTER_CORE_SECTION, "max");
-        var maxUnavailable = doc.getInt(CLUSTER_CORE_SECTION, "max_unavailable").or(1);
 
-        return CoreTopology.coreTopology(min, max, maxUnavailable);
+        return CoreTopology.coreTopology(min, max);
     }
 
     private static Result<Map<String, SourceProfile>> parseSources(TomlDocument doc) {

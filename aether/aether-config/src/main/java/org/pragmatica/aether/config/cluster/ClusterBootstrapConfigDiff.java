@@ -40,15 +40,6 @@ public final class ClusterBootstrapConfigDiff {
         return diffPlan(additions, modifications, removals, immutable);
     }
 
-    public static String formatPlan(DiffPlan plan, ClusterBootstrapConfig stored, ClusterBootstrapConfig desired) {
-        var sb = new StringBuilder();
-
-        appendHeader(sb, stored, desired);
-        appendActions(sb, plan.allActions());
-
-        return sb.toString();
-    }
-
     private static void diffImmutableFields(ClusterBootstrapConfig stored,
                                             ClusterBootstrapConfig desired,
                                             List<DiffAction> immutable) {
@@ -278,42 +269,5 @@ public final class ClusterBootstrapConfigDiff {
                    .or(0) + role.hosts()
                                 .map(List::size)
                                 .or(0);
-    }
-
-    private static void appendHeader(StringBuilder sb, ClusterBootstrapConfig stored, ClusterBootstrapConfig desired) {
-        sb.append("Cluster: ").append(stored.cluster().name()).append('\n');
-        appendSummaryLine(sb, "Current", stored);
-        appendSummaryLine(sb, "Desired", desired);
-        sb.append('\n');
-    }
-
-    private static void appendSummaryLine(StringBuilder sb, String label, ClusterBootstrapConfig config) {
-        var coreCount = countByRole(config, NodeRole.CORE);
-        var workerCount = countByRole(config, NodeRole.WORKER);
-        var sourceCount = config.sources().size();
-
-        sb.append(label)
-          .append(": ")
-          .append(coreCount)
-          .append(" cores, ")
-          .append(workerCount)
-          .append(" workers (")
-          .append(sourceCount)
-          .append(" sources)\n");
-    }
-
-    private static int countByRole(ClusterBootstrapConfig config, NodeRole role) {
-        return config.sources()
-                     .values()
-                     .stream()
-                     .flatMap(s -> Option.option(s.roles().get(role)).stream())
-                     .mapToInt(ClusterBootstrapConfigDiff::roleSize)
-                     .sum();
-    }
-
-    private static void appendActions(StringBuilder sb, List<DiffAction> actions) {
-        for (var action : actions) {
-            sb.append("  ").append(action.symbol()).append(' ').append(action.description()).append('\n');
-        }
     }
 }

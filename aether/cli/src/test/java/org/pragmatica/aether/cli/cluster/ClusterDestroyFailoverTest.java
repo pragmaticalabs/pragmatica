@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
@@ -81,9 +82,12 @@ class ClusterDestroyFailoverTest {
         originalResourceCleaner = ClusterDestroyCommand.resourceCleaner;
         originalSshKeySweeper = ClusterDestroyCommand.sshKeySweeper;
         originalVmSweeper = ClusterDestroyCommand.vmSweeper;
-        var ledger = BootstrapState.initialState(CLUSTER, "h", "now").withCollectedAddresses(List.of("10.0.0.1",
-                                                                                                     "10.0.0.2",
-                                                                                                     "10.0.0.3"));
+        var ledger = BootstrapState.initialState(CLUSTER, "h", "now")
+                                   .withSource("core-source",
+                                               SourceCleanupHandle.sourceCleanupHandle("hetzner",
+                                                                                       none(),
+                                                                                       Map.of()))
+                                   .withCollectedAddresses(List.of("10.0.0.1", "10.0.0.2", "10.0.0.3"));
 
         ClusterDestroyCommand.stateLoader = name -> success(some(ledger));
         ClusterDestroyCommand.registryRemover = (registry, name) -> success(registry);
@@ -494,6 +498,98 @@ class ClusterDestroyFailoverTest {
         assertThat(removed).containsExactly(CLUSTER);
         assertThat(providerCalls).hasValue(0);
         assertThat(stdout()).doesNotContain("VMs are deleted");
+    }
+
+    /// #4531 — the name-confirmed path: the cluster answers and is drained, and this machine has no ledger. Nothing says
+    /// what it rented, so nothing is looked for at the provider; the registry entry is the pointer that must survive.
+    @Test
+    void destroy_confirmedNameWithNoLedger_keepsTheEntryAndExitsNonZero() {
+        var removed = new ArrayList<ClusterName>();
+
+        ClusterDestroyCommand.stateLoader = name -> success(none());
+        ClusterDestroyCommand.registryRemover = (registry, name) -> {
+            removed.add(name);
+
+            return success(registry);
+        };
+        var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("failover", A);
+
+        assertThat(performDestroy(http)).isEqualTo(4);
+        assertThat(providerCalls).hasValue(0);
+        assertThat(removed).isEmpty();
+        assertThat(stderr()).contains("no bootstrap ledger")
+                  .contains("NOTHING was looked for or deleted at the provider")
+                  .contains("aether-cluster=failover")
+                  .contains("tools/cloud-reaper.sh --cluster failover")
+                  .contains("aether cluster destroy --cluster failover --yes --force-undrained --keep-resources");
+        assertThat(stdout()).doesNotContain("destroyed successfully")
+                  .contains("Registry entry: KEPT")
+                  .doesNotContain("then retry");
+    }
+
+    /// #4531 — a ledger that records nothing and names no Hetzner source gives the destroy nothing to search, and a
+    /// second run would read the same ledger.
+    @Test
+    void destroy_emptyLedgerWithNothingToSearch_keepsTheEntryAndAdvisesNoRetry() {
+        var removed = new ArrayList<ClusterName>();
+        var ledger = BootstrapState.initialState(CLUSTER, "h", "now");
+
+        ClusterDestroyCommand.stateLoader = name -> success(some(ledger));
+        ClusterDestroyCommand.registryRemover = (registry, name) -> {
+            removed.add(name);
+
+            return success(registry);
+        };
+        var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("failover", A);
+
+        assertThat(performDestroy(http)).isEqualTo(4);
+        assertThat(removed).isEmpty();
+        assertThat(providerCalls).hasValue(0);
+        assertThat(stderr()).contains("NOTHING was looked for or deleted at the provider")
+                  .contains("aether cluster destroy --cluster failover --yes --force-undrained --keep-resources");
+        assertThat(stdout()).contains("Registry entry: KEPT").doesNotContain("then retry");
+    }
+
+    /// The control for the two above: while the ledger is there and can be worked through, a second run can succeed
+    /// and the summary says so.
+    @Test
+    void destroy_cleanupFailedWithItsLedger_advisesTheRetry() {
+        var ledger = BootstrapState.initialState(CLUSTER, "h", "now").withResource(ProvisionedVm.provisionedVm("hetzner",
+                                                                                                               "vm-mine",
+                                                                                                               "core-source",
+                                                                                                               "core"));
+        List<Result<Option<BootstrapState>>> loads = List.of(success(some(ledger)),
+                                                             Causes.cause("torn ledger").result());
+
+        ClusterDestroyCommand.resourceCleaner = state -> Causes.cause("api error").result();
+        for (var load : loads) {
+            out.reset();
+            ClusterDestroyCommand.stateLoader = name -> load;
+            var http = new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("failover", A);
+
+            assertThat(performDestroy(http)).isEqualTo(4);
+            assertThat(stdout()).contains("then retry 'aether cluster destroy --cluster failover --yes'");
+        }
+    }
+
+    /// The control for the test above: with `--keep-resources` the operator has said what happens to the resources, so
+    /// the same destroy succeeds and removes the entry.
+    @Test
+    void destroy_confirmedNameWithNoLedger_keepResources_removesTheEntry() {
+        var removed = new ArrayList<ClusterName>();
+
+        ClusterDestroyCommand.stateLoader = name -> success(none());
+        ClusterDestroyCommand.registryRemover = (registry, name) -> {
+            removed.add(name);
+
+            return success(registry);
+        };
+        var command = new ClusterDestroyCommand();
+
+        command.setKeepResources(true);
+        assertThat(perform(command, new ScriptedDrainHttp(drainAccepted(A), notFound(A)).withCluster("failover", A))).isEqualTo(ExitCode.SUCCESS);
+        assertThat(removed).containsExactly(CLUSTER);
+        assertThat(providerCalls).hasValue(0);
     }
 
     private static Result<Unit> handed(List<BootstrapState> handed, BootstrapState state) {

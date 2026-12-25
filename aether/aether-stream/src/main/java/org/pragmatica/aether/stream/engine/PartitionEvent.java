@@ -6,7 +6,6 @@ package org.pragmatica.aether.stream.engine;
 
 import java.util.List;
 
-import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionEpochStart;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.PartitionMetaValue;
 import org.pragmatica.aether.slice.kvstore.StorageId;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
@@ -55,9 +54,12 @@ public sealed interface PartitionEvent {
 
     /// The local log is durable up to and including the record at `durableOffset`; -1 while it holds none. The storage's bound is exclusive (the
     /// first offset not known durable), so the event carries that bound minus one (see [PartitionState.Owner]).
-    record LocalSyncDone(long durableOffset, long nowMs) implements PartitionEvent {
-        public static LocalSyncDone localSyncDone(long durableOffset, long nowMs) {
-            return new LocalSyncDone(durableOffset, nowMs);
+    ///
+    /// `epoch` is the one of the effect that stored the records. A sync that ends after the epoch changed names records that may have been cut
+    /// since, so only the state of that epoch counts it.
+    record LocalSyncDone(OwnerEpoch epoch, long durableOffset, long nowMs) implements PartitionEvent {
+        public static LocalSyncDone localSyncDone(OwnerEpoch epoch, long durableOffset, long nowMs) {
+            return new LocalSyncDone(epoch, durableOffset, nowMs);
         }
     }
 
@@ -98,27 +100,28 @@ public sealed interface PartitionEvent {
         }
     }
 
-    /// The answer to a range fetch: `records`, and the sender's committed epoch starts to align the local log to first.
+    /// The answer to the fetch that asked for the records from `fromOffset` on. The first of `records` lies above it if the owner no longer
+    /// holds the records between; `records` is empty if the owner holds none from there on. The transport takes `fromOffset` from the request it
+    /// answers, so that an answer to an earlier request is told apart.
     record RangeFetched(StreamUid uid,
                         OwnerEpoch epoch,
                         StorageId from,
-                        List<PartitionEpochStart> epochStarts,
+                        long fromOffset,
                         List<StoredRecord> records,
                         long leaderHighWatermark,
                         long nowMs) implements PartitionEvent {
         public RangeFetched {
-            epochStarts = List.copyOf(epochStarts);
             records = List.copyOf(records);
         }
 
         public static RangeFetched rangeFetched(StreamUid uid,
                                                 OwnerEpoch epoch,
                                                 StorageId from,
-                                                List<PartitionEpochStart> epochStarts,
+                                                long fromOffset,
                                                 List<StoredRecord> records,
                                                 long leaderHighWatermark,
                                                 long nowMs) {
-            return new RangeFetched(uid, epoch, from, epochStarts, records, leaderHighWatermark, nowMs);
+            return new RangeFetched(uid, epoch, from, fromOffset, records, leaderHighWatermark, nowMs);
         }
     }
 
