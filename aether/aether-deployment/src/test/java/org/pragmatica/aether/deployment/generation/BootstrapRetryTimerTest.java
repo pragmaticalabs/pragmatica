@@ -41,6 +41,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class BootstrapRetryTimerTest {
     private static final NodeId SELF = new NodeId("node-self");
+    private static final NodeId OTHER = new NodeId("node-other");
     private static final long INCARNATION = 1L;
     private static final long RABIA_TERM = 1L;
 
@@ -135,6 +136,42 @@ class BootstrapRetryTimerTest {
         inFlight.fail(new ConsensusError.ApplyTimeout(1L));
 
         assertThat(scheduler.scheduled).isEmpty();
+    }
+
+    /// The first mint is still unanswered when the leadership ends. Another leader commits its record and leaves, this node leads
+    /// again, its rewrite fails, and only then does the first mint answer success.
+    @Test
+    void lateSuccessOfAnEarlierTermsFirstWrite_doesNotEndTheRetry() {
+        var module = module();
+        var earlier = cluster.holdCoreWrite();
+
+        module.onLeaderGained();
+        replacedByAnotherLeader(module);
+        cluster.failCoreWrites(1, new ConsensusError.ApplyTimeout(1L));
+        module.onLeaderGained();
+        earlier.succeed(Unit.unit());
+        scheduler.fireNext();
+
+        assertThat(committedCoreOwner()).isEqualTo(Option.some(SELF));
+    }
+
+    /// As above, with the unanswered write made by a retry.
+    @Test
+    void lateSuccessOfAnEarlierTermsRetry_doesNotEndTheRetry() {
+        var module = module();
+
+        cluster.failCoreWrites(1);
+        var earlier = cluster.holdCoreWrite();
+
+        module.onLeaderGained();
+        scheduler.fireNext();
+        replacedByAnotherLeader(module);
+        cluster.failCoreWrites(1, new ConsensusError.ApplyTimeout(1L));
+        module.onLeaderGained();
+        earlier.succeed(Unit.unit());
+        scheduler.fireNext();
+
+        assertThat(committedCoreOwner()).isEqualTo(Option.some(SELF));
     }
 
     @Test
@@ -232,6 +269,12 @@ class BootstrapRetryTimerTest {
         assertThat(scheduler.delaysMillis()).containsExactly(500L, 1_000L, 2_000L, 4_000L, 8_000L, 16_000L, 30_000L, 30_000L, 500L);
     }
 
+    private void replacedByAnotherLeader(BootstrapModule module) {
+        module.onLeaderLost();
+        module(OTHER).onLeaderGained();
+        assertThat(committedCoreOwner()).as("the other leader's record is committed").isEqualTo(Option.some(OTHER));
+    }
+
     private boolean rewrittenWithin(long millis) {
         return PollUntil.pollUntil(this::committedCoreIncarnation,
                                    Option.some(INCARNATION)::equals,
@@ -240,13 +283,18 @@ class BootstrapRetryTimerTest {
     }
 
     private BootstrapModule module() {
+        return module(SELF);
+    }
+
+    /// The module of the node `self`, the only core member it sees. Every module shares the cluster and the committed store.
+    private BootstrapModule module(NodeId self) {
         return BootstrapModule.bootstrapModule(() -> true,
                                                this::generationEpoch,
                                                () -> Option.<Long>none(),
                                                HlcClock.hlcClock(new NodeId("test-self")),
-                                               () -> Set.of(SELF),
+                                               () -> Set.of(self),
                                                this::committedKv,
-                                               () -> SELF,
+                                               () -> self,
                                                () -> new BootstrapModule.ClusterConfigBaseline(1, 1, 0),
                                                cluster,
                                                scheduler);
@@ -269,8 +317,16 @@ class BootstrapRetryTimerTest {
     }
 
     private Option<Long> committedCoreIncarnation() {
+        return committedCoreRecord().map(record -> record.ownerEpoch().incarnation());
+    }
+
+    private Option<NodeId> committedCoreOwner() {
+        return committedCoreRecord().map(DhtPartitionOwnershipValue::ownerNodeId);
+    }
+
+    private Option<DhtPartitionOwnershipValue> committedCoreRecord() {
         return Option.option(committedKv().get(DhtPartitionOwnershipKey.dhtPartitionOwnershipKey(BootstrapModule.CORE_PARTITION_ID)))
-                     .map(value -> ((DhtPartitionOwnershipValue) value).ownerEpoch().incarnation());
+                     .map(DhtPartitionOwnershipValue.class::cast);
     }
 
     private Map<AetherKey, AetherValue> committedKv() {
