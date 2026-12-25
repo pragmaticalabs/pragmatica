@@ -6,7 +6,6 @@ package org.pragmatica.aether.api;
 
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.Map;
@@ -32,6 +31,7 @@ import org.pragmatica.lang.utils.Causes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.pragmatica.config.RuntimeSecretKeys.printedValue;
 import static org.pragmatica.config.toml.PrintedKey.printedKey;
 
 
@@ -286,6 +286,8 @@ public class DynamicConfigManager {
                         .isPresent();
     }
 
+    /// Keys and values are listed in their printed form. Two keys that print the same keep one entry each, so the
+    /// object may repeat a name.
     private String mapToJson(Map<String, String> map) {
         var sb = new StringBuilder();
 
@@ -296,10 +298,10 @@ public class DynamicConfigManager {
             if (!first) sb.append(",");
 
             sb.append("\"")
-              .append(JsonText.escape(entry.getKey()))
+              .append(JsonText.escape(printedKey(entry.getKey())))
               .append("\":\"")
-              .append(JsonText.escape(redactIfSensitive(entry.getKey(),
-                                                        entry.getValue())))
+              .append(JsonText.escape(printedValue(entry.getKey(),
+                                                   entry.getValue())))
               .append("\"");
             first = false;
         }
@@ -307,15 +309,5 @@ public class DynamicConfigManager {
         sb.append("}");
 
         return sb.toString();
-    }
-
-    private static String redactIfSensitive(String key, String value) {
-        var lower = key.toLowerCase(Locale.ROOT);
-
-        if (lower.contains("password") || lower.contains("secret") || lower.contains("key") || lower.contains("token")) {
-            return "***REDACTED***";
-        }
-
-        return value;
     }
 }
