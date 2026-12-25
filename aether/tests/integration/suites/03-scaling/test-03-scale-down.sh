@@ -67,7 +67,7 @@ test_seed_marker() {
             break
         fi
         log_warn "test_seed_marker: generation not quiesced yet (attempt ${i}/${quiesce_attempts}) — retrying before seeding the no-data-loss marker"
-        sleep 2
+        sleep 2  # sleep-ok: retry pause, generation not quiesced; attempts are bounded
     done
     if [ "$quiesce_ok" != "true" ]; then
         log_fail "test_seed_marker: cluster did not quiesce after ${quiesce_attempts} attempts — refusing to seed the no-data-loss marker into an in-flux ring"
@@ -157,7 +157,7 @@ test_scale_down_under_load() {
     slice_hosts_before=$(slice_hosts_for "$ECHO_BLUEPRINT" all) || slice_hosts_before=""
 
     start_load "$LOAD_RPS" "$LOAD_DURATION" "GET" "/api/echo/health" "" "$ECHO_BLUEPRINT"
-    sleep 5
+    sleep 5  # sleep-ok: load must run for a while before the scale-down (guess)
 
     # Scale down to 5
     log_info "Scaling down to 5 under load"

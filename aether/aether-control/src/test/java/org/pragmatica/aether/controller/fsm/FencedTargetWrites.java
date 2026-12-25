@@ -47,7 +47,7 @@ final class FencedTargetWrites {
 
     private static void commitBlueprint(KVStore<AetherKey, AetherValue> store, BlueprintId owner) {
         var slice = ResolvedSlice.resolvedSlice(Artifact.artifact("org.example:owner-slice:1.0.0").unwrap(), 1, false).unwrap();
-        var value = AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(owner, List.of(slice)));
+        var value = AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(owner, List.of(slice)), 1L);
 
         store.process(store.createBatch(List.<KVCommand<AetherKey>> of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(owner),
                                                                                                                     value))));

@@ -6,6 +6,7 @@ package org.pragmatica.aether.deployment.cluster.fsm2;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.pragmatica.aether.api.ClusterEvent;
@@ -16,9 +17,11 @@ import org.pragmatica.aether.slice.ConsistencyMode;
 import org.pragmatica.aether.slice.RetentionMode;
 import org.pragmatica.aether.slice.RetentionPolicy;
 import org.pragmatica.aether.slice.StreamConfig;
+import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.stream.FrameworkStreamConsumer;
 import org.pragmatica.aether.slice.stream.FrameworkStreamPublisher;
 import org.pragmatica.aether.slice.stream.SystemStreams;
@@ -26,6 +29,7 @@ import org.pragmatica.aether.stream.StreamPartitionManager;
 import org.pragmatica.aether.stream.SystemStreamFactories;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.hlc.HlcClock;
+import org.pragmatica.lang.Option;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 import org.pragmatica.utility.warning.OperatorWarning;
@@ -34,6 +38,7 @@ import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.junit.jupiter.api.Test;
 
 import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
+import static org.pragmatica.aether.deployment.cluster.fsm2.LcSupport.leader;
 import static org.pragmatica.aether.deployment.cluster.fsm2.SlFixtures.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -126,6 +131,27 @@ class LeaderChangeRecoveriesTest {
         assertThat(countGoals(h, ORDERS)).as("precondition: the successor placed the fixed placement").isEqualTo(2L);
 
         return List.of(deposed.aggregator(), raisedSince(h, deposed.raised(), aggregator()));
+    }
+
+    /// A successor rebuilds in the middle of a rollout: the committed count (autoscaled to 3) is above the 1 the new version's blueprint
+    /// declares. Red when: the restore loses the committed count and places or writes a smaller one, scaling the new version down.
+    @Test
+    void restore_midRollout_keepsTheCarriedCountForTheNewVersion() {
+        var owner = blueprintId("org.example:app:1.0.0");
+        var key = new SliceTargetKey(ORDERS.base());
+        var h = leader();
+
+        h.seedQuietly(key, ownedTarget(ORDERS_V2, 3, 1, owner));
+        h.seedQuietly(new AppBlueprintKey(owner),
+                      blueprint("org.example:app:1.0.0", false, ATTEMPT, slice(ORDERS_V2, 1, 1, Set.of())));
+        h.activate();
+        h.drain();
+
+        var committed = h.store.get(key).map(SliceTargetValue.class::cast);
+
+        assertThat(committed.map(SliceTargetValue::targetInstances)).isEqualTo(Option.some(3));
+        assertThat(committed.map(SliceTargetValue::currentVersion)).isEqualTo(Option.some(ORDERS_V2.version()));
+        assertThat(h.model().desiredByArtifact.get(ORDERS_V2).map(PSet::size)).as("placed at the carried count").isEqualTo(Option.some(3));
     }
 
     // -- the leader change and the event layer -------------------------------------------------------------------
