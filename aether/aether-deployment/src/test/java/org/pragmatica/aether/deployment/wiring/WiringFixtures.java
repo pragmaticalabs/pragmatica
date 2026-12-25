@@ -175,7 +175,7 @@ final class WiringFixtures {
         public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands) {
             applied.add(List.copyOf(commands));
 
-            return (Promise<List<R>>)(Promise<?>) script.apply(commands);
+            return (Promise<List<R>>)(Promise<?>) answered(script.apply(commands), commands);
         }
 
         @SuppressWarnings("unchecked")
