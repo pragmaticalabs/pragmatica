@@ -8,10 +8,11 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.jar.Attributes;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
@@ -47,6 +48,7 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.type.TypeToken;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.serialization.SliceCodec;
+import org.pragmatica.testing.PollUntil;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -58,8 +60,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// Not a running cluster.
 class FailedLoadReleaseTest {
     private static final TimeSpan TIMEOUT = timeSpan(10).seconds();
-    private static final long CLOSE_WINDOW_MILLIS = 5_000;
-    private static final long QUIET_WINDOW_MILLIS = 500;
+    private static final Duration CLOSE_WINDOW = Duration.ofSeconds(5);
+    private static final Duration QUIET_WINDOW = Duration.ofMillis(500);
     private static final String COORDS = "org.example:failed-load:1.0.0";
     private static final String OTHER_SLICE = "org.example:other:1.0.0";
     private static final String SHARED_POOL = "shared-pool";
@@ -94,22 +96,22 @@ class FailedLoadReleaseTest {
     }
 
     @Test
-    void aLoadFailingAfterTheSlicesOwnProviderOpenedAResource_closesIt() throws InterruptedException {
+    void aLoadFailingAfterTheSlicesOwnProviderOpenedAResource_closesIt() {
         assertLoadFails(store());
 
         assertThat(FailedLoadProbe.openedCount()).as("precondition: the slice's own provider opened its resource").isEqualTo(1);
-        assertThat(within(CLOSE_WINDOW_MILLIS, () -> FailedLoadProbe.closedCount() > 0)).as("the slice's own resource is closed").isTrue();
+        assertThat(within(CLOSE_WINDOW, () -> FailedLoadProbe.closedCount() > 0)).as("the slice's own resource is closed").isTrue();
         assertThat(FailedLoadProbe.closedCount()).isEqualTo(1);
     }
 
     @Test
-    void aFailedLoad_givesUpItsHoldOnASharedPoolOnce_andThePoolClosesOnceWithItsLastHolder() throws InterruptedException {
+    void aFailedLoad_givesUpItsHoldOnASharedPoolOnce_andThePoolClosesOnceWithItsLastHolder() {
         nodeProvider.provide(TrackedResource.class, "tracked.resource", otherSlice()).await(TIMEOUT).unwrap();
 
         assertLoadFails(store());
 
-        assertThat(within(CLOSE_WINDOW_MILLIS, () -> !facade.released().isEmpty())).as("the node's provider is released too").isTrue();
-        assertThat(within(QUIET_WINDOW_MILLIS, () -> facade.released().size() > 1)).as("a second release could take the hold of a retried load").isFalse();
+        assertThat(within(CLOSE_WINDOW, () -> !facade.released().isEmpty())).as("the node's provider is released too").isTrue();
+        assertThat(within(QUIET_WINDOW, () -> facade.released().size() > 1)).as("a second release could take the hold of a retried load").isFalse();
         assertThat(facade.released()).containsExactly(COORDS);
         assertThat(sharedFactory.pools()).as("precondition: both slices held one pool").hasSize(1);
         assertThat(sharedFactory.pools().getFirst().closes().get()).as("the other slice still holds the pool").isZero();
@@ -120,14 +122,14 @@ class FailedLoadReleaseTest {
     }
 
     @Test
-    void aFailedLoadOfAnAlreadyRegisteredSlice_leavesTheRegisteredSliceItsResources() throws InterruptedException {
+    void aFailedLoadOfAnAlreadyRegisteredSlice_leavesTheRegisteredSliceItsResources() {
         FailedLoadProbe.reset(false);
         store().loadSlice(artifact()).await(TIMEOUT).unwrap();
         FailedLoadProbe.codecThrowsFromNowOn();
 
         assertLoadFails(store());
 
-        assertThat(within(QUIET_WINDOW_MILLIS, this::registeredSliceTouched)).as("the registered slice lost a resource or its registration").isFalse();
+        assertThat(within(QUIET_WINDOW, this::registeredSliceTouched)).as("the registered slice lost a resource or its registration").isFalse();
         assertThat(FailedLoadProbe.openedCount()).as("precondition: the registered slice holds its own resource").isEqualTo(1);
     }
 
@@ -140,14 +142,8 @@ class FailedLoadReleaseTest {
     }
 
     /// The unwind is an event of the failed load, so it may complete just after the caller sees the failure.
-    private static boolean within(long millis, BooleanSupplier condition) throws InterruptedException {
-        var deadline = System.nanoTime() + millis * 1_000_000;
-
-        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
-            Thread.sleep(10);
-        }
-
-        return condition.getAsBoolean();
+    private static boolean within(Duration window, Supplier<Boolean> condition) {
+        return PollUntil.pollUntil(condition, Boolean::booleanValue, window).met();
     }
 
     private static Artifact artifact() {
