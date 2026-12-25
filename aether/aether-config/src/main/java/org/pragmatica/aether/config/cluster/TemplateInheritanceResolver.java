@@ -192,7 +192,9 @@ public final class TemplateInheritanceResolver {
         if (depth >= MAX_DEPTH) {
             return new ClusterConfigError.ParseFailed("Template inheritance depth exceeded " + MAX_DEPTH
                                                      + " for section '" + sectionName
-                                                     + "' (REQ-5.3.2)").result();
+                                                     + "' (REQ-5.3.2)",
+                                                      "Template inheritance depth exceeded " + MAX_DEPTH
+                                                     + " (REQ-5.3.2)").result();
         }
 
         var sectionData = doc.sections().get(sectionName);
@@ -248,7 +250,9 @@ public final class TemplateInheritanceResolver {
         if (depth >= MAX_DEPTH) {
             return new ClusterConfigError.ParseFailed("Template inheritance depth exceeded " + MAX_DEPTH
                                                      + " for template '" + templateSection
-                                                     + "' (REQ-5.3.2)").result();
+                                                     + "' (REQ-5.3.2)",
+                                                      "Template inheritance depth exceeded " + MAX_DEPTH
+                                                     + " (REQ-5.3.2)").result();
         }
 
         var templateData = doc.sections().get(templateSection);

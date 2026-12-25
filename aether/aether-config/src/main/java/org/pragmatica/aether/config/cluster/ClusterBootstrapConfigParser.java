@@ -691,8 +691,7 @@ public final class ClusterBootstrapConfigParser {
                                  : inline);
     }
 
-    @SuppressWarnings("unchecked")
-    private static List<Map<String, Object>> inlineFirewallTables(TomlDocument doc, String firewallSection) {
+    private static List<?> inlineFirewallTables(TomlDocument doc, String firewallSection) {
         if (!doc.hasSection(firewallSection)) {
             return List.of();
         }
@@ -701,36 +700,49 @@ public final class ClusterBootstrapConfigParser {
         var rawIngress = sectionData.get("allow_ingress");
 
         if (rawIngress instanceof List<?> list) {
-            return (List<Map<String, Object>>) list;
+            return list;
         }
 
         return List.of();
     }
 
-    private static Result<List<FirewallRule>> parseFirewallList(String ingressKey, List<Map<String, Object>> tables) {
-        return Result.allOf(tables.stream().map(table -> parseOneFirewallRule(ingressKey, table)).toList());
+    private static Result<List<FirewallRule>> parseFirewallList(String ingressKey, List<?> entries) {
+        return Result.allOf(entries.stream().map(entry -> parseFirewallEntry(ingressKey, entry)).toList());
     }
 
-    private static Result<FirewallRule> parseOneFirewallRule(String ingressKey, Map<String, Object> table) {
-        var protocol = String.valueOf(table.getOrDefault("protocol", "tcp"));
-        var sourceCidr = String.valueOf(table.getOrDefault("source_cidr", "0.0.0.0/0"));
-        var description = option(table.get("description")).map(Object::toString);
-
-        return toIntValue(ingressKey + ".port", table.get("port")).map(port -> FirewallRule.firewallRule(port,
-                                                                                                         protocol,
-                                                                                                         sourceCidr,
-                                                                                                         description));
+    private static Result<FirewallRule> parseFirewallEntry(String ingressKey, Object entry) {
+        return entry instanceof Map<?, ?> table
+               ? parseOneFirewallRule(ingressKey, table)
+               : parseFailed(ingressKey + " entries must be tables, e.g. { port = 8070 }").result();
     }
 
-    /// The number parser's text quotes the value, so the refusal states the expectation itself.
-    private static Result<Integer> toIntValue(String key, Object value) {
+    private static Result<FirewallRule> parseOneFirewallRule(String ingressKey, Map<?, ?> table) {
+        var protocol = option(table.get("protocol")).map(String::valueOf).or("tcp");
+        var sourceCidr = option(table.get("source_cidr")).map(String::valueOf).or("0.0.0.0/0");
+        var description = option(table.get("description")).map(String::valueOf);
+
+        return firewallPort(ingressKey + ".port", option(table.get("port"))).map(port -> FirewallRule.firewallRule(port,
+                                                                                                                   protocol,
+                                                                                                                   sourceCidr,
+                                                                                                                   description));
+    }
+
+    private static Result<Integer> firewallPort(String key, Option<?> value) {
+        return value.fold(() -> parseFailed(key + " is required").result(),
+                          present -> firewallPortNumber(key, present));
+    }
+
+    /// The number parser's text quotes the value, so the refusal states the expectation itself. A number outside the `int` range is
+    /// refused here, because narrowing it could give a valid port; [ClusterBootstrapConfigValidator] checks the port range.
+    private static Result<Integer> firewallPortNumber(String key, Object value) {
         return switch (value) {
             case Integer i -> success(i);
-            case Long l -> success(l.intValue());
+            case Long l when l == l.intValue() -> success(l.intValue());
+            case Long _ -> parseFailed(key + " must be between 1 and 65535").result();
             case String s -> Number.parseInt(s).mapError(_ -> ClusterConfigError.ParseFailed.quoting(key
                                                                                                     + " must be an integer",
                                                                                                      s));
-            case null, default -> success(0);
+            default -> parseFailed(key + " must be an integer").result();
         };
     }
 
