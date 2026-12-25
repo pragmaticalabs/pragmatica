@@ -1149,12 +1149,13 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                                                                                                               .isPresent()));
     }
 
-    /// The operator's clear of an OBSERVED reservation of a node the operator started ([#releaseCleared]). It records no instance, so there is nothing to
-    /// read by id and #2146 does not apply to it. A listing never releases it, an empty one included (#4478). A reservation with a provider binding is never
-    /// released here.
+    /// The release of an OBSERVED reservation of a node the operator started, when [#releaseCleared] finds an external binding. The usual clear of such a node
+    /// goes through [#releaseExternal]; this path is taken when the node turned external after the clear's first read. It records no instance, so there is
+    /// nothing to read by id (#2146). A listing never releases it, an empty one included (#4478). A provider binding is never released here.
     private Promise<Unit> releaseExternalHold(NodeId node, SourceName source, String binding) {
-        return release(node,
-                       heldReservation(node, source, binding, CapacityReservationPhase.OBSERVED).filter(value -> isExternalBinding(value.sourceBinding())));
+        return heldReservation(node, source, binding, CapacityReservationPhase.OBSERVED).filter(value -> isExternalBinding(value.sourceBinding()))
+                              .fold(Promise::unitPromise,
+                                    reservation -> releaseExternal(node, reservation));
     }
 
     private Promise<Unit> release(NodeId node,
