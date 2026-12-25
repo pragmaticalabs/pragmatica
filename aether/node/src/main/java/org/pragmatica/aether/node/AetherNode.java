@@ -2119,7 +2119,8 @@ public interface AetherNode extends ManageableNode {
 
             @Override
             public List<ResourceHealthStatus> resourceHealth() {
-                return resourceHealthMonitor.map(ResourceHealthMonitor::snapshot).or(List.of());
+                return resourceHealthMonitor.map(ResourceHealthMonitor::snapshot)
+                                            .or(List.of());
             }
 
             @Override

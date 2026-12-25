@@ -33,7 +33,6 @@ class ResourceHealthAssemblyTest {
     void resourceHealthTick_defersOneTick_whenProviderPresent() {
         var provider = SpiResourceProvider.spiResourceProvider(List.of(),
                                                                (section, _) -> Causes.cause(section).result());
-
         var monitor = ResourceHealthAssembly.resourceHealthTick(inputs(Option.some(provider)));
 
         assertThat(monitor.isPresent()).isTrue();

@@ -604,7 +604,9 @@ public final class StatusRoutes implements RouteSource {
     private static String resourcesDetail(List<ResourceHealthStatus> resources) {
         return resources.isEmpty()
                ? "No open resources"
-               : resources.stream().map(StatusRoutes::resourceDetail).collect(Collectors.joining("; "));
+               : resources.stream()
+                          .map(StatusRoutes::resourceDetail)
+                          .collect(Collectors.joining("; "));
     }
 
     private static String resourceDetail(ResourceHealthStatus resource) {

@@ -40,7 +40,8 @@ public final class ResourceHealthAssembly {
 
     /// The monitor whose deferred tick checks the resources. A node without a resource provider has none to check.
     public static Option<ResourceHealthMonitor> resourceHealthTick(ResourceHealthInputs in) {
-        return in.spiProvider().map(provider -> deferTick(provider, in));
+        return in.spiProvider()
+                 .map(provider -> deferTick(provider, in));
     }
 
     /// Stopping the node cancels the tick; a check that already runs then can still report its answer.
@@ -50,9 +51,10 @@ public final class ResourceHealthAssembly {
                                                                                                                 in.operatorWarnings()),
                                                                   Clock.systemUTC());
 
-        in.defer().accept(() -> SharedScheduler.scheduleAtFixedRate(monitor::tick,
-                                                                    ResourceHealthMonitor.CHECK_INTERVAL,
-                                                                    ResourceHealthMonitor.CHECK_INTERVAL));
+        in.defer()
+          .accept(() -> SharedScheduler.scheduleAtFixedRate(monitor::tick,
+                                                            ResourceHealthMonitor.CHECK_INTERVAL,
+                                                            ResourceHealthMonitor.CHECK_INTERVAL));
 
         return monitor;
     }

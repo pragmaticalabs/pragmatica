@@ -40,7 +40,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ResourceReadinessTest {
     private static final NodeId SELF = NodeId.nodeId("node-1").unwrap();
     private static final String HOST = "db-7.internal.example";
+
     private static final ResourceHealth DEAD = ResourceHealth.Unhealthy.unhealthy(Causes.cause("cannot connect to " + HOST));
+
     private static final ResourceHealth ALIVE = ResourceHealth.Healthy.healthy();
 
     private volatile List<ProvisionedResource> open = List.of();
@@ -49,6 +51,7 @@ class ResourceReadinessTest {
     private final ResourceHealthMonitor monitor = ResourceHealthMonitor.resourceHealthMonitor(() -> open,
                                                                                               (_, _) -> Unit.unit(),
                                                                                               Clock.systemUTC());
+
     private final StatusRoutes routes = readyRoutes();
 
     @Test
@@ -62,7 +65,6 @@ class ResourceReadinessTest {
         open = List.of(resource("database.audit", HealthRequirement.WARN));
         answer = DEAD;
         ticks(ResourceHealthMonitor.FAILURES_TO_UNHEALTHY);
-
         assertThat(resources().status()).isEqualTo("DEGRADED");
         assertThat(resources().detail()).contains("database.audit (sql, warn): UNHEALTHY since ");
         assertThat(response().ready()).isTrue();
@@ -76,15 +78,12 @@ class ResourceReadinessTest {
         ticks(ResourceHealthMonitor.FAILURES_TO_UNHEALTHY - 1);
         assertThat(httpStatus()).isEqualTo(HttpStatus.OK);
         ticks(1);
-
         assertThat(resources().status()).isEqualTo("DOWN");
         assertThat(resources().detail()).contains("database.main (sql, required): UNHEALTHY since ");
         assertThat(response().ready()).isFalse();
         assertThat(httpStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
-
         answer = ALIVE;
         ticks(1);
-
         assertThat(resources().status()).isEqualTo("UP");
         assertThat(response().ready()).isTrue();
         assertThat(httpStatus()).isEqualTo(HttpStatus.OK);
@@ -95,11 +94,11 @@ class ResourceReadinessTest {
         open = List.of(resource("database.audit", HealthRequirement.WARN),
                        ProvisionedResource.provisionedResource("database.main",
                                                                "sql",
-                                                               List.of(holder("database.main", HealthRequirement.REQUIRED)),
+                                                               List.of(holder("database.main",
+                                                                              HealthRequirement.REQUIRED)),
                                                                () -> Promise.success(ALIVE)));
         answer = DEAD;
         ticks(ResourceHealthMonitor.FAILURES_TO_UNHEALTHY);
-
         assertThat(resources().status()).isEqualTo("DEGRADED");
         assertThat(httpStatus()).isEqualTo(HttpStatus.OK);
     }
@@ -110,9 +109,7 @@ class ResourceReadinessTest {
         answer = DEAD;
         ticks(ResourceHealthMonitor.FAILURES_TO_UNHEALTHY);
         assertThat(httpStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
-
         open = List.of();
-
         assertThat(resources().status()).isEqualTo("UP");
         assertThat(httpStatus()).isEqualTo(HttpStatus.OK);
     }
@@ -123,14 +120,11 @@ class ResourceReadinessTest {
         open = List.of(resource("database.main", HealthRequirement.REQUIRED));
         answer = DEAD;
         ticks(ResourceHealthMonitor.FAILURES_TO_UNHEALTHY);
-
         assertThat(monitor.snapshot().getFirst().cause().isPresent()).as("the monitor holds the cause the body must not show")
-                                                                     .isTrue();
-        assertThat(JsonMapper.defaultJsonMapper()
-                             .writeAsString(response())
-                             .unwrap()).contains("database.main")
-                                       .doesNotContain(HOST)
-                                       .doesNotContain("cannot connect");
+                  .isTrue();
+        assertThat(JsonMapper.defaultJsonMapper().writeAsString(response()).unwrap()).contains("database.main")
+                  .doesNotContain(HOST)
+                  .doesNotContain("cannot connect");
     }
 
     private void ticks(int count) {
@@ -147,10 +141,10 @@ class ResourceReadinessTest {
 
     private ComponentHealth resources() {
         return response().components()
-                         .stream()
-                         .filter(component -> "resources".equals(component.name()))
-                         .findFirst()
-                         .orElseThrow();
+                       .stream()
+                       .filter(component -> "resources".equals(component.name()))
+                       .findFirst()
+                       .orElseThrow();
     }
 
     private ProvisionedResource resource(String section, HealthRequirement requirement) {
@@ -180,12 +174,14 @@ class ResourceReadinessTest {
                                                            case "self" -> SELF;
                                                            case "nodeLifecycle" -> lifecycle;
                                                            case "isReady" -> true;
-                                                           case "quorumLossSnapshot" -> Option.some(new QuorumLossSnapshot(1, 1, false, false));
+                                                           case "quorumLossSnapshot" -> Option.some(new QuorumLossSnapshot(1,
+                                                                                                                           1,
+                                                                                                                           false,
+                                                                                                                           false));
                                                            case "storageSetups" -> Map.of();
                                                            case "resourceHealth" -> monitor.snapshot();
                                                            case "dhtNode" -> Option.none();
-                                                           default -> throw new UnsupportedOperationException("Not stubbed in test proxy: "
-                                                                                                              + method.getName());
+                                                           default -> throw new UnsupportedOperationException("Not stubbed in test proxy: " + method.getName());
                                                        });
     }
 
@@ -194,8 +190,7 @@ class ResourceReadinessTest {
                                                       new Class[]{AppHttpServer.class},
                                                       (_, method, _) -> switch (method.getName()) {
                                                           case "isRouteReady" -> true;
-                                                          default -> throw new UnsupportedOperationException("Not stubbed in test proxy: "
-                                                                                                             + method.getName());
+                                                          default -> throw new UnsupportedOperationException("Not stubbed in test proxy: " + method.getName());
                                                       });
     }
 }

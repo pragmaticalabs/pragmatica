@@ -35,7 +35,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ResourceHealthWarningsTest {
     private static final NodeId SELF = NodeId.nodeId("node-1").unwrap();
     private static final String SUBJECT = "node-1/database.main";
+
     private static final ResourceHealth DEAD = ResourceHealth.Unhealthy.unhealthy(Causes.cause("connection refused"));
+
     private static final ResourceHealth ALIVE = ResourceHealth.Healthy.healthy();
 
     private final BlockingQueue<OperatorWarning> raised = new LinkedBlockingQueue<>();
@@ -51,16 +53,13 @@ class ResourceHealthWarningsTest {
     void changed_unhealthyThenHealthy_raisesThePair() throws InterruptedException {
         open = List.of(resource("a", "orders", "billing"));
         failAll("a");
-
         var warning = next();
 
         assertThat(warning.code()).isEqualTo(OperatorWarningCode.RESOURCE_UNHEALTHY);
         assertThat(warning.subject()).isEqualTo(SUBJECT);
         assertThat(warning.message()).contains("sql", "database.main", "billing, orders", "connection refused");
-
         answers.put("a", ALIVE);
         monitor.tick();
-
         var recovery = next();
 
         assertThat(recovery.code()).isEqualTo(OperatorWarningCode.RESOURCE_HEALTHY);
@@ -74,10 +73,8 @@ class ResourceHealthWarningsTest {
         open = List.of(resource("a", "orders"));
         failAll("a");
         assertThat(next().code()).isEqualTo(OperatorWarningCode.RESOURCE_UNHEALTHY);
-
         open = List.of();
         monitor.tick();
-
         var recovery = next();
 
         assertThat(recovery.code()).isEqualTo(OperatorWarningCode.RESOURCE_HEALTHY);
@@ -91,11 +88,9 @@ class ResourceHealthWarningsTest {
         open = List.of(resource("a", "orders"), resource("b", "billing"));
         failAll("a", "b");
         assertThat(List.of(next().code(), next().code())).containsOnly(OperatorWarningCode.RESOURCE_UNHEALTHY);
-
         answers.put("a", ALIVE);
         monitor.tick();
         assertNoMore();
-
         answers.put("b", ALIVE);
         monitor.tick();
         assertThat(next().code()).isEqualTo(OperatorWarningCode.RESOURCE_HEALTHY);
