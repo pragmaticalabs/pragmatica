@@ -48,6 +48,11 @@ public sealed interface KafkaError extends Cause {
     /// Rejected or never handed to the network; safe to repeat.
     @SuppressWarnings("JBCT-CAUSE-04")
     record Retriable(Cause origin, String message) implements KafkaError, Cause.Wrapped {
+        /// For the bridge's own fixed-text refusals, whose text is safe to repeat.
+        static Retriable retriable(General refusal) {
+            return new Retriable(refusal, "Kafka operation failed, retriable: " + refusal.message());
+        }
+
         static Retriable retriable(Throwable failure) {
             return new Retriable(Causes.fromThrowable(failure), describe("Kafka operation failed, retriable", failure));
         }
