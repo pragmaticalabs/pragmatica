@@ -13,6 +13,7 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -42,6 +43,7 @@ class SeamPollerTest {
     private final AtomicReference<Option<Set<NodeId>>> coreView = new AtomicReference<>(Option.none());
     private final AtomicReference<Option<Set<NodeId>>> localAlive = new AtomicReference<>(Option.none());
     private final AtomicReference<Map<NodeId, String>> memberSources = new AtomicReference<>(Map.of());
+    private final AtomicLong activeIncarnation = new AtomicLong();
     private final ManualClock clock = new ManualClock();
     private final SeamPoller.Sink sink = new SeamPoller.Sink() {
         @Override
@@ -57,6 +59,11 @@ class SeamPollerTest {
             log.add("ProcessKnown:" + node.id() + ":" + token);
 
             return true;
+        }
+
+        @Override
+        public long activeIncarnation() {
+            return activeIncarnation.get();
         }
     };
 
@@ -117,6 +124,57 @@ class SeamPollerTest {
 
         assertThat(refreshed).hasSize(2);
         assertThat(refreshed.get(1).countedCores()).containsExactlyInAnyOrder(SELF, PEER, OTHER);
+    }
+
+    /// #4509. Red when: an unchanged view is not delivered to a new incarnation, first or later, or is delivered to the same one twice.
+    @Test
+    void poll_anUnchangedSample_isDeliveredOncePerActiveIncarnation() {
+        var poller = poller();
+
+        poller.poll();
+        activeIncarnation.set(1L);
+        poller.poll();
+        poller.poll();
+        assertThat(refreshed).as("dropped by the Dormant FSM, then delivered to incarnation 1").hasSize(2);
+
+        activeIncarnation.set(2L);
+        poller.poll();
+        poller.poll();
+        assertThat(refreshed).as("and to the incarnation that replaced it").hasSize(3);
+    }
+
+    /// #4509. Red when: the incarnation is read after the enqueue, so a sample an activation overtook counts as delivered to that activation.
+    @Test
+    void poll_aSampleOvertakenByAnActivation_isDeliveredAgain() {
+        var poller = SeamPoller.seamPoller(new SeamPoller.Sources(() -> Set.of(SELF), Option::none, Set::of, coreView::get, localAlive::get, Set::of, Map::of, Set::of, Set::of, node -> 0L), activatingOnDelivery(), clock);
+
+        poller.poll();
+        poller.poll();
+        poller.poll();
+
+        assertThat(refreshed).hasSize(2);
+    }
+
+    /// The FSM becomes active while the sample is being enqueued.
+    private SeamPoller.Sink activatingOnDelivery() {
+        return new SeamPoller.Sink() {
+            @Override
+            public boolean seamsRefreshed(Seams seams) {
+                activeIncarnation.set(1L);
+
+                return sink.seamsRefreshed(seams);
+            }
+
+            @Override
+            public boolean processKnown(NodeId node, long token) {
+                return sink.processKnown(node, token);
+            }
+
+            @Override
+            public long activeIncarnation() {
+                return sink.activeIncarnation();
+            }
+        };
     }
 
     @Test

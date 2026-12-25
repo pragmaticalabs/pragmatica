@@ -338,6 +338,11 @@ public final class Fsm2System {
             public boolean processKnown(NodeId node, long token) {
                 return cluster.processKnown(node, token);
             }
+
+            @Override
+            public long activeIncarnation() {
+                return cluster.activeIncarnation();
+            }
         };
     }
 

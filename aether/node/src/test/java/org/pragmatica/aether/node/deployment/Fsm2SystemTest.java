@@ -441,6 +441,55 @@ class Fsm2SystemTest {
                 harness.awaitThat(() -> stepped(harness, "cluster", "Deactivate") == 1);
             }
         }
+
+        /// #4509. Red when: the sample the poller delivered to the Dormant FSM, which dropped it, counts as delivered for the activation that follows,
+        /// so an unchanged view never reaches the active FSM.
+        @Test
+        void anActivation_receivesASample_whenTheViewIsTheOneTheDormantFsmDropped() {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
+                harness.awaitThat(() -> stepped(harness, "cluster", "SeamsRefreshed") == 1);
+                becomeLeader(harness);
+
+                poll(harness);
+                harness.awaitThat(() -> stepped(harness, "cluster", "SeamsRefreshed") == 2);
+
+                poll(harness);
+                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2)).until(() -> stepped(harness, "cluster", "SeamsRefreshed") == 2);
+            }
+        }
+
+        /// #4509. Red when: a view that differed only while the `Rebuild` snapshot was read, and is back at the last delivered value by the next poll,
+        /// leaves the active FSM on the snapshot's value.
+        @Test
+        void anActivation_leavesTheSnapshotsView_whenTheViewReturnsToTheDeliveredOne() {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false)) {
+                harness.memberSources.put(Fsm2Harness.PEER, "before");
+                harness.assembled();
+                harness.awaitThat(() -> stepped(harness, "cluster", "SeamsRefreshed") == 1);
+
+                harness.memberSources.put(Fsm2Harness.PEER, "during");
+                becomeLeader(harness);
+                assertThat(peerSource(harness)).as("the snapshot's view").isEqualTo(Option.some("during"));
+
+                harness.memberSources.put(Fsm2Harness.PEER, "before");
+                poll(harness);
+                harness.awaitThat(() -> peerSource(harness).equals(Option.some("before")));
+            }
+        }
+
+        private static void becomeLeader(Fsm2Harness harness) {
+            harness.commitLeader();
+            harness.router.route(LeaderNotification.leaderChange(Option.some(Fsm2Harness.SELF), true));
+            harness.awaitThat(() -> activeModel(harness).isPresent());
+        }
+
+        private static void poll(Fsm2Harness harness) {
+            harness.system.onPresent(system -> system.seamPoller().poll());
+        }
+
+        private static Option<String> peerSource(Fsm2Harness harness) {
+            return activeModel(harness).flatMap(model -> Option.option(model.seams().memberSource().get(Fsm2Harness.PEER)));
+        }
     }
 
     /// F3 (P3-D): a FSM2 worker runs the node half of the system over the replica feed (know `23ca0fd65f` D.2): the node FSM's routes, the quorum

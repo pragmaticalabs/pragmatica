@@ -87,6 +87,14 @@ public final class ClusterFsmInterpreter extends FsmRuntime<ClusterInput, TimerI
         return state;
     }
 
+    /// The incarnation that is Active after the last step, 0 while none is (incarnations start at 1): the seam poller delivers a sample to each.
+    public long activeIncarnation() {
+        return state instanceof ClusterState.Active active
+               ? active.model()
+                       .incarnation()
+               : 0L;
+    }
+
     // -- the consumer ------------------------------------------------------------------------------------------------
     @Override
     Unit step(ClusterInput input) {
