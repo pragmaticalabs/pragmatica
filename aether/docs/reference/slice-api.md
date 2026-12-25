@@ -377,6 +377,9 @@ subscriber or stream consumer.
 
 A component whose content the build cannot see is a build warning that names the topic or stream, the path and the reason:
 a change in it does not change the fingerprint.
+The warning never fails the build. A sealed type that nests itself in a variant with a longer type argument each time
+(`record Link<K>(Chain<List<K>> next) implements Chain<K>`) is one of them: its variants are named as declared, with `?` for
+each type variable.
 
 ## Blueprint Format
 

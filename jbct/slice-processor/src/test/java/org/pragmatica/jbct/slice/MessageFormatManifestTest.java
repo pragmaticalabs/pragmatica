@@ -15,12 +15,13 @@ import java.util.Properties;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import org.pragmatica.serialization.MessageFormat;
+import org.pragmatica.serialization.SliceCodec;
+
 import com.google.testing.compile.Compilation;
 import com.google.testing.compile.CompilationSubject;
 import com.google.testing.compile.JavaFileObjects;
 import org.junit.jupiter.api.Test;
-import org.pragmatica.serialization.MessageFormat;
-import org.pragmatica.serialization.SliceCodec;
 
 import static com.google.testing.compile.Compiler.javac;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -31,8 +32,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MessageFormatManifestTest {
     private static final String ITEM = "public record Item(String sku, int count) {}";
     private static final String KIND = "public enum Kind { NEW, OLD, UNKNOWN }";
+
     private static final String PAY = "public sealed interface Pay { record Card(String no) implements Pay {} record Cash(int sum) implements Pay {} }";
+
     private static final String ORDER = "public record Order(String from, String to, java.util.List<Item> items, Kind kind, Pay pay) {}";
+
     private static final String LEAF = "public record Leaf(int amount) {}";
 
     @Test
@@ -63,7 +67,10 @@ class MessageFormatManifestTest {
 
     @Test
     void fingerprint_changes_whenEnumConstantIsAdded() throws IOException {
-        assertThat(fingerprint(ORDER, ITEM, "public enum Kind { NEW, OLD, GONE, UNKNOWN }", PAY)).isNotEqualTo(fingerprint(ORDER, ITEM, KIND, PAY));
+        assertThat(fingerprint(ORDER, ITEM, "public enum Kind { NEW, OLD, GONE, UNKNOWN }", PAY)).isNotEqualTo(fingerprint(ORDER,
+                                                                                                                           ITEM,
+                                                                                                                           KIND,
+                                                                                                                           PAY));
     }
 
     @Test
@@ -72,8 +79,13 @@ class MessageFormatManifestTest {
         var card = "public record Card(String no) %s {}";
         var cash = "public record Cash(int sum) implements Pay {}";
 
-        assertThat(fingerprint(order, card.formatted("implements Pay"), cash, "public sealed interface Pay permits Cash, Card {}"))
-            .isNotEqualTo(fingerprint(order, card.formatted(""), cash, "public sealed interface Pay permits Cash {}"));
+        assertThat(fingerprint(order,
+                               card.formatted("implements Pay"),
+                               cash,
+                               "public sealed interface Pay permits Cash, Card {}")).isNotEqualTo(fingerprint(order,
+                                                                                                              card.formatted(""),
+                                                                                                              cash,
+                                                                                                              "public sealed interface Pay permits Cash {}"));
     }
 
     @Test
@@ -86,13 +98,17 @@ class MessageFormatManifestTest {
 
     @Test
     void fingerprint_staysTheSame_whenNestedComponentIsRenamed() throws IOException {
-        assertThat(fingerprint(ORDER, "public record Item(String code, int amount) {}", KIND, PAY)).isEqualTo(fingerprint(ORDER, ITEM, KIND, PAY));
+        assertThat(fingerprint(ORDER, "public record Item(String code, int amount) {}", KIND, PAY)).isEqualTo(fingerprint(ORDER,
+                                                                                                                          ITEM,
+                                                                                                                          KIND,
+                                                                                                                          PAY));
     }
 
     @Test
     void swappedComponents_keepTheFingerprintAndAreRefused() throws IOException {
         var before = format(manifest(ORDER, ITEM, KIND, PAY), "publish.topic.0.");
-        var swapped = format(manifest(ORDER.replace("String from, String to", "String to, String from"), ITEM, KIND, PAY), "publish.topic.0.");
+        var swapped = format(manifest(ORDER.replace("String from, String to", "String to, String from"), ITEM, KIND, PAY),
+                             "publish.topic.0.");
 
         assertThat(swapped.fingerprint()).isEqualTo(before.fingerprint());
         assertThat(swapped.compatibleWith(List.of(before)).isFailure()).isTrue();
@@ -113,14 +129,15 @@ class MessageFormatManifestTest {
 
     @Test
     void build_warnsAboutTypeTheRuntimeEncodes() {
-        assertThat(warnings("public record Order(Line line) {}", "public record Line(org.pragmatica.lang.vo.Money price) {}"))
-            .contains("Slice Orders: topic 'orders': a change in Order.line.price is not detected: org.pragmatica.lang.vo.Money is written by the runtime's own codec.");
+        assertThat(warnings("public record Order(Line line) {}",
+                            "public record Line(org.pragmatica.lang.vo.Money price) {}")).contains("Slice Orders: topic 'orders': a change in Order.line.price is not detected: org.pragmatica.lang.vo.Money is written by the runtime's own codec.");
     }
 
     @Test
     void build_warnsAboutHandWrittenCodec() {
-        assertThat(warnings("public record Order(Line line) {}", "public record Line(Tag tag) {}", "public final class Tag {}"))
-            .contains("Slice Orders: topic 'orders': a change in Order.line.tag is not detected: the codec of sample.Tag is written by hand.");
+        assertThat(warnings("public record Order(Line line) {}",
+                            "public record Line(Tag tag) {}",
+                            "public final class Tag {}")).contains("Slice Orders: topic 'orders': a change in Order.line.tag is not detected: the codec of sample.Tag is written by hand.");
     }
 
     @Test
@@ -145,7 +162,9 @@ class MessageFormatManifestTest {
         var body = "public sealed interface Body<T> permits Part {}";
         var part = "public record Part<K>(java.util.List<K> items) implements Body<%s> {}";
 
-        assertThat(fingerprint(order, body, part.formatted("K"))).isNotEqualTo(fingerprint(order, body, part.formatted("java.util.List<K>")));
+        assertThat(fingerprint(order, body, part.formatted("K"))).isNotEqualTo(fingerprint(order,
+                                                                                           body,
+                                                                                           part.formatted("java.util.List<K>")));
     }
 
     @Test
@@ -168,8 +187,8 @@ class MessageFormatManifestTest {
         CompilationSubject.assertThat(compilation).succeeded();
         assertThat(warnings(compilation)).contains("Slice Orders: topic 'orders': a change in Order.chain is not detected: its variants expand without end.");
         assertThat(format(manifest(compilation), "publish.topic.0.").lines()).contains("VARIANTS sample.Chain<java.lang.String> sample.Chain.Link<?>",
-                                                                                     "SHAPE sample.Chain.Link<?> (next:java.util.List<sample.Chain<java.util.List<?>>>)",
-                                                                                     "SHAPE sample.Leaf (amount:int)");
+                                                                                       "SHAPE sample.Chain.Link<?> (next:java.util.List<sample.Chain<java.util.List<?>>>)",
+                                                                                       "SHAPE sample.Leaf (amount:int)");
     }
 
     /// A long chain of types is not an endless one: every variant here leads back to `Node`.
@@ -196,14 +215,13 @@ class MessageFormatManifestTest {
 
     @Test
     void build_warnsAboutTheCauseOfResult() {
-        assertThat(warnings("public record Order(org.pragmatica.lang.Result<Leaf> outcome) {}", LEAF))
-            .contains("Slice Orders: topic 'orders': a change in Order.outcome is not detected: the cause of a failure is written by its own class.");
+        assertThat(warnings("public record Order(org.pragmatica.lang.Result<Leaf> outcome) {}", LEAF)).contains("Slice Orders: topic 'orders': a change in Order.outcome is not detected: the cause of a failure is written by its own class.");
     }
 
     @Test
     void build_warnsAboutSupertypeWithoutTypeArguments() {
-        assertThat(warnings("public record Order(Items items) {}", "public final class Items extends java.util.ArrayList {}"))
-            .contains("Slice Orders: topic 'orders': a change in Order.items is not detected: its supertype java.util.ArrayList is used without type arguments.");
+        assertThat(warnings("public record Order(Items items) {}",
+                            "public final class Items extends java.util.ArrayList {}")).contains("Slice Orders: topic 'orders': a change in Order.items is not detected: its supertype java.util.ArrayList is used without type arguments.");
     }
 
     @Test
@@ -215,25 +233,25 @@ class MessageFormatManifestTest {
 
     @Test
     void build_warnsAboutConcreteSealedClass() {
-        assertThat(warnings("public record Order(Base base) {}", "public sealed class Base permits Derived {}", "public final class Derived extends Base {}"))
-            .contains("Slice Orders: topic 'orders': a change in Order.base is not detected: the codec of sample.Base is written by hand.",
-                      "Slice Orders: topic 'orders': a change in Order.base is not detected: the codec of sample.Derived is written by hand.");
+        assertThat(warnings("public record Order(Base base) {}",
+                            "public sealed class Base permits Derived {}",
+                            "public final class Derived extends Base {}")).contains("Slice Orders: topic 'orders': a change in Order.base is not detected: the codec of sample.Base is written by hand.",
+                                                                                    "Slice Orders: topic 'orders': a change in Order.base is not detected: the codec of sample.Derived is written by hand.");
     }
 
     @Test
     void build_reportsEveryReason_ofOneComponent() {
-        assertThat(warnings("public record Order(java.util.Map<org.pragmatica.lang.vo.Money, Object> prices) {}"))
-            .contains("Slice Orders: topic 'orders': a change in Order.prices is not detected: org.pragmatica.lang.vo.Money is written by the runtime's own codec.",
-                      "Slice Orders: topic 'orders': a change in Order.prices is not detected: a value of any class can be there.");
+        assertThat(warnings("public record Order(java.util.Map<org.pragmatica.lang.vo.Money, Object> prices) {}")).contains("Slice Orders: topic 'orders': a change in Order.prices is not detected: org.pragmatica.lang.vo.Money is written by the runtime's own codec.",
+                                                                                                                            "Slice Orders: topic 'orders': a change in Order.prices is not detected: a value of any class can be there.");
     }
 
     @Test
     void build_warnsAboutRawTypeLowerBoundArrayAndPatch() {
-        assertThat(warnings("public record Order(java.util.List raw, java.util.List<? super Leaf> lower, Leaf[] array, org.pragmatica.lang.Patch<Leaf> patch) {}", LEAF))
-            .contains("Slice Orders: topic 'orders': a change in Order.raw is not detected: it is used without type arguments.",
-                      "Slice Orders: topic 'orders': a change in Order.lower is not detected: a value of any class can be there.",
-                      "Slice Orders: topic 'orders': a change in Order.array is not detected: no codec is generated for it.",
-                      "Slice Orders: topic 'orders': a change in Order.patch is not detected: no codec is generated for it.");
+        assertThat(warnings("public record Order(java.util.List raw, java.util.List<? super Leaf> lower, Leaf[] array, org.pragmatica.lang.Patch<Leaf> patch) {}",
+                            LEAF)).contains("Slice Orders: topic 'orders': a change in Order.raw is not detected: it is used without type arguments.",
+                                            "Slice Orders: topic 'orders': a change in Order.lower is not detected: a value of any class can be there.",
+                                            "Slice Orders: topic 'orders': a change in Order.array is not detected: no codec is generated for it.",
+                                            "Slice Orders: topic 'orders': a change in Order.patch is not detected: no codec is generated for it.");
     }
 
     @Test
@@ -250,8 +268,8 @@ class MessageFormatManifestTest {
     void tagLine_carriesTheTagTheCodecWrites() throws IOException {
         var email = "org.pragmatica.lang.vo.Email";
 
-        assertThat(format(manifest("public record Order(" + email + " contact) {}"), "publish.topic.0.").lines())
-            .contains("TAG " + email + " " + SliceCodec.deterministicTag(email));
+        assertThat(format(manifest("public record Order(" + email + " contact) {}"), "publish.topic.0.").lines()).contains("TAG " + email
+                                                                                                                          + " " + SliceCodec.deterministicTag(email));
     }
 
     @Test
@@ -318,7 +336,8 @@ class MessageFormatManifestTest {
         var properties = new Properties();
 
         CompilationSubject.assertThat(compilation).succeeded();
-        properties.load(new StringReader(compilation.generatedFile(StandardLocation.CLASS_OUTPUT, "META-INF/slice/Orders.manifest")
+        properties.load(new StringReader(compilation.generatedFile(StandardLocation.CLASS_OUTPUT,
+                                                                   "META-INF/slice/Orders.manifest")
                                                     .orElseThrow()
                                                     .getCharContent(false)
                                                     .toString()));
@@ -333,14 +352,17 @@ class MessageFormatManifestTest {
             static Orders orders(@Topic org.pragmatica.aether.slice.Publisher<Order> topic,
                                  @Feed org.pragmatica.aether.slice.StreamPublisher<Order> feed,
                                  @Look org.pragmatica.aether.slice.StreamAccess<Order> look) { return null; }
-            """, types);
+            """,
+                            types);
     }
 
     private static Compilation compileSlice(String members, String... types) {
         var sources = new ArrayList<JavaFileObject>();
 
         for (var type : types) {
-            sources.add(source(type.replaceFirst("^public (sealed interface|sealed class|final class|record|enum) (\\w+).*$", "$2"), type));
+            sources.add(source(type.replaceFirst("^public (sealed interface|sealed class|final class|record|enum) (\\w+).*$",
+                                                 "$2"),
+                               type));
         }
 
         sources.add(qualifier("Topic", "Publisher", "orders"));
@@ -348,9 +370,12 @@ class MessageFormatManifestTest {
         sources.add(qualifier("Look", "StreamAccess", "feed"));
         sources.add(handler("OnOrder", "Subscriber", "orders"));
         sources.add(handler("OnFeed", "StreamSubscriber", "feed"));
-        sources.add(source("Orders", "@org.pragmatica.aether.slice.annotation.Slice\npublic interface Orders {\n" + members + "}\n"));
+        sources.add(source("Orders",
+                           "@org.pragmatica.aether.slice.annotation.Slice\npublic interface Orders {\n" + members
+                          + "}\n"));
 
-        return javac().withProcessors(new SliceProcessor()).compile(sources);
+        return javac().withProcessors(new SliceProcessor())
+                    .compile(sources);
     }
 
     private static JavaFileObject qualifier(String name, String type, String config) {

@@ -69,10 +69,16 @@ final class CodecOverrideGenerator {
     /// The refusal of such a type shows only the first [#MAX_REPORTED_STEPS] of them.
     private static final int MAX_CLOSURE_DEPTH = 64;
     private static final int MAX_REPORTED_STEPS = 5;
+    /// How deep type arguments nest before the variants of a sealed type count as expanding without end, and before a
+    /// message walk leaves any type unfollowed. The second is the larger, so that the sealed type is found first.
+    private static final int MAX_SEALED_NESTING = 12;
+    private static final int MAX_TYPE_NESTING = 24;
     private static final String STEP_SEPARATOR = " -> ";
     private static final String ANY_CLASS = "a value of any class can be there";
     private static final String NO_GENERATED_CODEC = "no codec is generated for it";
     private static final String RAW_TYPE = "it is used without type arguments";
+    private static final String EXPANDING_VARIANTS = "its variants expand without end";
+    private static final String EXPANDING_TYPE = "the type expands without end";
     private static final String CAUSE_OF_FAILURE = "the cause of a failure is written by its own class";
 
     /// The registered types that write a `Cause`, which their type argument does not name.
@@ -399,13 +405,25 @@ final class CodecOverrideGenerator {
                                                                                       new LinkedHashSet<>(),
                                                                                       new ArrayList<>(),
                                                                                       new ArrayList<>()));
-        var walk = closure.forMessage();
+        var walk = followMessage(type, closure, new HashSet<>());
 
-        walk.format().lines().add(MessageFormat.rootLine(formatName(type)));
-        follow(Reach.root(type, rootPath(type)), walk);
         walk.format().unchecked().forEach((path, reasons) -> warnUnchecked(model, address, path, reasons));
 
         return MessageFormat.messageFormat(walk.format().lines());
+    }
+
+    /// Walks again each time a sealed type turned out to expand without end, so that the lines name its variants as
+    /// declared from the first use on.
+    private Walk followMessage(TypeMirror type, Walk closure, Set<Element> expanding) {
+        var known = expanding.size();
+        var walk = closure.forMessage(expanding);
+
+        walk.format().lines().add(MessageFormat.rootLine(formatName(type)));
+        follow(Reach.root(type, rootPath(type)), walk);
+
+        return expanding.size() == known
+               ? walk
+               : followMessage(type, closure, expanding);
     }
 
     /// A primitive event is written as its box, which is what the other side of the stream names.
@@ -455,7 +473,12 @@ final class CodecOverrideGenerator {
 
     /// State of one closure walk: the slice, the plan being filled (shared with the collectors of the named types),
     /// the parameterizations already followed, which is what ends the walk on a self-referencing type, the types
-    /// already warned about and whether an endlessly expanding type has already been refused.
+    /// already warned about, whether an endlessly expanding type has already been refused, and, in a walk of one message
+    /// type, the sealed types found to expand without end.
+    ///
+    /// Only a walk of a message type names what is written, so only it follows a variant with the arguments of its use.
+    /// The codec of a type does not depend on its arguments: the walk that generates the codecs follows variants as
+    /// declared and each type once, and refuses no sealed type for the sake of the format.
     private record Walk(SliceModel model,
                         Set<TypeRef> seen,
                         List<CodecTypeEntry> entries,
@@ -463,6 +486,7 @@ final class CodecOverrideGenerator {
                         Set<String> visited,
                         Set<String> warned,
                         AtomicBoolean endless,
+                        Option<Set<Element>> expanding,
                         FormatRecord format) {
         static Walk walk(SliceModel model,
                          Set<TypeRef> seen,
@@ -475,12 +499,13 @@ final class CodecOverrideGenerator {
                             new HashSet<>(),
                             new HashSet<>(),
                             new AtomicBoolean(),
+                            Option.none(),
                             FormatRecord.formatRecord());
         }
 
         /// A walk of one message type: it follows every type again, repeats no warning of this one and adds nothing to
         /// the plan the factory was generated from.
-        Walk forMessage() {
+        Walk forMessage(Set<Element> expandingTypes) {
             return new Walk(model,
                             new HashSet<>(seen),
                             new ArrayList<>(),
@@ -488,6 +513,7 @@ final class CodecOverrideGenerator {
                             new HashSet<>(),
                             warned,
                             endless,
+                            Option.some(expandingTypes),
                             FormatRecord.formatRecord());
         }
     }
@@ -643,7 +669,13 @@ final class CodecOverrideGenerator {
             return;
         }
 
-        if (reach.depth() > MAX_CLOSURE_DEPTH) {
+        if (walk.expanding().isPresent()) {
+            if (nesting(reach.type()) > MAX_TYPE_NESTING) {
+                walk.format().leaveUnchecked(reach, EXPANDING_TYPE);
+
+                return;
+            }
+        } else if (reach.depth() > MAX_CLOSURE_DEPTH) {
             refuseEndless(reach, walk);
 
             return;
@@ -655,6 +687,18 @@ final class CodecOverrideGenerator {
             case WildcardType wildcard -> followBounds(reach, wildcard, walk);
             default -> leaveUnnamed(reach, walk);
         }
+    }
+
+    /// How deep the type arguments of a type nest. A walk that does not end reaches types of any depth, because a slice
+    /// has finitely many types to nest; a long walk over many types does not.
+    private static int nesting(TypeMirror type) {
+        return switch (type) {
+            case ArrayType array -> 1 + nesting(array.getComponentType());
+            case DeclaredType declared -> declared.getTypeArguments().stream().mapToInt(argument -> 1 + nesting(argument)).max().orElse(0);
+            case WildcardType wildcard -> Math.max(Option.option(wildcard.getExtendsBound()).map(CodecOverrideGenerator::nesting).or(0),
+                                                   Option.option(wildcard.getSuperBound()).map(CodecOverrideGenerator::nesting).or(0));
+            default -> 0;
+        };
     }
 
     private static void leaveUnnamed(Reach reach, Walk walk) {
@@ -674,7 +718,7 @@ final class CodecOverrideGenerator {
     }
 
     private void followDeclared(Reach reach, DeclaredType type, Walk walk) {
-        if (! (type.asElement() instanceof TypeElement te) || !walk.visited().add(visitKey(reach, type, te))) {
+        if (! (type.asElement() instanceof TypeElement te) || !walk.visited().add(visitKey(reach, type, te, walk))) {
             return;
         }
 
@@ -699,10 +743,11 @@ final class CodecOverrideGenerator {
         }
     }
 
-    /// A record or an enum is described once. Any other type is followed again at each component that names it, because
-    /// what the format cannot see is reported with its path.
-    private static String visitKey(Reach reach, DeclaredType type, TypeElement te) {
-        return te.getKind() == ElementKind.RECORD || te.getKind() == ElementKind.ENUM
+    /// A record or an enum is described once. Any other type is followed again at each component of a message that names
+    /// it, because what the format cannot see is reported with its path.
+    private static String visitKey(Reach reach, DeclaredType type, TypeElement te, Walk walk) {
+        return walk.expanding()
+                   .isEmpty() || te.getKind() == ElementKind.RECORD || te.getKind() == ElementKind.ENUM
                ? type.toString()
                : reach.trail() + " " + type;
     }
@@ -882,7 +927,7 @@ final class CodecOverrideGenerator {
     }
 
     private void followVariants(Reach reach, DeclaredType type, TypeElement te, Walk walk) {
-        var variants = te.getPermittedSubclasses().stream().map(variant -> asUsed(variant, type)).toList();
+        var variants = variants(reach, type, te, walk);
 
         walk.format().lines().add(MessageFormat.variantsLine(formatName(type), formatNames(variants)));
         if (!isAbstract(te)) {
@@ -891,6 +936,37 @@ final class CodecOverrideGenerator {
 
         variants.forEach(variant -> follow(reach.step(variant, "variant of " + te.getSimpleName()),
                                            walk));
+    }
+
+    /// The variants as used in a message, or as declared where only the declaration ends the walk: naming a type that
+    /// nests itself in its variant with a longer argument each time (`Link<K>(Chain<List<K>> next) implements Chain<K>`)
+    /// has no end. A type variable of the declaration reads as `?`, which is all the format says about it.
+    private List<? extends TypeMirror> variants(Reach reach, DeclaredType type, TypeElement te, Walk walk) {
+        var declared = te.getPermittedSubclasses();
+
+        if (!walk.expanding().isPresent()) {
+            return declared;
+        }
+
+        if (isExpanding(type, te, walk)) {
+            walk.format().leaveUnchecked(reach, EXPANDING_VARIANTS);
+
+            return declared;
+        }
+
+        return declared.stream()
+                       .map(variant -> asUsed(variant, type))
+                       .toList();
+    }
+
+    private static boolean isExpanding(DeclaredType type, TypeElement te, Walk walk) {
+        var expanding = walk.expanding().or(Set.of());
+
+        if (nesting(type) > MAX_SEALED_NESTING) {
+            expanding.add(te);
+        }
+
+        return expanding.contains(te);
     }
 
     /// A variant with the type arguments that `sealed`, the type it is a variant of, gives it: where
