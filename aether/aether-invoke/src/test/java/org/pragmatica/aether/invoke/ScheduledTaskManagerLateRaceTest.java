@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -316,11 +317,11 @@ class ScheduledTaskManagerLateRaceTest {
         var applier = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), codec, codec);
         var store = ScheduledClaimStore.over(applier);
         var holding = new AtomicBoolean(true);
-        var heldLate = new CopyOnWriteArrayList<HeldSwap>();
+        var heldLate = new CopyOnWriteArrayList<HeldWrite>();
         var oldStore = ScheduledClaimStore.scheduledClaimStore(applier, commands -> {
-            if (holding.get() && isStateSwap(commands.getFirst())) {
+            if (holding.get() && writesStateRow(commands.getFirst())) {
                 var pending = Promise.<List<Object>>promise();
-                heldLate.add(new HeldSwap(commands, pending));
+                heldLate.add(new HeldWrite(commands, pending));
 
                 return pending;
             }
@@ -396,15 +397,42 @@ class ScheduledTaskManagerLateRaceTest {
         assertThat(resolved.lateResolutions()).isEqualTo(newer.lateResolutions() + 1);
     }
 
-    private record HeldSwap(List<KVCommand<AetherKey>> commands, Promise<List<Object>> pending) {
+    @Test
+    void lateAnswer_onARowThatKeepsChanging_isGivenUpAfterTheLastRound() {
+        var artifact = Artifact.artifact("org.example:my-slice:1.0.0").unwrap();
+        var method = MethodName.methodName("cleanup").unwrap();
+        var key = ScheduledTaskStateKey.scheduledTaskStateKey("cache", artifact, method);
+        var fired = ScheduledTaskStateValue.unknownOutcomeState(Option.none(), 0L, 100L);
+        var rows = new ConcurrentHashMap<ScheduledTaskStateKey, ScheduledTaskStateValue>();
+        var swaps = new AtomicInteger();
+        var accepted = new CopyOnWriteArrayList<ScheduledTaskStateValue>();
+        var store = new ScheduledTaskManagerTest.MapStateClaimStore(ScheduledClaimStore.inMemory(),
+                                                                    rows,
+                                                                    () -> rows.put(key,
+                                                                                   ScheduledTaskStateValue.successState(Option.some(rows.get(key)),
+                                                                                                                        0L,
+                                                                                                                        200L + swaps.incrementAndGet())),
+                                                                    accepted::add);
+
+        rows.put(key, fired);
+        var outcome = store.resolveLate(key, fired, base -> ScheduledTaskStateValue.lateSuccessState(base, fired))
+                           .await();
+
+        assertThat(outcome.isFailure()).as("given up").isTrue();
+        assertThat(swaps.get()).isEqualTo(ScheduledClaimStore.LATE_ROUNDS);
+        assertThat(accepted).isEmpty();
+    }
+
+    private record HeldWrite(List<KVCommand<AetherKey>> commands, Promise<List<Object>> pending) {
         void apply(KVStore<AetherKey, AetherValue> applier) {
             pending.succeed(process(applier, commands));
         }
     }
 
-    private static boolean isStateSwap(KVCommand<AetherKey> command) {
-        return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
-               && transaction.key() instanceof ScheduledTaskStateKey;
+    /// Any write of an outcome row the old leader makes through its claim store, conditional or not.
+    private static boolean writesStateRow(KVCommand<AetherKey> command) {
+        return command instanceof KVCommand.LeaderTransaction<?, ?> transaction && transaction.key() instanceof ScheduledTaskStateKey
+               || command instanceof KVCommand.Put<?, ?> put && put.key() instanceof ScheduledTaskStateKey;
     }
 
     private static List<Object> process(KVStore<AetherKey, AetherValue> applier, List<KVCommand<AetherKey>> commands) {
