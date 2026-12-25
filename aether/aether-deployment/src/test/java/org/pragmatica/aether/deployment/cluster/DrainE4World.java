@@ -47,6 +47,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Time;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
@@ -663,7 +664,7 @@ final class DrainE4World {
                                                                          Option::none,
                                                                          _ -> Promise.success(List.of()),
                                                                          () -> ClusterPhase.NORMAL,
-                                                                         System::currentTimeMillis,
+                                                                         Time::millis,
                                                                          DrainSink.synchronous(_ -> {},
                                                                                                _ -> {}),
                                                                          _ -> {},
