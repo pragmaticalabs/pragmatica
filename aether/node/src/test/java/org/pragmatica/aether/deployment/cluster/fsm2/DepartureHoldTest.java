@@ -339,7 +339,7 @@ class DepartureHoldTest {
             pass(w, 1_000L);
         }
 
-        assertThat(w.recordOf(dead).isPresent()).as("control: a resubmission has committed").isTrue();
+        assertThat(w.recordOf(dead).isPresent()).as("a resubmission has committed and its record stands").isTrue();
         pass(w, 15_000L);
         assertThat(w.recordOf(dead).isPresent()).as("the record stands 15 s after its commit").isTrue();
         assertThat(w.present(replacement)).as("no new goal 15 s after the commit").isFalse();
@@ -393,6 +393,45 @@ class DepartureHoldTest {
                   .isEqualTo(Option.some(DepartureState.DEPARTED));
         pass(w, 2 * PAST_THE_BOUND_MS, survivor, dead);
         assertThat(w.counts(dead)).as("admitted after it").isTrue();
+    }
+
+    // Red when: the directive of a held worker goes and the record goes with it, because the id's receipt names a core; or the record then stays for
+    // ever (#4678).
+    @Test
+    void directiveRemovedDuringTheHold_underACoreReceipt_recordStandsUntilTheBound() {
+        var w = seeded(1, dead, survivor).directive(dead, ActivationDirectiveValue.core());
+
+        w.h.seedQuietly(new DirectiveReceiptKey(dead), DirectiveReceiptValue.directiveReceiptValue(ActivationDirectiveValue.CORE));
+        w.activate().announce(COMMUNITY, survivor, survivor, dead);
+        w.h.deliver(new ClusterInput.WorkerLeave(dead));
+        pass(w, 10_000L);
+        assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("precondition: the departure is recorded")
+                  .isEqualTo(Option.some(DepartureState.DEPARTED));
+        w.h.seedRemove(new ActivationDirectiveKey(dead));
+        pass(w, 5_000L);
+        assertThat(w.recordOf(dead).isPresent()).as("the record stands 15 s after its commit").isTrue();
+        pass(w, PAST_THE_BOUND_MS);
+        assertThat(w.recordOf(dead).isPresent()).as("and goes once the bound has passed").isFalse();
+        assertThat(w.present(new DirectiveReceiptKey(dead))).as("with the receipt").isFalse();
+    }
+
+    // Red when: the record of a predecessor's departure, landing over a worker this leader has joined, stays (the cores would fall silent towards a
+    // running worker), or frees its slot. This admission does not wait for the bound: the worker was never replaced.
+    @Test
+    void recordOverAJoinedWorker_isRewrittenAtOnce_andFreesNoSlot() {
+        var w = seeded(1, dead, survivor);
+
+        w.h.admissions.remove(dead);
+        w.activate().announce(COMMUNITY, survivor, survivor, dead);
+        w.h.deliver(new ClusterInput.WorkerJoin(dead, Admission.UNKNOWN));
+        pass(w, 1_000L, survivor, dead);
+        w.h.seed(new NodeDepartureKey(dead), departed(dead, DepartureCause.STALE));
+        pass(w, 1_000L, survivor, dead);
+        assertThat(w.recordOf(dead).map(NodeDepartureValue::state)).as("rewritten")
+                  .isEqualTo(Option.some(DepartureState.ADMITTED));
+        pass(w, JUST_BEFORE_THE_BOUND_MS + PAST_THE_BOUND_MS, survivor, dead);
+        assertThat(w.counts(dead)).as("the worker counts").isTrue();
+        assertThat(w.present(replacement)).as("its slot was not filled again").isFalse();
     }
 
     // Red when: an inferred departure holds nothing, or its hold ends before the departure is committed, with or without a removal taking it over.
