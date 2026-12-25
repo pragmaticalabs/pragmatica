@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
+import org.pragmatica.aether.api.JsonText;
 import org.pragmatica.aether.invoke.InvocationAdmission;
 import org.pragmatica.aether.slice.RateGuardError;
 import org.pragmatica.aether.artifact.Artifact;
@@ -2001,7 +2002,7 @@ class AppHttpServerAdapter implements AppHttpServer {
     }
 
     private void sendHealthResponse(ResponseWriter response, String requestId) {
-        var body = "{\"status\":\"UP\",\"nodeId\":\"" + selfNodeId.id() + "\"}";
+        var body = "{\"status\":\"UP\",\"nodeId\":\"" + JsonText.escape(selfNodeId.id()) + "\"}";
 
         response.header(ResponseWriter.X_REQUEST_ID, requestId)
                 .header("X-Node-Id",

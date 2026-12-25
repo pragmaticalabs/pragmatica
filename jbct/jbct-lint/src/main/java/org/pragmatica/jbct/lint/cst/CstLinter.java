@@ -243,6 +243,15 @@ public class CstLinter {
         // JBCT-LOG-01
                                   new CstLoggerParameterRule(),
         // JBCT-LOG-02
+        // I/O placement (JBCT-IO-*)
+                                  new CstIoReferenceRule(),
+        // JBCT-IO-01
+                                  new CstLiftOutsideIoRule(),
+        // JBCT-IO-02
+                                  new CstIoCompositionRule(),
+        // JBCT-IO-03
+                                  new CstIoFactoryCallRule(),
+        // JBCT-IO-04
         // Architecture (JBCT-MIX-*)
                                   new CstDomainIoRule(),
         // JBCT-MIX-01

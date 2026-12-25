@@ -88,7 +88,7 @@ public final class AnchorDetector {
                              kind,
                              abstractMethodCount(root, type),
                              type.startLine(),
-                             stepFactoryBodies(root, type, lines, source));
+                             stepFactories(root, type, lines, source));
     }
 
     /// The kind an anchor carries: `SLICE` when `@Slice` is among the type's annotations, `USE_CASE` when only
@@ -134,24 +134,28 @@ public final class AnchorDetector {
                                        .count();
     }
 
-    /// The body ranges of the static factories of the step interfaces nested directly in `type`.
-    private static List<LineRange> stepFactoryBodies(Cursor root, Cursor type, LineIndex lines, String source) {
+    /// The line ranges of the static factories, signature and body, of the step interfaces nested directly in `type`.
+    public static List<LineRange> stepFactoriesOf(Cursor root, Cursor type, String source) {
+        return stepFactories(root, type, new LineIndex(source), source);
+    }
+
+    private static List<LineRange> stepFactories(Cursor root, Cursor type, LineIndex lines, String source) {
         return FileTypeClassifier.directNestedTypes(root, type)
                                  .stream()
                                  .filter(nested -> FileTypeClassifier.isInMemberListOf(root, type, nested))
                                  .filter(nested -> FileTypeClassifier.classifyType(root, nested) == FileType.STEP_INTERFACE)
                                  .flatMap(step -> FileTypeClassifier.directMethods(root, step).stream())
                                  .filter(method -> FileTypeClassifier.isStatic(root, method))
-                                 .flatMap(method -> methodBody(method).stream())
-                                 .map(body -> rangeOf(body, lines, source))
+                                 .filter(method -> methodBody(method).isPresent())
+                                 .map(method -> rangeOf(method, lines, source))
                                  .toList();
     }
 
-    private static LineRange rangeOf(Cursor body, LineIndex lines, String source) {
-        return LineRange.lineRange(lines.lineAt(body.spanStart()),
+    private static LineRange rangeOf(Cursor member, LineIndex lines, String source) {
+        return LineRange.lineRange(lines.lineAt(member.spanStart()),
                                    lines.lineAt(SuppressionExtractor.lastContentOffset(source,
-                                                                                       body.spanStart(),
-                                                                                       body.spanEnd())));
+                                                                                       member.spanStart(),
+                                                                                       member.spanEnd())));
     }
 
     private static Imports importsOf(Cursor root) {
