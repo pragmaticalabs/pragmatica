@@ -1054,10 +1054,14 @@ class CrossBlueprintDependencyTest {
         assertThat(running(ORDERS)).containsExactlyInAnyOrderElementsOf(CORES);
     }
 
-    /// The shop runs. Its next version declares the orders slice at the version the target names already, so its put changes the owner only. The
-    /// put is held, so the apply stays open.
+    /// The deployment of the shop has ended. Its next version declares the orders slice at the version the target names already, so its put changes
+    /// the owner only. No node runs the slice, so the apply of the next version stays open.
     private ClusterEffect.Submit heldPutOfTheNextOwner() {
-        nodesFollowTheirGoals();
+        var ended = outcomeOf(SHOP).unwrap();
+
+        h.seed(new DeploymentOutcomeKey(blueprintId(SHOP)),
+               DeploymentOutcomeValue.succeeded(h.wallMs, ended.outcomeVersion() + 1, ended.attemptId()));
+        h.drain();
         h.holdKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
         h.clearLog();
         publish(SHOP_V2, ORDERS);
