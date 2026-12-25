@@ -12,7 +12,6 @@ version = "1.0.0-rc1"
 [cluster.core]
 min = 3
 max = 9
-max_unavailable = 1
 
 [source.docker]
 type = "docker"

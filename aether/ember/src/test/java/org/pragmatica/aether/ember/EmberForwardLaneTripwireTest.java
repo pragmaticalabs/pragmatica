@@ -4,6 +4,11 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.ember;
 
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
@@ -93,7 +98,8 @@ class EmberForwardLaneTripwireTest {
         StreamTripwireSupport.deleteTree(dataDir);
     }
 
-    private record Round(long drops, boolean bigAccepted, long smallAccepted, long smallReceived, long bigReceived, long deliveryMillis) {}
+    private record Round(long drops, boolean bigAccepted, long smallAccepted, long smallReceived, long bigReceived, long deliveryMillis,
+                         double scrapedRefusals) {}
 
     @Test
     @Timeout(600)
@@ -112,6 +118,8 @@ class EmberForwardLaneTripwireTest {
         assertThat(dropped).as("in a round that dropped, the receiver got fewer than all %d replication messages",
                                SMALL_MESSAGES)
                   .allSatisfy(round -> assertThat(round.smallReceived()).isLessThan((long) SMALL_MESSAGES));
+        assertThat(dropped).as("#3154: the node's Prometheus endpoint reports the refusals of a round that dropped, on the FORWARD lane")
+                           .allSatisfy(round -> assertThat(round.scrapedRefusals()).isPositive());
     }
 
     @Test
@@ -147,6 +155,7 @@ class EmberForwardLaneTripwireTest {
         smallReceived.set(0);
         bigReceived.set(0);
         var catchup = bigCatchup(sender.self());
+        var refusalsBefore = scrapedForwardRefusals(sender);
         var startedNanos = System.nanoTime();
         var smallAccepted = 0L;
 
@@ -166,7 +175,23 @@ class EmberForwardLaneTripwireTest {
         awaitDelivery(() -> (!bigAccepted || bigReceived.get() >= 1) && smallReceived.get() >= expected);
         var deliveryMillis = (System.nanoTime() - startedNanos) / 1_000_000L;
 
-        return new Round(drops, bigAccepted, smallAccepted, smallReceived.get(), bigReceived.get(), deliveryMillis);
+        return new Round(drops, bigAccepted, smallAccepted, smallReceived.get(), bigReceived.get(), deliveryMillis,
+                         scrapedForwardRefusals(sender) - refusalsBefore);
+    }
+
+    @SuppressWarnings("JBCT-EX-01")
+    private static double scrapedForwardRefusals(AetherNode node) {
+        var request = HttpRequest.newBuilder().uri(URI.create("http://127.0.0.1:" + node.managementPort() + "/api/v1/metrics/prometheus")).GET().build();
+
+        try (var client = HttpClient.newHttpClient()) {
+            return client.send(request, HttpResponse.BodyHandlers.ofString()).body().lines()
+                         .filter(line -> line.startsWith("quic_refused{lane=\"FORWARD\"} "))
+                         .mapToDouble(line -> Double.parseDouble(line.substring(line.lastIndexOf(' ') + 1)))
+                         .findFirst()
+                         .orElseThrow(() -> new AssertionError("the scrape has no quic_refused series for the FORWARD lane"));
+        } catch (IOException | InterruptedException e) {
+            throw new AssertionError("metrics scrape failed: " + e, e);
+        }
     }
 
     /// Each attempt is sent once and judged once. Bounded, and `false` on expiry rather than a failure here, so the round is
