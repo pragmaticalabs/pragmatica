@@ -100,8 +100,9 @@ public final class DHTRebalancer {
 
     /// Graceful-departure push (issue #427, D1/D3/D4; #2034), paged (A6). Invoked by the departing node's drain procedure while it
     /// is still reachable: enumerates every locally-held chunk directly from the storage engine (independent of whether self is
-    /// still in the ring), and for each pushes only to the node(s) that NEWLY become responsible post-departure — the delta
-    /// `newSet \ oldSet`, never to nodes that were already replicas (storm guard, guards against the reverted `d3e54717e` class).
+    /// still in the ring), and pushes each to every member of its replica set without this node: first to the node(s) that NEWLY become
+    /// responsible, the delta `newSet \ oldSet`, then to the members that were replicas before, one of which may still be catching up
+    /// (#4457). Only the first are owed the chunk.
     /// The node's storage is closed to writes first ([org.pragmatica.dht.storage.StorageEngine#closeToWrites], #3256): every write admitted before is in the
     /// first inventory, every later one is refused, so writers cannot keep the push from ending. There is no reopening: a drain
     /// that started its push ends in a halt.
@@ -141,8 +142,7 @@ public final class DHTRebalancer {
                : startRun(DeparturePushRun.departurePushRun(node,
                                                             network,
                                                             pendingPushes,
-                                                            config.get()
-                                                                  .effectiveReplicationFactor(node.ring().nodeCount()),
+                                                            config.get().effectiveReplicationFactor(membersWithSelf()),
                                                             drainSet,
                                                             t0,
                                                             window,
@@ -154,6 +154,15 @@ public final class DHTRebalancer {
     /// close in [#pushOnDeparture]. A separate call, because this node still answers reads while its push runs.
     public Unit closeToReadsAt(long deadlineNanos) {
         return node.closeToReadsAt(deadlineNanos);
+    }
+
+    /// The ring size before this node leaves: a leader has already dropped itself from its ring when its push starts.
+    private int membersWithSelf() {
+        var members = node.ring().nodes();
+
+        members.add(node.nodeId());
+
+        return members.size();
     }
 
     private Promise<DeparturePushReport> startRun(DeparturePushRun run) {
