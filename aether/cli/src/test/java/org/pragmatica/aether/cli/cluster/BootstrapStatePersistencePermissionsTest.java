@@ -24,9 +24,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /// from it — the persisted `api-key`, the runtime TOML — was already locked to `0600` by
 /// `SecureFiles`. The root secret was the one thing left world-readable.
 ///
-/// Runs against the REAL `~/.aether/clusters/<name>` path rather than a temp dir: `AETHER_DIR` is an
-/// interface constant resolved from `user.home` at class-load, so a temp-dir variant would either
-/// depend on class-loading order within the module's JVM or test a different path from the one that
+/// Runs against the REAL `~/.aether/clusters/<name>` path rather than a temp dir: `aetherDir()` resolves
+/// from the run's home, which for a direct call is `user.home`, so a temp-dir variant would have to replace
+/// that system property for the whole module JVM or test a different path from the one that
 /// ships. A per-run random cluster name keeps it collision-free, and `@AfterEach` removes it.
 class BootstrapStatePersistencePermissionsTest {
     private final ClusterName clusterName = uniqueClusterName();
@@ -34,7 +34,7 @@ class BootstrapStatePersistencePermissionsTest {
     @AfterEach
     @SuppressWarnings("JBCT-EX-01")
     void cleanUp() throws Exception {
-        var dir = BootstrapStatePersistence.AETHER_DIR.resolve(clusterName.value());
+        var dir = BootstrapStatePersistence.aetherDir().resolve(clusterName.value());
 
         Files.deleteIfExists(dir.resolve(BootstrapStatePersistence.STATE_FILE_NAME));
         Files.deleteIfExists(dir);

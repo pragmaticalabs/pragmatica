@@ -9,6 +9,7 @@ import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.http.HttpClientError;
@@ -68,7 +69,7 @@ final class DestroyRequests {
     /// What the node at the endpoint in force calls its cluster; blank when it names none.
     static Result<String> servedName() {
         return ClusterHttpClient.fetch(ManagementRoute.CLUSTER_STATUS)
-                                .flatMap(ClusterDestroyCommand.MAPPER::readTree)
+                                .flatMap(CliJson.mapper()::readTree)
                                 .map(status -> status.path("clusterName")
                                                      .asText(""));
     }

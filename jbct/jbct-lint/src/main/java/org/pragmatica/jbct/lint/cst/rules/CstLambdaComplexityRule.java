@@ -38,9 +38,14 @@ public class CstLambdaComplexityRule implements CstLintRule {
     }
 
     private boolean hasComplexLogic(Cursor lambda) {
-        var lambdaText = text(lambda);
+        var lambdaText = codeOf(lambda);
 
         return hasControlFlow(lambdaText) || hasMultipleStatements(lambdaText);
+    }
+
+    /// The lambda without its literals and comments, which hold no statement and no control flow.
+    private static String codeOf(Cursor lambda) {
+        return MapperSafety.blankNonCode(text(lambda));
     }
 
     private boolean hasControlFlow(String lambdaText) {
@@ -67,32 +72,14 @@ public class CstLambdaComplexityRule implements CstLintRule {
         return statementCount > MAX_STATEMENTS;
     }
 
-    private int countStatements(String blockBody) {
-        int count = 0;
-        boolean inString = false;
-        char stringChar = 0;
-
-        for (int i = 0; i < blockBody.length(); i++) {
-            char c = blockBody.charAt(i);
-
-            if (inString) {
-                if (c == stringChar && (i == 0 || blockBody.charAt(i - 1) != '\\')) {
-                    inString = false;
-                }
-            } else if (c == '"' || c == '\'') {
-                inString = true;
-                stringChar = c;
-            } else if (c == ';') {
-                count++;
-            }
-        }
-
-        return count;
+    private long countStatements(String blockBody) {
+        return blockBody.chars()
+                        .filter(c -> c == ';')
+                        .count();
     }
 
     private Diagnostic createDiagnostic(Cursor lambda, LintContext ctx) {
-        var lambdaText = text(lambda);
-        var message = hasControlFlow(lambdaText)
+        var message = hasControlFlow(codeOf(lambda))
                       ? "Lambda contains control flow - extract to a method"
                       : "Lambda contains multiple statements - extract to a method";
 

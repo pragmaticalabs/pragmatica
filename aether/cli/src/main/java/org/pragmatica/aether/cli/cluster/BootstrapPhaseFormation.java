@@ -8,6 +8,8 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
+import org.pragmatica.aether.cli.CliJson;
+import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.aether.cli.cluster.ClusterBootstrapOrchestrator.BootstrapContext;
 import org.pragmatica.aether.cli.cluster.ClusterBootstrapOrchestrator.BootstrapError;
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfig;
@@ -32,7 +34,6 @@ import static org.pragmatica.lang.Option.option;
 sealed interface BootstrapPhaseFormation {
     record unused() implements BootstrapPhaseFormation {}
 
-    JsonMapper JSON = JsonMapper.defaultJsonMapper();
     long STORE_RETRY_BUDGET_MS = 60_000L;
     long STORE_RETRY_INTERVAL_MS = 2_000L;
 
@@ -82,7 +83,7 @@ sealed interface BootstrapPhaseFormation {
                : "http";
     }
 
-    private static Result<BootstrapContext> finalizeClusterFormation(BootstrapContext ctx, String apiKey) {
+    static Result<BootstrapContext> finalizeClusterFormation(BootstrapContext ctx, String apiKey) {
         var updatedCtx = ctx.withApiKey(apiKey);
 
         return storeClusterConfig(updatedCtx).flatMap(_ -> storeApiKey(updatedCtx, apiKey))
@@ -96,7 +97,7 @@ sealed interface BootstrapPhaseFormation {
 
     @Contract
     private static void persistApiKeyFile(ClusterName clusterName, String apiKey) {
-        var keyFile = Path.of(System.getProperty("user.home"), ".aether", "clusters", clusterName.value(), "api-key");
+        var keyFile = CliEnvironment.underHome(".aether", "clusters", clusterName.value(), "api-key");
         // #287: the persisted admin api-key file must be owner-only (0600). Replaces the deprecated
         // File.setReadable/setWritable dance with POSIX permissions via SecureFiles.
         ensureParentDir(keyFile).flatMap(_ -> SecureFiles.writeSecure(keyFile, apiKey))
@@ -234,7 +235,7 @@ sealed interface BootstrapPhaseFormation {
         var healthUrl = scheme + "://" + endpoint + "/api/v1/health";
 
         return ClusterBootstrapOrchestrator.httpGet(healthUrl, apiKey)
-                                           .flatMap(JSON::readTree)
+                                           .flatMap(CliJson.mapper()::readTree)
                                            .map(node -> healthMeetsFloor(node, quorumFloor))
                                            .or(false);
     }
@@ -246,7 +247,7 @@ sealed interface BootstrapPhaseFormation {
         var healthUrl = scheme + "://" + endpoint + "/api/v1/health";
 
         return ClusterBootstrapOrchestrator.httpGet(healthUrl, apiKey)
-                                           .flatMap(JSON::readTree)
+                                           .flatMap(CliJson.mapper()::readTree)
                                            .map(node -> node.path("nodeCount")
                                                             .asInt(0))
                                            .option();

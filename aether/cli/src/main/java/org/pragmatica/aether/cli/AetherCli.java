@@ -14,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -61,8 +62,14 @@ public class AetherCli implements Runnable {
     private static final String DEFAULT_ADDRESS = "localhost:8080";
     private static final int DEFAULT_REQUEST_TIMEOUT_SECONDS = 130;
     private static final String ENDPOINT_VARIABLE = "AETHER_ENDPOINT";
+
     /// The options a REPL session is started with, by their shortest names.
-    private static final Set<String> SESSION_OPTIONS = Set.of("-c", "--config", "--api-key", "-k");
+    private static final Set<String> SESSION_OPTIONS = Set.of("-c",
+                                                              "--config",
+                                                              "--api-key",
+                                                              "-k",
+                                                              "--request-timeout",
+                                                              "--no-color");
 
     /// #2261 — declared here with `scope = INHERIT` instead of `mixinStandardHelpOptions = true`, which
     /// puts `-h`/`--help` on the root command only. A subcommand with a required parameter (e.g.
@@ -82,8 +89,8 @@ public class AetherCli implements Runnable {
     /// [EndpointSource#CONTEXT] (the credential follows the endpoint's source, never the other way round).
     private EndpointSource endpointSource = EndpointSource.DEFAULT;
 
-    @CommandLine.Option(names = {"--config"}, description = "Path to aether.toml config file")
-    private Path configPath;
+    @CommandLine.Option(names = {"--config"}, converter = NonBlankTarget.class, description = "Path to aether.toml config file")
+    private String configPath;
 
     @CommandLine.Option(names = "--api-key", description = "API key for authenticated access (prefer AETHER_API_KEY env var to avoid process list exposure)")
     private String apiKey;
@@ -114,6 +121,9 @@ public class AetherCli implements Runnable {
     private OutputOptions outputOptions = new OutputOptions();
 
     private HttpOperations httpOps;
+    /// What a session was started with beyond its endpoint and key: each line runs under these unless it says otherwise.
+    private Option<Integer> sessionRequestTimeout = Option.empty();
+    private boolean sessionWithoutColor;
 
     public OutputOptions outputOptions() {
         return outputOptions;
@@ -121,13 +131,33 @@ public class AetherCli implements Runnable {
 
     @Contract
     public static void main(String[] args) {
+        var process = CliEnvironment.processEnvironment();
+
+        System.exit(run(args, process.variables(), process.home()));
+    }
+
+    /// One CLI run in this JVM: these arguments, environment variables and home directory, and the exit code. No
+    /// connection setting of this run is left for the next one. Standard streams are the JVM's, so runs must not overlap.
+    public static int run(String[] args, Map<String, String> variables, Path home) {
+        return CliEnvironment.cliEnvironment(variables, home).during(() -> ClusterHttpClient.fromPristineConnection(() -> execute(args)));
+    }
+
+    private static int execute(String[] args) {
         var cli = new AetherCli();
         var cmd = new CommandLine(cli);
 
         cmd.setExecutionStrategy(cli::runWithVerbosity);
+        // Before picocli executes: a usage error is printed by `execute` too.
+        var parsed = parseArguments(args);
+
+        cli.sessionWithoutColor = withoutColor(parsed, args, false);
+        cmd.setColorScheme(colorScheme(cli.sessionWithoutColor));
         // Arguments picocli refuses name no connection: `execute` prints why and nothing is sent.
-        parseArguments(args).onSuccess(arguments -> cli.start(cmd, args, arguments))
-                      .onFailure(_ -> System.exit(cmd.execute(args)));
+        int code = parsed.map(arguments -> cli.start(cmd, args, arguments)).or(() -> cmd.execute(args));
+
+        DeferredHttpOperations.release(cli.httpOps);
+
+        return code;
     }
 
     /// #2745 — what one argument vector says, read by picocli's own option model, so every spelling it accepts
@@ -142,14 +172,39 @@ public class AetherCli implements Runnable {
         return option(arguments.<T> matchedOptionValue(name, null));
     }
 
+    /// The command object picocli filled while parsing these arguments: its fields hold what they say.
+    private static AetherCli parsedBy(CommandLine.ParseResult arguments) {
+        return (AetherCli) arguments.commandSpec()
+                                    .userObject();
+    }
+
+    /// #4069 — the CLI's colour is picocli's, on help and usage errors. These arguments say what picocli parses from
+    /// them, else `otherwise`; a vector picocli refuses parses to nothing and is read as it is written.
+    private static boolean withoutColor(Result<CommandLine.ParseResult> parsed, String[] args, boolean otherwise) {
+        return parsed.option()
+                     .flatMap(arguments -> parsedBy(arguments).outputOptions()
+                                                   .noColor())
+                     .or(() -> otherwise || Arrays.stream(args).anyMatch(AetherCli::refusesColor));
+    }
+
+    private static boolean refusesColor(String arg) {
+        return arg.equals("--no-color") || arg.startsWith("--no-color=") && !arg.equalsIgnoreCase("--no-color=false");
+    }
+
+    /// `AUTO` is picocli's own default: colour on a terminal, none when `NO_COLOR` is set.
+    private static CommandLine.Help.ColorScheme colorScheme(boolean withoutColor) {
+        return CommandLine.Help.defaultColorScheme(withoutColor
+                                                   ? CommandLine.Help.Ansi.OFF
+                                                   : CommandLine.Help.Ansi.AUTO);
+    }
+
     /// Endpoint, its source and the session's key all come from `arguments`, the one parse of the process arguments.
-    @Contract
-    private void start(CommandLine cmd, String[] args, CommandLine.ParseResult arguments) {
+    private int start(CommandLine cmd, String[] args, CommandLine.ParseResult arguments) {
         Option<String> processKey = given(arguments, "--api-key");
 
         lookupConnection(arguments);
         tlsSkipVerify = arguments.matchedOptionValue("-k", false);
-        httpOps = JdkHttpOperations.jdkHttpOperations();
+        httpOps = DeferredHttpOperations.deferredHttpOperations(JdkHttpOperations::jdkHttpOperations);
         if (tlsSkipVerify) {
             skipTlsVerification();
         }
@@ -157,15 +212,18 @@ public class AetherCli implements Runnable {
         installSessionEndpoint();
         // The session's key: what every REPL line without its own is sent with.
         processKey.onPresent(key -> apiKey = key);
-        processKey.orElse(() -> option(System.getenv("AETHER_API_KEY")).filter(k -> !k.isBlank()))
+        processKey.orElse(() -> CliEnvironment.variable("AETHER_API_KEY").filter(k -> !k.isBlank()))
                   .onPresent(ClusterHttpClient::setExplicitApiKey);
         ClusterHttpClient.setRequestTimeout(requestTimeout(arguments.matchedOptionValue("--request-timeout",
                                                                                         DEFAULT_REQUEST_TIMEOUT_SECONDS)));
+        sessionRequestTimeout = given(arguments, "--request-timeout");
         if (isReplMode(arguments)) {
             runRepl(cmd);
-        } else {
-            System.exit(cmd.execute(args));
+
+            return 0;
         }
+
+        return cmd.execute(args);
     }
 
     private String resolveEndpointUrl() {
@@ -212,7 +270,7 @@ public class AetherCli implements Runnable {
     @SuppressWarnings("JBCT-UTIL-02")
     private void lookupConnection(CommandLine.ParseResult arguments) {
         Option<String> connectArg = given(arguments, "-c");
-        Option<Path> configArg = given(arguments, "--config");
+        var configArg = option(parsedBy(arguments).configPath).map(Path::of);
 
         connectArg.onPresent(this::useFlagAddress).onEmpty(() -> setAddressFromConfigOrBelow(configArg));
     }
@@ -299,7 +357,6 @@ public class AetherCli implements Runnable {
     @Contract
     void readConfigFromPath(Path path) {
         ConfigLoader.load(path).onSuccess(this::setAddressFromConfig).onFailure(this::onConfigLoadFailure);
-        configPath = path;
     }
 
     private void setAddressFromConfig(AetherConfig config) {
@@ -337,6 +394,9 @@ public class AetherCli implements Runnable {
     /// [CommandLine.RunLast] is picocli's own default strategy, so an invocation with no `-v`
     /// dispatches exactly as it did before this seam was introduced.
     private int runWithVerbosity(CommandLine.ParseResult parseResult) {
+        // #4404 — the `cluster` commands read a static limit: it is this invocation's, or this line's, parsed value.
+        ClusterHttpClient.setRequestTimeout(requestTimeout(requestTimeoutSeconds));
+
         return Verbosity.verbosity(verbosity.length)
                         .apply()
                         .map(() -> new CommandLine.RunLast().execute(parseResult));
@@ -390,13 +450,13 @@ public class AetherCli implements Runnable {
 
     /// `--config` is read when a session is started and by no command after that, so a line's file would be ignored and
     /// the line would act on the session's cluster (C-4420-TARGET). A line picocli refuses carries none and runs nothing.
-    private static Option<Path> lineConfig(String[] replArgs) {
+    private static Option<String> lineConfig(String[] replArgs) {
         return parseArguments(replArgs).option()
                              .flatMap(line -> given(line, "--config"));
     }
 
     @Contract
-    private static void refuseLineConfig(Path path) {
+    private static void refuseLineConfig(String path) {
         System.err.println("Error: --config " + path
                           + " is read only when a session is started, so this line would ignore it. Nothing was changed and "
                           + "nothing was sent. Remove it, or leave the session and give --config on the command line.");
@@ -441,6 +501,7 @@ public class AetherCli implements Runnable {
             installSessionEndpoint();
         }
 
+        cmd.setColorScheme(colorScheme(withoutColor(parseArguments(replArgs), replArgs, sessionWithoutColor)));
         runReplLine(cmd, replArgs);
     }
 
@@ -448,6 +509,11 @@ public class AetherCli implements Runnable {
     private static Option<String> lineApiKey(String[] replArgs) {
         return parseArguments(replArgs).option()
                              .flatMap(line -> given(line, "--api-key"));
+    }
+
+    private static Option<Integer> lineRequestTimeout(String[] replArgs) {
+        return parseArguments(replArgs).option()
+                             .flatMap(line -> given(line, "--request-timeout"));
     }
 
     private static boolean lineSkipsTlsVerification(String[] replArgs) {
@@ -472,8 +538,9 @@ public class AetherCli implements Runnable {
 
     /// `AETHER_ENDPOINT` when set, whether or not a source above it won. A blank value counts as unset.
     public static Option<String> endpointVariable() {
-        return option(System.getenv(ENDPOINT_VARIABLE)).filter(Verify.Is::present)
-                     .map(String::trim);
+        return CliEnvironment.variable(ENDPOINT_VARIABLE)
+                             .filter(Verify.Is::present)
+                             .map(String::trim);
     }
 
     /// #3936 — a deploy changes a cluster, so it says which one it is about to change and why that one. On stderr, so
@@ -511,6 +578,10 @@ public class AetherCli implements Runnable {
         // As with the key: picocli refuses the option twice.
         if (tlsSkipVerify && !lineSkipsTlsVerification(replArgs)) {
             args.add("--tls-skip-verify");
+        }
+        // Each parse of a line starts from the option's default, so the session's limit is restated.
+        if (lineRequestTimeout(replArgs).isEmpty()) {
+            sessionRequestTimeout.onPresent(seconds -> args.addAll(List.of("--request-timeout", String.valueOf(seconds))));
         }
 
         for (var arg : replArgs) {
@@ -708,7 +779,7 @@ public class AetherCli implements Runnable {
     /// credential the registry recorded for that cluster rather than dialling it unauthenticated).
     private Result<Option<String>> resolveApiKey() {
         return option(apiKey).filter(k -> !k.isBlank())
-                     .orElse(() -> option(System.getenv("AETHER_API_KEY")).filter(k -> !k.isBlank()))
+                     .orElse(() -> CliEnvironment.variable("AETHER_API_KEY").filter(k -> !k.isBlank()))
                      .fold(this::contextApiKey,
                            key -> Result.success(some(key)));
     }
@@ -1424,8 +1495,8 @@ public class AetherCli implements Runnable {
 
             while (System.currentTimeMillis() < deadline) {
                 var currentInstances = queryCurrentInstances();
-
-                if (currentInstances >= instances) {
+                // #4577: exit 0 only on the requested count itself; `>=` passes a scale-down that has not happened
+                if (currentInstances == instances) {
                     System.out.printf("Scaling complete: %s now has %d instances.%n", artifact, currentInstances);
 
                     return ExitCode.SUCCESS;
@@ -2227,7 +2298,7 @@ public class AetherCli implements Runnable {
                     var confirmed = confirmDeletion(blueprintId);
 
                     if (!confirmed) {
-                        return ExitCode.SUCCESS;
+                        return ExitCode.CANCELLED;
                     }
                 }
 
@@ -2420,6 +2491,10 @@ public class AetherCli implements Runnable {
             @Override
             @SuppressWarnings("JBCT-UTIL-02")
             public Integer call() {
+                if (timeoutSeconds <= 0) {
+                    return refuseTimeout();
+                }
+
                 blueprintParent.parent.announceEndpoint();
                 var fullCoords = coords.split(":").length == 3
                                  ? coords + ":blueprint"
@@ -2445,23 +2520,27 @@ public class AetherCli implements Runnable {
                                      .or(DeployArtifactCommand::reportUnknownBlueprintId);
             }
 
+            private static int refuseTimeout() {
+                System.err.println("Error: --timeout must be a positive number of seconds");
+
+                return ExitCode.USAGE;
+            }
+
+            /// Exit 1 from the wait is returned as is: the recorded failure is already printed.
             private int pollUntilDeployed(String blueprintId) {
                 System.out.printf("Waiting for %s deployment to complete (timeout: %ds)...%n",
                                   blueprintId,
                                   timeoutSeconds);
-                var exitCode = DeploymentWait.awaitCompletion(() -> queryOverallStatus(blueprintId),
-                                                              System.currentTimeMillis() + (long) timeoutSeconds * 1000,
-                                                              POLL_INTERVAL_MS);
+                var exitCode = DeploymentWait.awaitOutcome(() -> blueprintParent.parent.fetch(BLUEPRINT_STATUS,
+                                                                                              List.of(blueprintId)),
+                                                           System.currentTimeMillis() + (long) timeoutSeconds * 1000,
+                                                           POLL_INTERVAL_MS);
 
-                return exitCode == ExitCode.SUCCESS
-                       ? reportComplete(blueprintId)
-                       : reportTimeout(blueprintId);
-            }
-
-            /// Reads the blueprint deployment status the node derives from its replicated
-            /// `DeploymentMap` — the same state `aether slices status` reports.
-            private String queryOverallStatus(String blueprintId) {
-                return DeploymentWait.overallStatus(blueprintParent.parent.fetch(BLUEPRINT_STATUS, List.of(blueprintId)));
+                return switch (exitCode) {
+                    case ExitCode.SUCCESS -> reportComplete(blueprintId);
+                    case ExitCode.TIMEOUT -> reportTimeout(blueprintId);
+                    default -> exitCode;
+                };
             }
 
             private static int reportComplete(String blueprintId) {

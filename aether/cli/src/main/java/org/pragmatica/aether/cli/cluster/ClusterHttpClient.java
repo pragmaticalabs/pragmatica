@@ -18,7 +18,9 @@ import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
+import org.pragmatica.aether.cli.DeferredHttpOperations;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.http.HttpOperations;
 import org.pragmatica.http.HttpResult;
@@ -36,8 +38,7 @@ import static org.pragmatica.lang.Option.option;
 public sealed interface ClusterHttpClient {
     record unused() implements ClusterHttpClient {}
 
-    AtomicReference<HttpOperations> HTTP_OPS_REF = new AtomicReference<>(JdkHttpOperations.jdkHttpOperations());
-
+    AtomicReference<HttpOperations> HTTP_OPS_REF = new AtomicReference<>(unsentOperations());
     AtomicReference<Boolean> TLS_SKIP_VERIFY = new AtomicReference<>(false);
     /// A leader-side write refused by the conditional-commit fence answers 409 with this hint in its detail (#2944): nothing was written
     /// and the same request succeeds once the leader's view settles. A 409 without the hint (a floor breach, an already-applied
@@ -147,23 +148,25 @@ public sealed interface ClusterHttpClient {
     /// did not name. A typo'd or hostile `--connect` used to receive the active cluster's key.
     AtomicReference<Boolean> ENDPOINT_FROM_CONTEXT = new AtomicReference<>(false);
 
-    /// What decides where a request goes, where that address came from, which key travels and which server
-    /// certificate is trusted, taken and put back as ONE value. A new static of that kind belongs here: left out,
-    /// a REPL line leaves it behind for the next line, which can send one cluster's key to
-    /// another (#2745). [#REQUEST_TIMEOUT] decides none of these.
+    /// What decides where a request goes, where that address came from, which key travels, which server
+    /// certificate is trusted and how long an answer is waited for, taken and put back as ONE value. A new static of
+    /// that kind belongs here: left out, a REPL line leaves it behind for the next line, which can send one
+    /// cluster's key to another (#2745).
     record ConnectionState(HttpOperations transport,
                            boolean tlsSkipVerify,
                            String endpoint,
                            boolean endpointFromContext,
                            String apiKey,
-                           Option<String> explicitApiKey) {
+                           Option<String> explicitApiKey,
+                           Duration requestTimeout) {
         static ConnectionState connectionState() {
             return new ConnectionState(HTTP_OPS_REF.get(),
                                        TLS_SKIP_VERIFY.get(),
                                        ENDPOINT_OVERRIDE.get(),
                                        ENDPOINT_FROM_CONTEXT.get(),
                                        API_KEY_OVERRIDE.get(),
-                                       EXPLICIT_API_KEY.get());
+                                       EXPLICIT_API_KEY.get(),
+                                       REQUEST_TIMEOUT.get());
         }
 
         @Contract
@@ -174,6 +177,7 @@ public sealed interface ClusterHttpClient {
             ENDPOINT_FROM_CONTEXT.set(endpointFromContext);
             API_KEY_OVERRIDE.set(apiKey);
             EXPLICIT_API_KEY.set(explicitApiKey);
+            REQUEST_TIMEOUT.set(requestTimeout);
         }
     }
 
@@ -214,6 +218,25 @@ public sealed interface ClusterHttpClient {
         try {
             action.run();
         } finally {
+            before.reinstate();
+        }
+    }
+
+    private static HttpOperations unsentOperations() {
+        return DeferredHttpOperations.deferredHttpOperations(JdkHttpOperations::jdkHttpOperations);
+    }
+
+    /// Runs `action` on the connection state a new process starts with, then puts the previous one back. The statics
+    /// reset here are those of [ConnectionState]: `HTTP_OPS_REF`, `TLS_SKIP_VERIFY`, `ENDPOINT_OVERRIDE`,
+    /// `ENDPOINT_FROM_CONTEXT`, `API_KEY_OVERRIDE`, `EXPLICIT_API_KEY`, `REQUEST_TIMEOUT`.
+    static <T> T fromPristineConnection(Supplier<T> action) {
+        var before = ConnectionState.connectionState();
+
+        new ConnectionState(unsentOperations(), false, null, false, null, Option.empty(), DEFAULT_REQUEST_TIMEOUT).reinstate();
+        try {
+            return action.get();
+        } finally {
+            DeferredHttpOperations.release(HTTP_OPS_REF.get());
             before.reinstate();
         }
     }

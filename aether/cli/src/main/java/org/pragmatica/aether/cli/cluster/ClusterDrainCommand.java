@@ -6,10 +6,10 @@ package org.pragmatica.aether.cli.cluster;
 import java.util.List;
 import java.util.concurrent.Callable;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.cli.DestructiveAction;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
-import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 
@@ -29,7 +29,6 @@ import static org.pragmatica.aether.management.route.ManagementRoute.NODE_LIFECY
 class ClusterDrainCommand implements Callable<Integer> {
     private static final int POLL_INTERVAL_MS = 2000;
     private static final int DEFAULT_TIMEOUT_SECONDS = 120;
-    private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
 
     @Parameters(index = "0", description = "Node ID to drain")
     private String nodeId;
@@ -59,7 +58,7 @@ class ClusterDrainCommand implements Callable<Integer> {
                                                           + " (evacuate all its slices).")) {
             System.out.println("Aborted.");
 
-            return ExitCode.SUCCESS;
+            return ExitCode.CANCELLED;
         }
 
         return clusterTarget.applyOverrides()
@@ -67,8 +66,8 @@ class ClusterDrainCommand implements Callable<Integer> {
                                                                  List.of(nodeId),
                                                                  ClusterHttpClient.forceQuery(overrideFloor),
                                                                  "{}"))
-                            .flatMap(MAPPER::readTree)
-                            .fold(this::onFailure, this::onDrainInitiated);
+                            .flatMap(CliJson.mapper()::readTree)
+                            .fold(this::onDrainFailed, this::onDrainInitiated);
     }
 
     private int onDrainInitiated(JsonNode root) {
@@ -95,16 +94,38 @@ class ClusterDrainCommand implements Callable<Integer> {
         return state.contains("DRAINING") || state.equals("SETTLED");
     }
 
-    private static int handleDrainRejection(String state, String message) {
+    private int handleDrainRejection(String state, String message) {
         if (isDrainingState(state)) {
             System.out.printf("Node already %s: %s%n", state, message);
 
-            return ExitCode.SUCCESS;
+            return waitForCompletion
+                   ? pollUntilDrained()
+                   : ExitCode.SUCCESS;
         }
 
         System.err.printf("Failed to drain: %s%n", message);
 
         return ExitCode.ERROR;
+    }
+
+    /// The routes refuse any node that is not READY with a 409, a draining one included. With `--wait` the node's own
+    /// lifecycle state decides: a draining node is waited for like an accepted drain, anything else stays an error.
+    private int onDrainFailed(Cause cause) {
+        if (waitForCompletion && isConflict(cause) && isDrainingNow()) {
+            System.out.printf("Node already draining: %s%n", cause.message());
+
+            return pollUntilDrained();
+        }
+
+        return onFailure(cause);
+    }
+
+    private static boolean isConflict(Cause cause) {
+        return cause instanceof ClusterHttpClient.HttpError.ApiError apiError && apiError.statusCode() == 409;
+    }
+
+    private boolean isDrainingNow() {
+        return isDrainingState(describeState(ClusterHttpClient.fetch(NODE_LIFECYCLE_GET, List.of(nodeId))));
     }
 
     @SuppressWarnings("JBCT-SEQ-01")
@@ -131,7 +152,7 @@ class ClusterDrainCommand implements Callable<Integer> {
     }
 
     private static String describeState(Result<String> lifecycle) {
-        return lifecycle.flatMap(MAPPER::readTree)
+        return lifecycle.flatMap(CliJson.mapper()::readTree)
                         .map(ClusterDrainCommand::extractState)
                         .or("UNKNOWN");
     }

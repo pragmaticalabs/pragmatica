@@ -41,7 +41,7 @@ test_sustained_publish() {
     local success=0 failure=0 count=0
 
     while [ "$(now_epoch)" -lt "$end_time" ]; do
-        local payload="{\"message\":\"soak-test-${count}\",\"timestamp\":$(now_epoch)}"
+        local payload="{\"data\":\"soak-test-${count}\"}"
         local status probe
         # Body on the FIRST failure only: this is a 1h soak at 5rps, so dumping every body would
         # bury the diagnosis it exists to surface.

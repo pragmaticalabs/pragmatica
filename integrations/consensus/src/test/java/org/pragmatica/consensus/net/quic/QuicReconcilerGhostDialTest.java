@@ -67,6 +67,12 @@ import static org.junit.jupiter.api.Assertions.fail;
 /// tick is awaited to its end (CONNECTING, the dial's mismatch callback and the return to a non-CONNECTING phase) before the next tick, so an in-flight dial never masks the next tick's decision.
 @Timeout(120)
 class QuicReconcilerGhostDialTest {
+    /// The peers this file talks to, listed in the stub topology so that they are core members, as in a formed cluster:
+    /// a node outside `topology()` is not core, and broadcast, absent-peer dispatch and inbound readmission skip it.
+    private static final List<NodeId> PEERS = Stream.of("gd-a", "gd-b", "gd-c", "gd-d")
+            .map(NodeId::new)
+            .toList();
+
     private static final TimeSpan AWAIT = TimeSpan.timeSpan(30).seconds();
     private static final TimeSpan PING_INTERVAL = TimeSpan.timeSpan(30).seconds();
     private static final long TICK_MS = 5_000L;
@@ -362,7 +368,7 @@ class QuicReconcilerGhostDialTest {
             @Override public TimeSpan helloTimeout() {return TimeSpan.timeSpan(5).seconds();}
             @Override public Option<TlsConfig> tls() {return Option.empty();}
             @Override public Option<NodeState> getState(NodeId id) {return Option.empty();}
-            @Override public List<NodeId> topology() {return List.of(self.id());}
+            @Override public List<NodeId> topology() {return Stream.concat(Stream.of(self.id()), PEERS.stream()).distinct().toList();}
             @Override public void reconcile(NetworkServiceMessage.ConnectedNodesList connectedNodesList) {}
             @Override public void handleDiscoverNodes(NetworkMessage.DiscoverNodes discoverNodes) {}
             @Override public void handleDiscoveredNodes(NetworkMessage.DiscoveredNodes discoveredNodes) {}

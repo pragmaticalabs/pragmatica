@@ -61,8 +61,8 @@ import static org.pragmatica.aether.environment.SourceName.sourceNameOrDefault;
 /// (another value, empty, absent from the ledger, one byte off), and its message names the way forward. The one
 /// non-refusal, a phase failure after side effects begin (R4), keeps its cleanup.
 ///
-/// Like `BootstrapExistingClusterGuardTest`, this runs against the real `~/.aether/clusters/<name>` (`AETHER_DIR`
-/// is fixed at class load) under a per-run random name.
+/// Like `BootstrapExistingClusterGuardTest`, this runs against the real `~/.aether/clusters/<name>` (`aetherDir()`
+/// follows `user.home`) under a per-run random name.
 class BootstrapResumeRefusalTest {
     private ClusterName name;
 
@@ -89,7 +89,7 @@ class BootstrapResumeRefusalTest {
         ClusterBootstrapOrchestrator.setCleanupHook(originalHook);
         ClusterBootstrapOrchestrator.setResumedPhaseChain(originalChain);
         Files.deleteIfExists(BootstrapStatePersistence.statePath(name));
-        Files.deleteIfExists(BootstrapStatePersistence.AETHER_DIR.resolve(name.value()));
+        Files.deleteIfExists(BootstrapStatePersistence.aetherDir().resolve(name.value()));
     }
 
     /// R3 — the config-hash compare (`validateResumeState`). The ledger records a live VM and a `b1:` identity of another
@@ -378,6 +378,39 @@ class BootstrapResumeRefusalTest {
             assertThat(out.toString(StandardCharsets.UTF_8)).doesNotContain("destroyed")
                                                              .doesNotContain("every recorded resource");
             assertThat(err.toString(StandardCharsets.UTF_8)).contains("reap failed").contains("is kept");
+        }
+
+        /// #4531 — a ledger that records nothing gives the reap nothing to do, and no provider is asked on this path.
+        /// The real cleanup hook runs here: it deletes a ledger it has nothing to delete for.
+        @Test
+        void destroy_ofAnUnregisteredLedger_recordingNothing_exitsCleanupFailedAndKeepsTheLedger() {
+            assertEmptyLedgerRefused(emptyLedger());
+        }
+
+        @Test
+        void destroy_ofAnUnregisteredLedger_recordingNothingButAHetznerSource_exitsCleanupFailedAndKeepsTheLedger() {
+            var hetzner = SourceCleanupHandle.sourceCleanupHandle("hetzner", Option.none(), Map.of());
+
+            assertEmptyLedgerRefused(emptyLedger().withSource("core-source", hetzner));
+        }
+
+        private BootstrapState emptyLedger() {
+            return BootstrapState.initialState(name, "some-config-hash", "2026-10-16T00:00:00Z");
+        }
+
+        private void assertEmptyLedgerRefused(BootstrapState ledger) {
+            assertThat(BootstrapStatePersistence.save(ledger).isSuccess()).isTrue();
+            ClusterBootstrapOrchestrator.setCleanupHook(originalHook);
+
+            var exitCode = destroy("--cluster", name.value(), "--yes");
+
+            assertThat(exitCode).as("nothing was searched or reaped, so this is not a success")
+                      .isEqualTo(ExitCode.CLEANUP_FAILED);
+            assertThat(Files.exists(BootstrapStatePersistence.statePath(name))).as("the ledger is kept").isTrue();
+            assertThat(out.toString(StandardCharsets.UTF_8)).doesNotContain("destroyed");
+            assertThat(err.toString(StandardCharsets.UTF_8)).contains("REFUSING")
+                                                             .contains("tools/cloud-reaper.sh --cluster " + name.value())
+                                                             .contains("rm '" + BootstrapStatePersistence.statePath(name) + "'");
         }
 
         /// vb — a REGISTERED cluster with a readable ledger is not reaped from the ledger alone: it takes the

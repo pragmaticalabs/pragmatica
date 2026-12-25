@@ -13,7 +13,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Verify;
 
-import conduit.adapter.password.HashPassword;
+import conduit.io.password.HashPassword;
 import conduit.domain.Caller.Authenticated;
 import conduit.domain.Caller;
 import conduit.domain.ConduitError.RequestInvalid;
@@ -25,7 +25,7 @@ import conduit.domain.Patches;
 import conduit.domain.User;
 import conduit.domain.UserId;
 import conduit.domain.Username;
-import conduit.persistence.Transaction;
+import conduit.io.persistence.Transaction;
 import conduit.persistence.UserPersistence;
 import conduit.persistence.UserPersistenceFactory;
 import conduit.shared.Conflicts;

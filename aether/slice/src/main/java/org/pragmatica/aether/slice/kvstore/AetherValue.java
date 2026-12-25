@@ -22,15 +22,19 @@ import java.util.stream.IntStream;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
+import org.pragmatica.aether.slice.ConsistencyMode;
 import org.pragmatica.aether.slice.ExecutionMode;
 import org.pragmatica.aether.slice.SliceLoadingFailure;
 import org.pragmatica.aether.slice.SliceLoadingFailure.Unrecognised;
 import org.pragmatica.aether.slice.SliceState;
+import org.pragmatica.aether.slice.StreamCompression;
 import org.pragmatica.aether.slice.StreamConfig;
 import org.pragmatica.aether.slice.StreamConfigChange;
+import org.pragmatica.aether.slice.StreamDeclaration;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.aether.slice.stream.StreamRegistryEntry;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
@@ -3502,6 +3506,7 @@ public sealed interface AetherValue {
         }
     }
 
+    /// [TransitionFenced] (#4582): a write built from an older state never gives a key back. See [#admitsFrom].
     record ApiKeyValue(String keyId,
                        String keyHash,
                        long createdAt,
@@ -3509,7 +3514,7 @@ public sealed interface AetherValue {
                        String status,
                        long revokedAt,
                        long gracePeriodMs,
-                       String authorizationRole) implements AetherValue {
+                       String authorizationRole) implements AetherValue, TransitionFenced {
         static final String ACTIVE = "ACTIVE";
         static final String REVOKED = "REVOKED";
         static final String EXPIRED = "EXPIRED";
@@ -3564,6 +3569,49 @@ public sealed interface AetherValue {
 
         public boolean isRevoked() {
             return REVOKED.equals(status);
+        }
+
+        private boolean isExpired() {
+            return EXPIRED.equals(status);
+        }
+
+        /// A first write is admitted. A replacement keeps the credential (hash, creation and role, so creating an id
+        /// that exists is refused), never moves the end of validity later, keeps a revocation revoked and lets an
+        /// expired key be revoked only without grace.
+        @Override
+        public boolean admitsFrom(Option<Object> committed) {
+            return committed.filter(ApiKeyValue.class::isInstance)
+                            .map(ApiKeyValue.class::cast)
+                            .map(this::isStepFrom)
+                            .or(true);
+        }
+
+        private boolean isStepFrom(ApiKeyValue committed) {
+            return isSameCredential(committed)
+                   && switch (committed.status) {
+                case ACTIVE -> validUntil() <= committed.validUntil();
+                case REVOKED -> isRevoked() && validUntil() <= committed.validUntil();
+                case EXPIRED -> isExpired() || isRevoked() && gracePeriodMs == 0;
+                case null, default -> false;
+            };
+        }
+
+        private boolean isSameCredential(ApiKeyValue other) {
+            return keyHash.equals(other.keyHash)
+                   && createdAt == other.createdAt
+                   && authorizationRole.equals(other.authorizationRole);
+        }
+
+        /// Nothing removes a key record today; the fence adds no rule for it.
+        @Override
+        public boolean admitsRemoval() {
+            return true;
+        }
+
+        /// Every state is legal for a restore: revoked and expired records are what a backup has to bring back.
+        @Override
+        public Option<Cause> restoreRefusal() {
+            return none();
         }
 
         public boolean isInGracePeriod() {
@@ -3683,7 +3731,7 @@ public sealed interface AetherValue {
                               String consumerId,
                               long assignedAt,
                               Epoch epoch,
-                              long streamIncarnation) implements AetherValue, EpochBearing<Epoch>, AssignmentTokenBearing {
+                              long streamIncarnation) implements AetherValue, ConsumerGroupEntry, EpochBearing<Epoch>, AssignmentTokenBearing {
         @Override
         public Epoch fenceEpoch() {
             return epoch;
@@ -3717,7 +3765,7 @@ public sealed interface AetherValue {
     ///
     /// @param epoch             the clear this tombstone belongs to; strictly newer than every assignment it releases
     /// @param streamIncarnation the committed incarnation of the stream life this tombstone belongs to
-    record ConsumerGroupTombstone(Epoch epoch, long streamIncarnation) implements AetherValue, EpochBearing<Epoch>, AssignmentTokenBearing {
+    record ConsumerGroupTombstone(Epoch epoch, long streamIncarnation) implements AetherValue, ConsumerGroupEntry, EpochBearing<Epoch>, AssignmentTokenBearing {
         @Override
         public Epoch fenceEpoch() {
             return epoch;
@@ -5888,32 +5936,75 @@ public sealed interface AetherValue {
             }
         }
 
-        /// The authoritative configuration and lifecycle of one stream (spec 3.2, `StreamDefKey`). `cf` is the REQUESTED confirmation factor; each
-        /// partition's effective one is `PartitionMetaValue.cf` (A-STR-1 Q8). [LeaderAuthorized] and [TransitionFenced]: durability only
-        /// increases (#1883), decided by [#admitsFrom], the one enforcer.
-        record StreamDefValue(ResourceAddress address,
+        /// Settings of a stream copied from its [StreamConfig]. `maxEventSizeBytes`, `encryptionKeyId` and the truncation of `declaration` are
+        /// fixed for the stream's life; the remaining settings may change. `encryptionKeyId` NAMES the key records are encrypted with; the key itself
+        /// is never stored here.
+        @Codec
+        record StreamSettings(long maxEventSizeBytes,
+                              ConsistencyMode consistencyMode,
+                              StreamCompression compression,
+                              Option<String> encryptionKeyId,
+                              Option<StreamDeclaration> declaration) {
+            public static StreamSettings streamSettings(long maxEventSizeBytes,
+                                                        ConsistencyMode consistencyMode,
+                                                        StreamCompression compression,
+                                                        Option<String> encryptionKeyId,
+                                                        Option<StreamDeclaration> declaration) {
+                return new StreamSettings(maxEventSizeBytes, consistencyMode, compression, encryptionKeyId, declaration);
+            }
+
+            /// The first fixed setting `incoming` changes against these, none when it may replace them: [StreamConfigChange#immutableKeyChange].
+            public Option<StreamConfigChange> refusedChange(StreamSettings incoming) {
+                return StreamConfigChange.immutableKeyChange(maxEventSizeBytes,
+                                                             incoming.maxEventSizeBytes,
+                                                             encryptionKeyId,
+                                                             incoming.encryptionKeyId,
+                                                             declaration,
+                                                             incoming.declaration);
+            }
+        }
+
+        /// The authoritative configuration and lifecycle of one stream (`StreamDefKey`). `incarnation` is that of the [StreamConfig] the definition
+        /// is derived from: a stream deleted and created again under the same address has another one, and another definition. `cf` is the REQUESTED
+        /// confirmation factor; each partition's effective one is `PartitionMetaValue.cf` (A-STR-1 Q8). [LeaderAuthorized] and [TransitionFenced]:
+        /// durability only increases (#1883) and the settings fixed for a stream's life stay (see [StreamSettings]), decided by [#admitsFrom], the
+        /// one enforcer.
+        record StreamDefValue(StreamAddress address,
                               int partitions,
                               int rf,
                               int cf,
                               String storageInstance,
                               RetentionPolicy retention,
                               StreamLifecycleState state,
-                              long createdAtMs) implements AetherValue, LeaderAuthorized, TransitionFenced {
-            public static StreamDefValue streamDefValue(ResourceAddress address,
+                              long createdAtMs,
+                              long incarnation,
+                              StreamSettings settings) implements AetherValue, LeaderAuthorized, TransitionFenced {
+            public static StreamDefValue streamDefValue(StreamAddress address,
                                                         int partitions,
                                                         int rf,
                                                         int cf,
                                                         String storageInstance,
                                                         RetentionPolicy retention,
                                                         StreamLifecycleState state,
-                                                        long createdAtMs) {
-                return new StreamDefValue(address, partitions, rf, cf, storageInstance, retention, state, createdAtMs);
+                                                        long createdAtMs,
+                                                        long incarnation,
+                                                        StreamSettings settings) {
+                return new StreamDefValue(address,
+                                          partitions,
+                                          rf,
+                                          cf,
+                                          storageInstance,
+                                          retention,
+                                          state,
+                                          createdAtMs,
+                                          incarnation,
+                                          settings);
             }
 
             /// A first write is a step from nothing: an active stream with a positive shape. Any later write may raise `rf` and `cf`, change the
-            /// retention and tombstone the stream, and changes nothing else: `partitions`, `storageInstance`, `address` and `createdAtMs` are the
-            /// stream's identity, and a tombstoned stream stays tombstoned. A committed value of another type cannot sit under the key; it is read
-            /// as no value.
+            /// retention and the settings that are not fixed for the stream's life (see [StreamSettings]) and tombstone the stream, and changes
+            /// nothing else: `partitions`, `storageInstance`, `address`, `createdAtMs` and `incarnation` are the stream's identity, and a
+            /// tombstoned stream stays tombstoned. A committed value of another type cannot sit under the key; it is read as no value.
             @Override
             public boolean admitsFrom(Option<Object> committed) {
                 return committed.filter(StreamDefValue.class::isInstance)
@@ -5949,7 +6040,10 @@ public sealed interface AetherValue {
                        && partitions == from.partitions
                        && storageInstance.equals(from.storageInstance)
                        && address.equals(from.address)
-                       && createdAtMs == from.createdAtMs;
+                       && createdAtMs == from.createdAtMs
+                       && incarnation == from.incarnation
+                       && from.settings.refusedChange(settings)
+                                       .isEmpty();
             }
         }
 
@@ -5984,8 +6078,8 @@ public sealed interface AetherValue {
         /// a reason. A restored `|isr|` may be below `cf`.
         ///
         /// The fence holds only while the key exists: a removal followed by a first write is not fenced, so an old step would be admitted
-        /// again. No production code writes or removes this value yet. A future remover must remove it together with the stream definition,
-        /// and a proposer must not re-stamp an old step over an absent key.
+        /// again. The only writer, `PartitionMetaWriter`, is not wired yet, and nothing removes this value. A future remover must remove it
+        /// together with the stream definition, and a proposer must not re-stamp an old step over an absent key.
         record PartitionMetaValue(StorageId owner,
                                   StorageId activeOwner,
                                   OwnerEpoch epoch,
@@ -6069,6 +6163,37 @@ public sealed interface AetherValue {
             @Override
             public long watermark() {
                 return revision;
+            }
+        }
+
+        /// What one declaration of a partition's loss gave up (`DeclaredLossKey`): `givenUp`, the copies the operator named, and `startOffset`, where
+        /// the new log begins, as in the [PartitionEpochStart] of the key's epoch. [LeaderAuthorized]. [TransitionFenced]: a write is admitted only
+        /// while nothing is committed under the key, so a committed record is never replaced. A removal is admitted, and a later write then
+        /// enters; after the stream is deleted, a later transaction of the catalog writer removes the record.
+        record DeclaredLossValue(long startOffset, Set<StorageId> givenUp) implements AetherValue, LeaderAuthorized, TransitionFenced {
+            public DeclaredLossValue {
+                givenUp = Set.copyOf(givenUp);
+            }
+
+            public static DeclaredLossValue declaredLossValue(long startOffset, Set<StorageId> givenUp) {
+                return new DeclaredLossValue(startOffset, givenUp);
+            }
+
+            @Override
+            public boolean admitsFrom(Option<Object> committed) {
+                return committed.isEmpty();
+            }
+
+            /// Every record is a legal first write, so a restore may install each.
+            @Override
+            public Option<Cause> restoreRefusal() {
+                return Option.none();
+            }
+
+            /// Whether the stream is deleted is not known here: the leader transaction that removes the record witnesses it.
+            @Override
+            public boolean admitsRemoval() {
+                return true;
             }
         }
 

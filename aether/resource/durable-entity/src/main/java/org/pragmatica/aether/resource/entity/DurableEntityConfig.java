@@ -7,6 +7,7 @@ import org.pragmatica.aether.resource.entity.EntityProvisioningError.InvalidKeys
 import org.pragmatica.aether.resource.entity.EntityProvisioningError.InvalidPartitionCount;
 import org.pragmatica.aether.slice.ReplicationDeclaration;
 import org.pragmatica.aether.slice.ReplicationFactors;
+import org.pragmatica.aether.slice.stream.Keyspace;
 import org.pragmatica.config.StrictKeys;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
@@ -93,10 +94,8 @@ public record DurableEntityConfig(String keyspace,
     /// Parse-don't-validate for the keyspace name: this factory is the ONE entry point every keyspace
     /// passes through, so the `/`-free invariant both downstream parsers rely on
     /// (`EntityPartitionArc.arcOf`, `EntityKeyspaceRegistrationKey.fromIdentity`) is established here,
-    /// once, and everything after can rely on it instead of re-checking.
+    /// once, and everything after can rely on it instead of re-checking. The rule itself is [Keyspace#isKeyspace].
     private static Result<String> validKeyspace(String keyspace) {
-        return Option.option(keyspace)
-                     .filter(name -> !name.isBlank() && !name.contains("/"))
-                     .toResult(new InvalidKeyspace(keyspace));
+        return Verify.ensure(keyspace, Keyspace::isKeyspace, new InvalidKeyspace(keyspace));
     }
 }

@@ -7,7 +7,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiPredicate;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey.*;
@@ -22,9 +24,9 @@ import org.pragmatica.lang.Option;
 /// are read from the markers of the key and value types, as `KVStore` reads them. The switch has no default, so a new
 /// key type does not compile until it has an arm.
 ///
-/// Limit: the store does not enforce the pair. Only a [ValueTypedKey] key is refused a value of another type; for
-/// every other key a writer can store a type this table does not name, and that write escapes the rule stated here.
-/// Removal rules are not described.
+/// The store enforces the pair on a put: every [AetherKey] is a [ValueTypedKey], so a value of a type this table does
+/// not name for it is refused. Only the incoming value is judged. A snapshot installed from another replica and replicated
+/// effects are stored as they come, not checked. Removal rules are not described.
 public record AetherKeyWriteRule(List<Class<? extends AetherValue>> valueTypes,
                                  Set<Fence> fences,
                                  Option<String> lastWriterWinsReason) {
@@ -60,6 +62,15 @@ public record AetherKeyWriteRule(List<Class<? extends AetherValue>> valueTypes,
         private static BiPredicate<Class<?>, Class<?>> marked(Class<?> marker) {
             return (keyType, valueType) -> marker.isAssignableFrom(keyType) || marker.isAssignableFrom(valueType);
         }
+    }
+
+    private static final Map<Class<?>, Class<?>> DECLARED_VALUE_TYPES = new ConcurrentHashMap<>();
+
+    /// The first value type of `key`'s rule, remembered per key type: it is read on every put.
+    static Class<?> declaredValueType(AetherKey key) {
+        return DECLARED_VALUE_TYPES.computeIfAbsent(key.getClass(),
+                                                    _ -> writeRuleOf(key).valueTypes()
+                                                                    .getFirst());
     }
 
     /// The rule of `key`'s type.
@@ -122,7 +133,7 @@ public record AetherKeyWriteRule(List<Class<? extends AetherValue>> valueTypes,
             case ConfigKey _ -> lastWriterWins(key, "operator setting: the latest one applies", ConfigValue.class);
             case ActivationDirectiveKey _ -> fenced(key, ActivationDirectiveValue.class);
             case SchemaVersionKey _ -> lastWriterWins(key,
-                                                      "latest schema status of a datasource; no store-side fence",
+                                                      "a publish arms the record together with its blueprint; every other writer replaces only the record it read",
                                                       SchemaVersionValue.class);
             case SchemaMigrationLockKey _ -> fenced(key, SchemaMigrationLockValue.class);
             case GossipKeyRotationKey _ -> fenced(key, GossipKeyRotationValue.class);
@@ -171,7 +182,7 @@ public record AetherKeyWriteRule(List<Class<? extends AetherValue>> valueTypes,
                                                       StorageStatusValue.class);
             case ClusterConfigKey _ -> fenced(key, ClusterConfigValue.class);
             case StreamConfigKey _ -> fenced(key, StreamConfigValue.class);
-            case ApiKeyKey _ -> lastWriterWins(key, "latest state of an API key; no store-side fence", ApiKeyValue.class);
+            case ApiKeyKey _ -> fenced(key, ApiKeyValue.class);
             case ApiKeyAuditKey _ -> lastWriterWins(key,
                                                     "each audit entry is written under its own id",
                                                     ApiKeyAuditValue.class);
@@ -212,6 +223,7 @@ public record AetherKeyWriteRule(List<Class<? extends AetherValue>> valueTypes,
             case AetherKey.Streams.StreamDefKey _ -> fenced(key, AetherValue.Streams.StreamDefValue.class);
             case AetherKey.Streams.PartitionMetaKey _ -> fenced(key, AetherValue.Streams.PartitionMetaValue.class);
             case AetherKey.Streams.LandingMarkKey _ -> fenced(key, AetherValue.Streams.LandingMarkValue.class);
+            case AetherKey.Streams.DeclaredLossKey _ -> fenced(key, AetherValue.Streams.DeclaredLossValue.class);
             case AetherKey.Streams.CursorKey _ -> fenced(key, AetherValue.Streams.CursorValue.class);
             case AetherKey.Streams.ConsumerGroupKey _ -> fenced(key, AetherValue.Streams.ConsumerGroupValue.class);
             case AetherKey.Streams.EntityCheckpointKey _ -> fenced(key, AetherValue.Streams.EntityCheckpointValue.class);

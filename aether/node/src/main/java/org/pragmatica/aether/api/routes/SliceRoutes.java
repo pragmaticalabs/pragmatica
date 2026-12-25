@@ -15,6 +15,7 @@ import java.util.stream.Stream;
 
 import org.pragmatica.aether.api.ManagementServerError;
 import org.pragmatica.aether.api.OperationalEvent;
+import org.pragmatica.aether.api.RequestOrigin;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.deployment.DeploymentMap;
 import org.pragmatica.aether.deployment.cluster.PublishedBlueprint;
@@ -49,6 +50,7 @@ import org.pragmatica.http.HttpError;
 import org.pragmatica.http.routing.QueryParameter;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.routing.RouteSource;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -158,12 +160,25 @@ public final class SliceRoutes implements RouteSource {
     private record ValidatedScale(ScaleParams params, Artifact artifact) {}
 
     private Promise<ScaleResponse> handleScale(ScaleRequest request) {
+        var origin = RequestOrigin.current();
+
         return validateScaleRequest(request).async()
                                    .flatMap(this::resolveScaleArtifact)
                                    .flatMap(this::guardScaleConstraints)
                                    .flatMap(this::executeScale)
+                                   .onSuccess(response -> emitSliceScaled(response, origin))
                                    .onFailure(cause -> log.warn("Scale operation failed: {}",
                                                                 cause.message()));
+    }
+
+    /// The committed write is the slice's target: instance count and placement.
+    @Contract
+    private void emitSliceScaled(ScaleResponse response, RequestOrigin origin) {
+        nodeSupplier.get()
+                    .route(OperationalEvent.ConfigChanged.configChanged(response.artifact(),
+                                                                        "slice-target",
+                                                                        "scale to " + response.instances(),
+                                                                        origin));
     }
 
     private Promise<ValidatedScale> resolveScaleArtifact(ScaleParams params) {
@@ -215,10 +230,12 @@ public final class SliceRoutes implements RouteSource {
     }
 
     private Promise<BlueprintResponse> handleBlueprint(String body) {
+        var origin = RequestOrigin.current();
+
         return nodeSupplier.get()
                            .blueprintService()
                            .publish(body)
-                           .withSuccess(this::onBlueprintActivated)
+                           .withSuccess(published -> onBlueprintActivated(published, origin))
                            .map(published -> blueprintResponse("applied", published))
                            .onFailure(cause -> log.warn("Blueprint publish failed: {}",
                                                         cause.message()));
@@ -235,6 +252,8 @@ public final class SliceRoutes implements RouteSource {
     /// `pending` for the common case where nothing has activated yet, and `deployed` only once every
     /// target instance is already observed ACTIVE.
     private Promise<BlueprintResponse> handleBlueprintDeploy(BlueprintDeployRequest request) {
+        var origin = RequestOrigin.current();
+
         return Option.option(request.artifact())
                      .toResult(MISSING_ARTIFACT_COORDS)
                      .async()
@@ -243,7 +262,7 @@ public final class SliceRoutes implements RouteSource {
                                                     .publishFromArtifact(coords,
                                                                          false,
                                                                          request.force().or(false)))
-                     .withSuccess(this::onBlueprintActivated)
+                     .withSuccess(published -> onBlueprintActivated(published, origin))
                      .map(this::deployBlueprintResponse)
                      .onFailure(cause -> log.warn("Blueprint artifact deploy failed: {}",
                                                   cause.message()));
@@ -278,9 +297,10 @@ public final class SliceRoutes implements RouteSource {
     /// that produced the divergence, and the serving node observing the same `AppBlueprintKey`
     /// notification as its peers is what makes enforcement node-independent rather than merely
     /// node-independent-elsewhere.
-    private void onBlueprintActivated(PublishedBlueprint published) {
+    private void onBlueprintActivated(PublishedBlueprint published, RequestOrigin origin) {
         auditAndEmitBlueprintDeployed(published.blueprint().id().asString(),
-                                      published.blueprint().loadOrder().size());
+                                      published.blueprint().loadOrder().size(),
+                                      origin);
     }
 
     private record InstanceCounts(int target, int active, int failed) {}
@@ -591,6 +611,8 @@ public final class SliceRoutes implements RouteSource {
     }
 
     private Promise<BlueprintDeleteResponse> handleDeleteBlueprint(String id) {
+        var origin = RequestOrigin.current();
+
         return RequestParse.asRequest(BlueprintId.blueprintId(id))
                            .async()
                            .flatMap(blueprintId -> nodeSupplier.get()
@@ -598,19 +620,20 @@ public final class SliceRoutes implements RouteSource {
                                                                .delete(blueprintId)
                                                                .map(_ -> new BlueprintDeleteResponse("deleted",
                                                                                                      blueprintId.asString())))
-                           .onSuccess(r -> auditAndEmitBlueprintDeleted(r.id()))
+                           .onSuccess(r -> auditAndEmitBlueprintDeleted(r.id(),
+                                                                        origin))
                            .onFailure(cause -> log.warn("Blueprint delete failed: {}",
                                                         cause.message()));
     }
 
-    private void auditAndEmitBlueprintDeployed(String blueprintId, int sliceCount) {
+    private void auditAndEmitBlueprintDeployed(String blueprintId, int sliceCount, RequestOrigin origin) {
         AuditLog.blueprintDeployed(blueprintId, sliceCount);
-        nodeSupplier.get().route(OperationalEvent.BlueprintDeployed.blueprintDeployed(blueprintId, "api"));
+        nodeSupplier.get().route(OperationalEvent.BlueprintDeployed.blueprintDeployed(blueprintId, origin));
     }
 
-    private void auditAndEmitBlueprintDeleted(String blueprintId) {
+    private void auditAndEmitBlueprintDeleted(String blueprintId, RequestOrigin origin) {
         AuditLog.blueprintDeleted(blueprintId);
-        nodeSupplier.get().route(OperationalEvent.BlueprintDeleted.blueprintDeleted(blueprintId, "api"));
+        nodeSupplier.get().route(OperationalEvent.BlueprintDeleted.blueprintDeleted(blueprintId, origin));
     }
 
     private Promise<BlueprintValidationResponse> handleValidateBlueprint(String body) {

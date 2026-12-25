@@ -78,7 +78,9 @@ class ChurnGrowthTest {
     Map.entry("admissions", 3),
     // the core that left
                                                                    Map.entry("departed", 1),
-    // its departure record
+    // the leader, joined by its own activation (#4509)
+                                                                   Map.entry("joined", 1),
+    // the departure record of the core that left
                                                                    Map.entry("records", 1),
     // the cores that stay
                                                                    Map.entry("seams.countedCores", 2),
@@ -139,7 +141,6 @@ class ChurnGrowthTest {
                                                     "imbalancedTicks",
                                                     "inherited",
                                                     "invalidPlacementWarned",
-                                                    "joined",
                                                     "judgments",
                                                     "livenessSince",
                                                     "livenessVetoed",

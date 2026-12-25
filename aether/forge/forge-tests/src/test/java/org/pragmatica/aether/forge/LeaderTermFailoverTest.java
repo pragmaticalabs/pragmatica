@@ -41,7 +41,13 @@ import static org.awaitility.Awaitility.await;
 class LeaderTermFailoverTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(120).seconds();
 
-    private final EmberCluster cluster = EmberCluster.emberCluster(5, 24000, 24100, 24200, "leader-term");
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
+    private final EmberCluster cluster = EmberCluster.emberCluster(5,
+                                                                   portBlock.cluster(),
+                                                                   portBlock.mgmt(),
+                                                                   portBlock.appHttp(),
+                                                                   "leader-term");
 
     @AfterEach
     void stop() {

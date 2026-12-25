@@ -80,7 +80,10 @@ public class SliceProcessor extends AbstractProcessor {
         this.terraGenerator = new org.pragmatica.jbct.slice.generator.TerraDescriptorGenerator(processingEnv);
         this.versionResolver = new DependencyVersionResolver(processingEnv);
         this.factoryGenerator = new FactoryClassGenerator(processingEnv, filer, elements, types, versionResolver);
-        this.manifestGenerator = new ManifestGenerator(filer, versionResolver, options);
+        this.manifestGenerator = new ManifestGenerator(filer,
+                                                       versionResolver,
+                                                       options,
+                                                       factoryGenerator::provisionedResources);
         this.errorDiscovery = new ErrorTypeDiscovery(processingEnv);
         this.routeGenerator = new RouteSourceGenerator(filer, processingEnv.getMessager(), elements, types);
         this.errorsStrict = Boolean.parseBoolean(options.getOrDefault(ERRORS_STRICT_OPTION, "false"));

@@ -408,6 +408,20 @@ class NodeLifecycleRoutesFencedDrainTest {
         return ((OperationalEvent.NodeLifecycleChanged) routedObjects.getFirst()).transition();
     }
 
+    /// The reconciler drains a replaced node on its own: the event names that part of the node, never `anonymous`.
+    @Test
+    void replacementDrain_isRecordedUnderTheReconcilersSystemOrigin() {
+        var drain = routes.admitReplacementDrain(node(1));
+        scripted.accept(0);
+        assertThat(drain.await(SETTLE).isSuccess()).isTrue();
+        await().alias("a routed object").atMost(OBSERVED).until(() -> !routedObjects.isEmpty());
+
+        var event = (OperationalEvent.NodeLifecycleChanged) routedObjects.getFirst();
+
+        assertThat(event.requestedBy()).isEqualTo("system:node-replacement");
+        assertThat(event.requestId()).isNotBlank();
+    }
+
     // ---- A3: the floor's warnings belong to an accepted request ----
 
     /// Every warning raised so far has been handed off: a marker sent through the same FIFO sink has arrived behind them.

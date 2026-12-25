@@ -8,9 +8,9 @@ import java.util.LinkedHashMap;
 import java.util.concurrent.Callable;
 import java.util.function.BiFunction;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
-import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 
@@ -25,13 +25,12 @@ import static org.pragmatica.aether.management.route.ManagementRoute.NODE_UNCONF
 
 /// #2062: clears ONE unconfirmed-termination mark, by node id, after the operator verified at the provider and terminated the instance by hand.
 /// The cluster refuses (nothing cleared) for a node that shows life, for a node with no mark, and, unless `--force`, while the provider still lists the
-/// node's instance or cannot be asked. Exit codes: 0 cleared, 3 no such mark, 1 any other refusal or failure, 64 (`ExitCode.USAGE`, as `cluster bootstrap`
+/// node's instance or cannot be asked. Exit codes: 0 cleared, 3 no such mark, 1 any other refusal or failure, 2 (`ExitCode.USAGE`, as `cluster bootstrap`
 /// and `cluster destroy` use for their own argument checks) for a missing or blank `--instance`.
 @Command(name = "clear-unconfirmed", description = "Clear the unconfirmed-termination warning of a retired node after you verified and terminated its instance by hand")
 @SuppressWarnings({"JBCT-RET-01", "JBCT-PAT-01"})
 class ClusterClearUnconfirmedCommand implements Callable<Integer> {
     private static final int HTTP_NOT_FOUND = 404;
-    private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
     /// The request seam (node id, JSON request body) -> response body; tests replace it, the default is the management route.
     static BiFunction<String, String, Result<String>> requester = ClusterClearUnconfirmedCommand::request;
 
@@ -72,7 +71,7 @@ class ClusterClearUnconfirmedCommand implements Callable<Integer> {
         fields.put("instance", instance);
         fields.put("force", force);
 
-        return MAPPER.writeAsString(fields);
+        return CliJson.mapper().writeAsString(fields);
     }
 
     private static Result<String> request(String node, String body) {

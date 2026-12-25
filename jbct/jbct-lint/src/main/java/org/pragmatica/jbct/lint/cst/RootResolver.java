@@ -115,11 +115,17 @@ public sealed interface RootResolver permits RootResolver.unused {
             return new Request(paths, Set.of(), Set.of(), Option.none(), Option.none(), false);
         }
 
-        /// This request with the directories the front end declares as source roots and as test roots.
+        /// This request with the directories the front end declares as source roots and as test roots. A directory
+        /// declared as both is a main root, so no rule that skips test roots skips it (#2527).
         public Request withDeclared(Set<Path> mainRoots, Set<Path> testRoots) {
+            var main = normalised(mainRoots);
+            var testOnly = normalised(testRoots).stream()
+                                     .filter(root -> !main.contains(root))
+                                     .collect(Collectors.toUnmodifiableSet());
+
             return new Request(paths,
-                               Stream.concat(mainRoots.stream(), testRoots.stream()).collect(Collectors.toSet()),
-                               testRoots,
+                               Stream.concat(main.stream(), testRoots.stream()).collect(Collectors.toSet()),
+                               testOnly,
                                explicitConfig,
                                modeOverride,
                                failOnWarning);
@@ -152,6 +158,10 @@ public sealed interface RootResolver permits RootResolver.unused {
                         Option<Cause> treeRefusal) {
         public ResolvedRoot {
             files = List.copyOf(files);
+        }
+
+        ResolvedRoot withContext(LintContext replaced) {
+            return new ResolvedRoot(path, config, replaced, mode, modeSource, testRoot, files, treeRefusal);
         }
 
         public static ResolvedRoot resolvedRoot(Path path,

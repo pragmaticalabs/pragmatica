@@ -6,11 +6,11 @@ package org.pragmatica.aether.cli.cluster;
 import java.util.concurrent.Callable;
 import java.util.function.Supplier;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
 import org.pragmatica.aether.config.cluster.ClusterUpgradeToml;
 import org.pragmatica.aether.environment.ClusterName;
-import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Result;
@@ -30,14 +30,13 @@ import static org.pragmatica.aether.management.route.ManagementRoute.UPGRADE_STA
 @Command(name = "upgrade", description = "Upgrade cluster to a target version: every node is replaced, one at a time, by a node running it (see also upgrade-status, upgrade-pause, upgrade-resume, upgrade-abort)")
 @SuppressWarnings({"JBCT-RET-01", "JBCT-PAT-01", "JBCT-SEQ-01"})
 class ClusterUpgradeCommand implements Callable<Integer> {
-    private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
     private static final String ATTACHED = "ATTACHED";
     private static final String ATTACHED_PAUSED = "ATTACHED_PAUSED";
 
     @Option(names = "--version", required = true, description = "Target version (e.g., 0.26.0)")
     private String targetVersion;
 
-    @Option(names = "--wait", description = "Wait until the rolling upgrade run ends (exit 0 completed; 1 aborted or paused, 2 timed out)")
+    @Option(names = "--wait", description = "Wait until the rolling upgrade run ends (exit 0 completed; 1 aborted or paused, 7 timed out)")
     private boolean wait;
 
     @Option(names = "--wait-timeout-minutes", description = "With --wait: how long to wait (default 180)", defaultValue = "180")
@@ -72,7 +71,7 @@ class ClusterUpgradeCommand implements Callable<Integer> {
     }
 
     private Result<JsonNode> fetchCurrentConfig(String version) {
-        return ClusterHttpClient.fetch(CLUSTER_CONFIG_GET).flatMap(MAPPER::readTree);
+        return ClusterHttpClient.fetch(CLUSTER_CONFIG_GET).flatMap(CliJson.mapper()::readTree);
     }
 
     /// A target equal to the stored version does not mean there is nothing to do: a refused start leaves the version stored with no run,
@@ -121,10 +120,11 @@ class ClusterUpgradeCommand implements Callable<Integer> {
 
     /// `ATTACHED` and `ATTACHED_PAUSED` are the server's words for a run that was already live; `ClusterConfigRoutesUpgradeRunTest` pins them.
     private static String answeredStatus(String json) {
-        return MAPPER.readTree(json)
-                     .map(answer -> answer.path("status")
-                                          .asText(""))
-                     .or("");
+        return CliJson.mapper()
+                      .readTree(json)
+                      .map(answer -> answer.path("status")
+                                           .asText(""))
+                      .or("");
     }
 
     private String actionMessage(String status) {

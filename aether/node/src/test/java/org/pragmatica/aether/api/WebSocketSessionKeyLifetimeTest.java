@@ -86,6 +86,8 @@ class WebSocketSessionKeyLifetimeTest {
         keys.putActive(KEY_ID, KEY);
         var session = authenticated("s1", KEY);
 
+        // The store refuses a put over a held id, so another key arrives under it only after a removal.
+        keys.remove(KEY_ID);
         keys.putActive(KEY_ID, OTHER_KEY);
         authenticator.recheckSessions();
 

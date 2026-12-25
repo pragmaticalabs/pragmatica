@@ -616,20 +616,20 @@ final class RuleFixtures {
                 }
                 """),
 
-        // JBCT-MIX-01: no I/O import in a domain package.
-        fixture("JBCT-MIX-01", 2,
+        // JBCT-IO-01: I/O references only in I/O code.
+        fixture("JBCT-IO-01", 4,
                 """
-                package com.example.domain.user;
+                package com.example.orders;
                 import java.io.File;
-                public class UserData {
+                class Orders {
                     File file;
                 }
                 """,
                 """
-                package com.example.domain.user;
-                import org.pragmatica.lang.Result;
-                public class UserData {
-                    Result<String> name() { return name; }
+                package com.example.orders.io;
+                import java.io.File;
+                class Orders {
+                    File file;
                 }
                 """),
 
@@ -648,18 +648,64 @@ final class RuleFixtures {
                 }
                 """),
 
-        // JBCT-ARCH-02: lift(...) in a business-zone (domain) file; legal only in the adapter zone.
-        fixture("JBCT-ARCH-02", 3,
+        // JBCT-IO-02: lift(...) only in I/O code.
+        fixture("JBCT-IO-02", 3,
                 """
-                package com.example.domain.pricing;
+                package com.example.pricing;
                 class Pricing {
                     Object run() { return Result.lift(Err::new, () -> compute()); }
                 }
                 """,
                 """
-                package com.example.adapter.pricing;
+                package com.example.pricing.io;
                 class PricingRepo {
                     Object run() { return Result.lift(Err::new, () -> compute()); }
+                }
+                """),
+
+        // JBCT-IO-03: I/O code is leaves only.
+        fixture("JBCT-IO-03", 3,
+                """
+                package com.example.orders.io;
+                record OrderGateway(Reservations reservations, Payments payments) {
+                    Promise<Order> place(Request request) {
+                        return validate(request).flatMap(reservations::reserve).flatMap(payments::charge);
+                    }
+                }
+                """,
+                """
+                package com.example.orders;
+                record PlaceOrder(Reservations reservations, Payments payments) {
+                    Promise<Order> place(Request request) {
+                        return validate(request).flatMap(reservations::reserve).flatMap(payments::charge);
+                    }
+                }
+                """),
+
+        // JBCT-IO-04: business code names io types, never calls their factories.
+        fixture("JBCT-IO-04", 8,
+                """
+                package com.example.checkout;
+                import org.pragmatica.lang.UseCase;
+                import com.example.checkout.io.JooqOrders;
+                @UseCase
+                interface Checkout {
+                    String execute(String request);
+                    static Checkout wired() {
+                        return checkout(JooqOrders.jooqOrders());
+                    }
+                }
+                """,
+                """
+                package com.example.checkout;
+                import org.pragmatica.lang.UseCase;
+                import com.example.checkout.io.JooqOrders;
+                @UseCase
+                interface Checkout {
+                    String execute(String request);
+                    static Checkout checkout(JooqOrders orders) {
+                        return orders::load;
+                    }
                 }
                 """),
 

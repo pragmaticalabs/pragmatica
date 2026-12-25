@@ -2,7 +2,7 @@ package conduit.shared;
 
 import org.pragmatica.lang.Promise;
 
-import conduit.adapter.token.TokenIssuer;
+import conduit.io.token.TokenIssuer;
 import conduit.domain.Clock;
 import conduit.domain.User;
 import conduit.view.UserResponse;

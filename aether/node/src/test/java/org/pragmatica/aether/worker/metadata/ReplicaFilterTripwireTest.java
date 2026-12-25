@@ -17,8 +17,9 @@ import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.ReplicaFilter;
-import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.consensus.NodeId;
@@ -296,10 +297,11 @@ class ReplicaFilterTripwireTest {
         var before = index.revision();
         var uid = StreamUid.streamUid(11L, 22L);
         var group = ConsumerGroupId.consumerGroupId("orders", "fold");
-        var included = List.<AetherKey>of(AetherKey.Streams.StreamNameIndexKey.streamNameIndexKey(ResourceAddress.resourceAddress("orders", "events", "1.0.0").unwrap()),
+        var included = List.<AetherKey>of(AetherKey.Streams.StreamNameIndexKey.streamNameIndexKey(StreamAddress.streamAddress("orders:events:1.0.0").unwrap()),
                                           AetherKey.Streams.StreamDefKey.streamDefKey(uid),
                                           AetherKey.Streams.PartitionMetaKey.partitionMetaKey(uid, 0).unwrap(),
                                           AetherKey.Streams.LandingMarkKey.landingMarkKey(uid, 0).unwrap(),
+                                          AetherKey.Streams.DeclaredLossKey.declaredLossKey(uid, 0, OwnerEpoch.ownerEpoch(1L, 1L).unwrap()).unwrap(),
                                           AetherKey.BackupRemoteKey.INSTANCE,
                                           AetherKey.Streams.ConsumerGroupKey.consumerGroupKey(uid, group),
                                           AetherKey.Streams.EntityCheckpointKey.entityCheckpointKey(uid, 0).unwrap(),

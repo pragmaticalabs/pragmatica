@@ -24,7 +24,8 @@ import java.lang.annotation.Target;
 /// public interface NodeCodecs { ... }
 /// ```
 @Documented
-@Retention(RetentionPolicy.SOURCE)
+// Kept at run time so a test can compare each list with the codec registry it promises to fill.
+@Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.TYPE)
 public @interface CodecFor {
     /// External types that need codec support in this module.

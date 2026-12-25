@@ -134,7 +134,7 @@ class StorageMaintenanceDriverOverdueTest {
 
         assertThat(driver.progress().outcome()).isEqualTo(Outcome.FAILED);
         assertThat(driver.progress().consecutiveFailedTicks()).isEqualTo(1);
-        assertThat(driver.progress().lastFailure().or("")).contains("source unreadable");
+        assertThat(driver.progress().lastFailure().or("")).contains("Internal error").doesNotContain("source unreadable");
     }
 
     @Test
@@ -174,7 +174,7 @@ class StorageMaintenanceDriverOverdueTest {
         doThrow(new IllegalStateException("tier gone")).when(demotion).demote();
         driver.tick();
 
-        assertThat(driver.degradation().or("")).contains("tier gone");
+        assertThat(driver.degradation().or("")).contains("latest: Internal error").doesNotContain("tier gone");
 
         doReturn(0).when(demotion).demote();
         driver.tick();

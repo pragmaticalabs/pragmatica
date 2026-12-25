@@ -86,11 +86,13 @@ public sealed interface RuleCategoryMapping permits RuleCategoryMapping.unused {
     // sequencer chain length
                                                        Map.entry("JBCT-NEST-01", ScoreCategory.PATTERN_PURITY),
     // no nested monadic operations
-                                                       Map.entry("JBCT-MIX-01", ScoreCategory.PATTERN_PURITY),
+                                                       Map.entry("JBCT-IO-01", ScoreCategory.PATTERN_PURITY),
+                                                       Map.entry("JBCT-IO-02", ScoreCategory.PATTERN_PURITY),
+                                                       Map.entry("JBCT-IO-03", ScoreCategory.PATTERN_PURITY),
+                                                       Map.entry("JBCT-IO-04", ScoreCategory.PATTERN_PURITY),
     // no I/O mixed into domain
                                                        Map.entry("JBCT-ARCH-01", ScoreCategory.PATTERN_PURITY),
     // dependency direction (imports point up only)
-                                                       Map.entry("JBCT-ARCH-02", ScoreCategory.PATTERN_PURITY),
     // lift(...) confined to adapter-boundary zone
                                                        Map.entry("JBCT-ARCH-03", ScoreCategory.PATTERN_PURITY),
     // use case must not call another use case

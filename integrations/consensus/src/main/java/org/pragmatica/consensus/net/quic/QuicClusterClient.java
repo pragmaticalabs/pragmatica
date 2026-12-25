@@ -33,6 +33,7 @@ import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.StreamType;
 import org.pragmatica.net.tcp.NodeAddress;
@@ -267,6 +268,10 @@ final class QuicClusterClientInstance implements QuicClusterClient {
 
     private static final long INITIAL_MAX_STREAM_DATA = 32_000_000;
     private static final long INITIAL_MAX_STREAMS = 64;
+    /// #4645: the owned loop ends with no quiet period and within this bound. A quiet period protects no write: Netty
+    /// closes every registered channel when shutdown begins, so peer connections are closed (and their close frames
+    /// written) before this end asks the loop to end.
+    private static final long SHUTDOWN_TIMEOUT_MS = 5_000L;
 
     /// Data-lane streams the dialer opens after the CONTROL handshake stream, in this fixed
     /// order. Excludes CONTROL (already established by the handshake). Seven lanes.
@@ -437,7 +442,7 @@ final class QuicClusterClientInstance implements QuicClusterClient {
 
     @Override
     public Promise<Unit> close() {
-        return Promise.promise(this::initiateClose);
+        return Promise.promise(this::initiateClose).timeout(TimeSpan.timeSpan(SHUTDOWN_TIMEOUT_MS + 1_000L).millis());
     }
 
     /// A resolved address with a real `InetAddress` behind it — the two things Netty's QUIC
@@ -734,7 +739,8 @@ final class QuicClusterClientInstance implements QuicClusterClient {
             return;
         }
 
-        eventLoopGroup.shutdownGracefully().addListener(_ -> promise.succeed(unit()));
+        eventLoopGroup.shutdownGracefully(0, SHUTDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                      .addListener(_ -> promise.succeed(unit()));
     }
 
     /// Per-connection initializer (no-op for raw QUIC client).

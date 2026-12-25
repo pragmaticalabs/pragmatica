@@ -2,8 +2,8 @@
 """Generate aether/docs/reference/management-routes.md from the registered ManagementRoute enum (#3532).
 
 The enum is the one source of truth for method, path and routing target; the minimum role comes from
-ManagementRoutePermissions (GET -> VIEWER, listed operator routes -> OPERATOR, listed admin routes -> ADMIN,
-anything unlisted -> ADMIN: the deny-by-default of permissionFor). Usage:
+ManagementRoutePermissions (listed operator routes -> OPERATOR, listed admin routes -> ADMIN, any other GET -> VIEWER,
+anything else unlisted -> ADMIN: the deny-by-default of permissionFor). Usage:
 
     python3 tools/gen-management-routes.py            # rewrite the reference page
     python3 tools/gen-management-routes.py --check    # exit 1 when the page differs from the enum (CI)
@@ -94,7 +94,7 @@ def render(routes, roles):
         'Every registered management route: %d entries. The narrative sections are in [management-api.md](management-api.md); '
         'this table is the complete, mechanically maintained inventory.' % len(routes),
         '',
-        '- **Role** is the minimum authorization role: reads (`GET`) need `VIEWER`; a mutation needs the role named by '
+        '- **Role** is the minimum authorization role: a read (`GET`) needs `VIEWER` unless `ManagementRoutePermissions` lists it for `ADMIN`; a mutation needs the role named by '
         '`ManagementRoutePermissions`, and a mutation it does not list needs `ADMIN`.',
         '- **Served by** is the routing target: `LOCAL` answers on the node that received the request, `LEADER` forwards '
         'to the cluster leader, `ANY` is served from any core node, `taskGroup(X)` forwards to a node hosting that task group, '
@@ -106,7 +106,7 @@ def render(routes, roles):
         '|-------|---------|------|-----------|',
     ]
     for name, method, path, target in routes:
-        role = 'VIEWER' if method == 'GET' else roles.get(name, 'ADMIN')
+        role = roles.get(name, 'VIEWER' if method == 'GET' else 'ADMIN')
         lines.append('| `%s` | `%s %s` | %s | `%s` |' % (name, method, path, role, target))
     return '\n'.join(lines) + '\n'
 

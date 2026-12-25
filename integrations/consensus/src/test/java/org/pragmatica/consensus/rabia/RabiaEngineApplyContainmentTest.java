@@ -50,6 +50,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.pragmatica.consensus.net.WriteOutcome;
 
+import org.pragmatica.testing.PollUntil;
+import java.time.Duration;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -113,6 +115,7 @@ class RabiaEngineApplyContainmentTest {
         // Baseline: a normal command driven to a V1 decision is applied via
         // stateMachine.process() ON the executor worker. Capture that worker thread.
         driveCommandToV1Decision(Phase.ZERO, new TestCommand("baseline"));
+        settle();
         var baselineWorker = stateMachine.lastApplyThread.get();
         assertThat(baselineWorker)
             .as("baseline apply must have run on the executor worker")
@@ -122,6 +125,7 @@ class RabiaEngineApplyContainmentTest {
         // stateMachine.process() throws ON the executor worker; the guard must contain it so the
         // worker thread is preserved.
         driveCommandToV1Decision(new Phase(1), new TestCommand(POISON));
+        settle();
         assertThat(stateMachine.poisonAttempts.get())
             .as("poison apply must actually have run on the executor (the throwing seam was reached)")
             .isGreaterThanOrEqualTo(1);
@@ -133,7 +137,7 @@ class RabiaEngineApplyContainmentTest {
         var followUp = Batch.create(SERIALIZER, List.of(new TestCommand("after-poison")));
         engine.handleNewBatch(new NewBatch<>(NODE_2, followUp));
         engine.handleNewBatch(new NewBatch<>(NODE_3, followUp));
-        Thread.sleep(150);
+        settle();
 
         var followUpWorker = stateMachine.lastMergeThread.get();
         assertThat(followUpWorker)
@@ -269,29 +273,35 @@ class RabiaEngineApplyContainmentTest {
 
     /// Drives a single command through proposals + round-1 + round-2 votes to a V1 decision in
     /// the given phase, mirroring the protocol-flow idiom from `RabiaEngineTest`. The local
-    /// engine commits the decision and applies the batch on its executor thread.
+    /// engine commits the decision and applies the batch on its executor thread. Returns without waiting for the apply: a
+    /// caller whose apply blocks the worker could never see it settle.
     private void driveCommandToV1Decision(Phase phase, TestCommand command) throws InterruptedException {
         var batch = Batch.create(SERIALIZER, List.of(command));
 
         engine.processPropose(new Propose<>(NODE_1, phase, batch));
         engine.processPropose(new Propose<>(NODE_2, phase, batch));
-        Thread.sleep(50);
+        settle();
 
         engine.processVoteRound1(new VoteRound1(NODE_2, phase, StateValue.V1));
         engine.processVoteRound1(new VoteRound1(NODE_3, phase, StateValue.V1));
-        Thread.sleep(50);
+        settle();
 
         engine.processVoteRound2(new VoteRound2(NODE_2, phase, StateValue.V1));
         engine.processVoteRound2(new VoteRound2(NODE_3, phase, StateValue.V1));
-        Thread.sleep(100);
+    }
+
+    private void settle() {
+        engine.settleForTesting().await();
+        engine.settleForTesting().await();
     }
 
     private void activateEngine() throws InterruptedException {
         engine.clusterState(ClusterStateNotification.active());
-        Thread.sleep(150);
+        PollUntil.pollUntil(engine::isPendingCatchUp, syncing -> syncing, Duration.ofSeconds(5)).assertMet("engine entered Syncing");
         engine.processSyncResponse(new SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
         engine.processSyncResponse(new SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        Thread.sleep(50);
+        PollUntil.pollUntil(engine::isActive, active -> active, Duration.ofSeconds(5)).assertMet("engine activated");
+        settle();
     }
 
     /// State machine whose apply seam (`process`) throws on the poison command and behaves
