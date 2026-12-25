@@ -6,9 +6,11 @@ import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
+import org.pragmatica.lang.utils.TimeSource;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
@@ -128,7 +130,7 @@ class GossipDecryptObserverTest {
     @Test
     void unknownKey_tenThousandSpoofedSenders_raiseOnlyTheWindowBudget_thenOneSummary() throws Exception {
         var clock = new AtomicLong(1_000_000L);
-        var flooded = GossipDecryptObserver.reporting(() -> sink, clock::get);
+        var flooded = GossipDecryptObserver.reporting(() -> sink, onMillis(clock));
 
         for (var i = 0; i < 10_000; i++) {
             flooded.unknownKey(spoofed(i), 1);
@@ -165,7 +167,7 @@ class GossipDecryptObserverTest {
     @Test
     void unknownKey_aWindowWithinBudget_raisesNoSummary() throws Exception {
         var clock = new AtomicLong(1_000_000L);
-        var quiet = GossipDecryptObserver.reporting(() -> sink, clock::get);
+        var quiet = GossipDecryptObserver.reporting(() -> sink, onMillis(clock));
 
         for (var i = 0; i < 5; i++) {
             quiet.unknownKey(spoofed(i), 1);
@@ -183,7 +185,7 @@ class GossipDecryptObserverTest {
     @Test
     void unknownKey_moreSendersThanTheSetHolds_evictsTheEldest_whichIsThenReportedAgain() throws Exception {
         var clock = new AtomicLong(1_000_000L);
-        var bounded = GossipDecryptObserver.reporting(() -> sink, clock::get);
+        var bounded = GossipDecryptObserver.reporting(() -> sink, onMillis(clock));
         var windows = GossipDecryptObserver.Reporting.MAX_REPORTED / GossipDecryptObserver.Reporting.MAX_NEW_SENDERS_PER_WINDOW + 4;
         var next = 0;
 
@@ -221,7 +223,7 @@ class GossipDecryptObserverTest {
     @Test
     void window_rollsExactlyAtSixtySeconds() throws Exception {
         var clock = new AtomicLong(1_000_000L);
-        var windowed = GossipDecryptObserver.reporting(() -> sink, clock::get);
+        var windowed = GossipDecryptObserver.reporting(() -> sink, onMillis(clock));
 
         for (var i = 0; i < GossipDecryptObserver.Reporting.MAX_NEW_SENDERS_PER_WINDOW; i++) {
             windowed.unknownKey(spoofed(i), 1);
@@ -248,7 +250,7 @@ class GossipDecryptObserverTest {
     @Test
     void summary_countsOnlyItsOwnWindowsSuppressedSenders() throws Exception {
         var clock = new AtomicLong(1_000_000L);
-        var windowed = GossipDecryptObserver.reporting(() -> sink, clock::get);
+        var windowed = GossipDecryptObserver.reporting(() -> sink, onMillis(clock));
         var next = 0;
 
         for (var window = 0; window < 3; window++) {
@@ -271,7 +273,7 @@ class GossipDecryptObserverTest {
     @Test
     void decrypted_closesTheWindow_soTheSummaryNeedsNoFurtherUnknownKeyDatagram() throws Exception {
         var clock = new AtomicLong(1_000_000L);
-        var windowed = GossipDecryptObserver.reporting(() -> sink, clock::get);
+        var windowed = GossipDecryptObserver.reporting(() -> sink, onMillis(clock));
 
         for (var i = 0; i < 20; i++) {
             windowed.unknownKey(spoofed(i), 1);
@@ -317,6 +319,10 @@ class GossipDecryptObserverTest {
         var handOff = (OperatorWarningSink.HandOff) sink;
 
         pollUntil(() -> published.size() + handOff.dropped(), accounted -> accounted >= raised, Duration.ofSeconds(10)).assertMet(raised + " warnings published or dropped");
+    }
+
+    private static TimeSource onMillis(AtomicLong clock) {
+        return () -> TimeUnit.MILLISECONDS.toNanos(clock.get());
     }
 
     private static boolean isBarrier(OperatorWarning warning) {

@@ -4132,7 +4132,7 @@ public final class StreamPartitionManager implements AutoCloseable {
                                            streamName,
                                            partition,
                                            keep,
-                                           cause.message());
+                                           cause);
                 }
             }
         }
@@ -5190,7 +5190,7 @@ public final class StreamPartitionManager implements AutoCloseable {
                                                  + "storage-wal-writable when a whole-cluster restart reopens the log under the same node id.",
                                                   streamName,
                                                   partition,
-                                                  cause.message()));
+                                                  cause));
 
         return unit();
     }

@@ -22,6 +22,7 @@ import org.pragmatica.storage.WriterGate;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.pragmatica.utility.warning.OperatorWarnings;
+import org.pragmatica.utility.warning.OperatorWarnings.SplitText;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -113,14 +114,14 @@ public interface AbandonedStreamData {
                              String selfId,
                              WriterGate writerGate) {
         var marker = root.resolve(MARKER);
-        var text = writeMarker(marker, selfId, writerGate).fold(cause -> message(found) + unclearable(marker, cause),
-                                                                _ -> message(found));
+        Object text = writeMarker(marker, selfId, writerGate).fold(cause -> unclearable(message(found), marker, cause),
+                                                                   _ -> message(found));
 
         raiseAbandoned(sink, root, selfId, text);
     }
 
     @Contract
-    private static void raiseAbandoned(OperatorWarningSink sink, Path root, String selfId, String text) {
+    private static void raiseAbandoned(OperatorWarningSink sink, Path root, String selfId, Object text) {
         OperatorWarnings.raise(log, sink, OperatorWarningCode.STREAM_DATA_ABANDONED, subject(selfId, root), "{}", text);
     }
 
@@ -189,10 +190,12 @@ public interface AbandonedStreamData {
                : Result.success(List.of());
     }
 
-    private static String unclearable(Path marker, Cause cause) {
-        return " The marker " + marker
-             + " that lets a later boot close this warning could not be written (" + cause.message()
-             + "), so this warning will not clear automatically.";
+    private static SplitText unclearable(String found, Path marker, Cause cause) {
+        return SplitText.splitText(found
+                                  + " The marker " + marker
+                                  + " that lets a later boot close this warning could not be written (",
+                                   cause,
+                                   "), so this warning will not clear automatically.");
     }
 
     private static Unit deleteMarker(Path marker, WriterGate writerGate) {

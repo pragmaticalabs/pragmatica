@@ -29,7 +29,9 @@ class CapacityKeyUsersScanTest {
     private static final Pattern KEY_ACCESSORS = Pattern.compile("\\b(?:recordKey|ledgerKey)\\s*\\(");
     private static final List<String> KEY_ACCESSOR_USERS = List.of("CapacityRecords.java", "CapacityControlledLifecycle.java");
     /// The files that only CLASSIFY the keys (an arm of an exhaustive switch, or a comment): every line of theirs that names a capacity key must be one.
-    private static final List<String> CLASSIFIERS = List.of("WorkerMetadataIndex.java", "ReplicaFilter.java");
+    private static final List<String> CLASSIFIERS = List.of("WorkerMetadataIndex.java",
+                                                            "ReplicaFilter.java",
+                                                            "AetherKeyWriteRule.java");
     private static final List<String> ALLOWED = List.of("AetherKey.java",
                                                         "AetherValue.java",
                                                         "ReplicaFilter.java",
@@ -37,7 +39,8 @@ class CapacityKeyUsersScanTest {
                                                         "CapacityView.java",
                                                         "CapacityRecords.java",
                                                         "LifecycleMutations.java",
-                                                        "SystemTags.java");
+                                                        "SystemTags.java",
+                                                        "AetherKeyWriteRule.java");
 
     private static Path root() {
         return Path.of("..", "..").toAbsolutePath().normalize();
@@ -107,7 +110,7 @@ class CapacityKeyUsersScanTest {
                                      .toList();
 
         assertThat(offending).as("a read added to a file that is allowed to name the keys only to classify them").isEmpty();
-        assertThat(mainSources().stream().filter(path -> CLASSIFIERS.contains(path.getFileName().toString())).count()).as("control: both classifiers are scanned").isEqualTo(2);
+        assertThat(mainSources().stream().filter(path -> CLASSIFIERS.contains(path.getFileName().toString())).count()).as("control: every classifier is scanned").isEqualTo(3);
     }
 
     /// The core admission's reservation source (`TopologyAssembly`) was pinned by no test over the whole node module: replacing it with "no reservation" left all

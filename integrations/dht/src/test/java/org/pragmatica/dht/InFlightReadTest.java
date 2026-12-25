@@ -18,6 +18,7 @@ package org.pragmatica.dht;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.utils.Deadline;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -38,6 +39,7 @@ class InFlightReadTest {
         return inFlightRead(new byte[]{1},
                             QuorumCollector.quorumCollector(2, 3, promise()),
                             deadlineNanos,
+                            Deadline.unbounded(),
                             maxReissues);
     }
 

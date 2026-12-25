@@ -47,7 +47,7 @@ class E01BudgetModelTest {
     private static AppBlueprintValue blueprint() {
         var expanded = ExpandedBlueprint.expandedBlueprint(APP_ID, List.of(slice(ORDERS, INSTANCES, 1, Set.of())));
 
-        return AppBlueprintValue.appBlueprintValue(expanded, false, ATTEMPT, Map.of(ORDERS, List.of(LIST, GET_ONE)));
+        return AppBlueprintValue.appBlueprintValue(expanded, false, ATTEMPT, Map.of(ORDERS, List.of(LIST, GET_ONE)), 1L);
     }
 
     /// The seams of a running cluster: membership reports the three cores (the core view the absence judgment reads; unwired it raises
