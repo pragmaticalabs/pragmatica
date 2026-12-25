@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -67,6 +68,12 @@ import static org.pragmatica.testing.PollUntil.pollUntil;
 /// recorded and a stopped network stays stopped: the late start refuses with `NETWORK_STOPPED`.
 @Timeout(60)
 class QuicClusterNetworkLifecycleTest {
+    /// The peers this file talks to, listed in the stub topology so that they are core members, as in a formed cluster:
+    /// a node outside `topology()` is not core, and broadcast, absent-peer dispatch and inbound readmission skip it.
+    private static final List<NodeId> PEERS = Stream.of("lifecycle-peer", "rotation-peer-1", "rotation-peer-2", "rotation-peer-3")
+            .map(NodeId::new)
+            .toList();
+
     private static final TimeSpan AWAIT = TimeSpan.timeSpan(20).seconds();
     private static final NodeId SELF = new NodeId("lifecycle-self");
     private static final NodeId PEER = new NodeId("lifecycle-peer");
@@ -525,7 +532,7 @@ class QuicClusterNetworkLifecycleTest {
             @Override public TimeSpan helloTimeout() {return TimeSpan.timeSpan(5).seconds();}
             @Override public Option<TlsConfig> tls() {return Option.empty();}
             @Override public Option<NodeState> getState(NodeId id) {return Option.empty();}
-            @Override public List<NodeId> topology() {return List.of(self.id());}
+            @Override public List<NodeId> topology() {return Stream.concat(Stream.of(self.id()), PEERS.stream()).distinct().toList();}
             @Override public void reconcile(NetworkServiceMessage.ConnectedNodesList connectedNodesList) {}
             @Override public void handleDiscoverNodes(NetworkMessage.DiscoverNodes discoverNodes) {}
             @Override public void handleDiscoveredNodes(NetworkMessage.DiscoveredNodes discoveredNodes) {}

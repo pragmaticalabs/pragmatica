@@ -452,5 +452,12 @@
             <version>${asm.version}</version>
             <scope>test</scope>
         </dependency>
+        <!-- #4545 input-reader check: ClassNode/instruction view of the same compiled corpus, test-scope only -->
+        <dependency>
+            <groupId>org.ow2.asm</groupId>
+            <artifactId>asm-tree</artifactId>
+            <version>${asm.version}</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 </project>

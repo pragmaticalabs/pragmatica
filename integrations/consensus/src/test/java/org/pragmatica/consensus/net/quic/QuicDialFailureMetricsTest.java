@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -47,6 +48,12 @@ import static org.junit.jupiter.api.Assertions.fail;
 /// by `quic_handshake_failures_total`; every failed dial, TLS or not, is counted by `quic_dial_failures_total`.
 @Timeout(60)
 class QuicDialFailureMetricsTest {
+    /// The peers this file talks to, listed in the stub topology so that they are core members, as in a formed cluster:
+    /// a node outside `topology()` is not core, and broadcast, absent-peer dispatch and inbound readmission skip it.
+    private static final List<NodeId> PEERS = Stream.of("dfm-dialer", "dfm-foreign", "dfm-actual", "dfm-expected")
+            .map(NodeId::new)
+            .toList();
+
     private static final TimeSpan AWAIT = TimeSpan.timeSpan(20).seconds();
     private static final String FOREIGN_SECRET = "a-different-clusters-secret";
 
@@ -152,7 +159,7 @@ class QuicDialFailureMetricsTest {
             @Override public TimeSpan helloTimeout() {return TimeSpan.timeSpan(5).seconds();}
             @Override public Option<TlsConfig> tls() {return Option.empty();}
             @Override public Option<NodeState> getState(NodeId id) {return Option.empty();}
-            @Override public List<NodeId> topology() {return List.of(self.id());}
+            @Override public List<NodeId> topology() {return Stream.concat(Stream.of(self.id()), PEERS.stream()).distinct().toList();}
             @Override public void reconcile(NetworkServiceMessage.ConnectedNodesList connectedNodesList) {}
             @Override public void handleDiscoverNodes(NetworkMessage.DiscoverNodes discoverNodes) {}
             @Override public void handleDiscoveredNodes(NetworkMessage.DiscoveredNodes discoveredNodes) {}

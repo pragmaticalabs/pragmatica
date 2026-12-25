@@ -819,7 +819,7 @@ public final class ReplicationReceiveHandler {
                                       streamName,
                                       partition,
                                       highestHeld,
-                                      cause.message());
+                                      cause);
     }
 
     /// The batch stopped at `refusedAt`, and `onGap` fires for every stop. After an append failure, or a gap opened

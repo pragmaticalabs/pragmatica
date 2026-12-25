@@ -6,6 +6,7 @@ package org.pragmatica.aether.cli.stream;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
 import org.pragmatica.lang.Option;
 
@@ -16,7 +17,7 @@ import org.pragmatica.lang.Option;
 /// The base CLI HTTP helpers don't expose the wire-level status code — they pre-format every
 /// non-2xx as a JSON envelope. Rather than refactor every caller, the stream surface scrapes the
 /// `HTTP <code>` prefix back out. Failures that don't carry that shape (network, malformed JSON)
-/// bucket into [StreamExitCode#ERROR].
+/// bucket into [ExitCode#ERROR].
 public sealed interface StreamHttpResponse {
     Pattern HTTP_STATUS = Pattern.compile("^HTTP\\s+(\\d{3})\\b");
 
@@ -47,20 +48,20 @@ public sealed interface StreamHttpResponse {
         }
     }
 
-    /// Map an HTTP error response to a spec §8.6 exit code. 404→4, 409→5, 410→6; any other
+    /// Map an HTTP error response to a spec §8.6 exit code. 404→[ExitCode#NOT_FOUND], 409→[ExitCode#CONFLICT], 410→[ExitCode#GONE]; any other
     /// non-2xx → generic ERROR. Successful responses are not handled here — caller invokes
     /// the table renderer instead.
     static int mapErrorExitCode(String responseJson) {
         return extractHttpStatus(responseJson).map(StreamHttpResponse::statusToExitCode)
-                                .or(StreamExitCode.ERROR);
+                                .or(ExitCode.ERROR);
     }
 
     private static int statusToExitCode(int status) {
         return switch (status) {
-            case 404 -> StreamExitCode.NOT_FOUND;
-            case 409 -> StreamExitCode.CONFLICT;
-            case 410 -> StreamExitCode.GONE;
-            default -> StreamExitCode.ERROR;
+            case 404 -> ExitCode.NOT_FOUND;
+            case 409 -> ExitCode.CONFLICT;
+            case 410 -> ExitCode.GONE;
+            default -> ExitCode.ERROR;
         };
     }
 

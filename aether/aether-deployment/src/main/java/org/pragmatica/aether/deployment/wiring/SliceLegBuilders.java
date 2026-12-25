@@ -622,7 +622,7 @@ final class SliceLegBuilders {
                                artifact,
                                entry.method(),
                                entry.config(),
-                               cause.message());
+                               cause);
     }
 
     /// Raised only when `stream-consumer-not-registered` was raised for this same consumer and it now registers.

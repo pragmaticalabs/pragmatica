@@ -15,18 +15,12 @@ import org.pragmatica.aether.config.DockerConfig;
 import org.pragmatica.aether.config.Environment;
 import org.pragmatica.lang.Result;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import static org.pragmatica.lang.io.FileOps.createDirectories;
-import static org.pragmatica.lang.io.FileOps.setPosixPermissions;
 import static org.pragmatica.lang.io.FileOps.writeString;
 import static org.pragmatica.lang.Result.success;
 
 
 public final class DockerGenerator implements Generator {
-    private static final Logger log = LoggerFactory.getLogger(DockerGenerator.class);
-
     @Override
     public boolean supports(AetherConfig config) {
         return config.environment() == Environment.DOCKER;
@@ -34,7 +28,7 @@ public final class DockerGenerator implements Generator {
 
     @Override
     public Result<GeneratorOutput> generate(AetherConfig config, Path outputDir) {
-        return Result.lift(DockerGenerator::toIoError, () -> generateArtifacts(config, outputDir));
+        return Result.lift(DockerGenerator::toIoError, () -> generateArtifacts(config, outputDir)).flatMap(GeneratedScripts::makeExecutable);
     }
 
     @SuppressWarnings("JBCT-EX-01")
@@ -64,7 +58,6 @@ public final class DockerGenerator implements Generator {
         var path = dir.resolve(name);
 
         writeString(path, content).expect("write docker script: " + name);
-        makeExecutable(path);
         files.add(Path.of(name));
 
         return path;
@@ -373,13 +366,6 @@ public final class DockerGenerator implements Generator {
                 curl -sk %s://localhost:$port/health/ready 2>/dev/null || echo "unreachable"
             done
             """.formatted(scheme);
-    }
-
-    @SuppressWarnings("JBCT-SEQ-01")
-    private void makeExecutable(Path path) {
-        setPosixPermissions(path, "rwxr-xr-x").onFailure(cause -> log.debug("Failed to set permissions on {}: {}",
-                                                                            path,
-                                                                            cause.message()));
     }
 
     private static GeneratorError toIoError(Throwable throwable) {

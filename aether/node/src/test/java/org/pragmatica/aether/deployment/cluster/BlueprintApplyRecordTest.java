@@ -56,6 +56,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class BlueprintApplyRecordTest {
     private static final BlueprintId ID = BlueprintId.blueprintId("org.example:app:1.0.0").unwrap();
     private static final BlueprintId PRIOR_ID = BlueprintId.blueprintId("org.example:app:0.9.0").unwrap();
+    private static final BlueprintId OTHER_ID = BlueprintId.blueprintId("org.example:other:1.0.0").unwrap();
+    private static final long ONE_HOUR_MS = 3_600_000L;
     private static final Artifact SLICE = Artifact.artifact("org.example:app-slice:1.0.0").unwrap();
     private static final AetherKey APPLY = AetherKey.DeploymentApplyKey.deploymentApplyKey(ID);
     private static final AetherKey BLUEPRINT = AetherKey.AppBlueprintKey.appBlueprintKey(ID);
@@ -181,6 +183,59 @@ class BlueprintApplyRecordTest {
     /// batch too (F1 survivor adep-BlueprintService-12: dropping `record.onPresent(commands::add)` there left every DSL-path test green).
     @Test
     void publishFromArtifact_underFsm2_theApplyRecordRidesTheSameBatchAsTheBlueprint() throws IOException {
+        var node = new Node();
+
+        publishFromArtifact(node);
+
+        var first = node.batches.getFirst();
+
+        assertThat(first).anyMatch(command -> command.key() instanceof AetherKey.AppBlueprintKey);
+        assertThat(first).as("the artifact path's batch carries the apply record").anyMatch(command -> command.key() instanceof AetherKey.DeploymentApplyKey);
+        assertThat(apply().map(DeploymentApplyValue::attemptId)).isEqualTo(Option.some(committedAttempt()));
+    }
+
+    // -- C-4395-OWNER am10: the publish time follows the stored records ------------------------------------------------------
+    @Test
+    void publish_storedRecordAheadOfTheClock_isStampedAfterIt() {
+        var ahead = storeOtherPublishedAt(System.currentTimeMillis() + ONE_HOUR_MS);
+
+        BlueprintService.blueprintService(new Node(), store, repository, true).publish(DSL).await().onFailure(cause -> assertThat(cause.message()).isNull());
+
+        assertThat(committedPublishedAt()).isEqualTo(ahead + 1);
+    }
+
+    @Test
+    void publishFromArtifact_storedRecordAheadOfTheClock_isStampedAfterIt() throws IOException {
+        var ahead = storeOtherPublishedAt(System.currentTimeMillis() + ONE_HOUR_MS);
+
+        publishFromArtifact(new Node());
+
+        assertThat(committedPublishedAt()).isEqualTo(ahead + 1);
+    }
+
+    @Test
+    void publish_storedRecordBehindTheClock_isStampedWithTheClock() {
+        var before = System.currentTimeMillis();
+
+        storeOtherPublishedAt(1L);
+        BlueprintService.blueprintService(new Node(), store, repository, true).publish(DSL).await().onFailure(cause -> assertThat(cause.message()).isNull());
+
+        assertThat(committedPublishedAt()).isBetween(before, System.currentTimeMillis());
+    }
+
+    private long storeOtherPublishedAt(long publishedAt) {
+        var other = AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OTHER_ID, List.of()), publishedAt);
+
+        store.process(store.createBatch(List.of(new KVCommand.Put<>(AetherKey.AppBlueprintKey.appBlueprintKey(OTHER_ID), other))));
+
+        return publishedAt;
+    }
+
+    private long committedPublishedAt() {
+        return store.get(BLUEPRINT).map(v -> ((AppBlueprintValue) v).publishedAt()).unwrap();
+    }
+
+    private void publishFromArtifact(Node node) throws IOException {
         var blueprintArtifact = Artifact.artifact("org.example:app-blueprint:1.0.0").unwrap();
         var blueprintJar = tempDir.resolve("app-blueprint-1.0.0.jar");
 
@@ -193,18 +248,11 @@ class BlueprintApplyRecordTest {
         Repository artifactRepository = requested -> requested.equals(blueprintArtifact)
                                                      ? Result.lift(Causes::fromThrowable, () -> blueprintJar.toUri().toURL()).flatMap(url -> Location.location(requested, url)).async()
                                                      : repository.locate(requested);
-        var node = new Node();
 
         BlueprintService.blueprintService(node, store, artifactRepository, true)
                         .publishFromArtifact(blueprintArtifact.asString())
                         .await()
                         .onFailure(cause -> assertThat(cause.message()).isNull());
-
-        var first = node.batches.getFirst();
-
-        assertThat(first).anyMatch(command -> command.key() instanceof AetherKey.AppBlueprintKey);
-        assertThat(first).as("the artifact path's batch carries the apply record").anyMatch(command -> command.key() instanceof AetherKey.DeploymentApplyKey);
-        assertThat(apply().map(DeploymentApplyValue::attemptId)).isEqualTo(Option.some(committedAttempt()));
     }
 
     // -- R-4.1.2: previous ---------------------------------------------------------------------------------------------------
@@ -225,7 +273,7 @@ class BlueprintApplyRecordTest {
     /// Otherwise the blueprint of the committed target's prior version.
     @Test
     void aNewVersion_capturesTheBlueprintOfTheCommittedTargetsPriorVersion() {
-        var prior = AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(PRIOR_ID, List.of()));
+        var prior = AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(PRIOR_ID, List.of()), 1L);
 
         store.process(store.createBatch(List.of(new KVCommand.Put<>(AetherKey.AppBlueprintKey.appBlueprintKey(PRIOR_ID), prior))));
         store.process(store.createBatch(List.of(new KVCommand.Put<>(AetherKey.SliceTargetKey.sliceTargetKey(SLICE.base()),
@@ -344,7 +392,7 @@ class BlueprintApplyRecordTest {
             if (index == 0) {
                 var mine = store.get(BLUEPRINT).map(v -> (AppBlueprintValue) v).unwrap();
 
-                store.process(store.createBatch(List.of(new KVCommand.Put<>(BLUEPRINT, AppBlueprintValue.appBlueprintValue(mine.blueprint(), mine.registerOnly(), "a-newer-attempt")))));
+                store.process(store.createBatch(List.of(new KVCommand.Put<>(BLUEPRINT, AppBlueprintValue.appBlueprintValue(mine.blueprint(), mine.registerOnly(), "a-newer-attempt", 1L)))));
             }
         };
 
