@@ -62,6 +62,15 @@ class NullAgreementTest {
         return values;
     }
 
+    private static final Map<String, String> TYPES = Map.of("text", "String",
+                                                            "count", "Count",
+                                                            "inner", "Inner",
+                                                            "list", "List",
+                                                            "set", "Set",
+                                                            "map", "Map",
+                                                            "boxed", "Integer",
+                                                            "number", "long");
+
     static Stream<Arguments> rows() {
         return VALUES.keySet()
                      .stream()
@@ -100,5 +109,6 @@ class NullAgreementTest {
 
     private static void assertNames(String field, Cause cause) {
         assertTrue(cause.message().contains("[\"" + field + "\"]"), cause.message());
+        assertTrue(cause.message().contains("expected " + TYPES.get(field)), cause.message());
     }
 }
