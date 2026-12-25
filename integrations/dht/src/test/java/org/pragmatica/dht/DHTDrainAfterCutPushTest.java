@@ -504,10 +504,12 @@ class DHTDrainAfterCutPushTest {
                       .containsOnly(missed.acknowledged);
         }
 
-        /// The first drain: its push cannot reach the newcomer until the deadline has passed, then the node halts and is removed on
-        /// every node but the newcomer, whose removal starts its round ([#newcomerCatchesUp]).
+        /// The first drain: its push reaches neither the newcomer nor, in its second part, the replica that is behind, until the
+        /// deadline has passed. Then the node halts and is removed on every node but the newcomer, whose removal starts its round
+        /// ([#newcomerCatchesUp]).
         void firstDrainIsCut() {
             cut(first, newcomer);
+            cut(first, stale);
             assertThat(push(first,
                             timeSpan(300).millis().nanos()).owed()).as("instrument: the push ended with the key owed")
                       .isEqualTo(1);
