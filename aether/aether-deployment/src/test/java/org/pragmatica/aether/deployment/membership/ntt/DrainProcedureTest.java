@@ -872,8 +872,18 @@ class DrainProcedureTest {
             var procedure = procedure(timeSpan(200).millis());
 
             procedure.initiate(DrainReason.COMMANDED);
+            awaitCount(settled, "the report is latched");
 
-            awaitCount(exits, "the node halts");
+            assertThat(exits.get()).isZero();
+
+            // Time is held: each poll moves it on by the wait, so the bound is reached however late it was scheduled.
+            PollUntil.pollUntil(this::advanceByTheWait, count -> count == 1, timeSpan(10).seconds().duration())
+                     .assertMet("the node halts");
+        }
+
+        private int advanceByTheWait() {
+            time.advance(timeSpan(200).millis());
+            return exits.get();
         }
 
         @Test
