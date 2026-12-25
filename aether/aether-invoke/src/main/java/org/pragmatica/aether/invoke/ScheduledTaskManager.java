@@ -859,7 +859,7 @@ public interface ScheduledTaskManager {
                                                                  task.methodName());
         }
 
-        private static void recordSkippedOverlap(Context ctx, ScheduledTask task) {
+        static void recordSkippedOverlap(Context ctx, ScheduledTask task) {
             var key = stateKeyFor(ctx, task);
             var prior = ctx.currentRow(key);
             var value = ScheduledTaskStateValue.skippedOverlapState(prior, Time.millis());
@@ -971,7 +971,7 @@ public interface ScheduledTaskManager {
         /// A fire of a task this node has already claimed in process (`ctx.inFlight`): the durable claim is taken before the
         /// run (#1155). When another holder's claim stands, the tick is a skipped overlap, recorded like the in-process one;
         /// otherwise the task runs, and the claim is given up when it settles.
-        private static Promise<Unit> fire(Context ctx, ScheduledTask task, LongSupplier nextFireAtSupplier) {
+        static Promise<Unit> fire(Context ctx, ScheduledTask task, LongSupplier nextFireAtSupplier) {
             return ctx.claims.acquire(task)
                              .flatMap(claim -> claim.map(ticket -> executeTask(ctx, task, ticket, nextFireAtSupplier))
                                                     .or(() -> skippedForClaim(ctx, task)));
