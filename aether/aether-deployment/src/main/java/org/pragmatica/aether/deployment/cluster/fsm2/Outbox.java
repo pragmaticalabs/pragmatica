@@ -945,7 +945,7 @@ public sealed interface Outbox {
         return current.isEmpty()
                ? Option.none()
                : Option.some(new TxDraft(draft.kind(),
-                                         draft.key(),
+                                         current.getFirst().key(),
                                          current,
                                          draft.guards().stream().map(guard -> witnessNow(m, guard.key())).toList(),
                                          Set.of(),
