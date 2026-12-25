@@ -46,6 +46,7 @@ import org.pragmatica.consensus.topology.TopologyObserver;
 import org.pragmatica.lang.NullReturn;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
@@ -248,7 +249,8 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
     void clearUnconfirmed_unknown_readsTheRecordedInstanceInTheAccountOfItsReservation() {
         reserve(observed(BINDING, Option.some(RECORDED)));
 
-        var ctm = newCtm(capacityOver(new ReboundLifecycle()), MembershipLiveness.UNWIRED);
+        var reserved = new ByIdProvider(Map.of(RECORDED, Promise.success(instance(RECORDED, InstanceStatus.RUNNING))));
+        var ctm = newCtm(capacityOver(reserved, new ByIdProvider(Map.of())), MembershipLiveness.UNWIRED);
 
         assertRefused(ctm.clearUnconfirmed(RETIRED, "alice", "unknown", false),
                       new UnconfirmedClearRefusal.InstanceStillListed(RETIRED, RECORDED, "RUNNING"));
@@ -335,13 +337,13 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
         return new CapacityReservationValue(SourceName.DEFAULT.value(), binding, "core", phase, instanceId);
     }
 
-    /// The production capacity boundary over the real lifecycle manager of `provider`.
+    /// The production capacity boundary over one account, served by `provider`.
     private NodeLifecycleManager capacityOver(ComputeProvider provider) {
-        return capacityOver(NodeLifecycleManager.nodeLifecycleManager(Option.some(provider)));
+        return capacityOver(provider, provider);
     }
 
-    private NodeLifecycleManager capacityOver(NodeLifecycleManager delegate) {
-        return CapacityControlledLifecycle.capacityControlledLifecycle(delegate,
+    private NodeLifecycleManager capacityOver(ComputeProvider reserved, ComputeProvider current) {
+        return CapacityControlledLifecycle.capacityControlledLifecycle(new AccountLifecycle(reserved, current),
                                                                        SELF,
                                                                        kvStore,
                                                                        commandApplier,
@@ -483,8 +485,9 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
         }
     }
 
-    /// A source rebound to another account: the account of [#BINDING] runs the recorded instance (its label is lost), the current one never had it.
-    private static final class ReboundLifecycle implements NodeLifecycleManager {
+    /// The provider side of the capacity boundary: a read bound to [#BINDING] asks `reserved`, the account the reservation was made in, and an unbound one
+    /// asks `current`, the account the source is bound to now.
+    private record AccountLifecycle(ComputeProvider reserved, ComputeProvider current) implements NodeLifecycleManager {
         @Override
         public Promise<ActionResult> executeAction(NodeAction action) {
             return EnvironmentError.operationNotSupported("executeAction").promise();
@@ -501,20 +504,39 @@ class ClusterTopologyManagerClearUnconfirmedProviderTest {
         }
 
         @Override
+        public boolean isCloudManaged() {
+            return true;
+        }
+
+        @Override
+        public Promise<List<InstanceInfo>> instancesForNode(NodeId nodeId, SourceName source) {
+            return current.listInstances();
+        }
+
+        @Override
         public Promise<List<InstanceInfo>> instancesForNode(NodeId nodeId, SourceName source, String expectedBinding) {
-            return Promise.success(List.of());
+            return account(expectedBinding).listInstances();
         }
 
         @Override
         public Promise<InstanceInfo> instanceStatus(InstanceId instanceId, SourceName source) {
-            return EnvironmentError.instanceNotFound(instanceId).promise();
+            return current.instanceStatus(instanceId);
         }
 
         @Override
         public Promise<InstanceInfo> instanceStatus(InstanceId instanceId, SourceName source, String expectedBinding) {
-            return expectedBinding.equals(BINDING)
-                   ? Promise.success(instance(instanceId.value(), InstanceStatus.RUNNING))
-                   : instanceStatus(instanceId, source);
+            return account(expectedBinding).instanceStatus(instanceId);
+        }
+
+        @Override
+        public Result<String> sourceBinding(SourceName source) {
+            return Result.success(BINDING);
+        }
+
+        private ComputeProvider account(String binding) {
+            return binding.equals(BINDING)
+                   ? reserved
+                   : current;
         }
     }
 
