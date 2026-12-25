@@ -87,6 +87,12 @@ cluster TOML under `[rollback] cooldown` (see the deploy guide).
 > such as `core_absence = 14s`, `community_absence = 20s` was accepted before and is refused now. The gap is a
 > timing margin, not a no-double-active guarantee.
 >
+> **`core_absence` + 2 x `ping_interval` must be strictly less than 30 s** (12 s at the defaults); the config load
+> refuses anything else (#3374). 30 s after a core removed a node, it accepts that node's connection again. A worker
+> that has not fenced itself by then would hear a core again and keep running beside its replacement without an end.
+> A pair such as `core_absence = 40s`, `community_absence = 60s` was accepted before and is refused now. The 30 s is
+> not configurable.
+>
 > **Slices of a worker declared Dead are placed again after the stop bound**, counted from the moment the leader takes
 > the departure: 17 s at the defaults, and a longer `core_absence` or `ping_interval` lengthens it. The cases this
 > does not cover are in [known limitations](known-limitations.md).

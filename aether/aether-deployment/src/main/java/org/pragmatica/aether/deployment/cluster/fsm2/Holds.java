@@ -30,6 +30,12 @@ import org.pragmatica.lang.Option;
 ///
 /// The bound holds for a worker process that runs. One paused for longer, and an instance whose goal was delivered but whose row was not
 /// written before a leader change, are outside it.
+///
+/// The hold starts at the departure, but placement counts only workers in the ready view, so a slot is free as soon as its worker leaves
+/// that view. In the plain case this is safe: a worker stays in the ready view for `community_absence` after its last pong, which is longer
+/// than the bound (`ConfigValidator`). A new governor term voids the previous governor's report at once. If a worker is cut off and its
+/// community then gets a new governor that never heard it, its slot is refilled before any departure, and two instances can run side by side
+/// until the worker's stop bound, for up to about 10 s at the defaults.
 public sealed interface Holds {
     /// The slots of one departed worker. The entry outlives the bound until the departure is over: it is evidence that the id is a worker's.
     record Hold(long sinceMono, long token, Set<Artifact> artifacts) {
