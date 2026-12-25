@@ -4,20 +4,17 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.stream;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.LockSupport;
 import java.util.function.Function;
 import java.util.stream.LongStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.aether.slice.ConsumerConfig;
 import org.pragmatica.aether.slice.RetentionPolicy;
 import org.pragmatica.aether.slice.StreamConfig;
@@ -37,6 +34,8 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Time;
+import org.pragmatica.testing.ControlledTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -49,10 +48,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// - `REFUSING`, F1: the transport reports `BackpressureRefused`, the read fails at once, and the caller holds by its
 ///   `RefusalBackoff` (250 ms doubling to 4 s, +-20%).
 ///
-/// All six scenarios run together for 60 s, each triggered every 20 ms, counting the FORWARD frames the client hands the
-/// transport. Reported: the first-10 s burst and the sustained 60 s window, each against pre-F1. Asserted, as ruled: the
+/// All six scenarios run together for 60 s of held time ([ControlledTime]), each triggered every 20 ms, counting the FORWARD
+/// frames the client hands the transport. Reported: the first-10 s burst and the sustained 60 s window, each against pre-F1. Asserted, as ruled: the
 /// sustained window does not rise (one frame of slack per probed peer for the window edge), and the burst stays within the
 /// ruled "slightly above" (sends at about 0, 0.25, 0.75, 1.75, 3.75, 7.75 s against one per 2 s: at most 1.5x + 1).
+/// Control: the pre-F1 arm sends about one frame per peer and timeout, so held time did run the timeouts it is compared by.
 @Timeout(value = 180, unit = TimeUnit.SECONDS)
 class ForwardRefusalPressureTest {
     private static final NodeId SELF = new NodeId("self");
@@ -61,9 +61,12 @@ class ForwardRefusalPressureTest {
     private static final NodeId PEER_B = new NodeId("peer-b");
     private static final String STREAM = "orders";
     private static final TimeSpan READ_TIMEOUT = TimeSpan.timeSpan(2).seconds();
-    private static final long BURST_MS = 10_000L;
-    private static final long SUSTAINED_MS = 60_000L;
-    private static final long TRIGGER_EVERY_MS = 20L;
+    private static final TimeSpan BURST = TimeSpan.timeSpan(10).seconds();
+    private static final TimeSpan SUSTAINED = TimeSpan.timeSpan(60).seconds();
+    private static final TimeSpan TRIGGER_EVERY = TimeSpan.timeSpan(20).millis();
+
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
 
     private enum Arm {
         SILENT_DROP,
@@ -81,7 +84,7 @@ class ForwardRefusalPressureTest {
 
         @Override
         public Promise<WriteOutcome> send(NodeId target, StreamForwardMessage message) {
-            sentAtNanos.add(System.nanoTime());
+            sentAtNanos.add(Time.nanos());
 
             return Promise.success(arm == Arm.REFUSING
                                    ? new WriteOutcome.BackpressureRefused(target)
@@ -91,73 +94,94 @@ class ForwardRefusalPressureTest {
 
     private record Counts(int burst, int sustained) {}
 
+    /// One caller class in one arm: `trigger` makes it read, `stop` releases what it holds.
+    private record Scenario(CountingTransport transport, Runnable trigger, Runnable stop) {
+        private Counts counts(long start) {
+            return new Counts(sentBefore(start + BURST.nanos()), sentBefore(start + SUSTAINED.nanos()));
+        }
+
+        private int sentBefore(long end) {
+            return (int) transport.sentAtNanos.stream().filter(at -> at < end).count();
+        }
+    }
+
     private static StreamForwardClient client(CountingTransport transport) {
         return StreamForwardClient.streamForwardClient(SELF, transport, READ_TIMEOUT, READ_TIMEOUT);
     }
 
     @Test
-    void refusingLane_sustainedSendRateDoesNotRise_andTheFirst10sBurstStaysSlight_perCallerClass() throws Exception {
-        var classes = List.<Function<Arm, Counts>>of(ForwardRefusalPressureTest::backfillGapTrigger,
-                                                     ForwardRefusalPressureTest::consumerPoll,
-                                                     ForwardRefusalPressureTest::ownerActivationGate);
+    void refusingLane_sustainedSendRateDoesNotRise_andTheFirst10sBurstStaysSlight_perCallerClass() {
+        var classes = List.<Function<Arm, Scenario>>of(ForwardRefusalPressureTest::backfillGapTrigger,
+                                                       ForwardRefusalPressureTest::consumerPoll,
+                                                       ForwardRefusalPressureTest::ownerActivationGate);
         var names = List.of("backfill gap trigger", "consumer poll", "owner activation gate (2 peers)");
-        var slack = List.of(1, 1, 2);
-        var futures = new ArrayList<Future<Counts>>();
+        var peers = List.of(1, 1, 2);
+        var silentArm = classes.stream().map(scenario -> scenario.apply(Arm.SILENT_DROP)).toList();
+        var refusingArm = classes.stream().map(scenario -> scenario.apply(Arm.REFUSING)).toList();
+        var start = Time.nanos();
 
-        try (var executor = Executors.newFixedThreadPool(classes.size() * 2)) {
-            for (var scenario : classes) {
-                futures.add(executor.submit(() -> scenario.apply(Arm.SILENT_DROP)));
-                futures.add(executor.submit(() -> scenario.apply(Arm.REFUSING)));
-            }
+        try {
+            drive(start, silentArm, refusingArm);
+        } finally {
+            silentArm.forEach(scenario -> scenario.stop().run());
+            refusingArm.forEach(scenario -> scenario.stop().run());
+        }
 
-            for (var index = 0; index < classes.size(); index++) {
-                var silent = futures.get(2 * index).get();
-                var refusing = futures.get(2 * index + 1).get();
+        for (var index = 0; index < classes.size(); index++) {
+            var silent = silentArm.get(index).counts(start);
+            var refusing = refusingArm.get(index).counts(start);
+            var slack = peers.get(index);
 
-                System.out.printf("PRESSURE %s readTimeout=2s first10s: silentDrop=%d refusing=%d | sustained60s: silentDrop=%d refusing=%d%n",
-                                  names.get(index),
-                                  silent.burst(),
-                                  refusing.burst(),
-                                  silent.sustained(),
-                                  refusing.sustained());
-                assertThat(refusing.sustained()).as("%s: sustained 60 s, refusing vs pre-F1", names.get(index))
-                                                .isLessThanOrEqualTo(silent.sustained() + slack.get(index));
-                assertThat((double) refusing.burst()).as("%s: first 10 s, refusing vs pre-F1", names.get(index))
-                                                     .isLessThanOrEqualTo(silent.burst() * 1.5 + slack.get(index));
-                assertThat(refusing.burst()).as("%s: the refusing arm was exercised", names.get(index)).isPositive();
-            }
+            System.out.printf("PRESSURE %s readTimeout=2s first10s: silentDrop=%d refusing=%d | sustained60s: silentDrop=%d refusing=%d%n",
+                              names.get(index),
+                              silent.burst(),
+                              refusing.burst(),
+                              silent.sustained(),
+                              refusing.sustained());
+            assertThat(silent.sustained()).as("%s: CONTROL, pre-F1 sends one frame per peer and 2 s timeout", names.get(index))
+                                          .isBetween(28 * slack, 30 * slack);
+            assertThat(refusing.sustained()).as("%s: sustained 60 s, refusing vs pre-F1", names.get(index))
+                                            .isLessThanOrEqualTo(silent.sustained() + slack);
+            assertThat((double) refusing.burst()).as("%s: first 10 s, refusing vs pre-F1", names.get(index))
+                                                 .isLessThanOrEqualTo(silent.burst() * 1.5 + slack);
+            assertThat(refusing.burst()).as("%s: the refusing arm was exercised", names.get(index)).isPositive();
+        }
+    }
+
+    /// Triggers every scenario each [#TRIGGER_EVERY] until [#SUSTAINED] after `start`.
+    private void drive(long start, List<Scenario> silentArm, List<Scenario> refusingArm) {
+        while (Time.nanos() - start < SUSTAINED.nanos()) {
+            silentArm.forEach(scenario -> scenario.trigger().run());
+            refusingArm.forEach(scenario -> scenario.trigger().run());
+            time.advance(TRIGGER_EVERY);
         }
     }
 
     // ---------------------------------------------------------------- backfill gap trigger
 
     /// One backfill call per received batch (`ReplicationReceiveHandler` -> `onGap`), here every 20 ms, against the owner.
-    private static Counts backfillGapTrigger(Arm arm) {
+    private static Scenario backfillGapTrigger(Arm arm) {
         var transport = new CountingTransport(arm);
         var registry = ReplicaRegistry.replicaRegistry();
         var partitions = StreamPartitionManager.streamPartitionManager(Long.MAX_VALUE);
 
-        try {
-            partitions.createStream(StreamConfig.streamConfig(STREAM));
-            registry.registerReplica(STREAM, 0, OWNER);
-            registry.updateWatermark(STREAM, 0, OWNER, 4L);
-            registry.registerReplica(STREAM, 0, SELF);
-            var backfill = PartitionBackfill.partitionBackfill(registry,
-                                                               partitions.alignedRecovery(),
-                                                               ForwardCatchupTransport.forwardCatchupTransport(client(transport), 64),
-                                                               SELF);
+        partitions.createStream(StreamConfig.streamConfig(STREAM));
+        registry.registerReplica(STREAM, 0, OWNER);
+        registry.updateWatermark(STREAM, 0, OWNER, 4L);
+        registry.registerReplica(STREAM, 0, SELF);
+        var backfill = PartitionBackfill.partitionBackfill(registry,
+                                                           partitions.alignedRecovery(),
+                                                           ForwardCatchupTransport.forwardCatchupTransport(client(transport), 64),
+                                                           SELF);
 
-            return drive(transport, () -> backfill.backfill(STREAM, 0));
-        } finally {
-            partitions.close();
-        }
+        return new Scenario(transport, () -> backfill.backfill(STREAM, 0), partitions::close);
     }
 
     // ---------------------------------------------------------------- consumer poll
 
     /// A consumer whose reads are forwarded to the owner (`StreamReadRouter.readFrom` -> `readRemoteValidated`), polled at its
     /// own interval and woken by appends every 20 ms.
-    private static Counts consumerPoll(Arm arm) {
+    private static Scenario consumerPoll(Arm arm) {
         var transport = new CountingTransport(arm);
         var forwardClient = client(transport);
         var manager = StreamPartitionManager.streamPartitionManager();
@@ -168,15 +192,17 @@ class ForwardRefusalPressureTest {
                                                                   inMemoryCursorStore(),
                                                                   forwardedReader(forwardClient));
 
-        try {
-            runtime.subscribe(STREAM, 0, ConsumerConfig.consumerConfig("group-1"), (_, _, _) -> Promise.unitPromise());
-            var tick = new AtomicInteger();
+        runtime.subscribe(STREAM, 0, ConsumerConfig.consumerConfig("group-1"), (_, _, _) -> Promise.unitPromise());
+        var tick = new AtomicInteger();
 
-            return drive(transport, () -> manager.publishLocal(STREAM, 0, ("wake-" + tick.incrementAndGet()).getBytes(), tick.get()));
-        } finally {
-            runtime.close();
-            manager.close();
-        }
+        return new Scenario(transport,
+                            () -> manager.publishLocal(STREAM, 0, ("wake-" + tick.incrementAndGet()).getBytes(), tick.get()),
+                            () -> closeConsumer(runtime, manager));
+    }
+
+    private static void closeConsumer(StreamConsumerRuntime runtime, StreamPartitionManager manager) {
+        runtime.close();
+        manager.close();
     }
 
     /// The consumer's forwarded read, as `StreamReadRouter.forwardValidated` makes it.
@@ -200,7 +226,7 @@ class ForwardRefusalPressureTest {
 
     /// An owner whose promotion gate probes two peers over the catch-up read class (`OwnerPeerReads.appendedWatermark`, the
     /// production probe), demanded every 20 ms (`admit`, once per owner action).
-    private static Counts ownerActivationGate(Arm arm) {
+    private static Scenario ownerActivationGate(Arm arm) {
         var transport = new CountingTransport(arm);
         var forwardClient = client(transport);
         var record = StreamPartitionOwnershipValue.streamPartitionOwnershipValue(SELF, Epoch.epoch(0L, 1L, 0), 1L, HlcTimestamp.ZERO);
@@ -225,28 +251,10 @@ class ForwardRefusalPressureTest {
                                                    _ -> Unit.unit(),
                                                    PromotionTestRanges.NEVER_ALARM);
 
-        return drive(transport, () -> gate.admit(STREAM, 0));
+        return new Scenario(transport, () -> gate.admit(STREAM, 0), () -> {});
     }
 
     // ---------------------------------------------------------------- shared
-
-    /// Runs `trigger` every [#TRIGGER_EVERY_MS] for [#SUSTAINED_MS]; counts the frames of the first [#BURST_MS] and of the
-    /// whole window.
-    private static Counts drive(CountingTransport transport, Runnable trigger) {
-        var start = System.nanoTime();
-        var end = start + TimeUnit.MILLISECONDS.toNanos(SUSTAINED_MS);
-
-        while (System.nanoTime() < end) {
-            trigger.run();
-            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(TRIGGER_EVERY_MS));
-        }
-
-        var burstEnd = start + TimeUnit.MILLISECONDS.toNanos(BURST_MS);
-        var frames = List.copyOf(transport.sentAtNanos);
-
-        return new Counts((int) frames.stream().filter(at -> at < burstEnd).count(),
-                          (int) frames.stream().filter(at -> at < end).count());
-    }
 
     private static ConsumerCursorStore inMemoryCursorStore() {
         var stored = new ConcurrentHashMap<String, Long>();
