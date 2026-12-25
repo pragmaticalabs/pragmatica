@@ -19,6 +19,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.TopicPublisherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.TopicSubscriptionKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ActivationDirectiveValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
@@ -174,13 +175,47 @@ class DepartureHoldTest {
         assertThat(w.present(replacement)).as("the worker stopped its slices before it left").isTrue();
     }
 
-    // Red when: the departure the backstop records is held: its own absence window is longer than the stop bound.
+    // Red when: the slot of a worker the backstop recorded (STALE) is refilled before its stop bound has passed, or never.
     @Test
-    void staleRecordFoundAtRebuild_slotIsRefilledWithoutAWait() {
+    void staleRecordFoundAtRebuild_slotWaitsTheFullBound() {
+        assertHeldForTheBound(recordedBeforeRebuild(DepartureCause.STALE));
+    }
+
+    // Red when: the record of a STALE worker goes before its stop bound, so that the cores contact it again and its fence never fires (#4678); or
+    // its directive does, which is what lets the leader probe it for admission.
+    @Test
+    void staleRecordAndDirective_standUntilTheStopBound() {
         var w = recordedBeforeRebuild(DepartureCause.STALE);
 
         pass(w, A_PASS_MS);
-        assertThat(w.present(replacement)).as("a STALE departure holds nothing").isTrue();
+        assertRecordAndDirective(w, true);
+        pass(w, JUST_BEFORE_THE_BOUND_MS - A_PASS_MS);
+        assertRecordAndDirective(w, true);
+        pass(w, A_PASS_MS);
+        assertRecordAndDirective(w, false);
+    }
+
+    private void assertRecordAndDirective(MbWorld w, boolean present) {
+        assertThat(w.recordOf(dead).isPresent()).as("the DEPARTED record").isEqualTo(present);
+        assertThat(w.present(new ActivationDirectiveKey(dead))).as("the directive").isEqualTo(present);
+    }
+
+    // Red when: a worker restarted under the id of a STALE one, as a new process, waits longer than the stop bound: its refused join restarts the
+    // hold, or the id is not free once the hold is over.
+    @Test
+    void staleWorkerRestartedAsANewProcess_isAdmittedOnceTheStopBoundHasPassed() {
+        var w = recordedBeforeRebuild(DepartureCause.STALE);
+        var restarted = MbWorld.tokenOf(dead) + 1;
+
+        pass(w, JUST_BEFORE_THE_BOUND_MS);
+        w.h.deliver(new ClusterInput.WorkerJoin(dead, w.admit(dead, restarted)));
+        pass(w, A_PASS_MS);
+        assertThat(w.recordOf(dead).isPresent()).as("the id is free 17.5 s after the hold started").isFalse();
+        w.h.deliver(new ClusterInput.WorkerJoin(dead, w.admit(dead, restarted)));
+        w.h.drain();
+        assertThat(w.counts(dead)).as("the new process is admitted").isTrue();
+        assertThat(w.stored(new ActivationDirectiveKey(dead)).map(value -> ((ActivationDirectiveValue) value).role())).as("and directed again")
+                  .isEqualTo(Option.some(ActivationDirectiveValue.WORKER));
     }
 
     // Red when: a new leader trusts the age of a recorded departure, or takes no hold for it.
@@ -276,19 +311,24 @@ class DepartureHoldTest {
                                                     .isPresent()).isTrue());
     }
 
-    // Red when: a removal that takes over the inferred departure still in flight records its cause and takes no hold.
+    // Red when: an inferred departure holds nothing, or a removal that takes it over while it is in flight does not start the wait again.
     @Test
-    void removalOverAnInferredDeparture_takesTheHold() {
+    void removalOverAnInferredDeparture_restartsTheHold() {
         var w = world();
-        var ctx = new Ctx(w.h.settings, w.h.wallMs, w.h.monoNs);
-        var m = DepartureFlow.infer(w.h.model(), ctx, dead);
+        var taken = 10_000L;
+        var m = DepartureFlow.infer(w.h.model(), later(w, 0L), dead);
 
-        assertThat(Holds.holds(m, ctx, dead, ORDERS)).as("control: the inferred departure holds nothing").isFalse();
-        assertThat(Holds.holds(DepartureFlow.onDeparture(m, ctx, dead, DepartureCause.WORKER_LEAVE),
-                               ctx,
+        assertThat(Holds.holds(m, later(w, JUST_BEFORE_THE_BOUND_MS), dead, ORDERS)).as("the inferred departure is held").isTrue();
+        assertThat(Holds.holds(m, later(w, taken + JUST_BEFORE_THE_BOUND_MS), dead, ORDERS)).as("control: until its own bound").isFalse();
+        assertThat(Holds.holds(DepartureFlow.onDeparture(m, later(w, taken), dead, DepartureCause.WORKER_LEAVE),
+                               later(w, taken + JUST_BEFORE_THE_BOUND_MS),
                                dead,
-                               ORDERS)).as("the worker is declared dead")
+                               ORDERS)).as("the full bound from the removal")
                   .isTrue();
+    }
+
+    private static Ctx later(MbWorld w, long ms) {
+        return new Ctx(w.h.settings, w.h.wallMs + ms, w.h.monoNs + ms * 1_000_000L);
     }
 
     /// Both kinds of hold at once: `w` has an instance on each of the workers `dying`, and `pending` are cores with an instance each that are

@@ -18,7 +18,8 @@ import org.pragmatica.lang.Option;
 /// worker's instances are already being replaced, and it stops its own only once no core has contacted it for `core_absence`.
 ///
 /// The rule is for workers only: a core is never gated, because its peers need its pings and pongs whatever its departure record says.
-/// A node whose role is unknown counts as a worker, so a worker this core has forgotten stays gated.
+/// A node whose role is unknown counts as a worker, so a worker missing from this core's membership view is gated while its record stands.
+/// The leader removes the record only after the hold of `workerStopBound`, so the gate stays shut long enough for the worker's fence.
 ///
 /// `SELF_SHUTDOWN` is not gated: that worker acknowledged its drain and ends by its own drain timer, and a fence in between would cut the
 /// drain short. A record without a cause is gated.

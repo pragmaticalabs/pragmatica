@@ -17,16 +17,19 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 
 
-/// The hold (#3374): a slot held by a worker declared Dead gets no new goal before the worker's stop bound has passed. The verdict says only
-/// that the worker is not heard from; the worker itself runs its slices until its own fence stops it, at the latest
+/// The hold (#3374): a slot held by a worker declared Dead, or found absent by the backstop (STALE), gets no new goal before the worker's
+/// stop bound has passed. The verdict says only that the worker is not heard from; the worker itself runs its slices until its own fence stops it, at the latest
 /// `Settings.workerStopBound` after it lost the core. A goal written earlier would run two instances of the slice side by side.
 ///
 /// - It starts when this leader takes the departure, and at `Rebuild` for the departures it finds recorded: a new leader waits the full bound.
-/// - None for a worker that acknowledged a commanded drain (SELF_SHUTDOWN), for STALE (the backstop's own absence window is longer), and
-///   for a core. A worker cut off between the acknowledgement and the end of its drain may therefore still run beside its replacement,
+/// - STALE is held like NODE_REMOVED (#4678). The backstop's own absence window does not replace the hold: a core may have pinged and
+///   answered the worker all through that window, and it falls silent only once it has applied the departure record.
+/// - It ends early only when the same process counts again.
+/// - None for a worker that acknowledged a commanded drain (SELF_SHUTDOWN), and for a core. A worker cut off between the acknowledgement and the end of its drain may therefore still run beside its replacement,
 ///   until its own stop bound at the latest.
 /// - A held slot counts as missing and never as active: placement, a drain's replacement and adoption leave it empty.
-/// - While a node is held C17b does not run for it, so its rows go after the hold, by that one remover.
+/// - While a node is held C17b does not run for it, so its rows, its record and its directive go after the hold, by that one remover. The
+///   record keeps the cores silent to the worker until then, and the leader probes a worker for admission only once its directive is gone.
 ///
 /// The bound holds for a worker process that runs. One paused for longer, and an instance whose goal was delivered but whose row was not
 /// written before a leader change, are outside it.
@@ -87,9 +90,9 @@ public sealed interface Holds {
 
     private static boolean isDeclaredDead(ClusterModel m, NodeId node, Option<DepartureCause> cause) {
         return switch (cause.or(DepartureCause.NODE_REMOVED)) {
-            case STALE, SELF_SHUTDOWN -> false;
+            case SELF_SHUTDOWN -> false;
             case WORKER_LEAVE -> true;
-            case NODE_REMOVED, UNKNOWN -> DepartureFlow.isWorkerByRole(m, node);
+            case NODE_REMOVED, STALE, UNKNOWN -> DepartureFlow.isWorkerByRole(m, node);
         };
     }
 

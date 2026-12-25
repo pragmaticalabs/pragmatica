@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.pragmatica.aether.api.AlertManager;
 import org.pragmatica.aether.api.ManagementServer;
+import org.pragmatica.aether.config.TimeoutsConfig.ClusterTimeouts;
 import org.pragmatica.aether.config.WorkerConfig;
 import org.pragmatica.aether.deployment.cluster.DrainReason;
 import org.pragmatica.aether.deployment.drain.InFlightRequestTracker;
@@ -126,6 +127,20 @@ class DepartedWorkerFenceTest {
     void departedWorker_isFencedWithinTheBound_whileOneCoreIsReachable(DepartureCause cause) {
         ticks(5);
         depart(WORKER, cause);
+        ticks(FENCE_BOUND_TICKS);
+        assertThat(worker.fences()).hasValue(1);
+    }
+
+    /// The leader removes the record after the hold of `workerStopBound` (`DepartureHoldTest`), and from then on the core pings the worker again:
+    /// its fence has fired by then.
+    @ParameterizedTest
+    @EnumSource(value = DepartureCause.class, names = {"WORKER_LEAVE", "STALE"})
+    void departedWorker_isFenced_beforeItsRecordIsRemoved(DepartureCause cause) {
+        ticks(5);
+        depart(WORKER, cause);
+        ticks((int) (ClusterTimeouts.clusterTimeouts().workerStopBound().millis() / TICK.millis()));
+        store.remove(new NodeDepartureKey(WORKER));
+        assertThat(core.isDepartedWorker(WORKER)).as("control: the core is in contact again").isFalse();
         ticks(FENCE_BOUND_TICKS);
         assertThat(worker.fences()).hasValue(1);
     }

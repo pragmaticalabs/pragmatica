@@ -96,6 +96,9 @@ class BackstopTest {
     private static final List<NodeId> WITHOUT_W1 = List.of(M1, M2, M3, M4);
     private static final Set<NodeId> ALIVE_WITHOUT_W1 = Set.of(M1, M2, M3, M4);
 
+    /// Longer than the stop bound a STALE worker is held for (17 s): C17b runs in it (#4678).
+    private static final long PAST_THE_HOLD_MS = 18_000L;
+
     /// t0: C's next re-announcement omits w1 and the evidence for it expires; the WorkerLeave input is never delivered. The
     /// leader changes a second later; the new leader's Rebuild synthesises no departure.
     private MbWorld lostDeparture() {
@@ -130,7 +133,7 @@ class BackstopTest {
     }
 
     // NT-126 (b), (b')
-    // Red when: after B_w + one tick no C17s is submitted; it carries anything but the STALE Put, unfenced; no WARN; C17b does
+    // Red when: after B_w + one tick no C17s is submitted; it carries anything but the STALE Put, unfenced; no WARN; C17b, once the hold is over, does
     // not remove w1's rows, desired keys and routes in one guarded transaction; placed(a) is not restored; the directive or
     // placement key is touched by any FSM write; the record is not collected with the directive; assignedByCommunity counted w1.
     @Test
@@ -145,6 +148,7 @@ class BackstopTest {
         var since = w.since(W1).or(0L);
 
         w.evolveUntil(since + bounds().workerRemoval() + 1_000_000L + 31_000_000_000L, C, GOV, alive, listed);
+        w.evolve(C, GOV, alive, listed, PAST_THE_HOLD_MS);
         var inferred = w.inferred();
 
         assertThat(inferred).hasSize(1);
@@ -214,7 +218,8 @@ class BackstopTest {
     }
 
     // NT-126 (c) second arm
-    // Red when: the heal after C17s commits is not restored by J2, or C17b applies after that replacement.
+    // Red when: the heal after C17s commits, with C17b in flight once the hold is over, is not restored by J2, or C17b applies after that
+    // replacement.
     @Test
     void lostDeparture_healedAfterTheRecordCommits_isRestoredByJ2() {
         var w = lostDeparture();
@@ -230,6 +235,7 @@ class BackstopTest {
                       WITHOUT_W1);
         w.h.applyHeld(w.inferred().getFirst().correlationId());
         w.h.drain();
+        w.evolve(C, GOV, ALIVE_WITHOUT_W1, WITHOUT_W1, PAST_THE_HOLD_MS);
         var cleanup = w.h.submits(SubmitKind.CLEANUP).getFirst();
 
         w.h.deliver(new ClusterInput.WorkerJoin(W1, w.admit(W1, tokenOf(W1))));
@@ -244,6 +250,33 @@ class BackstopTest {
         assertThat(w.h.warns("departure-inferred-confirmed")).as("a reversed departure is never confirmed").isEmpty();
     }
 
+    // NT-126 (c) third arm, #4678
+    // Red when: a wrongly recorded worker that is back as the same process during the hold is still held, or loses its rows to C17b.
+    @Test
+    void lostDeparture_healedDuringTheHold_endsTheHold() {
+        var w = lostDeparture();
+
+        w.evolve(C, GOV, ALIVE_WITHOUT_W1, WITHOUT_W1, 5_000L);
+        w.evolveUntil(w.since(W1).or(0L) + bounds().workerRemoval() - 1_000_000L, C, GOV, ALIVE_WITHOUT_W1, WITHOUT_W1);
+        for (var second = 0; second < 32 && w.inferred().isEmpty(); second++) {
+            w.evolve(C, GOV, ALIVE_WITHOUT_W1, WITHOUT_W1, 1_000L);
+        }
+
+        w.h.drain();
+        assertThat(isHeld(w)).as("control: the STALE worker is held").isTrue();
+        w.h.deliver(new ClusterInput.WorkerJoin(W1, w.admit(W1, tokenOf(W1))));
+        w.h.drain();
+        assertThat(w.recordOf(W1).map(NodeDepartureValue::state)).isEqualTo(Option.some(DepartureState.ADMITTED));
+        assertThat(isHeld(w)).as("the same process is back").isFalse();
+        w.evolve(C, GOV, Set.of(W1, M1, M2, M3, M4), List.of(W1, M1, M2, M3, M4), PAST_THE_HOLD_MS);
+        assertThat(w.h.submits(SubmitKind.CLEANUP)).isEmpty();
+        assertThat(w.present(new SliceObservedKey(W1, ORDERS))).isTrue();
+    }
+
+    private static boolean isHeld(MbWorld w) {
+        return Holds.isHeld(w.h.model(), new Ctx(w.h.settings, w.h.wallMs, w.h.monoNs), W1);
+    }
+
     // D.6 row 6 (know 7cc9e79f61), the subject-gone close
     // Red when: an inferred departure whose record is retired (R-2.10) does not close departure-inferred with departure-inferred-confirmed,
     // same subject, reason subject-gone; or the confirmation is raised while the record still stands.
@@ -251,7 +284,7 @@ class BackstopTest {
     void inferredDeparture_isConfirmed_whenItsIdentityIsRetired() {
         var w = lostDeparture();
 
-        // #3193: C17b would retire the worker's directive, hence its identity, at once; the "record stands" window is observed by losing it.
+        // #3193: C17b would retire the worker's directive, hence its identity, after the hold; the "record stands" window is observed by losing it.
         w.h.loseKinds = Set.of(SubmitKind.CLEANUP);
 
         w.evolve(C, GOV, ALIVE_WITHOUT_W1, WITHOUT_W1, 5_000L);
