@@ -5,6 +5,7 @@ package com.example.closure;
 
 import java.io.IOException;
 import java.lang.reflect.Proxy;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
@@ -23,6 +24,8 @@ import org.pragmatica.aether.slice.Slice;
 import org.pragmatica.aether.slice.SliceCreationContext;
 import org.pragmatica.aether.slice.SliceInvokerFacade;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.vo.Currency;
+import org.pragmatica.lang.vo.Money;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 
@@ -33,6 +36,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 
 /// #4004: a slice compiled by the processor loads over the codec a node really supplies, whatever its components reach.
@@ -70,6 +74,38 @@ class ClosureLoadTest {
                         + "record Leaf(String name) {}");
 
         assertRoundTrip(codec);
+    }
+
+    @Test
+    void roundTrip_coreMoneyComponent_succeeds() {
+        var codec = load(moneyHolder("Money.money(new java.math.BigDecimal(\"10.50\"), usd).unwrap()"));
+
+        assertRoundTrip(codec);
+    }
+
+    @Test
+    void decode_coreMoneyWithUnholdableAmount_isRefused() {
+        var loaded = load(moneyHolder("new Money(new java.math.BigDecimal(\"1.005\"), usd)"));
+        var bytes = loaded.codec().encode(loaded.sample());
+
+        assertThatThrownBy(() -> loaded.codec().decode(bytes)).isInstanceOf(IllegalArgumentException.class)
+                                                              .hasMessageContaining("more fraction digits");
+    }
+
+    @Test
+    void encode_coreMoneyBySliceAndNodeCodec_writesEqualBytes() {
+        var loaded = load(moneyHolder("null"));
+        var money = Money.money(new BigDecimal("10.50"), Currency.currency("USD").unwrap()).unwrap();
+
+        assertThat(loaded.codec().encode(money)).isEqualTo(NodeCodecs.nodeCodecs(FrameworkCodecs.frameworkCodecs())
+                                                                     .encode(money));
+    }
+
+    private static String moneyHolder(String component) {
+        return "import org.pragmatica.lang.vo.Currency;\n"
+              + "import org.pragmatica.lang.vo.Money;\n"
+              + "public record Holder(Money v) { public static Object sample() {"
+              + " var usd = Currency.currency(\"USD\").unwrap(); return new Holder(" + component + "); } }";
     }
 
     static Stream<String> componentTypes() {

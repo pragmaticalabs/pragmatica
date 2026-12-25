@@ -39,6 +39,19 @@ class MoneyCodecTest {
         assertThat(CODEC.<Money> read(written(money))).isEqualTo(money);
     }
 
+    /// The wire form: Money's tag, the framed amount, then Currency's tag and its code.
+    @Test
+    void money_isWrittenAsAmountThenCurrencyCode() {
+        var expected = Unpooled.buffer();
+
+        SliceCodec.writeCompact(expected, 3371);
+        CODEC.write(expected, new BigDecimal("10.50"));
+        SliceCodec.writeCompact(expected, 3370);
+        SliceCodec.writeString(expected, "USD");
+
+        assertThat(written(Money.money(new BigDecimal("10.50"), currency("USD")).unwrap())).isEqualTo(expected);
+    }
+
     @Test
     void currency_roundTrips() {
         assertThat(CODEC.<Currency> read(written(currency("CHF")))).isEqualTo(currency("CHF"));
