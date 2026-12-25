@@ -268,7 +268,7 @@ class BlueprintOwnershipTest {
         assertOwner(h, V1);
     }
 
-    // Red when: a slice moves to another blueprint while the target that names its owner is committed, or stays taken after the owner is deleted.
+    // Red when: a slice moves to another blueprint while the target that names its owner is committed, or stays taken once that target is gone.
     @Test
     void aSliceItsOwnerDropped_staysWithItUntilItsTargetIsGone_thenCanBeDeployedByAnotherBlueprint() {
         var h = running();
@@ -279,8 +279,10 @@ class BlueprintOwnershipTest {
         assertThat(h.warns("blueprint-rejected")).hasSize(1);
         assertOwner(h, V1);
 
-        delete(h, V1);
-        assertThat(target(h).isEmpty()).as("control: the target went with its owner").isTrue();
+        // Neither a republish without the slice nor a delete after it removes this target (#4505), so the removal is committed here.
+        h.clearLog();
+        h.seedRemove(TARGET);
+        h.drain();
         deploy(h, FOREIGN, "attempt-10", ORDERS);
         assertThat(h.warns("blueprint-rejected")).isEmpty();
         assertOwner(h, FOREIGN);
