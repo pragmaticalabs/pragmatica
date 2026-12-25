@@ -1336,39 +1336,42 @@ class CrossBlueprintDependencyTest {
         assertThat(targetOf(ORDERS)).isEqualTo(Option.some(ORDERS_V2.version()));
     }
 
-    /// Red when: the apply deadline of the replaced version removes its blueprint while a rollout of its slice runs.
-    @Test
-    void rolloutActive_theApplyDeadlineOfTheReplacedVersion_keepsItsBlueprint() throws IOException {
-        var rollout = startOfTheNextShopWhileStockIsNotDeployed();
-
-        h.advanceBySeconds(16 * 60);
-        assertThat(h.warns("apply-deadline-exceeded")).as("control: the deadline passed").isNotEmpty();
-        assertShopIsNotRolledBack(rollout);
-    }
-
-    /// STOCK is not in the rollout, ORDERS is. Red when: the failure of a slice removes the blueprint although another of its slices is in a
-    /// rollout, or when the blueprint is never rolled back once that rollout ended.
-    @Test
-    void rolloutActive_theFailureOfAnotherSlice_rollsTheBlueprintBackOnlyAfterTheRollout() throws IOException {
-        var rollout = startOfTheNextShopWhileStockIsNotDeployed();
+    /// STOCK is not in the rollout. Red when: its failure takes back a record the rollout uses, or when 3.0.0 is never rolled back once that
+    /// rollout ended.
+    @ParameterizedTest(name = "3.0.0 declares {0}")
+    @ValueSource(strings = {"stock", "stock and the orders of the rollout", "stock and other orders"})
+    void rolloutActive_besideAPublishAcceptedWithItsStart_theFailureOfAnotherSlice_rollsThePublishBackWithoutTheRollout(String declared) throws IOException {
+        var rollout = startBesideThePublishOfTheThirdShop(declared);
+        var before = recordsOfTheRollout(rollout);
 
         LcSupport.node(h, goalHolderOf(STOCK), 11).fails(STOCK, true);
         h.drain();
         h.advanceBySeconds(60);
-        assertShopIsNotRolledBack(rollout);
+
+        assertThat(recordsOfTheRollout(rollout)).as("target, blueprint and record of the rollout").isEqualTo(before);
 
         finish(rollout);
         h.advanceBySeconds(60);
-        assertThat(outcomeOf(SHOP).map(DeploymentOutcomeValue::status)).as("after the rollout")
-                                                                       .isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
+        assertThat(outcomeOf(SHOP_V3).map(DeploymentOutcomeValue::status)).as("after the rollout")
+                                                                          .isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
+    }
+
+    /// No node reports STOCK, so the apply of 3.0.0 reaches its deadline. Red when: that takes back a record the rollout uses.
+    @ParameterizedTest(name = "3.0.0 declares {0}")
+    @ValueSource(strings = {"stock", "stock and the orders of the rollout", "stock and other orders"})
+    void rolloutActive_besideAPublishAcceptedWithItsStart_theApplyDeadlineOfThePublish_keepsTheRollout(String declared) throws IOException {
+        var rollout = startBesideThePublishOfTheThirdShop(declared);
+        var before = recordsOfTheRollout(rollout);
+
+        h.advanceBySeconds(16 * 60);
+
+        assertThat(h.warns("apply-deadline-exceeded")).as("control: the deadline passed").isNotEmpty();
+        assertThat(recordsOfTheRollout(rollout)).as("target, blueprint and record of the rollout").isEqualTo(before);
     }
 
     /// The target of ORDERS names no owner, so a publish does not write it again, and the start of 2.0.0 cannot know the first publish of 3.0.0,
-    /// which commits between its read and its write: neither refuses the other. STOCK is not in the rollout. Red when: the failure of STOCK takes
-    /// back a record the rollout uses.
-    @ParameterizedTest(name = "3.0.0 declares {0}")
-    @ValueSource(strings = {"stock", "stock and the orders of the rollout", "stock and other orders"})
-    void rolloutActive_besideAPublishAcceptedWithItsStart_theFailureOfAnotherSliceChangesNothingOfTheRollout(String declared) throws IOException {
+    /// which commits between its read and its write: neither refuses the other. The wait lets a refused target batch be sent again.
+    private Deployment startBesideThePublishOfTheThirdShop(String declared) throws IOException {
         emptyCluster();
         h.seed(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, Option.none()));
         h.drain();
@@ -1388,22 +1391,16 @@ class CrossBlueprintDependencyTest {
         assertThat(rolloutActive(rollout)).as("control: the start was accepted").isTrue();
         assertThat(applyOf(SHOP_V3).isPresent()).as("control: the publish was accepted").isTrue();
         h.drain();
-        var before = recordsAround(rollout);
+        h.advanceBySeconds(300);
+        assertThat(targetOf(STOCK)).as("control: the publish deploys STOCK").isEqualTo(Option.some(STOCK.version()));
 
-        LcSupport.node(h, goalHolderOf(STOCK), 11).fails(STOCK, true);
-        h.drain();
-        h.advanceBySeconds(60);
-        assertThat(recordsAround(rollout)).as("records before and after the failure of STOCK").isEqualTo(before);
+        return rollout;
     }
 
-    private List<String> recordsAround(Deployment rollout) {
-        return List.of("rollout active: " + rolloutActive(rollout),
-                       "target of ORDERS: " + targetOf(ORDERS) + " owned by " + ownerOf(ORDERS),
-                       "target of STOCK: " + targetOf(STOCK) + " owned by " + ownerOf(STOCK),
-                       "blueprint 2.0.0: " + storedSlices(SHOP_V2),
-                       "blueprint 3.0.0: " + storedSlices(SHOP_V3),
-                       "apply of 3.0.0: " + applyOf(SHOP_V3).isPresent(),
-                       "outcome of 3.0.0: " + outcomeOf(SHOP_V3).map(DeploymentOutcomeValue::status));
+    private List<Option<AetherValue>> recordsOfTheRollout(Deployment rollout) {
+        return List.of(h.store.get(new SliceTargetKey(ORDERS.base())),
+                       h.store.get(new AppBlueprintKey(blueprintId(SHOP_V2))),
+                       h.store.get(new DeploymentKey(rollout.deploymentId())));
     }
 
     /// STOCK has no target, so the open apply of the shop is due for its batch again. Red when: that batch puts the replaced version of ORDERS
@@ -1934,13 +1931,6 @@ class CrossBlueprintDependencyTest {
 
     private NodeId goalHolderOf(Artifact artifact) {
         return CORES.stream().filter(core -> h.store.get(new SliceDesiredKey(core, artifact)).isPresent()).findFirst().orElseThrow();
-    }
-
-    private void assertShopIsNotRolledBack(Deployment rollout) {
-        assertThat(rolloutActive(rollout)).as("control: the rollout is active").isTrue();
-        assertThat(h.store.get(new AppBlueprintKey(blueprintId(SHOP))).isPresent()).as("blueprint of the replaced version").isTrue();
-        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(SHOP))).isPresent()).as("its apply is open").isTrue();
-        assertThat(targetOf(ORDERS)).as("the rollout's target").isEqualTo(Option.some(ORDERS_V2.version()));
     }
 
     /// Red when: a delete request during a rollout commits the removal of the replaced or of the new version.
