@@ -62,6 +62,9 @@ DHTDepartureDrain	nackasack	2	close	CI run 51532106278 (row seconds in the job l
 DHTDepartureDrain	probewaits	5	close	not measured yet: an estimate from closereach and nackasack (3 s, 2 s), to be replaced by the first run
 DHTDepartureDrain	reported	2	close	not measured yet: an estimate from noexhaust (1 s at the same bounds), to be replaced by the first run
 DHTDepartureDrain	noexhaustreport	2	close	not measured yet: an estimate from noexhaust (1 s at the same bounds), to be replaced by the first run
+DHTDepartureDrain	strayreported	2	close	not measured yet: an estimate from noexhaust (1 s at nearby bounds), to be replaced by the first run
+DHTDepartureDrain	noselfcheckreport	2	close	not measured yet: an estimate from noselfcheck (2 s), to be replaced by the first run
+DHTDepartureDrain	noprunedsafe	3	close	not measured yet: an estimate from closereach (3 s at the same bounds), to be replaced by the first run
 Fsm2Leader	codeA_resume_inv	123	-	CI run 50001094739 / 50004357017 / 50010121689 (row seconds in the job log)
 Fsm2Leader	mut_noruleo_resume	8	-	CI run 50001094739 / 50004357017 / 50010121689 (row seconds in the job log)
 Fsm2Leader	codeA_inv	80	-	CI run 50001094739 / 50004357017 / 50010121689 (row seconds in the job log)

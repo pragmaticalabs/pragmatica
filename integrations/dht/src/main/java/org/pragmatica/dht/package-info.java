@@ -69,7 +69,12 @@
 ///   members, and so what makes a key Safe. `noexhaust`, `noselfcheck`, `nofallback` and `nopruned` therefore switch `former`
 ///   off with their guard: they pin it for the code before #4457 only.
 /// - At the code, `noexhaustreport` pins `exhaust`: without it no holder makes the key Safe, and the drainer halts with the key
-///   reported at risk while every survivor holds it (`reported` passes at the same bounds). `selfcheck` and `pruned` have no such row.
+///   reported at risk while every survivor holds it (`reported` passes at the same bounds).
+/// - At the code, `noselfcheckreport` pins `selfcheck` the same way: a drainer outside the key's replica set (a stray copy) gains
+///   no member, so the key is reported at risk though every replica acked it (`strayreported` passes at the same bounds).
+/// - At the code, `noprunedsafe` pins `pruned`: the node in a pruned co-drainer's slot counts as a former replica, so its ack does
+///   not make the key Safe and a deadline would report the key owed (`closed` holds NewCopySafe at the same bounds). The copies
+///   themselves are not at stake there: that node is paged either way, only later, and the model has no clock.
 /// - Without `former`, the `exhaust` fallback matters for NoLastCopyLoss only when no named node lies within the first rf nodes
 ///   of the walk (otherwise the final-primary candidates give a target, #3225): `noexhaust` is red at N=3 RF=3 MaxStale=0, where
 ///   rf equals the ring size and a drainer holding an under-replicated key counts the existing replicas as holders.
@@ -396,6 +401,14 @@
 /// \* A drainer that held the key halts with it reported delivered. Only for configs in which every push can succeed: one drainer,
 /// \* no stale entry, no `Deadline`. ReportTruthful does not see a report that is needlessly at risk.
 /// KeyReported == \A d \in drainers : (phase[d] = "halted" /\ held0[d]) => delivered[d]
+///
+/// \* #2684 F3: for a key placed exactly on its replica set, an ack by the first node the drain set does not name, which had no
+/// \* copy before, makes the key Safe, also when a named node already left the ring. For configs without `Waves`. No report
+/// \* invariant sees it: without `Deadline` a run waits for its other pages, with it any run may end at risk.
+/// NewCopySafe ==
+///     {n \in Nodes : held0[n]} = Walk(Nodes, RF) =>
+///         \A d \in drainers : \A t \in Walk(Nodes \ (drainers \cup stale), 1) :
+///             (~held0[t] /\ t \in Held(d, view[d])) => t \in SafeBy(d, view[d], leaving[d])
 ///
 /// AllHalted == \A d \in drainers : phase[d] = "halted"
 ///
@@ -739,6 +752,7 @@
 /// INVARIANT ReceiverAgrees
 /// INVARIANT ReplicaDegree
 /// INVARIANT ReplicaPlacement
+/// INVARIANT NewCopySafe
 /// ```
 ///
 /// ```tlacfg DHTDepartureDrain:closereach
@@ -828,5 +842,34 @@
 ///           Fixed = {"drainset", "codrain", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
 ///                    "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "nackrefuses", "probefirst", "former"}
 /// INVARIANT KeyReported
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:strayreported
+/// CONSTANTS Waves = FALSE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "none"
+///           Fixed <- AllFixes
+/// INVARIANT KeyReported
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:noselfcheckreport
+/// CONSTANTS Waves = FALSE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "none"
+///           Fixed = {"drainset", "codrain", "exhaust", "pruned", "view", "accept", "primary", "deliverer", "namedself",
+///                    "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "nackrefuses", "probefirst", "former"}
+/// INVARIANT KeyReported
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:noprunedsafe
+/// CONSTANTS Waves = FALSE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "peer"
+///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "view", "accept", "primary", "deliverer", "namedself",
+///                    "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "nackrefuses", "probefirst", "former"}
+/// INVARIANT NewCopySafe
 /// ```
 package org.pragmatica.dht;
