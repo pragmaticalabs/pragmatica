@@ -7,6 +7,7 @@ import java.util.stream.Stream;
 
 import org.pragmatica.jbct.config.JbctMode;
 import org.pragmatica.jbct.lint.Diagnostic;
+import org.pragmatica.jbct.lint.DiagnosticSeverity;
 import org.pragmatica.jbct.lint.LintContext;
 import org.pragmatica.jbct.lint.cst.CstLintRule;
 import org.pragmatica.jbct.lint.cst.LintRule;
@@ -48,8 +49,8 @@ import static org.pragmatica.lang.Option.some;
 ///
 /// Allowed (C-2527-SLICE): a resource-qualified parameter of a slice's own factory, its annotation and type. The
 /// resource it names is only handed on to a step factory of the project; any other use in that factory is flagged
-/// ([SliceResources]). A qualifier declared only in a dependency is not known, so its parameter is flagged;
-/// `@SuppressWarnings("JBCT-IO-01")` on the factory silences the whole factory.
+/// ([SliceResources]). A parameter whose annotation is declared outside the run is a WARNING, not an error: the run
+/// cannot tell whether it is a resource qualifier, and judges neither the parameter nor its uses.
 /// Also allowed: `@PgSql` on a persistence interface and `@ResourceQualifier` on an annotation declaration, the
 /// annotation only.
 ///
@@ -103,11 +104,12 @@ public class CstIoReferenceRule implements CstLintRule {
                                                     IoCode code,
                                                     String basePackage,
                                                     LintContext ctx) {
-        var resources = SliceResources.sliceResources(root, source, ctx.resourceQualifiers(), basePackage);
+        var resources = SliceResources.sliceResources(root, source, ctx, basePackage);
 
         return Stream.of(wildcardDiagnostics(root, source, ctx),
                          useDiagnostics(root, source, code, resources, ctx),
-                         resourceUseDiagnostics(source, code, resources, ctx)).flatMap(found -> found);
+                         resourceUseDiagnostics(source, code, resources, ctx),
+                         uncheckedDiagnostics(source, code, resources, ctx)).flatMap(found -> found);
     }
 
     private static Stream<Diagnostic> useDiagnostics(Cursor root,
@@ -144,6 +146,40 @@ public class CstIoReferenceRule implements CstLintRule {
                                      "I/O in business code: resource parameter '" + misuse.name()
                                     + "' is used in the slice",
                                      "Hand the resource to the static factory of a step interface and call the step instead.");
+    }
+
+    private static Stream<Diagnostic> uncheckedDiagnostics(String source,
+                                                           IoCode code,
+                                                           SliceResources resources,
+                                                           LintContext ctx) {
+        var lines = new LineIndex(source);
+
+        return resources.unchecked()
+                        .stream()
+                        .filter(unchecked -> !code.covers(lines.lineAt(unchecked.offset())))
+                        .map(unchecked -> uncheckedDiagnostic(unchecked, lines, ctx));
+    }
+
+    private static Diagnostic uncheckedDiagnostic(SliceResources.Unchecked unchecked,
+                                                  LineIndex lines,
+                                                  LintContext ctx) {
+        return Diagnostic.diagnostic(RULE_ID,
+                                     unprovenSeverity(ctx),
+                                     ctx.fileName(),
+                                     lines.lineAt(unchecked.offset()),
+                                     lines.columnAt(unchecked.offset()),
+                                     "I/O type on a slice parameter: " + unchecked.annotation()
+                                    + " declared outside this run, not checked",
+                                     "Neither the parameter nor its uses are judged: the annotation may mark a resource.");
+    }
+
+    /// No error is claimed for what the run cannot prove.
+    private static DiagnosticSeverity unprovenSeverity(LintContext ctx) {
+        var configured = ctx.severityFor(RULE_ID);
+
+        return configured == DiagnosticSeverity.ERROR
+               ? DiagnosticSeverity.WARNING
+               : configured;
     }
 
     private static Stream<Diagnostic> useDiagnostic(NameHead head, ImportedNames imported, LintContext ctx) {

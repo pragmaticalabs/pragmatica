@@ -238,11 +238,15 @@ type carrying an anchor, or one with the use-case shape.
   rule.
   Exception: the static factory of a `@Slice` interface may take a resource. A parameter annotated with a resource
   qualifier (`@Sql`, `@PgSql`, `@Jooq`, `@Http`, `@Jwt`, `@Notify`, or a `@ResourceQualifier` annotation declared in the
-  sources of the run) is not a reference. The factory only hands it on, as a bare argument, to a step or generated
-  factory (`Type.type(db)`) or to its own overload; any other use of a parameter of a resource type is flagged, as is a
-  call on it in a business method. `@PgSql` on a persistence interface and `@ResourceQualifier` on an annotation
-  declaration are metadata and not flagged; the rest of the declaration is judged. Not seen: a qualifier declared only
-  in a dependency, and calls on a parameter typed as your own persistence interface outside `io`.
+  sources of the run) is not a reference. The factory only hands it on, as a whole argument, to its own overload or to
+  `x(...)` of a type `X` under `basePackage` (written `X.x(db)` or statically imported; a step or generated factory);
+  any other use of a parameter of an I/O type is flagged, as is a call on it in a business method. The type is resolved
+  by the imports, else as one of the same package; a name an on-demand import from another package may bind is flagged.
+  `@PgSql` on a persistence interface and `@ResourceQualifier` on an annotation declaration are metadata and not flagged;
+  the rest of the declaration is judged. A parameter of an I/O type with an annotation declared outside the run (a
+  qualifier of a dependency, or of a module the run does not include) is a warning naming the annotation, "declared
+  outside this run, not checked", in place of the error; neither it nor its uses are judged. Not seen: calls on a
+  parameter typed as your own persistence interface outside `io`.
 - `JBCT-IO-02`: `lift(...)` occurs only in I/O code. It goes by name, so a domain method called `lift`
   (`ban.lift(account)`) is flagged too.
 - `JBCT-IO-03`: a method of I/O code composes no steps. It is flagged when the chain it returns has a second step:

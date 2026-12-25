@@ -9,6 +9,7 @@ import java.util.stream.Stream;
 import org.pragmatica.jbct.lint.cst.anchor.Anchor;
 import org.pragmatica.jbct.lint.cst.anchor.Anchor.Kind;
 import org.pragmatica.jbct.lint.cst.anchor.AnchorDetector;
+import org.pragmatica.jbct.lint.LintContext;
 import org.pragmatica.jbct.lint.cst.filetype.FileTypeClassifier;
 import org.pragmatica.jbct.lint.tree.PackageTree;
 import org.pragmatica.jbct.parser.Cursor;
@@ -29,7 +30,11 @@ import static org.pragmatica.jbct.parser.CstNodes.*;
 /// under the base package, written `X.x(...)` or statically imported. Parameter and argument are CST nodes; the type is
 /// resolved by the imports, else as one of this package. A name the imports leave open (an on-demand import from
 /// outside the base package and the JDK) resolves to nothing, so the use is flagged.
-record SliceResources(List<Span> declarations, List<Misuse> misuses) {
+///
+/// `unchecked` are the I/O-typed parameters of a slice factory carrying an annotation whose declaration the run does not
+/// see, and no qualifier it does see. It may be a qualifier, so neither the parameter nor its uses are claimed as
+/// errors; `declarations` holds their spans.
+record SliceResources(List<Span> declarations, List<Misuse> misuses, List<SliceResources.Unchecked> unchecked) {
     /// The `@ResourceQualifier` annotations of the platform.
     private static final Set<String> PLATFORM = Set.of("org.pragmatica.aether.resource.db.Sql",
                                                        "org.pragmatica.aether.resource.db.PgSql",
@@ -42,6 +47,8 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
     private static final String ON_DEMAND = ".*";
     private static final String JDK = "java.";
     private static final String JDK_EXTENSIONS = "javax.";
+    /// The annotations of `java.lang` a parameter can carry, needing no import.
+    private static final Set<String> JDK_PARAMETER_ANNOTATIONS = Set.of("Deprecated", "SuppressWarnings");
 
     record Span(int start, int end) {
         static Span span(int start, int end) {
@@ -80,6 +87,13 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
         }
     }
 
+    /// A parameter left unjudged for `annotation`, written at `offset`.
+    record Unchecked(Span span, String annotation, int offset) {
+        static Unchecked unchecked(Span span, String annotation, int offset) {
+            return new Unchecked(span, annotation, offset);
+        }
+    }
+
     /// What the calls of one file are resolved with.
     private record Calls(NameHeads.Code code,
                          ImportedNames imported,
@@ -101,6 +115,7 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
     SliceResources {
         declarations = List.copyOf(declarations);
         misuses = List.copyOf(misuses);
+        unchecked = List.copyOf(unchecked);
     }
 
     boolean declares(int offset) {
@@ -108,8 +123,9 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
                            .anyMatch(span -> span.covers(offset));
     }
 
-    /// The resources of the file rooted at `root`; `declared` are the qualifiers the run's own sources declare.
-    static SliceResources sliceResources(Cursor root, String source, Set<String> declared, String basePackage) {
+    /// The resources of the file rooted at `root`; `ctx` holds the annotations and qualifiers the run's own sources
+    /// declare.
+    static SliceResources sliceResources(Cursor root, String source, LintContext ctx, String basePackage) {
         var slices = AnchorDetector.anchorsOf(root, source)
                                    .stream()
                                    .filter(anchor -> anchor.kind() == Kind.SLICE)
@@ -118,18 +134,59 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
         var imported = ImportedNames.importedNames(root);
         var code = NameHeads.Code.code(root);
         var calls = Calls.calls(root, code, imported, basePackage);
-        var resources = findAll(root, RuleKind.TYPE_KIND).stream()
-                               .flatMap(type -> factoriesOf(root, type, slices))
-                               .flatMap(factory -> resourcesOf(root, factory, imported, declared))
-                               .toList();
+        var parameters = findAll(root, RuleKind.TYPE_KIND).stream()
+                                .flatMap(type -> factoriesOf(root, type, slices))
+                                .flatMap(SliceResources::parametersOf)
+                                .toList();
+        var resources = parameters.stream()
+                                  .filter(resource -> isQualified(root,
+                                                                  resource.parameter(),
+                                                                  imported,
+                                                                  ctx.resourceQualifiers()))
+                                  .toList();
+        var unchecked = parameters.stream()
+                                  .filter(resource -> !resources.contains(resource))
+                                  .filter(resource -> isIoTyped(resource, imported, code))
+                                  .flatMap(resource -> uncheckedOf(root, resource, imported, ctx.declaredAnnotations()))
+                                  .toList();
+        var declarations = Stream.of(resources.stream().map(SliceResources::spanOf),
+                                     unchecked.stream().map(Unchecked::span),
+                                     metadata(root, imported))
+                                 .flatMap(spans -> spans)
+                                 .toList();
 
-        return new SliceResources(Stream.concat(resources.stream().map(SliceResources::spanOf),
-                                                metadata(root, imported))
-                                        .toList(),
+        return new SliceResources(declarations,
                                   resources.stream()
                                            .filter(resource -> isIoTyped(resource, imported, code))
                                            .flatMap(resource -> misusesOf(resource, calls))
-                                           .toList());
+                                           .toList(),
+                                  unchecked);
+    }
+
+    private static Stream<Unchecked> uncheckedOf(Cursor root,
+                                                 Resource resource,
+                                                 ImportedNames imported,
+                                                 Set<String> annotations) {
+        return findAll(resource.parameter(),
+                       RuleKind.ANNOTATION).stream()
+                      .filter(annotation -> !isSeen(root, annotation, imported, annotations))
+                      .limit(1)
+                      .map(annotation -> Unchecked.unchecked(spanOf(resource),
+                                                             "@" + writtenName(annotation),
+                                                             annotation.spanStart()));
+    }
+
+    /// Whether the declaration of `annotation` is one the run sees, the JDK's included.
+    private static boolean isSeen(Cursor root, Cursor annotation, ImportedNames imported, Set<String> annotations) {
+        var written = writtenName(annotation);
+        var implicit = JDK_PARAMETER_ANNOTATIONS.contains(written) && imported.bindingFor(written, false).isEmpty();
+
+        return implicit || names(root, annotation, imported).anyMatch(name -> annotations.contains(name) || name.startsWith(JDK));
+    }
+
+    private static String writtenName(Cursor annotation) {
+        return findFirst(annotation, RuleKind.QUALIFIED_NAME).map(name -> tokenText(name))
+                        .or("");
     }
 
     private static Stream<Span> metadata(Cursor root, ImportedNames imported) {
@@ -186,16 +243,12 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
                : Stream.empty();
     }
 
-    private static Stream<Resource> resourcesOf(Cursor root,
-                                                Factory factory,
-                                                ImportedNames imported,
-                                                Set<String> declared) {
+    private static Stream<Resource> parametersOf(Factory factory) {
         var bodyStart = methodBody(factory.method()).map(Cursor::spanStart).or(factory.method().spanEnd());
 
         return findAll(factory.method(),
                        SliceResources::isParameter).stream()
                       .filter(parameter -> parameter.spanStart() < bodyStart)
-                      .filter(parameter -> isQualified(root, parameter, imported, declared))
                       .map(parameter -> Resource.resource(factory, parameter));
     }
 

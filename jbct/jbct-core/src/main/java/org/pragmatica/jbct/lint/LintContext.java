@@ -32,10 +32,12 @@ public record LintContext(List<Pattern> excludedPackagePatterns,
                           JbctMode mode,
                           Option<String> basePackage,
                           Option<PackageTree> tree,
-                          Set<String> resourceQualifiers) {
+                          Set<String> resourceQualifiers,
+                          Set<String> declaredAnnotations) {
     public LintContext {
         excludedPackagePatterns = List.copyOf(excludedPackagePatterns);
         resourceQualifiers = Set.copyOf(resourceQualifiers);
+        declaredAnnotations = Set.copyOf(declaredAnnotations);
     }
 
     /// Check if a package should be linted (not in excluded list).
@@ -70,6 +72,7 @@ public record LintContext(List<Pattern> excludedPackagePatterns,
                                JbctMode.DEFAULT,
                                Option.none(),
                                Option.none(),
+                               Set.of(),
                                Set.of());
     }
 
@@ -84,6 +87,7 @@ public record LintContext(List<Pattern> excludedPackagePatterns,
                                JbctMode.DEFAULT,
                                Option.none(),
                                Option.none(),
+                               Set.of(),
                                Set.of());
     }
 
@@ -96,7 +100,8 @@ public record LintContext(List<Pattern> excludedPackagePatterns,
                                mode,
                                basePackage,
                                tree,
-                               resourceQualifiers);
+                               resourceQualifiers,
+                               declaredAnnotations);
     }
 
     /// Builder-style method to set file name.
@@ -108,14 +113,17 @@ public record LintContext(List<Pattern> excludedPackagePatterns,
                                mode,
                                basePackage,
                                tree,
-                               resourceQualifiers);
+                               resourceQualifiers,
+                               declaredAnnotations);
     }
 
     /// Builder-style method to set excluded package patterns from glob strings.
     public LintContext withExcludePackages(List<String> patterns) {
         var compiledPatterns = patterns.stream().map(PackageGlob::compile).toList();
 
-        return new LintContext(compiledPatterns, config, fileName, layers, mode, basePackage, tree, resourceQualifiers);
+        return new LintContext(compiledPatterns, config, fileName, layers, mode, basePackage, tree,
+                               resourceQualifiers,
+                               declaredAnnotations);
     }
 
     /// Builder-style method to set the package-classification engine from layer config.
@@ -127,7 +135,8 @@ public record LintContext(List<Pattern> excludedPackagePatterns,
                                mode,
                                basePackage,
                                tree,
-                               resourceQualifiers);
+                               resourceQualifiers,
+                               declaredAnnotations);
     }
 
     /// Builder-style method to set the source root's mode and project root package from its configuration.
@@ -139,7 +148,8 @@ public record LintContext(List<Pattern> excludedPackagePatterns,
                                mode,
                                basePackage,
                                tree,
-                               resourceQualifiers);
+                               resourceQualifiers,
+                               declaredAnnotations);
     }
 
     /// Builder-style method to set the package tree the TREE rules judge against; none silences them.
@@ -151,12 +161,34 @@ public record LintContext(List<Pattern> excludedPackagePatterns,
                                mode,
                                basePackage,
                                tree,
-                               resourceQualifiers);
+                               resourceQualifiers,
+                               declaredAnnotations);
     }
 
     /// The `@ResourceQualifier` annotations the run's own main sources declare.
     public LintContext withResourceQualifiers(Set<String> declared) {
-        return new LintContext(excludedPackagePatterns, config, fileName, layers, mode, basePackage, tree, declared);
+        return new LintContext(excludedPackagePatterns,
+                               config,
+                               fileName,
+                               layers,
+                               mode,
+                               basePackage,
+                               tree,
+                               declared,
+                               declaredAnnotations);
+    }
+
+    /// The annotation types the run's own main sources declare.
+    public LintContext withDeclaredAnnotations(Set<String> declared) {
+        return new LintContext(excludedPackagePatterns,
+                               config,
+                               fileName,
+                               layers,
+                               mode,
+                               basePackage,
+                               tree,
+                               resourceQualifiers,
+                               declared);
     }
 
     /// Factory method from JbctConfig.

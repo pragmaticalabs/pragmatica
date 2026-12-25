@@ -71,6 +71,7 @@ import static org.pragmatica.lang.Result.success;
 /// the parser, the linters and the formatters, which hold no state of a file, and the lock-guarded line index cache of
 /// [Cursor].
 public final class LintRun {
+    private static final String ANNOTATION_DECLARATION = "@interface";
     static final String FORMAT_ONLY_NOTE = "format only, no rule run";
     static final String DISABLED_NOTE = "skipped, no format, no rule run";
     static final String INFRASTRUCTURE_NOTE = "structure checks off";
@@ -133,11 +134,15 @@ public final class LintRun {
                                    List<RunRule> extraRules,
                                    List<StructureRules.Entry> structure,
                                    Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> formatters) {
-        var qualifiers = declaredQualifiers(plan.roots());
+        var units = annotationUnits(plan.roots());
+        var qualifiers = declared(units, ResourceQualifiers::declaredIn);
+        var annotations = declared(units, ResourceQualifiers::annotationsDeclaredIn);
 
         return new LintRun(ordered(plan.roots()
                                        .stream()
-                                       .map(root -> root.withContext(root.context().withResourceQualifiers(qualifiers)))
+                                       .map(root -> root.withContext(root.context()
+                                                                             .withResourceQualifiers(qualifiers)
+                                                                             .withDeclaredAnnotations(annotations)))
                                        .map(root -> Group.group(root,
                                                                 Detail.detail(root, plan),
                                                                 extraRules))),
@@ -147,21 +152,31 @@ public final class LintRun {
                            structure);
     }
 
-    /// The resource qualifiers the business main sources of the run declare (C-2527-SLICE), from every file that names
-    /// the marker. A file that cannot be read or parsed declares none here (design-out): the run reads it again for its
-    /// own actions and reports the failure there. The pre-pass parses with its own parser, outside the run's seam.
-    private static Set<String> declaredQualifiers(List<ResolvedRoot> roots) {
+    /// The business main sources of the run that may declare an annotation: they name one or the qualifier marker. A file
+    /// that cannot be read or parsed declares none here (design-out): the run reads it again for its own actions and
+    /// reports the failure there. The pre-pass parses with its own parser, outside the run's seam.
+    private static List<Cursor> annotationUnits(List<ResolvedRoot> roots) {
         var parser = new Java25Parser();
 
         return roots.stream()
                     .filter(root -> !root.testRoot() && root.mode() == JbctMode.BUSINESS)
                     .flatMap(root -> TreeRoot.mainFiles(root).stream())
                     .flatMap(file -> SourceFile.sourceFile(file).stream())
-                    .filter(file -> file.content()
-                                        .contains(ResourceQualifiers.MARKER))
+                    .filter(LintRun::mayDeclareAnnotations)
                     .flatMap(file -> parser.parse(file.content())
                                            .stream())
-                    .flatMap(ResourceQualifiers::declaredIn)
+                    .toList();
+    }
+
+    private static boolean mayDeclareAnnotations(SourceFile file) {
+        return file.content().contains(ANNOTATION_DECLARATION) || file.content()
+                                                                      .contains(ResourceQualifiers.MARKER);
+    }
+
+    /// The names those sources declare, as `declaration` reads them (C-2527-SLICE).
+    private static Set<String> declared(List<Cursor> units, Function<Cursor, Stream<String>> declaration) {
+        return units.stream()
+                    .flatMap(declaration)
                     .collect(Collectors.toUnmodifiableSet());
     }
 
