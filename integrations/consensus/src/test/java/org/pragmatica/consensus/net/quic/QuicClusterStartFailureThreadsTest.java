@@ -130,6 +130,7 @@ class QuicClusterStartFailureThreadsTest {
             @Override public TimeSpan helloTimeout() {return TimeSpan.timeSpan(5).seconds();}
             @Override public Option<TlsConfig> tls() {return Option.empty();}
             @Override public Option<NodeState> getState(NodeId id) {return Option.empty();}
+            /// No peer is listed: start fails before any connection exists, so no peer is ever classified.
             @Override public List<NodeId> topology() {return List.of(self.id());}
             @Override public void reconcile(NetworkServiceMessage.ConnectedNodesList connectedNodesList) {}
             @Override public void handleDiscoverNodes(NetworkMessage.DiscoverNodes discoverNodes) {}

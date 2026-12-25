@@ -69,11 +69,13 @@ import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import io.netty.buffer.ByteBuf;
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -631,6 +633,29 @@ class SchemaOrchestratorLeaseTest {
             assertThat(cluster.lockPuts()).as("the dispatch in flight at stop claimed no lock").isEqualTo(putsBefore);
             assertThat(schemaManager.invocations).as("no migration script ran after stop").hasSize(1);
             assertThat(statusOf(DATASOURCE)).isEqualTo(SchemaStatus.PENDING);
+        }
+
+        /// Red when: the scheduled re-dispatch drops the result of `migrateIfNeeded`, so its refusal at stop leaves no trace.
+        @Test
+        void stop_refusalOfAScheduledRedispatch_isLoggedAtInfo() {
+            try (var logged = LogCapture.capture(SchemaOrchestratorServiceInstance.class.getName(), Level.ALL, false)) {
+                var orchestrator = orchestrator(NODE_1, 60_000L);
+
+                failedAttemptAwaitingItsRedispatch(orchestrator);
+                kvStore.holdNextReadOf(SchemaVersionKey.schemaVersionKey(DATASOURCE));
+                var dispatch = fireInBackground(() -> time.advance(redispatchDelays().getLast()));
+
+                kvStore.awaitHeld();
+                orchestrator.stop();
+                kvStore.release();
+                joinOrFail(dispatch);
+
+                var refused = "Schema migration for " + DATASOURCE + " not started: "
+                              + SchemaError.OrchestratorStopped.orchestratorStopped(DATASOURCE).message();
+
+                awaitEvent("the refused re-dispatch is logged",
+                           () -> logged.entries().stream().anyMatch(entry -> entry.message().equals(refused) && entry.level() == Level.INFO));
+            }
         }
 
         /// The ruling the stop must not break: a lease ends at its release, so a migration already running at stop still

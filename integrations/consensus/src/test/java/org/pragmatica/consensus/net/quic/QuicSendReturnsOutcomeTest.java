@@ -23,6 +23,7 @@ import io.netty.channel.ChannelFuture;
 import io.netty.handler.codec.quic.QuicChannel;
 import io.netty.handler.codec.quic.QuicSslContext;
 import io.netty.handler.codec.quic.QuicStreamChannel;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.consensus.NodeId;
@@ -61,6 +62,13 @@ import static org.mockito.Mockito.verify;
 /// use because a real lane cannot be made to refuse on demand there.
 @Timeout(30)
 class QuicSendReturnsOutcomeTest {
+    /// The peers this file talks to, listed in the stub topology so that they are core members, as in a formed cluster:
+    /// a node outside `topology()` is not core, and broadcast, absent-peer dispatch and inbound readmission skip it.
+    /// `stranger` is left out on purpose: the black-hole test asserts what a send to a node outside the topology returns.
+    private static final List<NodeId> PEERS = Stream.of("peer-connecting", "peer-filtered", "peer-unwritable", "peer-writable")
+            .map(NodeId::new)
+            .toList();
+
     private static final NodeId SELF = new NodeId("self-send-outcome");
     private static final TimeSpan CALLER_WAIT = TimeSpan.timeSpan(1).seconds();
 
@@ -262,7 +270,7 @@ class QuicSendReturnsOutcomeTest {
             @Override public TimeSpan helloTimeout() {return TimeSpan.timeSpan(5).seconds();}
             @Override public Option<TlsConfig> tls() {return Option.empty();}
             @Override public Option<NodeState> getState(NodeId id) {return Option.empty();}
-            @Override public List<NodeId> topology() {return List.of(self.id());}
+            @Override public List<NodeId> topology() {return Stream.concat(Stream.of(self.id()), PEERS.stream()).distinct().toList();}
             @Override public void reconcile(NetworkServiceMessage.ConnectedNodesList connectedNodesList) {}
             @Override public void handleDiscoverNodes(NetworkMessage.DiscoverNodes discoverNodes) {}
             @Override public void handleDiscoveredNodes(NetworkMessage.DiscoveredNodes discoveredNodes) {}

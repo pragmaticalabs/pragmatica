@@ -50,8 +50,7 @@ import static org.pragmatica.swim.SwimMessage.MembershipUpdate.membershipUpdate;
 /// path), so A's probe stays pending, times out, and A walks SUSPECT, FAULTY, departed. B's own gossip about itself
 /// at that address is hearsay about B and never about A.
 ///
-/// The clock is the real one (the protocol reads `System.currentTimeMillis()` at its use sites and has no injected
-/// clock); every wait is a condition wait bounded by a limit derived from the configuration, never a sleep.
+/// The clock is the real one (this test passes the protocol no time source of its own); every wait is a condition wait bounded by a limit derived from the configuration, never a sleep.
 class SwimDeadIdAnsweredByAnotherNodeTest {
     private static final NodeId SELF_ID = new NodeId("node-self");
     private static final NodeId DEAD = new NodeId("node-dead");

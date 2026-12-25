@@ -77,6 +77,7 @@ class ClusterDestroyCommandTest {
         originalSweeper = ClusterDestroyCommand.sshKeySweeper;
         originalVmSweeper = ClusterDestroyCommand.vmSweeper;
         ClusterDestroyCommand.sshKeySweeper = (state, name) -> Result.unitResult();
+        ClusterDestroyCommand.vmSweeper = (state, name) -> Result.unitResult();
     }
 
     @AfterEach
@@ -109,15 +110,24 @@ class ClusterDestroyCommandTest {
                                              List.of());
     }
 
+    /// Nothing recorded yet, but a Hetzner source: the label sweep has somewhere to look.
     private static BootstrapState emptyState() {
+        return ledgerWithoutSource().withSource("core-source", sourceHandle("hetzner"));
+    }
+
+    private static BootstrapState ledgerWithoutSource() {
         return BootstrapState.initialState(CLUSTER_NAME, "hash-1", "2026-05-01T00:00:00Z");
+    }
+
+    private static SourceCleanupHandle sourceHandle(String provider) {
+        return SourceCleanupHandle.sourceCleanupHandle(provider, none(), Map.of());
     }
 
     /// #1023 — a ledger carrying the addresses [BootstrapPhaseCollect] records for EVERY provisioned node,
     /// which is the data the endpoint SPOF is repaired from. It is not a new field; `stateWithVms` simply
     /// never populated it, which is why no test could have caught the single-address endpoint.
     private static BootstrapState stateWithAddresses(String... addresses) {
-        return BootstrapState.initialState(CLUSTER_NAME, "hash-1", "2026-05-01T00:00:00Z").withCollectedAddresses(List.of(addresses));
+        return emptyState().withCollectedAddresses(List.of(addresses));
     }
 
     private static BootstrapState stateWithSecret(String secret) {
@@ -145,7 +155,7 @@ class ClusterDestroyCommandTest {
         }
 
         @Test
-        void destroy_skipsCleanup_whenStateFileMissing() {
+        void destroy_reportsCleanupNotDone_whenStateFileMissing() {
             var calls = new AtomicInteger(0);
 
             ClusterDestroyCommand.stateLoader = name -> Result.success(none());
@@ -157,7 +167,7 @@ class ClusterDestroyCommandTest {
             var command = new ClusterDestroyCommand();
             var ok = command.cleanupCloudResources(CLUSTER_NAME);
 
-            assertTrue(ok);
+            assertFalse(ok);
             assertEquals(0, calls.get());
         }
 
@@ -206,6 +216,23 @@ class ClusterDestroyCommandTest {
 
             assertFalse(command.cleanupCloudResources(CLUSTER_NAME),
                         "unreaped labelled VMs cannot be reported as a successful cleanup");
+        }
+
+        /// #4531 — both sweeps search Hetzner only: an empty ledger naming no Hetzner source leaves nothing to search, so
+        /// cleanup has not happened and the registry entry stays.
+        @Test
+        void destroy_reportsCleanupNotDone_whenAnEmptyLedgerGivesTheSweepNothingToSearch() {
+            var sweeps = new AtomicInteger(0);
+
+            ClusterDestroyCommand.vmSweeper = (state, name) -> sweepCounted(sweeps);
+            for (var ledger : List.of(ledgerWithoutSource(),
+                                      ledgerWithoutSource().withSource("cloud", sourceHandle("aws")))) {
+                ClusterDestroyCommand.stateLoader = name -> Result.success(some(ledger));
+                assertFalse(new ClusterDestroyCommand().cleanupCloudResources(CLUSTER_NAME),
+                            () -> "nothing was looked for over " + ledger.sources());
+            }
+
+            assertEquals(0, sweeps.get());
         }
 
         private static Result<Unit> sweepCounted(AtomicInteger sweeps) {
@@ -262,7 +289,7 @@ class ClusterDestroyCommandTest {
             var command = new ClusterDestroyCommand();
             var ok = command.cleanupCloudResources(CLUSTER_NAME);
 
-            assertTrue(ok);
+            assertFalse(ok);
             assertEquals(CLUSTER_NAME, capturedName.get());
         }
 
@@ -567,7 +594,7 @@ class ClusterDestroyCommandTest {
 
                 assertTrue(outCapture.toString().contains("Aborted."),
                            "expected the abort path, got: " + outCapture);
-                assertEquals(ExitCode.ERROR,
+                assertEquals(ExitCode.CANCELLED,
                              exitCode,
                              "an aborted destroy must exit non-zero — exiting 0 is indistinguishable from success");
             } finally {
@@ -812,8 +839,8 @@ class ClusterDestroyCommandTest {
         /// deliverable — left all 724 tests green (measured, probe V3), and the PHASE ORDER was unpinned for
         /// the same reason.
         ///
-        /// Driven end to end with a SUCCEEDING enumeration of an empty cluster, no bootstrap state (so
-        /// cleanup is a no-op) and a no-op registry remover. What is left is exactly the observable sequence
+        /// Driven end to end with a SUCCEEDING enumeration of an empty cluster, an empty bootstrap ledger and a
+        /// stubbed VM sweep (so cleanup succeeds; #4531 — with no ledger at all it does not) and a no-op registry remover. What is left is exactly the observable sequence
         /// an operator reads.
         ///
         /// #998 — this test used to reach phases 2-5 through the FAILING HTTP stub, because a failed
@@ -825,7 +852,8 @@ class ClusterDestroyCommandTest {
         @Test
         void performDestruction_announcesThePlanFirst_thenRunsAllFivePhasesInOrder() {
             ClusterHttpClient.HTTP_OPS_REF.set(new FixedBodyHttpOperations("[]"));
-            ClusterDestroyCommand.stateLoader = name -> Result.success(none());
+            ClusterDestroyCommand.stateLoader = name -> Result.success(some(emptyState()));
+            ClusterDestroyCommand.vmSweeper = (state, name) -> Result.unitResult();
             var originalRemover = ClusterDestroyCommand.registryRemover;
 
             ClusterDestroyCommand.registryRemover = (registry, name) -> Result.success(registry);
@@ -896,18 +924,17 @@ class ClusterDestroyCommandTest {
             assertTrue(stderr().contains("cloud-reaper.sh"), () -> "with the recovery action; got:\n" + stderr());
         }
 
-        /// Positive control, and it is the load-bearing arm: an ABSENT ledger must still be the cheerful path
-        /// — nothing was created, so there is nothing to reap and `destroy` should finish. Without this,
-        /// "returns false" would also be satisfied by a method that refuses whenever there is no state.
+        /// #4531 — an ABSENT ledger is not an unreadable one, and it is not an empty cluster either: nothing was looked
+        /// for, so cleanup cannot report done, and the text says which of the two cases this is.
         @Test
-        void cleanupCloudResources_reportsDone_whenThereIsNoLedgerAtAll() {
+        void cleanupCloudResources_refusesToReportDone_whenThereIsNoLedgerAtAll() {
             ClusterDestroyCommand.stateLoader = name -> Result.success(none());
             var ok = new ClusterDestroyCommand().cleanupCloudResources(CLUSTER_NAME);
 
-            assertTrue(ok, "no state file means nothing was created — destroy has nothing to reap and must finish");
-            assertTrue(stdout().contains("No bootstrap state"),
-                       () -> "and it says which of the two cases this is; got:\n" + stdout());
-            assertFalse(stderr().contains("REFUSING"),
+            assertFalse(ok, "no ledger means nothing is known about what was rented, so cleanup has not happened");
+            assertTrue(stderr().contains("no bootstrap ledger"),
+                       () -> "and it says which of the two cases this is; got:\n" + stderr());
+            assertFalse(stderr().contains("cannot be read"),
                         () -> "absent is not unreadable — conflating them is the defect; got:\n" + stderr());
         }
     }

@@ -241,7 +241,7 @@ final class DefaultSnapshotManager implements SnapshotManager {
         LOG.warn("Snapshot write failed: {}", cause.message());
         degrade.degraded(OperatorWarningCode.STORAGE_SNAPSHOT_WRITE_FAILED,
                          "Metadata snapshot cannot be written, so the references it holds are unprotected across a restart: {}",
-                         cause.message());
+                         cause);
     }
 
     /// #1353: the file `LATEST` names is tried first; when it is missing, torn or fails its hash

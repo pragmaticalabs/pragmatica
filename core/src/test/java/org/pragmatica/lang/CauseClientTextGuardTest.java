@@ -4,6 +4,7 @@
 package org.pragmatica.lang;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -61,6 +62,23 @@ class CauseClientTextGuardTest {
     private static final String REASON_PREFIX = "^(OPERATOR-LOCAL|FOLLOW-UP #4081|FROZEN|NOT_A_CAUSE)\\b.*";
 
     private static final String HEADER = "package demo;\nimport org.pragmatica.lang.Cause;\nimport org.pragmatica.lang.utils.Causes;\n";
+
+    /// The repository is read and scanned once per JVM: it does not change while its tests run, and five tests judge it (#4507).
+    private static final class Repository {
+        private static final CauseClientTextScanner.Result SCAN = scanned();
+
+        private static CauseClientTextScanner.Result scanned() {
+            try {
+                return CauseClientTextScanner.scan(CauseClientTextScanner.readMainSources(REPOSITORY_ROOT));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+    }
+
+    private static CauseClientTextScanner.Result repositoryScan() {
+        return Repository.SCAN;
+    }
 
     private static Set<String> flagged(String... sources) {
         var files = new TreeMap<String, String>();
@@ -845,11 +863,20 @@ class CauseClientTextGuardTest {
             """)).isEmpty();
     }
 
+    @Test
+    void scanner_flagsACauseMessageHandedToAContextWarn_control() {
+        assertThat(formsOf("""
+            final class Relay {
+                void on(Context ctx, Cause cause) { ctx.warn("code", "subject", "failed: " + cause.message()); }
+            }
+            """)).containsExactly("E");
+    }
+
     // ---- the real scan
 
     @Test
-    void realScan_reachesTheRepository() throws IOException {
-        var result = CauseClientTextScanner.scan(CauseClientTextScanner.readMainSources(REPOSITORY_ROOT));
+    void realScan_reachesTheRepository() {
+        var result = repositoryScan();
 
         assertThat(result.typeCount()).as("types parsed: an empty scan proves nothing").isGreaterThan(5_000);
         assertThat(result.causeTypeCount()).as("Cause types among them").isGreaterThan(1_000);
@@ -858,11 +885,12 @@ class CauseClientTextGuardTest {
         assertThat(result.causeCallCount()).as("Causes.cause(..) calls").isGreaterThan(400);
         assertThat(result.writerFileCount()).as("files in client-response packages").isGreaterThan(150);
         assertThat(result.oneHopSiteCount()).as("Fn field applications and helper calls judged one hop out").isGreaterThan(100);
+        assertThat(result.sinkCallCount()).as("operator-warning sink calls").isGreaterThan(180);
     }
 
     @Test
-    void everyCauseThatEmbedsAnotherCausesText_hasAClientText() throws IOException {
-        var result = CauseClientTextScanner.scan(CauseClientTextScanner.readMainSources(REPOSITORY_ROOT));
+    void everyCauseThatEmbedsAnotherCausesText_hasAClientText() {
+        var result = repositoryScan();
         var offending = result.hits()
                               .stream()
                               .filter(hit -> !ALLOWED.containsKey(hit.qualifiedName()))
@@ -877,8 +905,8 @@ class CauseClientTextGuardTest {
     }
 
     @Test
-    void everyAllowlistEntry_isStillAHit() throws IOException {
-        var result = CauseClientTextScanner.scan(CauseClientTextScanner.readMainSources(REPOSITORY_ROOT));
+    void everyAllowlistEntry_isStillAHit() {
+        var result = repositoryScan();
         var hitNames = new TreeSet<String>();
 
         result.hits().forEach(hit -> hitNames.add(hit.qualifiedName()));
@@ -895,6 +923,52 @@ class CauseClientTextGuardTest {
         ALLOWED.forEach((name, reason) -> assertThat(reason).as(name)
                                                             .hasSizeGreaterThan(40)
                                                             .matches(REASON_PREFIX));
+    }
+
+    // ---- sink form: a failure's text passed into the operator-warning sink (#4109)
+
+    private static String site(String body) {
+        return "final class Site {\n    private static final Object log = null;\n" + body + "\n}\n";
+    }
+
+    @Test
+    void scanner_flagsACauseMessagePassedIntoTheSink_control() {
+        assertThat(flagged(site("""
+            void warn(Cause cause) {
+                OperatorWarnings.raise(log, sink, CODE, "part", "failed: {}", cause.message());
+            }
+            """))).containsExactly("demo/src/main/java/demo/Source0.java");
+    }
+
+    @Test
+    void scanner_flagsEveryShapeOfFailureTextAtTheSink_control() {
+        List.of("degrade.degraded(CODE, \"{}\", cause.message());",
+                "degrade.degradedFor(CODE, \"p\", \"{}\", failure.getMessage());",
+                "warnings.emit(BackupWarning.backupWarning(CODE, \"x: \" + cause.message()));",
+                "OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", thrown.toString());",
+                "OperatorWarnings.raise(log, sink, CODE, \"p\", \"x: \" + cause);",
+                "OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", String.valueOf(cause));",
+                "OperatorWarning.operatorWarning(CODE, \"p\", cause.message());",
+                "var why = \"x: \" + cause.message(); OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", why);",
+                "OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", SplitText.splitText(\"a\", cause.message()));",
+                "new ClusterEffect.Warn(CODE, \"p\", \"x: \" + cause.message());",
+                "events.emit(OperatorWarningCode.FAILED, \"p\", \"x: \" + cause);",
+                "forward(cause.message()); } void forward(String why) { OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", why);")
+            .forEach(statement -> assertThat(flagged(site("void warn(Cause cause) { " + statement + " }"))).as(statement)
+                                                                                                          .isNotEmpty());
+    }
+
+    @Test
+    void scanner_passesTheFailureItselfAtTheSink_control() {
+        List.of("events.emit(OperatorWarningCode.FAILED, \"p\", \"x: \" + Causes.fromThrowable(cause).clientMessage());",
+                "OperatorWarnings.raise(log, sink, CODE, \"p\", \"failed: {}\", cause);",
+                "degrade.degraded(CODE, \"{}\", cause);",
+                "warnings.emit(BackupWarning.backupWarning(CODE, \"x: \", cause, \"\"));",
+                "OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", OperatorWarnings.recordedText(cause));",
+                "OperatorWarnings.raise(log, sink, CODE, \"p\", \"{}\", SplitText.splitText(cause.message(), cause.clientMessage()));",
+                "log.warn(\"failed: {}\", cause.message());")
+            .forEach(statement -> assertThat(flagged(site("void warn(Cause cause) { " + statement + " }"))).as(statement)
+                                                                                                          .isEmpty());
     }
 
     // ---- Throwable text and client writers (throwable text)
@@ -928,6 +1002,18 @@ class CauseClientTextGuardTest {
                  "NOT_A_CAUSE: `injection` is an AlertView (a value record) in a legacy path that returns no alerts; its message is alert text");
         rows.put(node + "api/routes/SliceRoutes.java#warning.message()",
                  "NOT_A_CAUSE: `warning` is a StreamValidationWarning (a value record), the deploy warning's own text, not another cause's");
+        rows.put(node + "node/deployment/EffectTranslator.java#warn.message()",
+                 "NOT_A_CAUSE: `warn` is an FSM Warn effect (a value record); its text is judged where the effect is constructed, which the sink form also scans");
+        rows.put(node + "node/deployment/EffectTranslator.java#resolved.message()",
+                 "NOT_A_CAUSE: `resolved` is an FSM WarnResolved effect (a value record); its text is judged where the effect is constructed");
+        rows.put(node + "node/NodeReplacementWiring.java#a.message()",
+                 "NOT_A_CAUSE: `a` is a replacement announcement (a value record) composed from the committed record, not a failure");
+        rows.put(node + "node/UpgradeRunWiring.java#a.message()",
+                 "NOT_A_CAUSE: `a` is an upgrade run announcement (a value record) composed from the committed run, not a failure");
+        rows.put("aether/aether-deployment/src/main/java/org/pragmatica/aether/deployment/cluster/BlueprintService.java#warning.message()",
+                 "NOT_A_CAUSE: `warning` is a StreamValidationWarning (a value record), the deploy warning's own text, not another cause's");
+        rows.put("integrations/utility/src/main/java/org/pragmatica/utility/warning/OperatorWarnings.java#arrayFormat(template, rendered).getMessage()",
+                 "NOT_A_CAUSE: SLF4J's FormattingTuple over arguments the sink has already rendered to client or log text, not a throwable");
 
         return rows;
     }
@@ -938,7 +1024,7 @@ class CauseClientTextGuardTest {
     }
 
     private static boolean isSiteForm(CauseClientTextScanner.Hit hit) {
-        return hit.form().equals("S") || hit.form().equals("W");
+        return Set.of("S", "W", "E").contains(hit.form());
     }
 
     private static boolean isAllowedPath(CauseClientTextScanner.Hit hit) {
@@ -952,11 +1038,11 @@ class CauseClientTextGuardTest {
     }
 
     @Test
-    void noThrowableTextReachesAClient_withoutAClientTextOrAReason() throws IOException {
-        var result = CauseClientTextScanner.scan(CauseClientTextScanner.readMainSources(REPOSITORY_ROOT));
+    void noThrowableTextReachesAClient_withoutAClientTextOrAReason() {
+        var result = repositoryScan();
         var offending = result.hits()
                               .stream()
-                              .filter(hit -> Set.of("T", "C", "S", "W").contains(hit.form()))
+                              .filter(hit -> Set.of("T", "C", "S", "W", "E").contains(hit.form()))
                               .filter(CauseClientTextGuardTest::isUnexcused)
                               .filter(hit -> !isAllowedPath(hit))
                               .map(hit -> "[" + hit.form() + "] " + hit.qualifiedName() + " " + hit.file() + " " + hit.evidence())
@@ -964,13 +1050,13 @@ class CauseClientTextGuardTest {
                               .sorted()
                               .toList();
 
-        assertThat(offending).as("Throwable text in a Cause's client text, or a Cause message() read by a client writer (throwable text)")
+        assertThat(offending).as("Throwable text in a Cause's client text, a Cause message() read by a client writer, or a failure's text passed into the operator-warning sink (pass the Cause or Throwable)")
                              .isEmpty();
     }
 
     @Test
-    void everySiteRow_isStillAHitAndStatesAReason() throws IOException {
-        var result = CauseClientTextScanner.scan(CauseClientTextScanner.readMainSources(REPOSITORY_ROOT));
+    void everySiteRow_isStillAHitAndStatesAReason() {
+        var result = repositoryScan();
 
         SITE_ROWS.forEach((row, reason) -> assertThat(reason).as(row).hasSizeGreaterThan(40).matches(REASON_PREFIX));
 

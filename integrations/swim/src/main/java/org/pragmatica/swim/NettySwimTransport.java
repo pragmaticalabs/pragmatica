@@ -31,6 +31,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.RateLimiter;
+import org.pragmatica.lang.utils.TimeSource;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
@@ -110,22 +111,27 @@ public final class NettySwimTransport implements SwimTransport {
     /// Per-source IP rate limiter map for ANNOUNCE flood protection.
     /// Entries idle > {@value #ANNOUNCE_LIMITER_IDLE_EVICT_MS} ms are evicted lazily.
     private final Map<InetAddress, AnnounceRateLimiterEntry> announceRateLimiters = new ConcurrentHashMap<>();
+    /// The monotonic time source of the idle eviction above.
+    private final TimeSource timeSource;
 
-    private NettySwimTransport(Serializer serializer,
-                               Deserializer deserializer,
-                               GossipEncryptor encryptor,
-                               Option<EventLoopGroup> externalGroup) {
+    /// Package-private so a test can pass a time source it advances by hand; production passes [TimeSource#system].
+    NettySwimTransport(Serializer serializer,
+                       Deserializer deserializer,
+                       GossipEncryptor encryptor,
+                       Option<EventLoopGroup> externalGroup,
+                       TimeSource timeSource) {
         this.serializer = serializer;
         this.deserializer = deserializer;
         this.encryptor = encryptor;
         this.externalGroup = externalGroup;
+        this.timeSource = timeSource;
     }
 
     /// Factory creating a SWIM transport with gossip encryption.
     public static Result<SwimTransport> nettySwimTransport(Serializer serializer,
                                                            Deserializer deserializer,
                                                            GossipEncryptor encryptor) {
-        return Result.success(new NettySwimTransport(serializer, deserializer, encryptor, none()));
+        return Result.success(new NettySwimTransport(serializer, deserializer, encryptor, none(), TimeSource.system()));
     }
 
     /// Factory creating a SWIM transport without encryption.
@@ -139,7 +145,11 @@ public final class NettySwimTransport implements SwimTransport {
                                                            Deserializer deserializer,
                                                            GossipEncryptor encryptor,
                                                            EventLoopGroup eventLoopGroup) {
-        return Result.success(new NettySwimTransport(serializer, deserializer, encryptor, option(eventLoopGroup)));
+        return Result.success(new NettySwimTransport(serializer,
+                                                     deserializer,
+                                                     encryptor,
+                                                     option(eventLoopGroup),
+                                                     TimeSource.system()));
     }
 
     @Override
@@ -199,7 +209,7 @@ public final class NettySwimTransport implements SwimTransport {
         evictIdleAnnounceLimiters();
         var entry = announceRateLimiters.computeIfAbsent(source, this::newAnnounceEntry);
 
-        entry.touch();
+        entry.touch(nowMs());
 
         return entry.limiter()
                     .tryAcquire();
@@ -470,11 +480,20 @@ public final class NettySwimTransport implements SwimTransport {
         return new AnnounceRateLimiterEntry(RateLimiter.rateLimiter(ANNOUNCE_RATE_PER_SECOND,
                                                                     timeSpan(1).seconds())
                                                        .unwrap(),
-                                            System.currentTimeMillis());
+                                            nowMs());
+    }
+
+    private long nowMs() {
+        return TimeUnit.NANOSECONDS.toMillis(timeSource.nanoTime());
+    }
+
+    /// Test-only: the number of sources that hold a limiter.
+    int announceLimiterCountForTest() {
+        return announceRateLimiters.size();
     }
 
     private void evictIdleAnnounceLimiters() {
-        var now = System.currentTimeMillis();
+        var now = nowMs();
         Iterator<Map.Entry<InetAddress, AnnounceRateLimiterEntry>> it = announceRateLimiters.entrySet().iterator();
 
         while (it.hasNext()) {
@@ -503,8 +522,8 @@ public final class NettySwimTransport implements SwimTransport {
         }
 
         @Contract
-        void touch() {
-            lastUsedMs = System.currentTimeMillis();
+        void touch(long nowMs) {
+            lastUsedMs = nowMs;
         }
     }
 }
