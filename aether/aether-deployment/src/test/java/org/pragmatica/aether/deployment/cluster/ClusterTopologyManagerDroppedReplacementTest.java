@@ -55,7 +55,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// event; a node that shows life is never terminated.
 class ClusterTopologyManagerDroppedReplacementTest {
     private static final NodeId SELF = nodeId("node-self").unwrap();
-    private static final NodeId DROPPED = nodeId("aether-prod-node-01J00000000000000000000001").unwrap();
+    private static final NodeId DROPPED = nodeId("aether-prod-node-01J00000000000000000DROP01").unwrap();
     private static final String NODE_ID_TAG = "aether.node-id";
     private static final String LOGGER_NAME = "org.pragmatica.aether.deployment.cluster.ClusterTopologyManager";
 

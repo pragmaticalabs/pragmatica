@@ -8,6 +8,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BooleanSupplier;
 
+import org.pragmatica.testing.ControlledTime;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.endpoint.EndpointRegistry;
 import org.pragmatica.aether.invoke.InvocationMessage.InvokeRequest;
@@ -40,6 +42,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.lang.io.TimeSpan;
 
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.Unit.unit;
 
@@ -49,6 +52,9 @@ import static org.pragmatica.lang.Unit.unit;
 /// whatever the invocation timeout, and be given up only when the callee completes, its node departs, or the scheduler's own
 /// explicit completion bound fires (outcome UNKNOWN).
 class ScheduledSingleModeNoOverlapTest {
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
+
     private static final NodeId SELF = new NodeId("leader");
     private static final NodeId HOST = new NodeId("host");
     private static final Artifact ARTIFACT = Artifact.artifact("org.example:scheduled-slice:1.0.0").unwrap();
@@ -103,7 +109,7 @@ class ScheduledSingleModeNoOverlapTest {
                                                             this::write,
                                                             key -> Option.option(state.get(key)),
                                                             leaderManager,
-                                                            org.pragmatica.lang.io.TimeSpan.timeSpan(millis).millis());
+                                                            timeSpan(millis).millis());
     }
 
     @AfterEach
@@ -136,7 +142,7 @@ class ScheduledSingleModeNoOverlapTest {
     void remoteSingleModeFire_neverOverlapsItsNextTick_beyondTheInvocationTimeout_andCompletesWhenTheCalleeAnswersLate() {
         startSingleModeTask();
         await(() -> !requests.isEmpty(), 5_000);
-        sleep(2_600);
+        time.never(() -> requests.size() > 1, timeSpan(2_600).millis());
 
         assertThat(requests).as("the callee is still running (no response): ticks at ~1 s and ~2 s, long after the 300 ms invocation timeout, must NOT dispatch a second run").hasSize(1);
         assertThat(state.get(stateKey())).as("the overlapping ticks are recorded as skipped").satisfies(value -> assertThat(value.skippedOverlaps()).isGreaterThanOrEqualTo(1));
@@ -157,7 +163,7 @@ class ScheduledSingleModeNoOverlapTest {
         useCompletionBound(1_500);
         startSingleModeTask();
         await(() -> !requests.isEmpty(), 5_000);
-        sleep(900);
+        time.never(() -> requests.size() > 1, timeSpan(900).millis());
 
         assertThat(requests).as("before the bound the claim is held").hasSize(1);
 
@@ -252,7 +258,7 @@ class ScheduledSingleModeNoOverlapTest {
                                                          this::write,
                                                          key -> Option.option(state.get(key)),
                                                          node.leaderManager,
-                                                         org.pragmatica.lang.io.TimeSpan.timeSpan(completionBoundMillis).millis(),
+                                                         timeSpan(completionBoundMillis).millis(),
                                                          ScheduledFireObserver.NONE,
                                                          claims);
     }
@@ -272,7 +278,7 @@ class ScheduledSingleModeNoOverlapTest {
 
             oldLeader.stopLeading(newLeader.self);
             newLeader.becomeLeader();
-            sleep(2_600);
+            time.never(() -> !newLeader.sent.isEmpty(), timeSpan(2_600).millis());
 
             assertThat(newLeader.sent).as("the old leader's run is still in flight: the new leader's ticks at ~1 s and ~2 s must not start a second run").isEmpty();
 
@@ -308,7 +314,7 @@ class ScheduledSingleModeNoOverlapTest {
             newLeader.answerFirst();
             await(() -> state.get(stateKey()) != null && state.get(stateKey()).totalExecutions() == 1, 5_000);
             oldLeader.answerFirst();
-            sleep(500);
+            time.never(() -> state.get(stateKey()).totalExecutions() != 1, timeSpan(500).millis());
 
             assertThat(state.get(stateKey()).totalExecutions()).as("the old run was fenced out: only the new leader's run is recorded").isEqualTo(1);
         } finally {
@@ -388,23 +394,7 @@ class ScheduledSingleModeNoOverlapTest {
         return true;
     }
 
-    private static void await(BooleanSupplier condition, long timeoutMs) {
-        var deadline = System.currentTimeMillis() + timeoutMs;
-
-        while (!condition.getAsBoolean()) {
-            if (System.currentTimeMillis() > deadline) {
-                throw new AssertionError("Condition not satisfied within " + timeoutMs + "ms");
-            }
-
-            sleep(20);
-        }
-    }
-
-    private static void sleep(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+    private void await(BooleanSupplier condition, long timeoutMs) {
+        time.until(condition, timeSpan(timeoutMs).millis());
     }
 }

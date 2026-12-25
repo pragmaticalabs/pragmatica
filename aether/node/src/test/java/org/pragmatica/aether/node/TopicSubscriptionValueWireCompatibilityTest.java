@@ -4,6 +4,8 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
+import java.util.Map;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 
@@ -23,7 +25,6 @@ import org.pragmatica.aether.slice.kvstore.AetherValue_TopicTierCodec;
 import org.pragmatica.aether.slice.kvstore.LegacyTopicSubscriptionValue;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.resource.ResourceVersion;
-import org.pragmatica.cluster.state.kvstore.KVCommand.Put;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.messaging.MessageRouter;
@@ -119,14 +120,14 @@ class TopicSubscriptionValueWireCompatibilityTest {
     @Test
     void aSnapshotMixingAnOldRowAndNewRows_restores() {
         var writer = SliceCodec.sliceCodec(CODEC, List.of(LegacyTopicSubscriptionValue.CODEC));
-        var older = new KVStore<AetherKey, Object>(MessageRouter.mutable(), writer, writer);
         var other = TopicSubscriptionKey.topicSubscriptionKey(ADDRESS, ARTIFACT, METHOD, new NodeId("node-b"));
         var third = TopicSubscriptionKey.topicSubscriptionKey(ADDRESS, ARTIFACT, MethodName.methodName("onOther").unwrap(), NODE);
-
-        older.process(older.createBatch(List.of(new Put<>(key(), new LegacyTopicSubscriptionValue(NODE)),
-                                                new Put<>(other, TopicSubscriptionValue.topicSubscriptionValue(new NodeId("node-b"), TopicTier.DURABLE)),
-                                                new Put<>(third, TopicSubscriptionValue.topicSubscriptionValue(NODE, TopicTier.ANY)))));
-        var snapshot = older.makeSnapshot().unwrap();
+        // The snapshot as the previous release wrote it: its codec, over its rows. A current store does not take the old shape as a write (#4546).
+        var rows = new HashMap<>(Map.<AetherKey, Object>of(
+                                  key(), new LegacyTopicSubscriptionValue(NODE),
+                                  other, TopicSubscriptionValue.topicSubscriptionValue(new NodeId("node-b"), TopicTier.DURABLE),
+                                  third, TopicSubscriptionValue.topicSubscriptionValue(NODE, TopicTier.ANY)));
+        var snapshot = writer.canonical().encode(rows);
 
         var restored = new KVStore<AetherKey, Object>(MessageRouter.mutable(), CODEC, CODEC);
 

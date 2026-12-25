@@ -19,6 +19,7 @@ import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.aether.config.SliceConfig;
 import org.pragmatica.aether.config.StorageConfig;
 import org.pragmatica.aether.config.StreamingConfig;
+import org.pragmatica.aether.node.stream.StreamCatalogWriter;
 import org.pragmatica.aether.resource.ResourceProvider;
 import org.pragmatica.aether.stream.replication.BackfillError;
 import org.pragmatica.aether.stream.replication.PartitionBackfill;
@@ -77,6 +78,8 @@ class StreamReplicationStopBootTest {
         var backfill = captured(shutdown, PartitionBackfill.class);
         var executor = captured(shutdown, ExecutorService.class);
 
+        assertThat(captured(shutdown, StreamCatalogWriter.class)).as("the shutdown the node's stop runs holds the stream catalog writer it ends")
+                                                                 .isNotNull();
         assertThat(executor.isShutdown()).as("control: the backfill executor runs until the node stops").isFalse();
 
         node.stop().await(timeSpan(10).seconds()).onFailure(cause -> fail("stop: " + cause.message()));

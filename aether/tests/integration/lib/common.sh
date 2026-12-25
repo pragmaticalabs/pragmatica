@@ -352,12 +352,14 @@ _proc_install_trap() {
     fi
     PROC_TRAP_OWNER="$me"
     pid="${BASHPID:-$(exec sh -c 'echo $PPID')}"
+    # bash 5 reports the PARENT's traps in a subshell until the subshell's first `trap` command, which forgets them (ignored
+    # signals stay, being inherited). Make one first, so that only the subshell's own traps count below.
+    [ "$me" = "$$" ] || trap - EXIT
     # A signal trap the caller already set is theirs and stays (the EXIT reap still covers a normal exit).
     [ -n "$(trap -p TERM)" ] || trap 'proc_reap_all; exit 143' TERM
     [ -n "$(trap -p INT)" ] || trap 'proc_reap_all; exit 130' INT
     [ -n "$(trap -p HUP)" ] || trap 'proc_reap_all; exit 129' HUP
-    # Chain a caller's EXIT trap only in the shell that set it: inside a subshell `trap -p` still reports the PARENT's traps,
-    # and running those again in the subshell would repeat the parent's cleanup.
+    # Chain a caller's EXIT trap only in the top shell: a subshell that took over the parent's would repeat its cleanup.
     [ "$me" = "$$" ] && prev=$(trap -p EXIT)
     if [ -n "$prev" ]; then
         eval "set -- ${prev}"
