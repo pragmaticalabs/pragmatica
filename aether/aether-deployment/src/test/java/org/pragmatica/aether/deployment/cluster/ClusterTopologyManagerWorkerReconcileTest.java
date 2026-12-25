@@ -27,6 +27,7 @@ import org.pragmatica.aether.environment.InstanceType;
 import org.pragmatica.aether.environment.PlacementHint;
 import org.pragmatica.aether.environment.ProvisionContext;
 import org.pragmatica.aether.environment.ProvisionSpec;
+import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
@@ -147,6 +148,8 @@ class ClusterTopologyManagerWorkerReconcileTest {
     private final java.util.List<String> warningTexts = new java.util.concurrent.CopyOnWriteArrayList<>();
     private TopologyObserver observer;
     private StubSnapshotSource snapshotSource;
+    private final AtomicLong skewMs = new AtomicLong();
+    private final Map<AetherKey, AetherValue> placements = new java.util.concurrent.ConcurrentHashMap<>();
 
     @BeforeEach
     void setUp() {
@@ -160,12 +163,24 @@ class ClusterTopologyManagerWorkerReconcileTest {
         observer = TopologyObserver.topologyObserver(config, router, snapshotSource, TopologyObserver.NEVER_DECOMMISSIONED, router).unwrap();
         lifecycleManager = new WorkerRecordingLifecycleManager();
         configRef = new AtomicReference<>(Option.none());
-        ctm = buildCtm(MembershipLiveness.UNWIRED);
+        ctm = buildCtm(livenessOf(lifecycleManager.joined));
+    }
+
+    /// Workers the membership has as joined; nothing else is known about any node.
+    private static MembershipLiveness livenessOf(Set<NodeId> joined) {
+        return MembershipLiveness.membershipLiveness(Set::of,
+                                                     () -> Set.copyOf(joined),
+                                                     _ -> false,
+                                                     _ -> false,
+                                                     Set::of,
+                                                     () -> 0,
+                                                     _ -> Option.none(),
+                                                     () -> Set.copyOf(joined));
     }
 
     private ClusterTopologyManager buildCtm(MembershipLiveness liveness) {
         var autoHeal = AutoHealConfig.autoHealConfig(timeSpan(1).millis(), AutoHealConfig.DEFAULT_PROVISIONING_TIMEOUT).unwrap();
-        var built = ClusterTopologyManager.clusterTopologyManager(observer,
+        var built = ClusterTopologyManagerRecord.clusterTopologyManagerRecord(observer,
                                                             lifecycleManager,
                                                             autoHeal,
                                                             DeploymentMap.deploymentMap(),
@@ -173,12 +188,12 @@ class ClusterTopologyManagerWorkerReconcileTest {
                                                             configRef::get,
                                                             ClusterTopologyManagerWorkerReconcileTest::applyNoop,
                                                             () -> AetherValue.ClusterPhase.NORMAL,
+                                                            () -> System.currentTimeMillis() + skewMs.get(),
                                                             DrainSink.synchronous(_ -> {}, _ -> {}),
                                                             _ -> {},
                                                             autoHealRef::get,
                                                             liveness);
         built.setOperatorWarningSink(org.pragmatica.utility.warning.OperatorWarningSink.handingOffTo(this::addWarning));
-        var placements = new java.util.concurrent.ConcurrentHashMap<AetherKey, AetherValue>();
         built.setHierarchyStateWriter(HierarchyStateWriter.hierarchyStateWriter(
             () -> Option.some(new org.pragmatica.cluster.state.kvstore.LeaderValue(SELF, 1)),
             key -> Option.option(placements.get(key)), commands -> {
@@ -255,7 +270,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
         ctm.reconcileWorkerTopology();
 
         assertThat(lifecycleManager.provisionedNodeIds()).isEmpty();
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> !warnings.isEmpty());
+        await().atMost(java.time.Duration.ofSeconds(5)).until(() -> !warnings.isEmpty());
         assertThat(warnings).as("one event for the run of holds").containsExactly("auto-heal-scaling-held");
     }
 
@@ -392,12 +407,12 @@ class ClusterTopologyManagerWorkerReconcileTest {
         ctm.activate();
         lifecycleManager.preExisting(workerInstance("primary", "primary-worker-0"));
         ctm.reconcileWorkerTopology();
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 2);
+        await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 2);
 
         autoHealRef.set(Option.none());
         ctm.reconcileWorkerTopology();
 
-        org.awaitility.Awaitility.await()
+        await()
                                  .during(java.time.Duration.ofMillis(500))
                                  .atMost(java.time.Duration.ofSeconds(5))
                                  .until(() -> warnings.size() == 2);
@@ -416,7 +431,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
 
         ctm.reconcileWorkerTopology();
 
-        org.awaitility.Awaitility.await()
+        await()
                                  .during(java.time.Duration.ofMillis(500))
                                  .atMost(java.time.Duration.ofSeconds(5))
                                  .until(warnings::isEmpty);
@@ -434,11 +449,11 @@ class ClusterTopologyManagerWorkerReconcileTest {
         assertThat(manager.scalingHeld(core, RECONCILER, true)).as("a surplus is pending").isTrue();
         assertThat(manager.scalingHeld(core, RECONCILER, false)).as("nothing pending any more").isFalse();
 
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 2);
+        await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 2);
         assertThat(warnings).containsExactly("auto-heal-scaling-held", "auto-heal-scaling-resumed");
         assertThat(manager.scalingHeld(core, RECONCILER, false)).as("asked again with nothing pending: no second resume").isFalse();
         assertThat(manager.scalingHeld(core, RECONCILER, true)).as("a surplus returns: held again").isTrue();
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 3);
+        await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 3);
         assertThat(warnings).last().isEqualTo("auto-heal-scaling-held");
     }
 
@@ -468,7 +483,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
 
         assertThat(recorded).as("the disable records the committed core count").containsEntry(core, 3);
         assertThat(manager.scalingHeld(core, RECONCILER, true)).as("core count unchanged").isTrue();
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 1);
+        await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 1);
         assertThat(warnings).containsExactly("auto-heal-scaling-held");
         assertThat(warningTexts.getFirst()).as("the held warning names both exits: an explicit drain and re-enabling auto-heal")
                                            .contains("aether nodes drain <nodeId>")
@@ -477,7 +492,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
         commitConfigVersion(2L, entry("pool", "core", 2), entry("pool", "worker", 1));
 
         assertThat(manager.scalingHeld(core, RECONCILER, true)).as("core count committed after the disable").isFalse();
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 2);
+        await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 2);
         assertThat(warnings).as("the release of the core subject is announced").containsExactly("auto-heal-scaling-held", "auto-heal-scaling-resumed");
     }
 
@@ -494,7 +509,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
         autoHealRef.set(Option.none());
 
         assertThat(manager.scalingHeld(core, RECONCILER, true)).as("auto-heal enabled again").isFalse();
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 2);
+        await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 2);
         assertThat(warnings).containsExactly("auto-heal-scaling-held", "auto-heal-scaling-resumed");
     }
 
@@ -512,7 +527,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
         autoHealRef.set(Option.none());
 
         assertThat(manager.scalingHeld("community stable", COMMUNITY, true)).as("no record: enabled").isFalse();
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 4);
+        await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 4);
         assertThat(warnings).containsExactly("auto-heal-scaling-held",
                                              "auto-heal-scaling-held",
                                              "auto-heal-scaling-resumed",
@@ -527,13 +542,13 @@ class ClusterTopologyManagerWorkerReconcileTest {
         autoHealRef.set(Option.some(AetherValue.AutoHealStateValue.disabledAt("test", 1L, Map.of("community stable", 1))));
         ctm.activate();
         assertThat(manager.scalingHeld("community stable", COMMUNITY, true)).isTrue();
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 1);
+        await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 1);
 
         ctm.deactivate();
         ctm.activate();
         assertThat(manager.scalingHeld("community stable", COMMUNITY, true)).isTrue();
 
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 2);
+        await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 2);
         assertThat(warnings).containsExactly("auto-heal-scaling-held", "auto-heal-scaling-held");
     }
 
@@ -903,12 +918,12 @@ class ClusterTopologyManagerWorkerReconcileTest {
         ctm.reconcileWorkerTopology();
 
         assertThat(lifecycleManager.provisionedNodeIds()).as("resumed: the deficit is filled").hasSize(1);
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 2);
+        await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 2);
         assertThat(warnings).containsExactly("auto-heal-scaling-held", "auto-heal-scaling-resumed");
         seedTopology(entry("primary", "core", 3), entry("primary", "worker", 3));
         disableAutoHealAtConfigVersion(1L);
         ctm.reconcileWorkerTopology();
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 3);
+        await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 3);
         assertThat(warnings.getLast()).isEqualTo("auto-heal-scaling-held");
         assertThat(lifecycleManager.provisionedNodeIds()).as("held again: nothing more is provisioned").hasSize(1);
     }
@@ -928,7 +943,8 @@ class ClusterTopologyManagerWorkerReconcileTest {
                                               _ -> false,
                                               Set::of,
                                               () -> 3,
-                                              _ -> Option.none()));
+                                              _ -> Option.none(),
+                                              () -> Set.of(SELF, PEER_A)));
         seedTopology(entry("primary", "core", 3), entry("primary", "worker", 1));
         ctm.activate();
 
@@ -1120,6 +1136,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
         var requested = captureRetirementRequests();
         seedTopology(entry("primary", "core", 3), entry("primary", "worker", 3));
         ctm.activate();
+        lifecycleManager.provisionedNodeIds().forEach(this::join);
         var newestTwo = lifecycleManager.provisionedNodeIds()
                                         .stream()
                                         .sorted(Comparator.reverseOrder())
@@ -1285,7 +1302,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
                                                                           List.of(labelled(INFO_A, peerALabels),
                                                                                   labelled(INFO_B, peerBLabels))));
         assertThat(observer.topology()).as("CONTROL: the balancer sees all three nodes").hasSize(3);
-        ctm = buildCtm(MembershipLiveness.UNWIRED);
+        ctm = buildCtm(livenessOf(lifecycleManager.joined));
         seedConfig(ZONELESS_SECOND_SOURCE_TOML, entry("eu-1", "core", 3), entry("us-1", "worker", 1));
         ctm.activate();
 
@@ -1320,6 +1337,199 @@ class ClusterTopologyManagerWorkerReconcileTest {
                                 Option.some(nodeId), org.pragmatica.lang.Option.none());
     }
 
+    /// #2360: the enforcer is [WorkerCapacity]; a worker is capacity only while it has joined or is within the join limit.
+    private static final long PAST_THE_LIMIT_MS = 11 * 60_000L;
+    private static final String X = "primary-worker-0";
+
+    private void seedOneWorker() {
+        seedTopology(entry("primary", "core", 3), entry("primary", "worker", 1));
+    }
+
+    private void passAfter(long ms) {
+        skewMs.addAndGet(ms);
+        ctm.reconcileWorkerTopology();
+    }
+
+    private String lastCreated() {
+        return lifecycleManager.provisionedNodeIds().getLast();
+    }
+
+    private void join(String id) {
+        lifecycleManager.joined.add(nodeId(id).unwrap());
+    }
+
+    /// X never joined, its replacement never joined either: the replacement is kept. Returns its id.
+    private String keepTheReplacementOfX() {
+        seedOneWorker();
+        lifecycleManager.neverJoined(workerInstance("primary", X));
+        ctm.activate();
+        passAfter(PAST_THE_LIMIT_MS);
+        var replacement = lastCreated();
+        passAfter(PAST_THE_LIMIT_MS);
+
+        return replacement;
+    }
+
+    private List<String> neverJoinedWarnings() {
+        return warningTexts.stream().filter(text -> text.contains("never joined")).toList();
+    }
+
+    @Test
+    void reconcile_dispatchedWorker_emptyListing_createsNothing() {
+        seedOneWorker();
+        lifecycleManager.reservations.put(nodeId(X).unwrap(), AetherValue.CapacityReservationPhase.DISPATCHED);
+        ctm.activate();
+
+        passAfter(PAST_THE_LIMIT_MS);
+
+        assertThat(lifecycleManager.calls).isEmpty();
+    }
+
+    @Test
+    void reconcile_createdWorker_listingLags_isNotCreatedAgain() {
+        seedOneWorker();
+        lifecycleManager.listingEmpty = true;
+        ctm.activate();
+
+        passAfter(1_000);
+        passAfter(1_000);
+
+        assertThat(lifecycleManager.provisionedNodeIds()).hasSize(1);
+    }
+
+    @Test
+    void reconcile_neverJoinedWorker_pastTheLimit_isTerminatedFirst_thenReplacedOnce() {
+        seedOneWorker();
+        lifecycleManager.neverJoined(workerInstance("primary", X));
+        ctm.activate();
+        passAfter(9 * 60_000L);
+        assertThat(lifecycleManager.calls).as("within the limit").isEmpty();
+
+        passAfter(PAST_THE_LIMIT_MS);
+        passAfter(1_000);
+
+        assertThat(lifecycleManager.calls).containsExactly("terminate " + X, "create " + lastCreated());
+    }
+
+    @Test
+    void reconcile_replacementNeverJoins_isKept_holdsTheSlot_andWarnsOnceNamingBoth() {
+        var replacement = keepTheReplacementOfX();
+
+        passAfter(PAST_THE_LIMIT_MS);
+        passAfter(PAST_THE_LIMIT_MS);
+
+        assertThat(lifecycleManager.calls).containsExactly("terminate " + X, "create " + replacement);
+        await().until(() -> !neverJoinedWarnings().isEmpty());
+        assertThat(neverJoinedWarnings()).singleElement().asString().contains(X, replacement);
+    }
+
+    @Test
+    void reconcile_keptWorkerJoins_countsAgain_andItsLossOpensTheSlot() {
+        var kept = keepTheReplacementOfX();
+        join(kept);
+        passAfter(1_000);
+        assertThat(lifecycleManager.provisionedNodeIds()).hasSize(1);
+
+        lifecycleManager.joined.clear();
+        passAfter(1_000);
+
+        assertThat(lifecycleManager.provisionedNodeIds()).as("joined, then dead, still listed: not capacity").hasSize(2);
+        assertThat(lifecycleManager.terminatedNodeIds()).as("a worker that joined is the departure path's").containsExactly(X);
+    }
+
+    @Test
+    void reconcile_keptWorkerRemovedByTheOperator_opensTheSlot() {
+        lifecycleManager.vanish(keepTheReplacementOfX());
+
+        passAfter(1_000);
+
+        assertThat(lifecycleManager.provisionedNodeIds()).hasSize(2);
+    }
+
+    @Test
+    void clearUnconfirmed_ofAKeptWorker_opensTheSlot() {
+        var kept = keepTheReplacementOfX();
+
+        ctm.clearUnconfirmed(nodeId(kept).unwrap(), "op", "i-" + kept, true).await().onFailure(cause -> org.junit.jupiter.api.Assertions.fail(cause.message()));
+        passAfter(1_000);
+
+        assertThat(lifecycleManager.provisionedNodeIds()).hasSize(2);
+        assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(X);
+    }
+
+    @Test
+    void reconcile_sourceConfigurationChanges_retriesTheKeptWorker() {
+        var kept = keepTheReplacementOfX();
+
+        seedConfig(CLOUD_TOML.replace("eu-1", "primary"), entry("primary", "core", 3), entry("primary", "worker", 1));
+        passAfter(1_000);
+
+        assertThat(lifecycleManager.calls).containsExactly("terminate " + X, "create " + kept, "terminate " + kept, "create " + lastCreated());
+    }
+
+    @Test
+    void reconcile_neverJoinedWorker_terminationFails_isNotReplaced() {
+        seedOneWorker();
+        lifecycleManager.neverJoined(workerInstance("primary", X));
+        lifecycleManager.terminationFails = true;
+        ctm.activate();
+
+        passAfter(PAST_THE_LIMIT_MS);
+
+        assertThat(lifecycleManager.provisionedNodeIds()).isEmpty();
+    }
+
+    @Test
+    void reconcile_neverJoinedWorker_autoHealDisabled_isNeitherTerminatedNorReplaced() {
+        seedOneWorker();
+        lifecycleManager.neverJoined(workerInstance("primary", X));
+        ctm.activate();
+        disableAutoHealAtConfigVersion(1L);
+
+        passAfter(PAST_THE_LIMIT_MS);
+
+        assertThat(lifecycleManager.calls).isEmpty();
+    }
+
+    @Test
+    void reconcile_surplus_neverJoinedWorkerIsTheVictim_notTheNewerJoinedOne() {
+        var requested = captureRetirementRequests();
+        seedOneWorker();
+        lifecycleManager.neverJoined(workerInstance("primary", X));
+        lifecycleManager.preExisting(workerInstance("primary", "primary-worker-rzzz-0"));
+
+        ctm.activate();
+
+        assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(X);
+        assertThat(requested).isEmpty();
+    }
+
+    @Test
+    void reconcile_surplusOnlyThroughAnUncertainCreate_retiresNoJoinedWorker() {
+        var requested = captureRetirementRequests();
+        seedOneWorker();
+        lifecycleManager.preExisting(workerInstance("primary", X));
+        lifecycleManager.reservations.put(nodeId("primary-worker-1").unwrap(), AetherValue.CapacityReservationPhase.DISPATCHED);
+
+        ctm.activate();
+
+        assertThat(requested).isEmpty();
+        assertThat(lifecycleManager.calls).isEmpty();
+    }
+
+    /// A leader whose membership does not know the worker yet: the activation directive says that it joined once.
+    @Test
+    void reconcile_workerWithADirective_unknownToMembership_isNeverTerminatedAsNeverJoined() {
+        seedOneWorker();
+        lifecycleManager.neverJoined(workerInstance("primary", X));
+        placements.put(new AetherKey.ActivationDirectiveKey(nodeId(X).unwrap()), new AetherValue.ActivationDirectiveValue("worker"));
+        ctm.activate();
+
+        passAfter(PAST_THE_LIMIT_MS);
+
+        assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
+    }
+
     private static final class StubSnapshotSource implements GenerationSnapshotSource {
         @Override public Option<MembershipView> currentMembershipView() {
             return Option.none();
@@ -1345,8 +1555,38 @@ class ClusterTopologyManagerWorkerReconcileTest {
         /// The one source whose listing is held by [#gateListing]; every other source answers at once. Empty holds them all.
         private String blockedSource = "";
 
+        /// The workers membership reports as joined. A provisioned one joins only when a test says so.
+        private final Set<NodeId> joined = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        /// The capacity ledger's reservations, as `CapacityControlledLifecycle` answers them.
+        private final Map<NodeId, AetherValue.CapacityReservationPhase> reservations = new java.util.concurrent.ConcurrentHashMap<>();
+        /// Creates and terminations in the order they were asked for.
+        private final CopyOnWriteArrayList<String> calls = new CopyOnWriteArrayList<>();
+        private volatile boolean listingEmpty;
+        private volatile boolean terminationFails;
+
+        /// Workers that are listed and have joined.
         void preExisting(InstanceInfo... instances) {
+            neverJoined(instances);
+            List.of(instances).forEach(info -> info.nodeId().onPresent(id -> joined.add(nodeId(id).unwrap())));
+        }
+
+        /// Workers that are listed and have not joined.
+        void neverJoined(InstanceInfo... instances) {
             inventory.addAll(List.of(instances));
+        }
+
+        /// The machine is gone and its reservation is released.
+        void vanish(String id) {
+            inventory.removeIf(info -> info.nodeId().or("").equals(id));
+            reservations.remove(nodeId(id).unwrap());
+        }
+
+        @Override
+        public Map<NodeId, AetherValue.CapacityReservationPhase> allocatedNodes(String role, SourceName source) {
+            return reservations.entrySet()
+                               .stream()
+                               .filter(entry -> !role.isEmpty() && entry.getKey().id().startsWith(source.value() + "-" + role + "-"))
+                               .collect(java.util.stream.Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
         }
 
         /// Hold every listing (and therefore the pass that issued it) until the returned promise is
@@ -1404,6 +1644,10 @@ class ClusterTopologyManagerWorkerReconcileTest {
             var info = instanceFor(spec.context());
 
             inventory.add(info);
+            spec.context().nodeId().onPresent(id -> {
+                calls.add("create " + id);
+                reservations.put(nodeId(id).unwrap(), AetherValue.CapacityReservationPhase.OBSERVED);
+            });
 
             return Promise.success(info);
         }
@@ -1428,7 +1672,9 @@ class ClusterTopologyManagerWorkerReconcileTest {
         }
 
         private List<InstanceInfo> matching(Map<String, String> tagFilter) {
-            return inventory.stream().filter(info -> matchesAll(info, tagFilter)).toList();
+            return listingEmpty
+                   ? List.of()
+                   : inventory.stream().filter(info -> matchesAll(info, tagFilter)).toList();
         }
 
         private static boolean matchesAll(InstanceInfo info, Map<String, String> tagFilter) {
@@ -1439,8 +1685,13 @@ class ClusterTopologyManagerWorkerReconcileTest {
 
         @Override
         public Promise<Unit> terminateNode(NodeId nodeId) {
+            if (terminationFails) {
+                return org.pragmatica.lang.utils.Causes.cause("provider refused the termination").promise();
+            }
+
             terminated.add(nodeId.id());
-            inventory.removeIf(info -> info.nodeId().or("").equals(nodeId.id()));
+            calls.add("terminate " + nodeId.id());
+            vanish(nodeId.id());
 
             return Promise.success(unit());
         }
