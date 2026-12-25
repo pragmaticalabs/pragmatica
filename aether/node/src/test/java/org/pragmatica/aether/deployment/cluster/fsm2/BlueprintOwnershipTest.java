@@ -539,6 +539,21 @@ class BlueprintOwnershipTest {
                   .isEqualTo(Option.some(ORDERS.version()));
     }
 
+    // Red when: a version whose apply completed leaves the target with the version it replaced, because both declare the same slice version.
+    @Test
+    void completedApply_ofAVersionThatDeclaresTheRunningSliceVersion_takesTheTargetOver() {
+        var h = running();
+
+        assertOwner(h, V1);
+        deploy(h, V2, "attempt-2", ORDERS);
+        runs(h, V2, ORDERS);
+        assertThat(((DeploymentOutcomeValue) h.store.get(new DeploymentOutcomeKey(blueprintId(V2))).unwrap()).status()).as("control: the apply of 2.0.0 completed")
+                  .isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
+        assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
+        assertThat(target(h).flatMap(SliceTargetValue::owningBlueprint)).as("the owner is the version whose apply completed")
+                  .isEqualTo(Option.some(blueprintId(V2)));
+    }
+
     // Red when: a published version that declares another version of the slice and has no apply keeps the target of a deleted one.
     @Test
     void orphanTarget_besideARegisteredVersionThatDeclaresAnotherSliceVersion_isRemoved() {
