@@ -41,7 +41,7 @@ public class CstAnonymousTemplateRule implements CstLintRule {
                 continue;
             }
 
-            if (CauseHierarchies.leadingStringLiteral(call.args().getFirst().raw()).isEmpty()) {
+            if (MapperSafety.leadingStringLiteral(call.args().getFirst().raw()).isEmpty()) {
                 continue;
             }
 

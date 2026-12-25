@@ -54,6 +54,7 @@ import org.pragmatica.dht.DeparturePushReport;
 import org.pragmatica.dht.DepartureWindow;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.utils.Time;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.testing.Pause;
 import org.pragmatica.utility.warning.OperatorWarningSink;
@@ -224,7 +225,7 @@ class DrainAssemblyTriggerWiringTest {
         Mockito.verify(fixture.rebalancer, Mockito.timeout(5000)).pushOnDeparture(window.capture(), any(), any(), any());
         drain.coreAbsenceDetector().stop();
 
-        return TimeUnit.NANOSECONDS.toMillis(window.getValue().deadlineNanos() - System.nanoTime());
+        return TimeUnit.NANOSECONDS.toMillis(window.getValue().deadlineNanos() - Time.nanos());
     }
 
     /// The fence flag is raised before the listener runs, so the drain's own answer is what shows that the core absence arrived.

@@ -156,7 +156,8 @@ public sealed interface SliceRuntimeAssembly {
                                                Option.some(nodeCodec),
                                                resourceProviderSetup.secretResolver(),
                                                sliceClassLoader -> SliceScopedResourceProvider.sliceScopedResourceProvider(sliceClassLoader,
-                                                                                                                           resourceProviderSetup.facade()),
+                                                                                                                           resourceProviderSetup.facade(),
+                                                                                                                           resourceProviderSetup.spiProvider()),
                                                in.configFeed()
                                                // #773: the node is the only place that can see BOTH
                                                // the resource SPI and the slice loader, so the

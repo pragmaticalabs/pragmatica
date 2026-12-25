@@ -38,7 +38,6 @@ import static org.junit.jupiter.api.Assertions.fail;
 /// came from, what the run examined, formatted and skipped, and which roots fail. Every fixture is a temp directory
 /// with its own `.git` marker, so no repository config leaks in; `user.home` is redirected for the same reason.
 class RootResolverTest {
-    private static final String ARCH_02 = "JBCT-ARCH-02";
     private static final String RET_03 = "JBCT-RET-03";
     private static final String NAM_07 = "JBCT-NAM-07";
     private static final String BOTH = """
@@ -148,7 +147,7 @@ class RootResolverTest {
         assertEquals(2, plan.roots().size());
         assertEquals(JbctMode.BUSINESS, rootOf(plan, business.resolve("src/main/java")).mode());
         assertEquals(JbctMode.INFRASTRUCTURE, rootOf(plan, infrastructure.resolve("src/main/java")).mode());
-        assertEquals(Set.of(ARCH_02, RET_03, NAM_07), reported(result, businessFile));
+        assertEquals(Set.of(RET_03, NAM_07), reported(result, businessFile));
         assertEquals(Set.of(RET_03), reported(result, infrastructureFile));
     }
 
@@ -170,7 +169,7 @@ class RootResolverTest {
         var result = performed(handBuilt);
 
         assertEquals(1, result.files().size());
-        assertEquals(Set.of(ARCH_02, RET_03, NAM_07), reported(result, shared));
+        assertEquals(Set.of(RET_03, NAM_07), reported(result, shared));
     }
 
     private static ResolvedRoot holding(ResolvedRoot root, Path file) {
@@ -258,7 +257,7 @@ class RootResolverTest {
     }
 
     @Test
-    void resolve_nestedDeclaredRoots_theDeepestOwnsTheFile_andIdenticalRootsAreOne() throws IOException {
+    void resolve_nestedDeclaredRoots_theDeepestOwnsTheFile_andIdenticalRootsAreOneMainRoot() throws IOException {
         var outer = Files.createDirectories(temp.resolve("outer"));
         var inner = Files.createDirectories(temp.resolve("outer/inner"));
 
@@ -270,7 +269,8 @@ class RootResolverTest {
         assertEquals(List.of(outer.resolve("A.java")), rootOf(nested, outer).files());
         assertEquals(List.of(inner.resolve("B.java")), rootOf(nested, inner).files());
         assertEquals(1, identical.roots().size());
-        assertTrue(identical.roots().getFirst().testRoot());
+        // a directory declared as main and test root is judged as main, so no rule skips it
+        assertFalse(identical.roots().getFirst().testRoot());
     }
 
     @Test

@@ -334,6 +334,25 @@ class TopicConfigTest {
                         });
     }
 
+    /// #3943: `health` belongs to the resource provider, which reads it from the same section. A misspelling of it is an
+    /// unknown key like any other.
+    @Test
+    void tomlBinding_acceptsHealthKey_refusesItsMisspelling() {
+        serviceFrom("""
+                    [orders]
+                    topic_name = "order-events"
+                    health = "warn"
+                    """).config("orders", TopicConfig.class)
+                        .onFailure(cause -> fail(cause.message()));
+        serviceFrom("""
+                    [orders]
+                    topic_name = "order-events"
+                    healht = "warn"
+                    """).config("orders", TopicConfig.class)
+                        .onSuccess(_ -> fail("healht must be refused as an unknown key"))
+                        .onFailure(cause -> assertThat(cause).isInstanceOf(ConfigError.UnknownKey.class));
+    }
+
     /// A nonsense/typo key is rejected naming the nearest of [TopicConfig]'s known component names
     /// (Levenshtein distance 1 from `partitions`) — proves the suggestion is computed, not just a
     /// fixed "unknown key" message.

@@ -334,6 +334,8 @@ final class BackupFixtures {
                                                                                              Option.none(),
                                                                                              1,
                                                                                              7L)),
+                       new Fixture(AetherKey.Streams.DeclaredLossKey.declaredLossKey(uid, 2, epoch).unwrap(),
+                                   AetherValue.Streams.DeclaredLossValue.declaredLossValue(9L, Set.of(storage))),
                        new Fixture(AetherKey.Streams.CursorKey.cursorKey(uid, group, 2).unwrap(),
                                    AetherValue.Streams.CursorValue.cursorValue(10L, epoch, 3L, 1_000L, 4L)),
                        new Fixture(AetherKey.Streams.ConsumerGroupKey.consumerGroupKey(uid, group),

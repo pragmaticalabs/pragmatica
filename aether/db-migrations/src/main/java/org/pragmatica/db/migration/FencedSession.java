@@ -63,9 +63,4 @@ record FencedSession(SqlConnector session, MigrationFence fence) implements SqlC
     public DatabaseType databaseType() {
         return session.databaseType();
     }
-
-    @Override
-    public Promise<Boolean> isHealthy() {
-        return session.isHealthy();
-    }
 }

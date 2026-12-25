@@ -327,7 +327,8 @@ No authentication required.
     {"name": "consensus", "status": "UP", "detail": "Cluster active"},
     {"name": "routes", "status": "UP", "detail": "Route sync received"},
     {"name": "quorum", "status": "UP", "detail": "Reachable core members: 3 / required: 2"},
-    {"name": "dht-admission", "status": "UP", "detail": "No DHT-backed storage instance awaiting its encryption-marker check"}
+    {"name": "dht-admission", "status": "UP", "detail": "No DHT-backed storage instance awaiting its encryption-marker check"},
+    {"name": "resources", "status": "DEGRADED", "detail": "database.audit (SqlConnector, warn): UNHEALTHY since 2026-12-25T09:14:07Z"}
   ]
 }
 ```
@@ -342,6 +343,19 @@ Components checked:
   encryption-marker check? DOWN names the instances still pending (`#1052`). The check retries while
   the DHT cannot answer, for example while the ring is still converging after a join. The node stays
   `JOINING` until it completes, so the overall status is DOWN (503) for as long as this is DOWN.
+- **resources** — Do the resources that slices on this node have open still answer (`#3943`)? The detail lists each one:
+  section, type, `required` or `warn`, state (`PENDING`, `NOT_CHECKED`, `HEALTHY`, `UNHEALTHY`) and since when. A resource is
+  UNHEALTHY after three failed checks in a row, 10 s apart, and HEALTHY again after one good answer.
+  A pool that several sections share is listed once, and keeps the section it was first seen with, here and in the warning.
+  - `UP` — no resource is unhealthy.
+  - `DEGRADED` — only resources marked `warn` (the default) are unhealthy. The overall status stays UP and the answer stays 200.
+  - `DOWN` — a resource whose section says `health = "required"` is unhealthy. The overall status is DOWN (503) until it is
+    healthy again or no slice uses it any more.
+
+  The component changes this answer only: the node's cluster state, placement and `/health/live` do not depend on it. The
+  cause of a failure is not shown here, because the probe needs no authentication and a cause can name hosts and users; the
+  node's log has it in full, and the `resource-unhealthy` event its client text (for a PostgreSQL server refusal the severity and SQLSTATE with the async driver and `Database connection failed` with a JDBC connector, for any other exception a fixed text). How to set the key, and why `required` is not the default:
+  [Health Check](../slice-developers/resource-reference.md#health-check-health).
 
 ### GET /health/ready/{id}
 
@@ -617,6 +631,8 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `consensus-restore-recovered` (INFO — the recovery: the node restored a readable snapshot; published only after a published `consensus-restore-refused` for the same `subject`)
 - `consensus-quorum-incomplete` (WARNING — a node waits to start consensus because fewer core peers than a quorum have completed their handshake with it; it casts no ballot until a quorum has handshaken and agrees on every label the cluster requires to agree, and waits without a deadline; raised once per wait episode, after the join wait bound; `subject` is the waiting node, the message names the core peers not yet handshaken; issue #3525)
 - `consensus-quorum-complete` (INFO — the recovery, same subject: the wait ended because a quorum of the core has handshaken and agrees on every required label; published only after a published `consensus-quorum-incomplete` for the same `subject`)
+- `resource-unhealthy` (WARNING — a resource that slices on this node have open, for example a database, failed three checks in a row; the message names its type, its section, the slices that use it and the cause's client text (for a PostgreSQL server refusal the severity and SQLSTATE with the async driver and `Database connection failed` with a JDBC connector, for any other exception a fixed text; the node's log has the full cause); `subject` is the node and the section, `<node>/<section>`; `/health/ready` answers 503 only if the section says `health = "required"`)
+- `resource-healthy` (INFO — the recovery, same subject: no resource of the section is unhealthy on this node any more; the last one answered a check or was released by the slices that used it, and the message says which)
 - `observer-consensus-lagging` (WARNING — an observer, a node outside the voter roster such as an auto-heal replacement still joining, stopped applying consensus decisions while it catches up or after it lost sight of the quorum; it is not a voter, so this is not a quorum loss and no `QUORUM_LOST` is raised; routing on that node is quiesced until it observes again; `subject` is the node, issue #2306)
 - `observer-consensus-resumed` (INFO — the recovery: the observer applies committed decisions again, or left the lagging state by being promoted to a voter, removed from the cluster or shut down (the message says which); published only after a published `observer-consensus-lagging` for the same `subject`, so an observer that never lagged shows none)
 - `core-voter-syncing-stuck` (WARNING — raised by the leader, once per episode: a core voter stayed in one SYNCING episode for the stuck bound (5 minutes, a guess, not measured) while this leader led without interruption, its own consensus was active and the voter's reports kept arriving; it now counts as failed for the core voter reconciler: at most one such voter at a time, only while no voter has other failure evidence, replaced only by an admitted READY candidate, one seat per settled roster change; with no candidate nothing is removed; `subject` is the voter, the message names the elapsed time; recovery action: none when a candidate exists, otherwise restart or replace the voter or add core capacity; issue #2136)
