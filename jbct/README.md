@@ -215,6 +215,44 @@ annotations is one anchor.
 
 Every structure rule prints a coverage line per run, `JBCT-TREE-01: judged K of N file(s)` (`0 of N` included).
 
+### I/O placement rules
+
+I/O code is a file in an `io` package (an `io` segment below `basePackage`), or the signature and body of a static
+factory of a step interface nested in a use case, the rung before the step moves to `io/`. These rules run in
+`business` mode at WARNING, in main roots, on files under `basePackage`; test roots are not judged. A use case is a
+type carrying an anchor, or one with the use-case shape.
+
+- `JBCT-IO-01`: a reference to an I/O type occurs only in I/O code. The list: `java.io`, `java.nio` (not
+  `java.nio.charset`), `java.net`, `java.sql`, `javax.net`, Spring, `jakarta.persistence`/`ws`/`servlet`,
+  `javax.persistence`/`servlet`, Jackson, jOOQ, Hibernate, Reactor, Micrometer and `org.pragmatica.aether.resource`.
+  The reference is judged, not the import, in any position (type, annotation, call, constant, class literal, method
+  reference); comments, literals, member names and names the file declares itself are not references. An on-demand
+  import of a listed package is flagged, unless every top-level type suppresses the rule.
+- `JBCT-IO-02`: `lift(...)` occurs only in I/O code. It goes by name, so a domain method called `lift`
+  (`ban.lift(account)`) is flagged too, as it is by `JBCT-ARCH-02`.
+- `JBCT-IO-03`: a method of I/O code composes no steps. It is flagged when the chain it returns has a second step:
+  another `lift` or a call on an injected dependency after a `flatMap`, `andThen` or `flatMapWith`, or a fork-join.
+  One operation is a leaf, with its transforms and with the parsing of its own raw result
+  (`lift(..).flatMap(this::parse)`). A record component, field or factory parameter typed as data (primitive, array,
+  JDK value type, container, `Option`) is not a dependency. Beyond the `java.lang`, common `java.time`, `java.math` and
+  collection names, a JDK type counts as data only where the file imports it or writes it qualified.
+- `JBCT-IO-04`: a use case or value object names an `io` type but never calls its factories: no static call,
+  constructor or method reference on it.
+
+The four run at WARNING and rise to ERROR once the examples are clean. `JBCT-MIX-01` and `JBCT-ARCH-02` keep running
+until then, so one place may carry both an old and a new finding; `JBCT-IO-01` and `JBCT-IO-02` replace them at that
+step.
+
+**Known limits.** The rules are syntax-only. `JBCT-IO-03` does not flag what syntax cannot tell: a step behind
+`this::helper`, an unqualified or static call, a call on the value flowing through the chain or on a local, a
+zero-argument call in a later step, or a stream pipeline. It reads the last statement only: a composition returned from
+an early `if` or inside a `switch` arm is not flagged. A held codec, mapper or project value object counts as a
+dependency, so a later step calling it is flagged. `JBCT-IO-01` does not judge a statically imported name that the file
+also declares (as a method for a call, as a variable otherwise), nor a qualified name without a capitalised type
+segment. `JBCT-IO-04` does not see a type bound by an on-demand import, a
+static on-demand import, or a call with explicit type arguments. `JBCT-IO-03` takes a project type of the same package
+named like a common one (`Path`, `Period`, `Currency`) as data.
+
 ### Architecture / layering rules
 
 The layering rules (`JBCT-ARCH-01` to `JBCT-ARCH-03`, `JBCT-MIX-01`) classify each file's package into a **layer**

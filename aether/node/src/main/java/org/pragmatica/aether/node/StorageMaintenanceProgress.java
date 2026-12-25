@@ -6,6 +6,7 @@ package org.pragmatica.aether.node;
 
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.utility.warning.OperatorWarnings;
 
 
 /// #800: what the storage maintenance tick has done on this node, so a wedged or failing maintenance no longer looks the same
@@ -52,8 +53,9 @@ public record StorageMaintenanceProgress(long lastRunMs,
                                               collected + collection.or(0));
     }
 
+    /// The status response carries this text, so it is the cause's client text; a differing full message is logged, not sent.
     private static Option<String> failureOf(Result<Integer> pass) {
-        return pass.fold(cause -> Option.some(cause.message()),
+        return pass.fold(cause -> Option.some(OperatorWarnings.recordedText(cause)),
                          _ -> Option.none());
     }
 }
