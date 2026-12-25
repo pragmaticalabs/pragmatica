@@ -29,7 +29,6 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Currency;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -113,7 +112,7 @@ public class ValueObjectModule extends SimpleModule {
                                                         Instant.class,
                                                         UUID.class,
                                                         LocalDate.class,
-                                                        Currency.class);
+                                                        java.util.Currency.class);
 
     private static final List<String> JACKSON_ANNOTATION_PACKAGES = List.of("com.fasterxml.jackson.annotation.",
                                                                             "com.fasterxml.jackson.databind.annotation.",
