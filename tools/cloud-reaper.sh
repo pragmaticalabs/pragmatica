@@ -87,6 +87,11 @@ PROTECTED BY DEFAULT (both label keys: aether-cluster and aether-chaos-cluster)
 
 ENVIRONMENT
     HCLOUD_TOKEN       Required. Hetzner Cloud API token.
+    AETHER_REAPER_SETTLE_S
+                       Deletions are asynchronous: for this many seconds after them the reaper lists
+                       again while anything selected is still there (default 60; 0 lists once).
+    AETHER_REAPER_POLL_S
+                       Seconds between those listings (default 5).
 
 EXAMPLES
     cloud-reaper.sh                          # dry-run, list aether-* resources of every cluster
@@ -96,13 +101,14 @@ EXAMPLES
     cloud-reaper.sh --destroy --force        # CI: nuke all aether resources
 
 EXIT CODES
-    0  — --destroy: a listing taken after the deletions (the first one if nothing was selected) shows
-         no selected resource; with --cluster <name>, nothing of the five kinds labelled for it is
-         left. Unlabelled resources left alone are counted in the last line and do not change the code.
+    0  — --destroy: the last listing taken after the deletions (the first one if nothing was selected)
+         shows no selected resource; with --cluster <name>, nothing of the five kinds labelled for it
+         is left. A deletion that failed earlier does not change this. Unlabelled resources left alone
+         are counted in the last line and do not change the code.
          Dry run: the listings succeeded; resources may exist.
     1  — usage / setup error, --cluster naming a protected or excluded cluster, unlabelled deletion
          not confirmed, or a listing failed before any deletion (nothing deleted)
-    2  — a deletion failed, resources are still listed afterwards, or a listing failed after the
+    2  — resources are still listed when AETHER_REAPER_SETTLE_S ends, or a listing failed after the
          deletions (resources may remain)
 
 An API call succeeds only if curl exits 0 and the status is 2xx; a listing also has to contain its array
@@ -204,6 +210,11 @@ for dep in curl jq; do
         exit 1
     fi
 done
+
+SETTLE_S="${AETHER_REAPER_SETTLE_S:-60}"
+POLL_S="${AETHER_REAPER_POLL_S:-5}"
+case "$SETTLE_S" in *[!0-9]*) log_err "AETHER_REAPER_SETTLE_S: not a number of seconds: '${SETTLE_S}'"; exit 1 ;; esac
+case "$POLL_S" in *[!0-9]*) log_err "AETHER_REAPER_POLL_S: not a number of seconds: '${POLL_S}'"; exit 1 ;; esac
 
 if [ -z "${HCLOUD_TOKEN:-}" ]; then
     log_err "HCLOUD_TOKEN is not set."
@@ -456,6 +467,13 @@ report_left_alone() {
 # Destroy paths
 # ---------------------------------------------------------------------------
 FAILURES=0
+# " <kind>:<id> " per resource whose deletion failed in the latest attempt on it.
+FAILED=" "
+
+note_failure() {  # <kind> <id>
+    FAILURES=$((FAILURES + 1))
+    FAILED="${FAILED}$1:$2 "
+}
 
 destroy_server() {
     local id="$1" name="$2"
@@ -464,7 +482,7 @@ destroy_server() {
         log_ok "server ${id} deleted"
     else
         log_err "server ${id} delete failed"
-        FAILURES=$((FAILURES + 1))
+        note_failure server "$id"
     fi
 }
 
@@ -482,7 +500,7 @@ destroy_floating_ip() {
         log_step "unassign floating_ip ${id} (${name}) from server ${server_id}"
         if ! hcloud_post "/floating_ips/${id}/actions/unassign"; then
             log_err "floating_ip ${id} unassign failed"
-            FAILURES=$((FAILURES + 1))
+            note_failure floating_ip "$id"
             return
         fi
     fi
@@ -492,7 +510,7 @@ destroy_floating_ip() {
         log_ok "floating_ip ${id} deleted"
     else
         log_err "floating_ip ${id} delete failed"
-        FAILURES=$((FAILURES + 1))
+        note_failure floating_ip "$id"
     fi
 }
 
@@ -520,7 +538,7 @@ destroy_firewall() {
         ]}')
         if ! hcloud_post "/firewalls/${id}/actions/remove_from_resources" "$payload"; then
             log_err "firewall ${id} detach failed"
-            FAILURES=$((FAILURES + 1))
+            note_failure firewall "$id"
             return
         fi
     fi
@@ -530,7 +548,7 @@ destroy_firewall() {
         log_ok "firewall ${id} deleted"
     else
         log_err "firewall ${id} delete failed"
-        FAILURES=$((FAILURES + 1))
+        note_failure firewall "$id"
     fi
 }
 
@@ -541,7 +559,7 @@ destroy_network() {
         log_ok "network ${id} deleted"
     else
         log_err "network ${id} delete failed"
-        FAILURES=$((FAILURES + 1))
+        note_failure network "$id"
     fi
 }
 
@@ -552,7 +570,7 @@ destroy_ssh_key() {
         log_ok "ssh_key ${id} deleted"
     else
         log_err "ssh_key ${id} delete failed"
-        FAILURES=$((FAILURES + 1))
+        note_failure ssh_key "$id"
     fi
 }
 
@@ -563,6 +581,27 @@ iterate_lines() {
         [ -z "$id" ] && continue
         "$handler" "$id" "$name"
     done <<< "$lines"
+}
+
+# repeat_in <retry-set> <kind> <lines> <handler> — handler for each listed resource in the set.
+repeat_in() {
+    local retry="$1" kind="$2" lines="$3" handler="$4"
+    [ -z "$lines" ] && return 0
+    while IFS=$'\t' read -r id name _cluster; do
+        case "$retry" in *" ${kind}:${id} "*) "$handler" "$id" "$name" ;; esac
+    done <<< "$lines"
+}
+
+# Repeats the deletions that failed, for what the latest listing still shows. A DELETE that was accepted
+# is not sent again: its resource only has to disappear.
+repeat_failed() {
+    local retry="$FAILED"
+    FAILED=" "
+    repeat_in "$retry" server      "$SERVER_LINES" destroy_server
+    repeat_in "$retry" floating_ip "$FIP_LINES"    destroy_floating_ip
+    repeat_in "$retry" firewall    "$FW_LINES"     destroy_firewall
+    repeat_in "$retry" network     "$NET_LINES"    destroy_network
+    repeat_in "$retry" ssh_key     "$KEY_LINES"    destroy_ssh_key
 }
 
 # ---------------------------------------------------------------------------
@@ -645,19 +684,28 @@ iterate_lines "$NET_LINES"    destroy_network
 iterate_lines "$KEY_LINES"    destroy_ssh_key
 
 # ---------- post-destruction verification ----------
+# Deletions are asynchronous at the cloud, so one listing is not enough (#4604): list until nothing
+# selected is left or SETTLE_S has passed. The last listing decides.
 echo
 log_step "post-destruction verification"
-if ! inventory; then
-    log_err "incomplete cleanup: listing failed after the deletions (${FAILURES} delete failure(s)); resources may remain"
-    exit 2
-fi
+DEADLINE=$((SECONDS + 10#$SETTLE_S))
+while :; do
+    if ! inventory; then
+        log_err "incomplete cleanup: listing failed after the deletions (${FAILURES} delete failure(s)); resources may remain"
+        exit 2
+    fi
+    REMAINING=$((SERVER_COUNT + FIP_COUNT + FW_COUNT + NET_COUNT + KEY_COUNT))
+    [ "$REMAINING" -eq 0 ] && break
+    [ "$SECONDS" -ge "$DEADLINE" ] && break
+    log_info "${REMAINING} resource(s) still listed; listing again in ${POLL_S}s"
+    sleep "$POLL_S"
+    repeat_failed
+done
 print_inventory "after destroy"
 
-REMAINING=$((SERVER_COUNT + FIP_COUNT + FW_COUNT + NET_COUNT + KEY_COUNT))
-
 echo
-if [ "$FAILURES" -gt 0 ] || [ "$REMAINING" -gt 0 ]; then
-    log_err "incomplete cleanup: ${FAILURES} failure(s), ${REMAINING} resource(s) still present"
+if [ "$REMAINING" -gt 0 ]; then
+    log_err "incomplete cleanup: ${REMAINING} resource(s) still present after ${SETTLE_S}s, ${FAILURES} delete failure(s)"
     report_left_alone
     exit 2
 fi

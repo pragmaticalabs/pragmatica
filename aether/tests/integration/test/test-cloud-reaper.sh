@@ -11,6 +11,12 @@
 # `meta.pagination`, `twodocs` two listings in one body, `badrow` a row that is no object; `redirect` is the
 # normal answer with status 302; `aborted` is the normal answer and status with curl exit 18.
 #
+# Asynchronous deletions (C-4604-SETTLE), each counted in listings taken after the first DELETE:
+#   K_GONE_AT=N     a DELETE is accepted, and the resource stays listed until the Nth listing
+#   K_REFUSE_ONCE   the first call matching this is refused and has no effect
+#   K_FAULT_FROM=N  K_FAULT applies from the Nth listing on
+# A listing is counted on the GET of the first selector (`aether-cluster=`) for servers, the first kind read.
+#
 # Account "two clusters and leftovers":
 #   server  1  aether-cluster=a, aether-node-id     server 2  aether-cluster=b, aether-node-id
 #   server  3  aether-node-id only (unlabelled)     ssh_key 4 aether-cluster=a
@@ -44,8 +50,25 @@ path="${url#*/v1/}"
 echo "${method} ${path}" >> "$K_LOG"
 res="${path%%\?*}"; res="${res%%/*}"
 fault=""
-if [ -n "${K_FAULT:-}" ] && [[ "${method} ${path}" =~ ${K_FAULT_ON:-.} ]]; then
+listing=0
+[ -f "${K_LOG}.listing" ] && listing=$(cat "${K_LOG}.listing")
+if [[ "${method} ${path}" == "GET servers?label_selector=aether-cluster%3D"* ]] && grep -q '^DELETE ' "$K_LOG"; then
+    listing=$((listing + 1))
+    echo "$listing" > "${K_LOG}.listing"
+fi
+if [ -n "${K_GONE_AT:-}" ] && [ "$listing" -ge "$K_GONE_AT" ] && [ -f "${K_LOG}.pending" ]; then
+    while read -r r i; do
+        jq --arg r "$r" --argjson id "$i" '.[$r] = [ (.[$r] // [])[] | select(.id != $id) ]' "$K_WORLD" > "$K_WORLD.n" \
+            && mv "$K_WORLD.n" "$K_WORLD"
+    done < "${K_LOG}.pending"
+    rm -f "${K_LOG}.pending"
+fi
+if [ -n "${K_FAULT:-}" ] && [[ "${method} ${path}" =~ ${K_FAULT_ON:-.} ]] && [ "$listing" -ge "${K_FAULT_FROM:-0}" ]; then
     if [ -z "${K_FAULT_AFTER_DELETE:-}" ] || grep -q '^DELETE ' "$K_LOG"; then fault="$K_FAULT"; fi
+fi
+if [ -n "${K_REFUSE_ONCE:-}" ] && [[ "${method} ${path}" =~ $K_REFUSE_ONCE ]] && [ ! -e "${K_LOG}.refused" ]; then
+    : > "${K_LOG}.refused"
+    fault=refused
 fi
 case "$fault" in
     refused) : > "$out"; printf 000; exit 7 ;;
@@ -84,8 +107,12 @@ case "${method} ${path}" in
            "$K_WORLD" > "$out" ;;
     "DELETE "*)
         id="${path##*/}"
-        jq --arg r "$res" --argjson id "$id" '.[$r] = [ (.[$r] // [])[] | select(.id != $id) ]' "$K_WORLD" > "$K_WORLD.n" \
-            && mv "$K_WORLD.n" "$K_WORLD"
+        if [ -n "${K_GONE_AT:-}" ]; then
+            echo "$res $id" >> "${K_LOG}.pending"
+        else
+            jq --arg r "$res" --argjson id "$id" '.[$r] = [ (.[$r] // [])[] | select(.id != $id) ]' "$K_WORLD" > "$K_WORLD.n" \
+                && mv "$K_WORLD.n" "$K_WORLD"
+        fi
         : > "$out"; answer 204 ;;
     *) printf '{}' > "$out" ;;
 esac
@@ -108,7 +135,9 @@ reap() {
     shift 2
     printf '%s' "$world" > "${WORK}/world.json"
     : > "${WORK}/calls"
+    rm -f "${WORK}/calls.listing" "${WORK}/calls.pending" "${WORK}/calls.refused"
     printf '%s' "$input" | ( export PATH="${WORK}/bin:$PATH" K_LOG="${WORK}/calls" K_WORLD="${WORK}/world.json" \
+        AETHER_REAPER_SETTLE_S="${SETTLE_S:-0}" AETHER_REAPER_POLL_S=0 \
         HCLOUD_TOKEN=stub-not-a-token; /bin/bash "$REAPER" "$@" > "${WORK}/out" 2>&1 )
     RC=$?
     DELETED=$(sed -n 's/^DELETE [a-z_]*\/\([0-9]*\)$/\1/p' "${WORK}/calls" | sort -n | tr '\n' ',')
@@ -234,12 +263,14 @@ for mode in refused html aborted; do
     else fail "F4 '${mode}': rc=${RC} deleted=${DELETED}; $(shown)"; fi
 done
 
+# `refused` never reaches the account; `aborted` and `redirect` delete and then answer badly.
 for mode in refused aborted redirect; do
     fault "$mode" '^DELETE servers/'
     reap "$TWO_CLUSTERS" "" --cluster a --destroy --force
     clear_fault
-    if is 2 "1,4," && said "server 1 delete failed" && ! said "server 1 deleted"; then
-        ok "F5 DELETE '${mode}' is a failed deletion"
+    want=0; [ "$mode" = refused ] && want=2
+    if [ "$RC" = "$want" ] && said "server 1 delete failed" && ! said "server 1 deleted"; then
+        ok "F5 DELETE '${mode}' is a failed deletion; the listing decides: exit ${want}"
     else fail "F5 '${mode}': rc=${RC} deleted=${DELETED}; $(shown)"; fi
 done
 
@@ -303,6 +334,51 @@ reap '{"servers":[{"id":6,"name":"other","labels":{"aether-cluster":"1.0","aethe
      "" --cluster 1.0 --exclude-cluster 1 --destroy --force
 if is 0 "6,"; then ok "R20 excluded names are compared as text: excluding 1 does not protect cluster 1.0"
 else fail "R20 rc=${RC} deleted=${DELETED}; $(shown)"; fi
+
+# Deletions are asynchronous: the reaper lists again until nothing selected is left or the bound ends
+# (C-4604-SETTLE). `deletes <path>` counts the DELETE calls sent for it.
+deletes()  { grep -c "^DELETE $1\$" "${WORK}/calls"; }
+listings() { cat "${WORK}/calls.listing" 2>/dev/null || echo 0; }
+
+export K_GONE_AT=3
+SETTLE_S=30 reap "$TWO_CLUSTERS" "" --cluster a --destroy --force
+unset K_GONE_AT
+if is 0 "1,4," && [ "$(listings)" = 3 ] && [ "$(deletes servers/1)" = 1 ]; then
+    ok "S1 gone at the third listing: exit 0, and an accepted DELETE is not repeated"
+else fail "S1 rc=${RC} deleted=${DELETED} listings=$(listings); $(shown)"; fi
+
+export K_REFUSE_ONCE='^DELETE firewalls/9$'
+SETTLE_S=30 reap "$ATTACHED" "" --cluster a --destroy --force
+unset K_REFUSE_ONCE
+if [ "$RC" = 0 ] && [ "$(deletes firewalls/9)" = 2 ] && [ "$(deletes floating_ips/8)" = 1 ] && claimed_clean; then
+    ok "S2 a firewall delete refused once is repeated, then deleted: exit 0"
+else fail "S2 rc=${RC} deleted=${DELETED}; $(shown)"; fi
+
+export K_GONE_AT=1000000
+SETTLE_S=4 reap "$TWO_CLUSTERS" "" --cluster a --destroy --force
+unset K_GONE_AT
+if is 2 "1,4," && [ "$(listings)" -gt 1 ] && said "still present" && ! claimed_clean; then
+    ok "S3 still listed when the bound ends: exit 2, never clean"
+else fail "S3 rc=${RC} deleted=${DELETED} listings=$(listings); $(shown)"; fi
+
+export K_GONE_AT=3 K_FAULT_FROM=2
+fault refused "$LIST" 1
+SETTLE_S=30 reap "$TWO_CLUSTERS" "" --cluster a --destroy --force
+clear_fault
+unset K_GONE_AT K_FAULT_FROM
+if is 2 "1,4," && [ "$(listings)" = 2 ] && ! claimed_clean; then
+    ok "S4 a listing that fails while listing again: exit 2 at once, never clean"
+else fail "S4 rc=${RC} deleted=${DELETED} listings=$(listings); $(shown)"; fi
+
+for bad in AETHER_REAPER_SETTLE_S AETHER_REAPER_POLL_S; do
+    : > "${WORK}/calls"
+    ( export PATH="${WORK}/bin:$PATH" K_LOG="${WORK}/calls" K_WORLD="${WORK}/world.json" HCLOUD_TOKEN=stub-not-a-token \
+          "${bad}=1m"; /bin/bash "$REAPER" --cluster a --destroy --force > "${WORK}/out" 2>&1 )
+    RC=$?
+    if [ "$RC" = 1 ] && [ ! -s "${WORK}/calls" ] && said "$bad"; then
+        ok "S5 ${bad} that is not a number of seconds is refused before any API call"
+    else fail "S5 ${bad}: rc=${RC}; $(shown)"; fi
+done
 
 # A filter that fails leaves an empty listing behind, which must not read as an empty account.
 # break_tool <tool> <text> — until mend_tool, calls of <tool> with <text> among the arguments exit 2.
