@@ -12,8 +12,10 @@ import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.utils.Causes;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.deployment.node.machine.NodeHarness.ARTIFACT;
@@ -76,6 +78,27 @@ class NodeFsmLifecycleTest {
 
     @Nested
     class QuorumCycle {
+        /// Red when: a write the node gave up on (every attempt and every FAILED cycle lost) is left alone after the next quorum
+        /// entry, so the slice waits for the leader although its goal still asks (#2220).
+        @Test
+        @DisplayName("#2220: a write given up while consensus answered nothing is driven again at the next quorum entry")
+        void aWriteGivenUp_isDrivenAgainAtTheNextEntry() {
+            var h = new NodeHarness();
+
+            h.writeMode = NodeHarness.WriteMode.LOST;
+            h.establish().permit(ARTIFACT).goal(ARTIFACT, SliceGoal.LOADED, G1);
+            h.advance((h.timings.failedCycles() + 1L) * (h.timings.writeAttempts() * h.timings.writeAttemptMs() + h.timings.failedRetryMs()));
+            h.clearEffects();
+            h.writeMode = NodeHarness.WriteMode.APPLY;
+            h.advance(h.timings.writeAttempts() * h.timings.writeAttemptMs());
+            assertThat(h.effectsOf(NodeFsmEffect.Submit.class)).as("control: the node gave up, nothing drives the write")
+                      .isEmpty();
+            assertThat(h.observed(ARTIFACT).isEmpty()).as("control: no attempt landed").isTrue();
+            h.feed(new NodeFsmInput.QuorumDisappeared());
+            h.establish();
+            assertThat(h.state(ARTIFACT)).isEqualTo(Option.some(SliceObservedState.LOADED));
+        }
+
         /// Red when: the in-flight key is not reconciled at entry (the resumed LOAD is not issued again, under incarnation 2),
         /// or a local step that ends under incarnation 1 is acted on although its token is the live one.
         @Test
@@ -249,6 +272,40 @@ class NodeFsmLifecycleTest {
             assertThat(h.effects).noneMatch(effect -> effect instanceof NodeFsmEffect.Metric metric
                                                     && metric.name().contains("stale_rows"));
             assertThat(h.observed(ARTIFACT).map(row -> row.version()).or(0L)).isEqualTo(5L);
+        }
+
+        /// Red when: a slice that left the store during the outage is not reported, or is written fatal (no retry, B-110).
+        @Test
+        @DisplayName("NT-47 B-110: a suspended slice gone from the store is a retryable FAILED after the quorum returns")
+        void nt47_sliceGoneFromTheStoreDuringTheOutage_isARetryableFailed() {
+            var h = activeWithServingSlice();
+
+            h.feed(new NodeFsmInput.QuorumDisappeared());
+            h.slicesInStore.remove(ARTIFACT);
+            h.establish();
+
+            var row = h.observed(ARTIFACT).or((SliceObservedValue) null);
+
+            assertThat(row.state()).isEqualTo(SliceObservedState.FAILED);
+            assertThat(row.fatal()).as("the artifact is not condemned").isFalse();
+            assertThat(row.failureReason().or("")).contains("reactivation after quorum restore");
+        }
+
+        /// Red when: a failed reactivation chain condemns the artifact, or writes no FAILED row.
+        @Test
+        @DisplayName("NT-47: a failed reactivation chain writes FAILED, not fatal")
+        void nt47_failedReactivationChain_isARetryableFailed() {
+            var h = activeWithServingSlice();
+
+            h.feed(new NodeFsmInput.QuorumDisappeared());
+            h.script(LocalStep.PUBLISH_ROUTES, LocalOutcome.failed(Causes.cause("route publication refused")));
+            h.establish();
+
+            var row = h.observed(ARTIFACT).or((SliceObservedValue) null);
+
+            assertThat(row.state()).isEqualTo(SliceObservedState.FAILED);
+            assertThat(row.fatal()).as("the artifact is not condemned").isFalse();
+            assertThat(row.failureReason().or("")).contains("route publication refused");
         }
     }
 

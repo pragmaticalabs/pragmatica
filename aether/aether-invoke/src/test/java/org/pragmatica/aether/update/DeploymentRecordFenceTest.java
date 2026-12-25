@@ -727,7 +727,7 @@ class DeploymentRecordFenceTest {
 
         commit(kvStore,
                List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
-                                                                 AppBlueprintValue.appBlueprintValue(blueprint))));
+                                                                 AppBlueprintValue.appBlueprintValue(blueprint, 1L))));
     }
 
     private void commitTarget(ArtifactBase base, Version version) {
