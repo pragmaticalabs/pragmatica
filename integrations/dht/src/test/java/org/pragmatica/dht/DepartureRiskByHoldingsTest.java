@@ -127,33 +127,17 @@ class DepartureRiskByHoldingsTest {
         assertThat(run.report().dataAtRisk()).isTrue();
     }
 
-    /// B, which gains the key, acked, and is told to leave while the exit probes it: the exit does not close on B, C is asked, and C
-    /// never answers. A, a replica before, refuses its page, so nothing holds the exit back.
+    /// B acked, and is told to leave while the exit probes it: the exit does not close on B, C is asked, and C never answers.
     @Test
     @Timeout(20)
     void holderStartsLeavingDuringTheExitProbe_exitDoesNotRelyOnIt() {
         var shape = shape("r-late-leaver");
         var leaving = new AtomicReference<Set<NodeId>>(Set.of());
-        var network = ScriptedNetwork.scripted((_, sent) -> lateLeaverReply(sent.target(), Reply.DRAINING_NACK));
+        var network = ScriptedNetwork.scripted((_, sent) -> sent.target().equals(PEER_B) ? Reply.ACK : Reply.DROP);
         network.probesAnswer(_ -> ackAndLeave(leaving, PEER_B));
         var run = push(shape.node(), network, leaving::get);
 
         assertThat(network.targets()).as("the next staying node is asked").contains(PEER_C);
-        assertThat(run.report().soleCopyAtRisk()).isEqualTo(1);
-    }
-
-    /// #4457: the same with A silent. Its page holds the exit until the attempts deadline, so B is probed only at the close and no time
-    /// is left to ask C. The key is reported at risk all the same.
-    @Test
-    @Timeout(20)
-    void formerReplicaSilent_holderStartsLeavingDuringTheClosingProbe_atRisk() {
-        var shape = shape("r-late-leaver-silent");
-        var leaving = new AtomicReference<Set<NodeId>>(Set.of());
-        var network = ScriptedNetwork.scripted((_, sent) -> lateLeaverReply(sent.target(), Reply.DROP));
-        network.probesAnswer(_ -> ackAndLeave(leaving, PEER_B));
-        var run = push(shape.node(), network, leaving::get);
-
-        assertThat(network.probes()).as("instrument: B was probed").isNotEmpty();
         assertThat(run.report().soleCopyAtRisk()).isEqualTo(1);
     }
 
@@ -175,13 +159,6 @@ class DepartureRiskByHoldingsTest {
         network.probesAnswer(_ -> probe);
 
         return push(shape.node(), network, () -> Set.of(PEER_A));
-    }
-
-    /// B acks its page, A answers `formerReplica`, every other node is silent.
-    private static Reply lateLeaverReply(NodeId target, Reply formerReplica) {
-        return target.equals(PEER_B)
-               ? Reply.ACK
-               : target.equals(PEER_A) ? formerReplica : Reply.DROP;
     }
 
     private static Reply ackAndLeave(AtomicReference<Set<NodeId>> leaving, NodeId leaver) {

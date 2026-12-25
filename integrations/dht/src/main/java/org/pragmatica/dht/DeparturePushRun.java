@@ -75,7 +75,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// it, then the members that were replicas before. A former replica may still be catching up and lack the newest value, and the ring
 /// cannot tell, so none is left out. The second part starts when no chain of the first is live, or when half of the push window is
 /// over ([#secondPartMayStart]): a silent target of the first part cannot hold it back for longer. Only the first part is owed. The
-/// second is best effort: its live chains hold the exit until the attempts deadline, and what it did not deliver is not reported.
+/// second is best effort: it neither starts, delays nor repeats the exit's probe, and what it did not deliver is not reported. Its live
+/// chains hold only the close after a clean probe, until the attempts deadline ([#closeAfterSecondPart]).
 /// Every re-plan reads the parts afresh from the last observation; a second part already started is not held again.
 ///
 /// **Push targets (P1).** [#pushTargets] is the ONE definition of whom a key goes to in each part: the part's members in V, less the
@@ -106,9 +107,12 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// page read no longer finds is ABSENT: it does not block the exit attempt, whose re-read drops it (a removed key is never reported
 /// delivered).
 ///
-/// **Exit.** When nothing sendable is owed: re-read the inventory, reconcile, and if `Owed` is empty send an EMPTY page to every
+/// **Exit.** When no chain of the first part is live and nothing sendable is owed: re-read the inventory, reconcile, and if `Owed` is empty send an EMPTY page to every
 /// distinct holder Safe relies on. The exit passes iff each answers (ack or plain nack) within `resendAfter`, in its tenure, with
-/// its recorded token, and no holder was lost meanwhile; a failure clears that holder and the run re-plans.
+/// its recorded token, and every key is still covered then; a failure clears that holder and the run re-plans, so the next node is
+/// paged and probed while the second part is still sending. After a clean probe the run closes once the second part has ended, with no
+/// second probe: a holder lost after its probe is noticed only by a view change or a refusal, or else not at all, and a key the close
+/// finds owed is reported.
 ///
 /// **Undeliverable.** A page that cannot be encoded is split once into single-key pages; a key whose own page still fails is
 /// UNDELIVERABLE: it stays owed (it is in the owed digest) and is counted apart.
@@ -568,9 +572,14 @@ final class DeparturePushRun {
 
     /// Under `transitions`: no chain of the first part is live, or half of the push window is over.
     private boolean secondPartMayStart() {
-        return halfWindowOver || pages.stream()
-                                      .filter(page -> page.part == Part.GAINING)
-                                      .noneMatch(this::liveInChain);
+        return halfWindowOver || !partLive(Part.GAINING);
+    }
+
+    /// Under `transitions`: a chain of `part` is live, started or still waiting.
+    private boolean partLive(Part part) {
+        return pages.stream()
+                    .filter(page -> page.part == part)
+                    .anyMatch(this::liveInChain);
     }
 
     /// Under `transitions`.
@@ -901,16 +910,24 @@ final class DeparturePushRun {
         return page;
     }
 
-    /// The end of a chain may start the second part and is an exit trigger; whether a chain still counts is [#liveInChain(Page)]'s answer, not a counter.
+    /// The end of a first part's chain may start the second part and is an exit trigger; the end of a second part's chain only closes a
+    /// run whose probe has passed. Whether a chain still counts is [#liveInChain(Page)]'s answer, not a counter.
     @Contract
     private void startChain(List<Page> chain) {
-        runChain(chain, 0).onResultRun(this::chainEnded);
+        runChain(chain, 0).onResultRun(chain.getFirst().part == Part.GAINING
+                                       ? this::firstPartChainEnded
+                                       : this::secondPartChainEnded);
     }
 
     @Contract
-    private void chainEnded() {
+    private void firstPartChainEnded() {
         startSecondPart();
         maybeExit();
+    }
+
+    @Contract
+    private void secondPartChainEnded() {
+        transition(this::closeAfterSecondPart);
     }
 
     private Promise<Unit> runChain(List<Page> chain, int index) {
@@ -1261,7 +1278,7 @@ final class DeparturePushRun {
     }
 
     // --- exit ---
-    /// Trigger 3: when nothing sendable is owed and no chain runs, one exit attempt at a time.
+    /// Trigger 3: when nothing sendable is owed and no chain of the first part runs, one exit attempt at a time.
     @Contract
     private void maybeExit() {
         if (transition(this::claimExit)) {
@@ -1269,10 +1286,11 @@ final class DeparturePushRun {
         }
     }
 
-    /// Under `transitions`.
+    /// Under `transitions`. A run whose probe has passed and that only waits for the second part ([#closeAfterSecondPart]) probes no more.
     private boolean claimExit() {
-        var ready = !closed && !closing && !exitInFlight && pages.stream().noneMatch(this::liveInChain) && owed(false).stream()
-                                                                                                               .allMatch(key -> key.absent);
+        var onlySecondPartLeft = partLive(Part.FORMER) && owed(true).isEmpty();
+        var ready = !closed && !closing && !exitInFlight && !onlySecondPartLeft && !partLive(Part.GAINING) && owed(false).stream()
+                                                                                                                         .allMatch(key -> key.absent);
 
         exitInFlight = exitInFlight || ready;
 
@@ -1330,13 +1348,12 @@ final class DeparturePushRun {
     }
 
     /// Send an EMPTY page to every holder Safe relies on; pass iff each answers in its tenure with its token before the attempts
-    /// deadline, and no holder was lost meanwhile (a loss between a passed probe and the close re-opens the run).
+    /// deadline and every key is covered by a passed probe then (a loss between a passed probe and the close re-opens the run).
     private Unit probe(Set<NodeId> reliedOn) {
-        var lossesAtStart = holderLosses.get();
         var mark = transition(this::nextMark);
         var probes = transition(() -> registerProbes(reliedOn));
 
-        sendProbes(probes, attemptsDeadline).onSuccess(results -> afterProbe(probes, results, lossesAtStart, mark));
+        sendProbes(probes, attemptsDeadline).onSuccess(results -> afterProbe(probes, results, mark));
 
         return Unit.unit();
     }
@@ -1388,13 +1405,13 @@ final class DeparturePushRun {
     }
 
     @Contract
-    private void afterProbe(List<Page> probes, List<Result<AttemptResult>> results, int lossesAtStart, long mark) {
+    private void afterProbe(List<Page> probes, List<Result<AttemptResult>> results, long mark) {
         var passed = passedProbes(probes, results);
         var refused = refusedProbes(probes, results);
 
         transition(() -> markProbed(passed, mark));
         transition(() -> retireProbes(probes));
-        if (passed.size() == probes.size() && transition(() -> closeIfClean(lossesAtStart))) {
+        if (passed.size() == probes.size() && transition(this::closeIfClean)) {
             return;
         }
         // P3: past the deadline the deadline probe round owns the close; a probe the deadline cut short proves no loss.
@@ -1448,15 +1465,16 @@ final class DeparturePushRun {
         return Unit.unit();
     }
 
-    /// Under `transitions`: closes when no holder was lost since the probe started and nothing is owed.
-    private boolean closeIfClean(int lossesAtStart) {
-        var clean = holderLosses.get() == lossesAtStart && owed(true).isEmpty() && !closed;
+    /// Under `transitions`: closes when the second part has ended and nothing is owed. A lost holder leaves its keys owed here: its
+    /// record is gone, and a new one is covered by no probe yet. Losses are not counted: one in the second part alone repeats no probe.
+    private boolean closeIfClean() {
+        return !partLive(Part.FORMER) && owed(true).isEmpty() && closeUnder(false);
+    }
 
-        if (clean) {
-            closeUnder(false);
-        }
-
-        return clean;
+    /// Under `transitions`, at the end of a second part's chain: closes a run whose probe has passed. It never starts an exit attempt: a
+    /// key found owed here is left to the re-plan that is to page it, or to the deadline's report.
+    private boolean closeAfterSecondPart() {
+        return !closing && !partLive(Part.GAINING) && closeIfClean();
     }
 
     // --- close ---
