@@ -20,6 +20,7 @@ package org.pragmatica.swim;
 import java.net.InetSocketAddress;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -33,9 +34,14 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.OwnerLifetime;
 import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.swim.SwimMember.MemberState;
+import org.pragmatica.swim.SwimClockStepTest.ManualTime;
+import org.pragmatica.swim.SwimMessage.MembershipUpdate;
+import org.pragmatica.swim.SwimMessage.Ping;
 import org.pragmatica.swim.SwimProtocolTombstoneTest.RecordingListener;
+import org.pragmatica.swim.SwimStopLifetimeTest.FakeScheduler;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -47,7 +53,9 @@ import static org.pragmatica.swim.SwimConfig.swimConfig;
 /// the isolation ping ([SwimIsolationProbeTest]) does not run. The verdicts must clear by the probe rounds, not by the sweep of FAULTY members:
 /// the sweep comes three suspect timeouts after the FAULTY edge, which is later than the suspicion hold that has to outlast a stale verdict.
 ///
-/// Deterministic: the test runs each probe round and delivers each datagram itself, and `tick` never runs, so there is no sweep.
+/// Deterministic: the test fires each node's production tick by hand from the [FakeScheduler] [SwimProtocol#start] armed it on, and delivers each
+/// datagram itself. The tick, not a bare probe round, because the self-ALIVE a Ping carries is put there by the tick; without it a probe of a
+/// peer that holds the prober dead proves nothing. [ManualTime] stands still, so the sweep, which the tick also runs, never comes due.
 class SwimMutualDeathRejoinTest {
     private static final NodeId NODE_A = new NodeId("node-a");
     private static final NodeId NODE_B = new NodeId("node-b");
@@ -60,6 +68,8 @@ class SwimMutualDeathRejoinTest {
     /// Each node probes each of its two peers four times in this many rounds.
     private static final int ROUNDS = 8;
 
+    private final ManualTime time = new ManualTime();
+    private final Map<SwimProtocol, FakeScheduler> schedulers = new IdentityHashMap<>();
     private final Queue<Runnable> wire = new ArrayDeque<>();
     private final Map<InetSocketAddress, SwimProtocol> net = new ConcurrentHashMap<>();
     private final List<SwimProtocol> nodes = new ArrayList<>();
@@ -88,6 +98,8 @@ class SwimMutualDeathRejoinTest {
     void peersHoldingEachOtherDead_whileAThirdKnowsBothAlive_readmitEachOtherByProbing() {
         holdDead(nodeA, NODE_B, ADDR_B);
         holdDead(nodeB, NODE_A, ADDR_A);
+        assertThat(List.of(nodeA.selfIsolatedForTest(), nodeB.selfIsolatedForTest())).as("precondition: neither is latched self-isolated")
+                                                                                     .containsOnly(false);
 
         runRounds();
 
@@ -125,9 +137,16 @@ class SwimMutualDeathRejoinTest {
         return observer.members().get(peer).state();
     }
 
-    private static void holdDead(SwimProtocol observer, NodeId peer, InetSocketAddress address) {
-        observer.putMemberForTest(peer, address, MemberState.FAULTY);
+    /// The verdict arrives by gossip, so the member gets the residency stamp of a real FAULTY edge; a FAULTY member without one is swept by the
+    /// next tick.
+    private void holdDead(SwimProtocol observer, NodeId peer, InetSocketAddress address) {
+        observer.onMessage(ADDR_C,
+                           new Ping(NODE_C,
+                                    1L,
+                                    List.of(MembershipUpdate.membershipUpdate(peer, MemberState.FAULTY, DEATH_INCARNATION, address))));
+        deliverAll();
         observer.putDeathRecordForTest(peer, DEATH_INCARNATION, tokenOf(address), 0L);
+        assertThat(stateAt(observer, peer)).as("precondition: the peer is held dead").isEqualTo(MemberState.FAULTY);
     }
 
     private void runRounds() {
@@ -136,7 +155,11 @@ class SwimMutualDeathRejoinTest {
     }
 
     private void runRound(SwimProtocol node) {
-        node.probeRoundForTest();
+        schedulers.get(node).periodic().wrapper().run();
+        deliverAll();
+    }
+
+    private void deliverAll() {
         while (!wire.isEmpty()) {
             wire.poll().run();
         }
@@ -147,7 +170,15 @@ class SwimMutualDeathRejoinTest {
     }
 
     private SwimProtocol node(NodeId id, InetSocketAddress address) {
-        var protocol = SwimTestProtocols.swimProtocol(config(), new QueuedTransport(address), new RecordingListener(), id, address, () -> false)
+        var scheduler = new FakeScheduler();
+        var protocol = SwimTestProtocols.swimProtocolOnTimeSource(config(),
+                                                                  new QueuedTransport(address),
+                                                                  new RecordingListener(),
+                                                                  id,
+                                                                  address,
+                                                                  () -> OwnerLifetime.ownerLifetime(scheduler),
+                                                                  time)
+                                        .flatMap(SwimProtocol::start)
                                         .unwrap();
 
         protocol.announceJoin(NodeInfo.nodeInfo(id, new NodeAddress("127.0.0.1", address.getPort())),
@@ -158,6 +189,7 @@ class SwimMutualDeathRejoinTest {
         protocol.joinAcknowledgedForTest();
         net.put(address, protocol);
         nodes.add(protocol);
+        schedulers.put(protocol, scheduler);
 
         return protocol;
     }
