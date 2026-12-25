@@ -509,6 +509,8 @@ jobs:
         run: tools/ci-record-started-images.sh start started-images.txt
         timeout-minutes: 2
 
+      # aether/node alone in its group has the runner to itself and runs 3 test forks; beside other modules it keeps the pom's 2.
+      # Default fork heap is a quarter of the runner's 16 GB, so 3 forks may take 12 GB and 4 would take all of it.
       # Ember's and Consensus's tests run in their shard jobs; postgres-async's integration tests are off by default and on here.
       # aether.requireDocker: a live-database test that finds no Docker daemon FAILS here instead of self-skipping (#2591, #3089).
       # Every Docker guard goes through org.pragmatica.testing.DockerRequirement; ubuntu-latest runners carry a Docker daemon.
@@ -517,6 +519,7 @@ jobs:
         run: >
           mvn verify -B -pl "${{ steps.plan.outputs.modules }}"
           -Dember.skipTests=true -Dconsensus.skipTests=true -Dpostgres-async.skipTests=false -Daether.requireDocker=true
+          -Daether.test.forks=${{ steps.plan.outputs.modules == 'aether/node' && '3' || '2' }}
         timeout-minutes: 35
 
       # A module listed with classes runs those in surefire; one listed whole runs as it always does. verify-reports --docs-only
