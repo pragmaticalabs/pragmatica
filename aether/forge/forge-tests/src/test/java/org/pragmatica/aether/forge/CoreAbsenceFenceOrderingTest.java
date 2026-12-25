@@ -68,9 +68,9 @@ import static org.awaitility.Awaitility.await;
 class CoreAbsenceFenceOrderingTest {
     private static final Logger log = LoggerFactory.getLogger(CoreAbsenceFenceOrderingTest.class);
     private static final int INITIAL_CORES = 5;
-    private static final int BASE_PORT = 21000;
-    private static final int BASE_MGMT_PORT = 21100;
-    private static final int BASE_APP_HTTP_PORT = 21200;
+
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     /// Shipped defaults from `TimeoutsConfig.ClusterTimeouts`: multiples of the 1s `pingInterval` —
     /// 10s to fence locally, 20s community-observation timeout. The configured inequality provides
     /// an operational margin; committed authority and effect fencing provide ownership safety.
@@ -108,7 +108,7 @@ class CoreAbsenceFenceOrderingTest {
     @BeforeAll
     @TerminalOperation
     void setUp() {
-        cluster = emberCluster(INITIAL_CORES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "fence");
+        cluster = emberCluster(INITIAL_CORES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "fence");
         cluster.withRaisedSwimTimeouts();
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(FORM_TIMEOUT).pollInterval(POLL).until(() -> cluster.currentLeader()

@@ -128,7 +128,9 @@ class MemoryStorageEngineCloseTest {
         executor.shutdown();
 
         assertThat(executor.awaitTermination(20, TimeUnit.SECONDS)).isTrue();
-        assertThat(inventory).containsAll(stored);
+        // A set difference, not containsAll: AssertJ compares the two sets pairwise, and a close that starts late leaves thousands of names.
+        assertThat(stored.stream().filter(name -> !inventory.contains(name)).sorted()).as("answered as stored, absent from the inventory read after the close")
+                  .isEmpty();
         assertThat(keys(engine)).isEqualTo(inventory);
     }
 
