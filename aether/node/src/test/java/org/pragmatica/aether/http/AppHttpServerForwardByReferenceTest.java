@@ -92,7 +92,7 @@ class AppHttpServerForwardByReferenceTest {
                                   .containsPattern(Pattern.compile("\"type\"\\s*:\\s*\"urn:pragmatica:problem:forward-error\\.not-sent\""));
     }
 
-    /// The 503 is answered only after the stored upload is gone: the storage takes 1.5 s per delete, and a client holding the
+    /// The 503 is answered only after the stored upload is gone: the storage holds the delete, and a client holding the
     /// answer must already see the catalog empty (#2915). Mutation: answering before the delete finishes (the former
     /// fire-and-forget discard) leaves the object visible when the 503 arrives.
     @Test
@@ -100,6 +100,7 @@ class AppHttpServerForwardByReferenceTest {
         var outcome = ForwardByReferenceScenario.run(2 * MIB, ForwardByReferenceScenario.Fault.PEER_UNREACHABLE_SLOW_DELETE);
 
         assertThat(outcome.status()).as("%s", outcome).isEqualTo(503);
+        assertThat(outcome.answeredWhileDeleteHeld()).as("no answer while the delete is pending: %s", outcome).isFalse();
         assertThat(outcome.catalogDelta()).as("the stored upload is deleted before the answer: %s", outcome).isZero();
     }
 
