@@ -27,6 +27,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -81,7 +82,10 @@ class PlannedDepartureMarkWindowTest {
     }
 
     private static World world(boolean everReachable) {
-        var fsm = MembershipFsm.membershipFsm();
+        return world(everReachable, MembershipFsm.membershipFsm());
+    }
+
+    private static World world(boolean everReachable, MembershipFsm fsm) {
         var alerts = alertManager();
         var aggregator = Mockito.mock(ClusterEventAggregator.class);
         // The sink hands each warning off to its own virtual thread, so the list is written from another thread.
@@ -443,7 +447,7 @@ class PlannedDepartureMarkWindowTest {
     /// A drain that was cancelled (node back in Member) and whose edge-created mark no record ever stamped. The records name the node
     /// again only as an empty set; the drain-ended predicate is true, as the node is Member again.
     private static World cancelledEdgeDrain(boolean recordSawIt) {
-        var w = world(true);
+        var w = world(true, MembershipFsm.membershipFsm(Long.MAX_VALUE, HOUR, WITHDRAWAL, HOUR));
 
         w.fsm().onDrainRequested(NODE);
         assertThat(w.fsm().memberStates().get(NODE)).as("instrument: DEPARTING").isEqualTo("Departing");
@@ -453,8 +457,10 @@ class PlannedDepartureMarkWindowTest {
             tickDrainEnded(w, Set.of(NODE), T0);
         }
 
+        // Seen alive and never having acknowledged the drain: the DEPARTING timeout withdraws it.
         w.fsm().onSwimHealthy(NODE, 2L);
-        assertThat(w.fsm().memberStates().get(NODE)).as("instrument: the drain was cancelled, the node is Member again").isEqualTo("Member");
+        await().atMost(5, TimeUnit.SECONDS)
+               .untilAsserted(() -> assertThat(w.fsm().memberStates().get(NODE)).as("instrument: the drain was cancelled, the node is Member again").isEqualTo("Member"));
         tickDrainEnded(w, Set.of(), T0 + 1);
         tickDrainEnded(w, Set.of(), T0 + 1 + 2 * AlertManager.DRAIN_OMISSION_GRACE_MS);
         w.alerts().forgetDepartureMarks(NODE, w.fsm()::noDeadEdgePending);

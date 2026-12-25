@@ -64,6 +64,10 @@ public sealed interface MembershipEvent {
     /// Operator/controller requested this member drain (graceful departure).
     record DrainRequested() implements MembershipEvent {}
 
+    /// The member reported `DRAINING`: it got the order and acts on it (#1054). Only an ordered departure reads it, so a report
+    /// seen before the order cannot pre-arm the departure that follows.
+    record DrainAcknowledged() implements MembershipEvent {}
+
     /// This member stopped (confirmed terminal stop of the local process / explicit shutdown).
     record Stopped() implements MembershipEvent {}
 

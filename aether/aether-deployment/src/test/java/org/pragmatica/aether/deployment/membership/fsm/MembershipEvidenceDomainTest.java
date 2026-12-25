@@ -82,8 +82,8 @@ class MembershipEvidenceDomainTest {
         assertThat(membership.memberStates()).containsEntry(WORKER, "Departing");
         assertThat(membership.refusedProcessEvidenceCount()).isEqualTo(2);
         membership.onSwimHealthy(WORKER, SWIM_BOOT + 1);
-        assertThat(membership.memberStates()).as("SWIM same-process refutation still recovers a drainer")
-                                             .containsEntry(WORKER, "Member");
+        assertThat(membership.memberStates()).as("a SWIM refutation of the same process does not undo an ordered drain (#4648)")
+                                             .containsEntry(WORKER, "Departing");
     }
 
     @ParameterizedTest

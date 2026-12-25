@@ -1563,6 +1563,7 @@ class ClusterTopologyManagerActuatorTest {
         /// reaped here — but a live counted node is never killed by a surplus trim.
         @Test
         void surplusDrain_realMembership_targetReturnedToMember_isNeverReaped_evenWithSpareCapacity() {
+            fsm = withdrawingFsm();
             var issuer = issuerCtm();
 
             swimAliveNodes.set(ALL_SIX);
@@ -1570,6 +1571,7 @@ class ClusterTopologyManagerActuatorTest {
             issuer.activate();
             issuer.drainNode(PEER_D, DrainReason.OVERPROVISION_PARTITION_HEAL).await();
             fsm.onSwimHealthy(PEER_D, 5L);
+            awaitWithdrawn(PEER_D);
             awaitClearedExactlyOnce(PEER_D);
 
             assertThat(fsm.coreCountedMembers()).as("arming: the target is back in the counted set, beside spare capacity")
@@ -1578,9 +1580,10 @@ class ClusterTopologyManagerActuatorTest {
                                                             .isEmpty();
         }
 
-        /// A peer died during the grace AND the target refuted its drain: live and counted, so never reaped.
+        /// A peer died during the grace AND the target's undelivered drain was withdrawn: live and counted, so never reaped.
         @Test
         void surplusDrain_realMembership_targetStillLiveCountedMember_clusterNeedsIt_notReaped() {
+            fsm = withdrawingFsm();
             var issuer = issuerCtm();
 
             swimAliveNodes.set(Set.of(SELF, PEER_A, PEER_B, PEER_C, PEER_D));
@@ -1589,6 +1592,7 @@ class ClusterTopologyManagerActuatorTest {
             issuer.drainNode(PEER_D, DrainReason.OVERPROVISION_PARTITION_HEAL).await();
             fsm.onSwimDeparted(PEER_E, 1L);
             fsm.onSwimHealthy(PEER_D, 5L);
+            awaitWithdrawn(PEER_D);
             awaitClearedExactlyOnce(PEER_D);
 
             assertThat(fsm.coreCountedMembers()).as("arming: the target is a live counted member again")
@@ -1637,8 +1641,8 @@ class ClusterTopologyManagerActuatorTest {
             assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(PEER_D);
         }
 
-        /// The CTO-required case on REAL membership (verify-1058). The drained target is withdrawn to MEMBER, as #1058's
-        /// DrainUnacknowledged does, and the reconciler re-drains it, so it is DEPARTING at grace expiry. It is still
+        /// The CTO-required case on REAL membership (verify-1058). The drained target refutes a suspicion, which leaves the ordered
+        /// departure as it is (#4648), and the reconciler re-drains it, so it is DEPARTING at grace expiry. It is still
         /// SWIM-alive, and the leader's transport to it is connected. It is NOT reaped, and the backstop leaves it alone
         /// even after it halts. A verdict keyed on counted membership reddens this test.
         @Test
@@ -1670,6 +1674,22 @@ class ClusterTopologyManagerActuatorTest {
 
         private ClusterTopologyManager issuerCtm() {
             return ctmWithDrainGrace(timeSpan(150).millis(), fsmRoutedDrainSink(), fsmLiveness());
+        }
+
+        /// An FSM that withdraws an undelivered drain at once. Its timer runs on the real clock, and the grace on the controlled one,
+        /// which stands still until the withdrawal is seen.
+        private MembershipFsm withdrawingFsm() {
+            return MembershipFsm.membershipFsm(FsmObserver.noop(),
+                                               System::currentTimeMillis,
+                                               Long.MAX_VALUE,
+                                               HOUR,
+                                               timeSpan(50).millis(),
+                                               HOUR);
+        }
+
+        private void awaitWithdrawn(NodeId target) {
+            await().atMost(5, TimeUnit.SECONDS)
+                   .untilAsserted(() -> assertThat(fsm.memberStates()).containsEntry(target, "Member"));
         }
 
         private MembershipLiveness fsmLiveness() {

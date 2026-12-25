@@ -273,12 +273,12 @@ class AetherNodeOperatorDrainClearTest {
             assertThat(registry.isDrainRequested(DRAINED)).isFalse();
         }
 
-        /// The FSM's view refutes the drain (a strictly newer incarnation, as a live SWIM refutation produces) while the
-        /// command is still in flight: the target has not necessarily received it yet. The entry must survive, or the
+        /// The target announces a strictly newer incarnation (as a live SWIM refutation produces) while the
+        /// command is still in flight: it has not necessarily received it yet. The entry must survive, or the
         /// leader stops pinging the DRAIN and the node never leaves (Ember `EmberPlannedDepartureAlertsTest`, the
         /// incarnation-refutation case, failed exactly so when the entry was cleared on this edge).
         @Test
-        void drainedNode_recoveredByNewerIncarnation_keepsTheEntry() {
+        void drainedNode_newerIncarnation_staysDepartingAndKeepsTheEntry() {
             var fsm = fsmWithDepartureTimeout(LONG_TIMEOUT);
 
             promoteCore(DRAINED);
@@ -287,7 +287,7 @@ class AetherNodeOperatorDrainClearTest {
 
             fsm.onSwimHealthy(DRAINED, 2L);
 
-            assertThat(fsm.memberStates()).containsEntry(DRAINED, "Member");
+            assertThat(fsm.memberStates()).containsEntry(DRAINED, "Departing");
             assertThat(registry.isDrainRequested(DRAINED)).isTrue();
         }
 
@@ -338,7 +338,7 @@ class AetherNodeOperatorDrainClearTest {
 
             fsm.onSwimHealthy(DRAINED, 2L);
 
-            assertThat(fsm.memberStates()).containsEntry(DRAINED, "Member");
+            assertThat(fsm.memberStates()).containsEntry(DRAINED, "Departing");
             assertThat(registry.isDrainRequested(DRAINED)).isTrue();
         }
 

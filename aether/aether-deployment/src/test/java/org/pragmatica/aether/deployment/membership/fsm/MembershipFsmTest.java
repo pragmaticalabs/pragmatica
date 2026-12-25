@@ -423,7 +423,7 @@ class MembershipFsmTest {
         void withdrawnDrain_laterMistakenDeath_newerIncarnationComesBack() {
             var manager = departureTimeoutManager(FIRING_TIMEOUT);
 
-            promoteToMember(manager, A);
+            promoteCoreMember(manager, A);
             manager.onDrainRequested(A);
             await().atMost(2, TimeUnit.SECONDS)
                  .untilAsserted(() -> assertThat(manager.memberStates()).containsEntry(A, "Member"));
@@ -433,6 +433,26 @@ class MembershipFsmTest {
             awaitDead(manager, A);
             manager.onSwimHealthy(A, 2L);
             assertThat(manager.memberStates()).containsEntry(A, "Member");
+        }
+
+        /// #4648: the DRAIN reached its target after the withdrawal, so the acknowledgement finds MEMBER and changes nothing. The
+        /// drained process then exits, and the member ends once, on the death evidence of a stopped node.
+        @Test
+        void withdrawnDrain_lateAcknowledgement_endsOnceThroughFaulty() {
+            var manager = departureTimeoutManager(FIRING_TIMEOUT);
+            var deltas = new ArrayList<MembershipDeltaEdge>();
+
+            manager.onMembershipDelta(deltas::add);
+            promoteCoreMember(manager, A);
+            manager.onDrainRequested(A);
+            await().atMost(2, TimeUnit.SECONDS)
+                 .untilAsserted(() -> assertThat(manager.memberStates()).containsEntry(A, "Member"));
+            manager.onDrainAcknowledged(A);
+            assertThat(manager.memberStates()).containsEntry(A, "Member");
+            manager.onLivenessGone(A);
+            manager.onSwimFaulty(A, 1L);
+            awaitDead(manager, A);
+            assertThat(removedEdges(deltas)).hasSize(1);
         }
 
         /// Latch reset rule, new episode: an acknowledgement observed BEFORE the drain (a target already
