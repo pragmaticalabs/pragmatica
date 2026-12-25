@@ -515,7 +515,7 @@ WARN naming the cluster, the cap, and the observed count.
 > to be accepted here parsed into `AutoHealSpec` and reached no node: every running node builds its
 > `AutoHealConfig` from its OWN config — `[cluster] max_nodes` (the fleet cap, rendered from the cluster-level key)
 > and, under `node_config.timeouts.scaling`, `auto_heal_startup_cooldown` (the formation-check delay, 15s),
-> `auto_heal_provisioning_timeout` (the replacement boot window, circuit backoff and drain grace, 60s) and
+> `auto_heal_provisioning_timeout` (the replacement boot window, circuit backoff and the least time for a drain the leader started, 60s) and
 > `auto_heal_swim_hints_ttl` (the SUSPECTED-hint decay, 15s). The parser now refuses any of the eight with
 > PF-26 — naming every stale key in the file and, for the three that named a live timing, the node key
 > that sets it — rather than parse and discard; the runtime record itself dropped the five fields nothing

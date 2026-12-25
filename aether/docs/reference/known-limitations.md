@@ -214,6 +214,12 @@ Two related corrections made with this section: a topic `idempotencyKey` is the 
 
 **Why it is a boundary and not yet fixed.** A fired drain is single-shot with no cancel path, a halted node's NodeId is not reused (terminal removal is the identity model), and consensus state is not persisted; making a halt survivable would change one of those, which is a design change outside rc4. The rc4 decision is documentation, a runbook and the backup prerequisite, with no code change.
 
+## An operator's drain can hold the drain queue
+
+**Limit.** Drains run one at a time. A drain an operator ordered ends when its node is dead and has no time limit, so a node that was told to drain and neither leaves nor dies holds back every later drain (#4457). `[mechanism: DrainAssembly.clearOperatorDrainOnDeath is the edge that ends it; no timer does]` Way out: stop the node's process, or, if the cluster cannot see that it is gone, `aether cluster drain-attest <node> --confirm-gone`.
+
+A drain the cluster started itself has a time limit, counted from its command. If the command reaches the node later than that limit minus the node's 30 s drain time, the limit can pass while the node is still draining, and the next drain may start beside it: with the defaults that is a command delayed by more than 30 s. `[mechanism: ClusterTopologyManagerRecord.graceBound counts from the leader's command, not from the node's answer]`
+
 ## Failure departures do not cover every removal
 
 **Limit.** A core's failure departure is committed only on a majority of the committed voters' reports ([guarantees §3](guarantees.md#3-cluster--availability--liveness)). Other removal behaviour has not moved to that rule:
