@@ -371,11 +371,7 @@ public interface ScheduledTaskManager {
             this.leaderManager = leaderManager;
             this.completionBound = completionBound;
             this.observer = observer;
-            this.claims = new ScheduledTaskClaims(claimStore,
-                                                  self,
-                                                  leaderManager,
-                                                  completionBound,
-                                                  Time::millis);
+            this.claims = new ScheduledTaskClaims(claimStore, self, leaderManager, completionBound, Time::millis);
             this.dormant = new Dormant(this);
             this.following = new Following(this);
             this.leading = new Leading(this);
