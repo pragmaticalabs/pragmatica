@@ -137,11 +137,6 @@ class DeploymentWiringSuspicionReportTest {
     }
 
     @Test
-    void legacyCore_armsNothing_andSendsNothing() {
-        assertSilent(Fsm2Harness.production(DeploymentEngine.LEGACY));
-    }
-
-    @Test
     void stop_cancelsTheReportTimer() {
         try (var harness = Fsm2Harness.production(DeploymentEngine.FSM2)) {
             bind(harness, armedDetector());

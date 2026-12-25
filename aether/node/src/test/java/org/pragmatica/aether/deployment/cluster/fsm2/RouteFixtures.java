@@ -65,7 +65,7 @@ final class RouteFixtures {
         return AppBlueprintValue.appBlueprintValue(expanded,
                                                    false,
                                                    attempt,
-                                                   Map.of(ORDERS, List.of(routes)));
+                                                   Map.of(ORDERS, List.of(routes)), 1L);
     }
 
     static Option<AetherValue> committed(FsmHarness h, DeclaredRoute route) {
