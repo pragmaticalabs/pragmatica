@@ -959,14 +959,14 @@ teardown() {
             [ "${A_SUITES_SELECTED:-0}" -gt 0 ] && _cloud_teardown_reap_cluster "$CLUSTER_A_NAME"
             [ ${#B_SUITES[@]} -gt 0 ] && _cloud_teardown_reap_cluster "$CLUSTER_B_NAME"
             # Catch-all sweep for CTM-provisioned ORPHANS. The scoped `--cluster <name>`
-            # reaps above filter on `aether-cluster=<name>` (plus same-cluster orphans),
-            # but CTM-provisioned replacement VMs may carry a DIFFERENT or MISSING
+            # reaps above delete only what is labelled for that cluster (#4604), but
+            # CTM-provisioned replacement VMs may carry a DIFFERENT or MISSING
             # `aether-cluster` label value (historically: CTM labelled replacements with the
             # TOML's `[cluster] name` rather than the harness cluster name, fixed by #1487 —
             # and a replacement created before its cluster name was stamped carries only
             # `aether-node-id`, with no `aether-cluster` at all).
-            # Those rows are dropped by the per-cluster orphan filter and survived
-            # teardown last run (4 orphan VMs leaked). A final bare reaper run (no
+            # Those are left by the per-cluster reaps (which count the unlabelled ones) and
+            # once survived teardown (4 orphan VMs leaked). A final bare reaper run (no
             # --cluster) matches ANY `aether-cluster` OR `aether-node-id` label and
             # closes the gap. Only fired when cloud resources were ACTUALLY provisioned
             # this run.
@@ -985,7 +985,7 @@ teardown() {
             #      longer take it even if the guard above is wrong again — the tool enforces
             #      it rather than every caller having to remember.
             if [ "${CLOUD_RESOURCES_PROVISIONED:-false}" = true ]; then
-                ("${REPO_ROOT}/../tools/cloud-reaper.sh" --destroy --force 2>&1 | tail -3 || true)
+                _cloud_teardown_sweep_orphans
             fi
             # Re-close PG firewall (5432 → denied) after cluster teardown.
             "${REPO_ROOT}/../tools/pg-firewall.sh" close 2>&1 | tail -1 || true
@@ -1180,6 +1180,11 @@ on_exit() {
             preserve_on_failure "$rc"
         else
             teardown
+            # #4604: a teardown reap that did not show its resources gone fails the run.
+            if [ "${CLOUD_TEARDOWN_REAP_FAILED:-false}" = true ]; then
+                log_error "Teardown left cloud resources, or could not show they are gone (see above) — the run is red"
+                [ "$rc" -ne 0 ] || rc=1
+            fi
         fi
     fi
     exit "$rc"
@@ -1194,9 +1199,9 @@ preserve_on_failure() {
             log_warn "Preserved cloud VMs are BILLABLE. Reap this run's clusters when done:"
             log_warn "  with-hcloud ${REPO_ROOT}/../tools/cloud-reaper.sh --cluster ${CLUSTER_A_NAME} --destroy --force"
             log_warn "  with-hcloud ${REPO_ROOT}/../tools/cloud-reaper.sh --cluster ${CLUSTER_B_NAME} --destroy --force"
-            log_warn "  CTM replacement VMs may carry no matching cluster label; the bare"
-            log_warn "  'cloud-reaper.sh --destroy --force' catches them but destroys EVERY aether-labelled"
-            log_warn "  resource in the account except test-pg — never run it while another run is live."
+            log_warn "  CTM replacement VMs may carry no cluster label; those commands leave them. Adding"
+            log_warn "  --include-unlabelled takes them too, including any other cluster's unlabelled ones,"
+            log_warn "  so never do it with --force while another run is live."
         else
             # No bootstrap COMPLETED. That is not "nothing exists": a bootstrap that failed under
             # --keep-on-failure keeps the VMs it created. List without deleting:
