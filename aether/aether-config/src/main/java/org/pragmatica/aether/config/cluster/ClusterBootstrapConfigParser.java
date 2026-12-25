@@ -123,18 +123,17 @@ public final class ClusterBootstrapConfigParser {
         var firewallSection = sourceSection + FIREWALL_SUFFIX;
         var ingressKey = firewallSection + ".allow_ingress";
 
-        return doc.hasKey(sourceSection, "firewall") || doc.hasTableArray(firewallSection) || hasIngressSubTable(doc,
-                                                                                                                 ingressKey) || hasUnreadIngressValue(doc,
-                                                                                                                                                      firewallSection,
-                                                                                                                                                      ingressKey);
+        return doc.keys(sourceSection)
+                  .contains("firewall") || doc.hasTableArray(firewallSection) || hasIngressSubTable(doc, ingressKey) || hasUnreadIngressValue(doc,
+                                                                                                                                              firewallSection,
+                                                                                                                                              ingressKey);
     }
 
     private static boolean hasUnreadIngressValue(TomlDocument doc, String firewallSection, String ingressKey) {
         var besideTables = doc.hasTableArray(ingressKey);
 
-        return doc.rawValue(firewallSection, "allow_ingress")
-                  .filter(value -> !isReadIngress(value, besideTables))
-                  .isPresent();
+        return inlineIngress(doc, firewallSection).filter(value -> !isReadIngress(value, besideTables))
+                            .isPresent();
     }
 
     /// `[<ingressKey>]` or anything below it makes `allow_ingress` a table; `[[<ingressKey>]]` itself is the list that is read.
@@ -791,18 +790,17 @@ public final class ClusterBootstrapConfigParser {
     }
 
     private static List<?> inlineFirewallTables(TomlDocument doc, String firewallSection) {
-        if (!doc.hasSection(firewallSection)) {
-            return List.of();
-        }
+        return listOrEmpty(inlineIngress(doc, firewallSection).or(List.of()));
+    }
 
-        var sectionData = doc.sections().get(firewallSection);
-        var rawIngress = sectionData.get("allow_ingress");
+    private static Option<Object> inlineIngress(TomlDocument doc, String firewallSection) {
+        return option(doc.sections().get(firewallSection)).flatMap(section -> option(section.get("allow_ingress")));
+    }
 
-        if (rawIngress instanceof List<?> list) {
-            return list;
-        }
-
-        return List.of();
+    private static List<?> listOrEmpty(Object value) {
+        return value instanceof List<?> list
+               ? list
+               : List.of();
     }
 
     private static Result<List<FirewallRule>> parseFirewallList(String ingressKey, List<?> entries) {
