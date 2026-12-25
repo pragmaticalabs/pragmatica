@@ -10,6 +10,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -21,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
@@ -1608,13 +1610,27 @@ class AppHttpServerIngestGateTest {
         assertThat(client.postDeclaredOnly("/api/huge/", KEY_A, 3L * 1024 * MIB).status()).as("3 GiB").isEqualTo(413);
         assertThat(client.postDeclaredOnly("/api/huge/", KEY_A, 4L * 1024 * MIB).status()).as("exactly what the route declares").isEqualTo(413);
         assertThat(client.postDeclaredOnly("/api/huge/", KEY_A, Long.MAX_VALUE).status()).as("a length that would overflow an int a thousand times").isIn(400, 413);
-        assertThat(uploadAdmissionOf().inFlight()).as("every refusal returned its permit").isZero();
-        assertThat(uploadAdmissionOf().reservedBytes()).as("and its reserved bytes").isZero();
+        awaitReturned(() -> uploadAdmissionOf().inFlight(), 0, "every refusal returned its permit");
+        awaitReturned(() -> uploadAdmissionOf().reservedBytes(), 0, "and its reserved bytes");
         assertThat(client.post("/api/huge/", Option.some(KEY_A), 1024, Mode.DECLARED).status()).as("control: a small body on the same route").isEqualTo(200);
     }
 
+    private static final Duration RETURN_BOUND = Duration.ofSeconds(30);
+
     UploadAdmission uploadAdmissionOf() {
         return ((AppHttpServerAdapter) server).uploadAdmissionForTest();
+    }
+
+    /// The server may return a permit and its bytes after the client holds the answer (#4677): waits, within a bound, for
+    /// the count to reach `expected`; one that is never returned fails with `description`.
+    void awaitReturned(LongSupplier count, long expected, String description) throws InterruptedException {
+        var deadline = System.nanoTime() + RETURN_BOUND.toNanos();
+
+        while (count.getAsLong() != expected && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+
+        assertThat(count.getAsLong()).as(description).isEqualTo(expected);
     }
 
     @Test
@@ -1647,7 +1663,7 @@ class AppHttpServerIngestGateTest {
         assertThat(codesOf(warnings)).containsExactly(EXHAUSTED, BUDGET_RESTORED);
         assertThat(warnings.getFirst().subject()).isEqualTo("ingest-gate-node");
         assertThat(warnings.getFirst().message()).contains("max_in_flight_size").contains("20");
-        assertThat(uploadAdmissionOf().reservedBytes()).as("nothing stays reserved").isZero();
+        awaitReturned(() -> uploadAdmissionOf().reservedBytes(), 0, "nothing stays reserved");
     }
 
     @Test
@@ -1679,7 +1695,7 @@ class AppHttpServerIngestGateTest {
 
         assertThat(client.postDeclaredOnly("/api/upload/", KEY_A, 1024L * MIB).status())
             .as("40 + 100 fits 150, so the answer is the size refusal, and not the budget's").isEqualTo(413);
-        assertThat(uploadAdmissionOf().reservedBytes()).as("the refusal returned its bytes; the held ones remain").isEqualTo(40L * MIB);
+        awaitReturned(() -> uploadAdmissionOf().reservedBytes(), 40L * MIB, "the refusal returned its bytes; the held ones remain");
         fortyMiB.run();
         assertThat(uploadAdmissionOf().reservedBytes()).isZero();
     }
