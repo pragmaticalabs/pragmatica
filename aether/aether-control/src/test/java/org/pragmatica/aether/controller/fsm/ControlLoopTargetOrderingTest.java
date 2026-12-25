@@ -11,6 +11,7 @@ import java.util.function.Consumer;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.controller.ClusterController;
@@ -50,6 +51,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// put lands either way: after a blueprint delete it re-creates the target of the deleted blueprint (an orphan), and after a republish
 /// it reverts the target to the version the decision was made from (the stale value wins). The fenced write is refused in both
 /// orders, and its rebuild reads what committed.
+@ExtendWith(FencedTargetWrites.RefusedWrites.class)
 class ControlLoopTargetOrderingTest {
     private static final NodeId SELF = NodeId.nodeId("leader").unwrap();
     private static final Artifact V1 = Artifact.artifact("org.example:ordered-slice:1.0.0").unwrap();

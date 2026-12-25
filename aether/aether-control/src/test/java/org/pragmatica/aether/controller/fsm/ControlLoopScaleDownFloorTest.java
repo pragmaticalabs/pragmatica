@@ -12,6 +12,7 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.controller.ClusterController;
@@ -53,6 +54,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 ///
 /// A ratchet is invisible in any single observation — the scaled-up write looks correct on its own,
 /// and so does every evaluation after it. It appears only across the sequence.
+@ExtendWith(FencedTargetWrites.RefusedWrites.class)
 class ControlLoopScaleDownFloorTest {
     private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final NodeId SELF = NodeId.nodeId("leader").unwrap();
