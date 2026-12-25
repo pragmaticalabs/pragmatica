@@ -34,3 +34,11 @@ CREATE TABLE spans (
     other_low INTEGER,
     other_high INTEGER
 );
+
+CREATE TABLE invoices (
+    id BIGINT PRIMARY KEY,
+    total_amount NUMERIC(19, 4) NOT NULL,
+    total_currency TEXT NOT NULL,
+    refund_amount NUMERIC(19, 4),
+    refund_currency TEXT
+);

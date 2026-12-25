@@ -31,7 +31,9 @@ public sealed interface DeploymentWait {
     /// re-derived from the requested coordinates — a blueprint declares its own id,
     /// so deriving it is a guess.
     static Option<String> blueprintId(String deployResponse) {
-        return OutputFormatter.MAPPER.extractField(deployResponse, "blueprint").option();
+        return CliJson.mapper()
+                      .extractField(deployResponse, "blueprint")
+                      .option();
     }
 
     static boolean isComplete(String overallStatus) {
@@ -112,7 +114,9 @@ public sealed interface DeploymentWait {
         static StatusSample statusSample(String response) {
             return OutputFormatter.isErrorResponse(response)
                    ? unreadable()
-                   : OutputFormatter.MAPPER.readString(response, StatusSample.class).or(unreadable());
+                   : CliJson.mapper()
+                            .readString(response, StatusSample.class)
+                            .or(unreadable());
         }
 
         private static StatusSample unreadable() {
