@@ -1686,6 +1686,22 @@ class CrossBlueprintDependencyTest {
         assertRefusedAndUnchanged(published, SHOP, opened);
     }
 
+    /// Another blueprint takes a slice the publish declares and writes no target for, after the publish read it. Red when: the publish is
+    /// stored over the other blueprint's target.
+    @Test
+    void sliceTaken_betweenTheReadAndTheWriteOfAPublish_thePublishIsRefused() {
+        nodesFollowTheirGoals();
+        assertThat(targetOf(ORDERS)).as("control: the slice has no target before").isEqualTo(Option.none());
+
+        beforeTheNextWrite = () -> h.seed(new SliceTargetKey(ORDERS.base()),
+                                          SliceTargetValue.sliceTargetValue(ORDERS.version(), 2, 1, Option.some(blueprintId(PAYMENTS))));
+        var before = recordsOf(SHOP);
+        var published = publishText(SHOP, ORDERS);
+
+        published.onFailure(cause -> assertThat(cause).isInstanceOf(SliceOwnershipConflict.class));
+        assertRefusedAndUnchanged(published, SHOP, before);
+    }
+
     /// Red when: the record of an apply that has ended outlives a register-only publish of the same version, or blocks it.
     @Test
     void registerOnlyPublish_overAClosedApply_removesItsRecord() {
