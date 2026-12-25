@@ -50,9 +50,10 @@ import static org.pragmatica.swim.SwimConfig.swimConfig;
 
 /// #4317: the end of an outage in which every core held every other one dead. A and B hold each other FAULTY, and both already exchange probes
 /// with C, which knows both ALIVE at an incarnation above the one either verdict was reached at. Neither is latched self-isolated any more, so
-/// the isolation ping ([SwimIsolationProbeTest]) does not run. The verdicts must clear by the probe that the end of the outage triggers (#4713:
-/// the link is up again, or the own isolation ends), not by the sweep of FAULTY members: the sweep comes three suspect timeouts after the FAULTY
-/// edge, which is later than the suspicion hold that has to outlast a stale verdict.
+/// the isolation ping ([SwimIsolationProbeTest]) does not run. The verdicts must clear by C's relay (#4643) or by the probe that the end of the
+/// outage triggers (#4713: the link is up again, or the own isolation ends), not by the sweep of FAULTY members: the sweep comes three suspect
+/// timeouts after the FAULTY edge, which is later than the suspicion hold that has to outlast a stale verdict. [SwimHealWithoutRelayTest] has the
+/// cases without a relaying node.
 ///
 /// Deterministic: the test fires each node's production tick by hand from the [FakeScheduler] [SwimProtocol#start] armed it on, and delivers each
 /// datagram itself. The tick, not a bare probe round, because the self-ALIVE a Ping carries is put there by the tick; without it a probe of a
@@ -143,8 +144,8 @@ class SwimMutualDeathRejoinTest {
                                           .isEqualTo(MemberState.ALIVE);
     }
 
-    /// Each verdict was reached at the peer's current incarnation, and the two Pings of the healed link cross: each is answered with a death
-    /// notice, each end refutes, and neither has yet shown its new incarnation to the other. The refuting end has to ask once more.
+    /// Each verdict was reached at the peer's current incarnation, so C knows nothing above it to relay, and the two Pings of the healed link
+    /// cross. Each is answered with a death notice, and each end refutes.
     @Test
     void peersHeldDeadAtTheirCurrentIncarnation_readmitEachOtherWhenTheirLinkIsUp() {
         holdDead(nodeA, NODE_B, ADDR_B, REFUTED_INCARNATION);
