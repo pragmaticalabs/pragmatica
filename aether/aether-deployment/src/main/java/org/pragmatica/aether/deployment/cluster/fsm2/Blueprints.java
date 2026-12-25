@@ -8,7 +8,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.Map;
 import java.util.function.Predicate;
@@ -45,6 +44,8 @@ import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.utils.Causes;
 
+import static org.pragmatica.aether.slice.kvstore.SliceOwnership.PUBLISH_ORDER;
+
 
 /// Blueprint, target and routing intake (spec C2 to C9), the committed-target predicate (R-3.3.5, `CommittedSliceTarget`),
 /// and the two reconcile steps that guard the target writes: the awaited-target watch (step 1, #1109) and the intake
@@ -58,11 +59,6 @@ public sealed interface Blueprints {
     /// The warning code of a refused blueprint and the cause its deployment is closed with.
     String REJECTED = "blueprint-rejected";
     String TARGET_OWNERLESS = "slice-target-ownerless";
-
-    /// The order of two publishes: by time, equal times by id.
-    Comparator<AppBlueprintValue> PUBLISH_ORDER = Comparator.comparingLong(AppBlueprintValue::publishedAt).thenComparing(value -> value.blueprint()
-                                                                                                                                       .id()
-                                                                                                                                       .asString());
 
     // -- the committed-target predicate ----------------------------------------------------------------------------
     /// `CommittedSliceTarget.permits`: the committed target names this exact version, or, during a rolling update, a
@@ -356,51 +352,20 @@ public sealed interface Blueprints {
     }
 
     /// The committed target names the owner of its slice for as long as it exists, whether or not that blueprint still declares the slice or is
-    /// still published. A committed target without an owner is held by the first application that declares the slice (C-4395-OWNER am9), read from
-    /// the `counted` records: those stored before the judged one.
+    /// still published. Who holds a target without an owner ([SliceOwnership#holder]) is read from the `counted` records: those stored before the
+    /// judged one.
     private static Option<BlueprintId> targetHolder(ClusterModel m,
                                                     ArtifactBase base,
                                                     Predicate<AppBlueprintValue> counted) {
         return m.targets.get(base)
-                        .flatMap(target -> target.owningBlueprint()
-                                                 .orElse(() -> firstDeclarer(m, base, counted)));
+                        .flatMap(target -> SliceOwnership.holder(target,
+                                                                 base,
+                                                                 () -> storedRecords(m).filter(counted)));
     }
 
-    private static Option<BlueprintId> firstDeclarer(ClusterModel m,
-                                                     ArtifactBase base,
-                                                     Predicate<AppBlueprintValue> counted) {
-        return Option.from(storedRecords(m).filter(counted)
-                                        .sorted(PUBLISH_ORDER.reversed())
-                                        .collect(Collectors.groupingBy(other -> other.blueprint()
-                                                                                     .id()
-                                                                                     .base()))
-                                        .values()
-                                        .stream()
-                                        .flatMap(newestFirst -> declaringSince(newestFirst, base))
-                                        .min(PUBLISH_ORDER)).map(first -> first.blueprint()
-                                                                               .id());
-    }
-
-    /// The version since which an application declares `base` without a break; none when its last version does not declare it.
-    private static Stream<AppBlueprintValue> declaringSince(List<AppBlueprintValue> newestFirst, ArtifactBase base) {
-        return newestFirst.stream()
-                          .takeWhile(version -> declares(version, base))
-                          .reduce((_, older) -> older)
-                          .stream();
-    }
-
-    /// A version published again replaced its record; the apply it opened still has the replaced one.
     private static Stream<AppBlueprintValue> storedRecords(ClusterModel m) {
-        var replaced = m.applies.keys()
-                                .stream()
-                                .filter(m.blueprints::containsKey)
-                                .flatMap(id -> m.applies.get(id)
-                                                        .flatMap(DeploymentApplyValue::previous)
-                                                        .stream());
-
-        return Stream.concat(m.blueprints.values().stream(),
-                             replaced)
-                     .filter(other -> !other.registerOnly());
+        return SliceOwnership.withReplaced(m.blueprints.values().stream(),
+                                           m.applies::get);
     }
 
     /// While a publish is judged live its record is not in the model, so every record there was stored before it, whatever the clock of its node
@@ -538,7 +503,7 @@ public sealed interface Blueprints {
         return m;
     }
 
-    /// The rebuild tells the operator of each committed target that names no owner: no blueprint may change or remove it.
+    /// The rebuild tells the operator of each committed target that names no owner, since the target does not show who holds its slice.
     static ClusterModel warnOwnerlessTargets(ClusterModel m, Ctx ctx) {
         m.targets.entries()
                  .stream()
@@ -557,7 +522,7 @@ public sealed interface Blueprints {
         return ctx.warn(TARGET_OWNERLESS,
                         slice,
                         "The target of slice " + slice
-                       + " names no owning blueprint, so it is left as it is and a blueprint that declares the slice is refused. The only way out is to recreate the cluster.");
+                       + " names no owning blueprint. The slice is held by the first application, in publish order, whose published blueprint declares it, and a blueprint of another application that declares it is refused. The next publish of the holder names it as the owner; when no published blueprint declares the slice, any may take it.");
     }
 
     /// The open apply belongs to the refused record: the apply of a republish is notified before its blueprint and is not refused by the old one.

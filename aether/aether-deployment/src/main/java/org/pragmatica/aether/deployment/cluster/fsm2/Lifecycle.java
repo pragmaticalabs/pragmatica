@@ -19,6 +19,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
+import org.pragmatica.aether.slice.kvstore.SliceOwnership;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.aether.deployment.cluster.fsm2.TimerId.Kind;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
@@ -123,7 +124,7 @@ public sealed interface Lifecycle {
                                 .map(KvPut::value)
                                 .filter(AppBlueprintValue.class::isInstance)
                                 .map(AppBlueprintValue.class::cast)
-                                .sorted(Blueprints.PUBLISH_ORDER)
+                                .sorted(SliceOwnership.PUBLISH_ORDER)
                                 .toList();
 
         blueprints.forEach(value -> Indexer.indexRefused(m,

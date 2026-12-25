@@ -191,7 +191,7 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
             return "Blueprint '" + rejected.asString()
                  + "' rejected: it declares slices other blueprints own: " + owned()
                  + ". Deploy these slices from one blueprint, or take them from their owner: publish another version without the slice,"
-                 + " then delete the version named by its target.";
+                 + " then delete the version named by its target, if it names one.";
         }
 
         @Override
@@ -210,9 +210,8 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         }
     }
 
-    /// 409 — the committed target of the slice names no owning blueprint, so nothing shows that the blueprint may change it. Answered by the
-    /// publish, before anything is stored, and by the start of a rollout. No operation gives such a target an owner: only a recreated cluster
-    /// is free of it.
+    /// 409 — the committed target of the slice names no owning blueprint, and a rollout changes only a target that names a version of its
+    /// blueprint. Nothing was written. A publish of the application that holds the slice names it in the target.
     record SliceOwnerUnknown(BlueprintId rejected, ArtifactBase slice) implements DeploymentError {
         public static SliceOwnerUnknown sliceOwnerUnknown(BlueprintId rejected, ArtifactBase slice) {
             return new SliceOwnerUnknown(rejected, slice);
@@ -222,7 +221,8 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         public String message() {
             return "Blueprint '" + rejected.asString()
                  + "' rejected: the target of slice " + slice.asString()
-                 + " names no owning blueprint, so no blueprint may change it. The only way out is to recreate the cluster.";
+                 + " names no owning blueprint, and a rollout changes only a target that names its blueprint. Publish the application that holds"
+                 + " the slice, the first one in publish order whose published blueprint declares it: the target then names it.";
         }
 
         @Override

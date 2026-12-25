@@ -46,7 +46,7 @@ import static org.pragmatica.aether.update.DeploymentError.BlueprintPublishUnava
 /// Limit: a start and a publish that have no slice target and no blueprint record in common do not refuse each other.
 public sealed interface BlueprintPublish {
     /// Commits the rows `rows` makes from the reads of one build, together with the targets. Fails, with nothing stored, with the cause of
-    /// `rows`, [DeploymentError.SliceOwnershipConflict], [DeploymentError.SliceOwnerUnknown], [DeploymentError.BlueprintPublishInRollout],
+    /// `rows`, [DeploymentError.SliceOwnershipConflict], [DeploymentError.BlueprintPublishInRollout],
     /// [DeploymentError.BlueprintPublishUnavailable] when no leader is committed, or [SliceTargetFenceError.Contended].
     static Promise<Unit> publish(ClusterNode<KVCommand<AetherKey>> cluster,
                                  KVStore<AetherKey, AetherValue> store,
@@ -73,7 +73,7 @@ public sealed interface BlueprintPublish {
         var reads = CommittedReads.committedReads(store);
         var targets = rewrittenTargets(store, reads, blueprint.id());
 
-        return SliceOwnershipCheck.ensureMayOwnSlices(reads::target, blueprint)
+        return SliceOwnershipCheck.ensureMayOwnSlices(store, reads::target, blueprint)
                                   .flatMap(_ -> ensureNotInRollout(store,
                                                                    blueprint.id()))
                                   .flatMap(_ -> rows.apply(reads))
