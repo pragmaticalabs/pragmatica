@@ -171,7 +171,7 @@ class DurableJudgmentTest {
                                    .stream())
                     .filter(m -> m.key() instanceof DeploymentApplyKey)
                     .filter(m -> m.replacement()
-                                  .isPresent())).as("the FSM never Puts an apply record")
+                                  .isPresent())).as("this rollback Puts no apply record")
                   .isEmpty();
         assertThat(h.model().applies.isEmpty()).as("the restore is not tracked as an apply").isTrue();
         assertThat(h.store.get(new DeploymentOutcomeKey(first.blueprint().id()))

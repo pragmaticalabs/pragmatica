@@ -1772,8 +1772,8 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         }
     }
 
-    /// The open apply of one blueprint and what a rollback restores (spec R-4.1.1). Written by the blueprint publish
-    /// batch, never by the deployment state machine.
+    /// The open apply of one blueprint and what a rollback restores (spec R-4.1.1). The blueprint publish batch opens it;
+    /// the deployment state machine removes it, or replaces `previous` when it rolls that version back (#4534).
     record DeploymentApplyKey(BlueprintId blueprintId) implements RuntimeKey {
         private static final String PREFIX = "deployment-apply/";
 
