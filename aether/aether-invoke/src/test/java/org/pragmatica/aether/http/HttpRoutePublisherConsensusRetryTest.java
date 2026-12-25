@@ -24,6 +24,7 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.type.TypeToken;
 import org.pragmatica.lang.utils.Causes;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntFunction;
@@ -94,8 +95,10 @@ class HttpRoutePublisherConsensusRetryTest {
         void publishRoutes_applyNeverResolves_resolvesFailureAfterRetriesExhausted() {
             cluster.respondWith(_ -> Promise.promise());
             publisher = HttpRoutePublisher.httpRoutePublisher(SELF, cluster, RouteMountMode.pathMode(), SHORT_ATTEMPT_TIMEOUT);
+            var startedAt = System.nanoTime();
 
             var result = publish().await(SHORT_AWAIT_BUDGET);
+            var elapsed = Duration.ofNanos(System.nanoTime() - startedAt);
 
             assertThat(result.isFailure())
                     .as("a never-resolving consensus apply must surface as a failed publish, not a hang")
@@ -103,6 +106,9 @@ class HttpRoutePublisherConsensusRetryTest {
             assertThat(cluster.applyCount())
                     .as("initial attempt + 2 retries == 3 apply invocations before giving up")
                     .isEqualTo(3);
+            assertThat(elapsed)
+                    .as("each of the 3 attempts must run for the whole supplied bound, not be cut short")
+                    .isGreaterThanOrEqualTo(Duration.ofSeconds(3));
         }
     }
 
