@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
@@ -21,16 +22,20 @@ import org.pragmatica.config.ConfigError;
 import org.pragmatica.aether.resource.db.DatabaseConnectorConfig;
 import org.pragmatica.aether.resource.db.MisplacedPoolScope;
 import org.pragmatica.aether.resource.db.RemovedDatasourceKeys;
+import org.pragmatica.config.ConfigService;
 import org.pragmatica.config.ConfigurationProvider;
+import org.pragmatica.config.KeyHidingConfigProvider;
 import org.pragmatica.config.ProviderBasedConfigService;
 import org.pragmatica.aether.slice.ProvisioningContext;
 import org.pragmatica.aether.slice.ResourceCapacityExhausted;
 import org.pragmatica.aether.slice.SliceLoadingFailure;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn0;
 import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.TerminalOperation;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.utility.warning.OperatorWarningSink;
@@ -72,6 +77,13 @@ public final class SpiResourceProvider implements ResourceProvider {
     /// share key, holds its holders in the same value, and every transition is one per-key `compute` (see [SharedPools]).
     private final SharedPools sharedPools;
     private final PoolDemandGuard guard;
+    /// What each holder of a shared pool asks for ([HealthRequirement]). It is only read together with the pool's current
+    /// holders, so a line left behind by a holder that is gone counts for nothing; `releaseScope` removes it.
+    private final Map<SharedHolding, HealthRequirement> sharedHoldings = new ConcurrentHashMap<>();
+
+    /// The providers of slice class loaders ([SliceScopedResourceProvider]). Weak: a loaded slice holds its overlay, and
+    /// an entry here must not keep the class loader of an unloaded one.
+    private final Set<SpiResourceProvider> overlays = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
     private SpiResourceProvider(Fn2<Result<?>, String, Class<?>> configLoader) {
         this(configLoader, discoverFactories());
@@ -363,19 +375,202 @@ public final class SpiResourceProvider implements ResourceProvider {
                                           String configSection,
                                           Option<ProvisioningContext> context,
                                           String scope) {
+        return healthRequirement(configSection, context).async()
+                                .flatMap(requirement -> provideRequired(factory,
+                                                                        config,
+                                                                        resourceType,
+                                                                        configSection,
+                                                                        context,
+                                                                        scope,
+                                                                        requirement));
+    }
+
+    private <T, C> Promise<T> provideRequired(ResourceFactory<T, C> factory,
+                                              C config,
+                                              Class<T> resourceType,
+                                              String configSection,
+                                              Option<ProvisioningContext> context,
+                                              String scope,
+                                              HealthRequirement requirement) {
         return asShareable(factory).flatMap(shared -> shared.shareKey(config)
-                                                            .map(key -> sharedPools.acquire(key,
-                                                                                            scope,
-                                                                                            shared,
-                                                                                            () -> provisionBound(factory,
-                                                                                                                 config,
-                                                                                                                 resourceType,
-                                                                                                                 configSection,
-                                                                                                                 context),
-                                                                                            configSection
-                                                                                           + "@" + shared.demand(config)
-                                                                                                         .endpoint())))
-                          .or(() -> provideSlicePool(factory, config, resourceType, configSection, context, scope));
+                                                            .map(key -> provideSharedPool(SharedHolding.sharedHolding(key,
+                                                                                                                      configSection,
+                                                                                                                      scope),
+                                                                                          shared,
+                                                                                          () -> provisionBound(factory,
+                                                                                                               config,
+                                                                                                               resourceType,
+                                                                                                               configSection,
+                                                                                                               context),
+                                                                                          configSection
+                                                                                         + "@" + shared.demand(config)
+                                                                                                       .endpoint(),
+                                                                                          requirement)))
+                          .or(() -> provideSlicePool(factory,
+                                                     config,
+                                                     resourceType,
+                                                     configSection,
+                                                     context,
+                                                     scope,
+                                                     requirement));
+    }
+
+    private <T> Promise<T> provideSharedPool(SharedHolding holding,
+                                             NodeShareable<T, ?> shareable,
+                                             Fn0<Promise<Provisioned<?>>> provision,
+                                             String label,
+                                             HealthRequirement requirement) {
+        sharedHoldings.put(holding, requirement);
+
+        return sharedPools.acquire(holding.poolKey(),
+                                   holding.scope(),
+                                   shareable,
+                                   provision,
+                                   label)
+                          .flatMap(view -> refuseUncheckedPool(holding, requirement).map(_ -> view))
+                          .withFailure(_ -> sharedHoldings.remove(holding));
+    }
+
+    /// A refused holder stays a holder until its scope is released, which the unwind of the failed load does: the same
+    /// scope may hold the pool through another section, and releasing here would close it under that one.
+    private Promise<Unit> refuseUncheckedPool(SharedHolding holding, HealthRequirement requirement) {
+        return option(sharedPools.current().get(holding.poolKey())).map(entry -> entry.pool()
+                                                                                      .flatMap(provisioned -> refuseUnchecked(provisioned,
+                                                                                                                              holding.configSection(),
+                                                                                                                              requirement)))
+                     .or(Promise::unitPromise);
+    }
+
+    /// `health = "required"` on a resource nobody checks is a promise nobody keeps, so it fails the load. Only the answer
+    /// "no check" refuses: a resource that is dead right now has a check, and the monitor reports it.
+    private static Promise<Unit> refuseUnchecked(Provisioned<?> provisioned,
+                                                 String configSection,
+                                                 HealthRequirement requirement) {
+        return requirement == HealthRequirement.WARN
+               ? Promise.unitPromise()
+               : checkHealth(provisioned).flatMap(health -> refuseNotChecked(health, provisioned, configSection));
+    }
+
+    private static Promise<Unit> refuseNotChecked(ResourceHealth health,
+                                                  Provisioned<?> provisioned,
+                                                  String configSection) {
+        return health instanceof ResourceHealth.NotChecked
+               ? new SliceLoadingFailure.Fatal.ConfigurationFailed(configSection,
+                                                                   ResourceProvisioningError.HealthNotChecked.healthNotChecked(provisioned.factory()
+                                                                                                                                          .resourceType(),
+                                                                                                                               configSection)).promise()
+               : Promise.unitPromise();
+    }
+
+    /// Asks the factory that built the resource. Design-out: a call that throws or fails is an answer too, "unhealthy" with
+    /// that cause, so the promise never fails and no caller can lose the cause.
+    @SuppressWarnings("unchecked")
+    private static Promise<ResourceHealth> checkHealth(Provisioned<?> provisioned) {
+        var factory = (ResourceFactory<Object, ?>) provisioned.factory();
+
+        return Result.lift(Causes::fromThrowable,
+                           () -> factory.health(provisioned.resource()))
+                     .fold(Cause::<ResourceHealth> promise, health -> health)
+                     .recover(ResourceHealth.Unhealthy::unhealthy);
+    }
+
+    /// The per-slice counterpart of [#refuseUncheckedPool]. The entry of a failed provision is evicted, so no later release
+    /// would find this resource: it is closed here.
+    private Promise<Provisioned<?>> requireChecked(Provisioned<?> provisioned,
+                                                   String configSection,
+                                                   HealthRequirement requirement) {
+        return refuseUnchecked(provisioned, configSection, requirement).<Provisioned<?>> map(_ -> provisioned.withRequirement(requirement))
+                              .fold(result -> result.fold(cause -> closeRefused(provisioned, cause),
+                                                          Promise::success));
+    }
+
+    /// The refusal is what the caller must see, so a close that also fails is logged and not reported (FER: the load fails
+    /// either way, and the resource is no longer in the cache).
+    private Promise<Provisioned<?>> closeRefused(Provisioned<?> provisioned, Cause refusal) {
+        return Promise.allOf(List.of(closeThroughOwningFactory(provisioned)))
+                      .map(results -> logFailedCloses(refusal.message(),
+                                                      results))
+                      .flatMap(_ -> refusal.promise());
+    }
+
+    /// Reads the key `health` of the resource's own section, from the same place the section itself is bound from.
+    private static Result<HealthRequirement> healthRequirement(String configSection,
+                                                               Option<ProvisioningContext> context) {
+        var key = HealthRequirement.keyOf(configSection);
+        var value = compositeOf(context).fold(() -> ConfigService.instance().flatMap(service -> service.getString(key)),
+                                              composite -> composite.getString(key));
+
+        return HealthRequirement.healthRequirement(configSection, value).mapError(cause -> new SliceLoadingFailure.Fatal.ConfigurationFailed(configSection,
+                                                                                                                                             cause));
+    }
+
+    /// Every resource that is open now: the per-slice ones, each shared pool once with all its holders, and those of the
+    /// overlays. A resource still being provisioned is not listed yet, one whose release has started is not listed any more.
+    public List<ProvisionedResource> provisionedResources() {
+        var resources = new ArrayList<ProvisionedResource>();
+
+        promiseCache.forEach((key, cached) -> openResource(cached).onPresent(provisioned -> resources.add(sliceResource(key,
+                                                                                                                        provisioned))));
+        sharedPools.current()
+                   .forEach((key, entry) -> openResource(entry.pool()).onPresent(provisioned -> resources.add(sharedResource(key,
+                                                                                                                             entry,
+                                                                                                                             provisioned))));
+        currentOverlays().forEach(overlay -> resources.addAll(overlay.provisionedResources()));
+        // A pool whose only holder was refused a moment ago has no holder to report it for.
+        return resources.stream()
+                        .filter(resource -> !resource.holders()
+                                                     .isEmpty())
+                        .toList();
+    }
+
+    /// Adds the provider of a slice's class loader to what [#provisionedResources] lists.
+    Unit includeOverlay(SpiResourceProvider overlay) {
+        overlays.add(overlay);
+
+        return Unit.unit();
+    }
+
+    private List<SpiResourceProvider> currentOverlays() {
+        synchronized (overlays) {
+            return List.copyOf(overlays);
+        }
+    }
+
+    /// Never waits: `await` runs only on a promise that is already resolved.
+    @TerminalOperation
+    private static Option<Provisioned<?>> openResource(Promise<Provisioned<?>> cached) {
+        return cached.isResolved()
+               ? cached.await()
+                       .option()
+               : Option.none();
+    }
+
+    private static ProvisionedResource sliceResource(CacheKey key, Provisioned<?> provisioned) {
+        return resourceOf(provisioned,
+                          List.of(ResourceHolder.resourceHolder(key.scope(),
+                                                                key.configSection(),
+                                                                provisioned.requirement())));
+    }
+
+    private ProvisionedResource sharedResource(Object poolKey,
+                                               SharedPools.SharedEntry entry,
+                                               Provisioned<?> provisioned) {
+        return resourceOf(provisioned,
+                          sharedHoldings.entrySet()
+                                        .stream()
+                                        .filter(line -> line.getKey()
+                                                            .holds(poolKey, entry))
+                                        .map(line -> line.getKey()
+                                                         .toHolder(line.getValue()))
+                                        .sorted(Comparator.comparing(ResourceHolder::slice).thenComparing(ResourceHolder::section))
+                                        .toList());
+    }
+
+    private static ProvisionedResource resourceOf(Provisioned<?> provisioned, List<ResourceHolder> holders) {
+        return ProvisionedResource.provisionedResource(provisioned.poolId(),
+                                                       provisioned.factory().resourceType().getSimpleName(),
+                                                       holders,
+                                                       () -> checkHealth(provisioned));
     }
 
     @SuppressWarnings("unchecked")
@@ -427,7 +622,8 @@ public final class SpiResourceProvider implements ResourceProvider {
                                                Class<T> resourceType,
                                                String configSection,
                                                Option<ProvisioningContext> context,
-                                               String scope) {
+                                               String scope,
+                                               HealthRequirement requirement) {
         var key = new CacheKey(resourceType, configSection, scope);
         var placeholder = Promise.<Provisioned<?>> promise();
         var cached = promiseCache.computeIfAbsent(key, _ -> placeholder);
@@ -441,6 +637,7 @@ public final class SpiResourceProvider implements ResourceProvider {
                                                 resourceType,
                                                 configSection,
                                                 withSection(context, configSection)))
+                   .flatMap(provisioned -> requireChecked(provisioned, configSection, requirement))
                    .onResult(placeholder::resolve);
         }
 
@@ -559,6 +756,7 @@ public final class SpiResourceProvider implements ResourceProvider {
             }
         }
 
+        sharedHoldings.keySet().removeIf(holding -> scope.equals(holding.scope()));
         if (closeFutures.isEmpty()) {
             return Promise.unitPromise();
         }
@@ -617,10 +815,10 @@ public final class SpiResourceProvider implements ResourceProvider {
         var enrichedContext = contextOpt.map(this::enrichWithRuntimeExtensions);
 
         return option(factories.get(resourceType)).filter(list -> !list.isEmpty())
-                     .map(factoryList -> loadConfigAndInvoke((List<ResourceFactory<T, ?>>)(List<?>) factoryList,
-                                                             resourceType,
-                                                             configSection,
-                                                             enrichedContext))
+                     .map(factoryList -> provisionRequired((List<ResourceFactory<T, ?>>)(List<?>) factoryList,
+                                                           resourceType,
+                                                           configSection,
+                                                           enrichedContext))
                      .or(() -> new SliceLoadingFailure.Fatal.ResourceFactoryNotFound(resourceType.getName()).promise());
     }
 
@@ -650,6 +848,19 @@ public final class SpiResourceProvider implements ResourceProvider {
         return supplied.hasExtension(entry.getKey())
                ? enriched
                : enriched.withExtension((Class<Object>) entry.getKey(), entry.getValue());
+    }
+
+    private <T> Promise<Provisioned<?>> provisionRequired(List<ResourceFactory<T, ?>> factoryList,
+                                                          Class<T> resourceType,
+                                                          String configSection,
+                                                          Option<ProvisioningContext> contextOpt) {
+        return healthRequirement(configSection, contextOpt).async()
+                                .flatMap(requirement -> loadConfigAndInvoke(factoryList,
+                                                                            resourceType,
+                                                                            configSection,
+                                                                            contextOpt).flatMap(provisioned -> requireChecked(provisioned,
+                                                                                                                              configSection,
+                                                                                                                              requirement)));
     }
 
     private <T> Promise<Provisioned<?>> loadConfigAndInvoke(List<ResourceFactory<T, ?>> factoryList,
@@ -734,7 +945,8 @@ public final class SpiResourceProvider implements ResourceProvider {
                                                   String section,
                                                   Option<ProvisioningContext> contextOpt) {
         return contextOpt.flatMap(context -> compositeOf(contextOpt).map(composite -> bindSection(binder,
-                                                                                                  composite,
+                                                                                                  withoutHealthKey(composite,
+                                                                                                                   section),
                                                                                                   section,
                                                                                                   context)))
                          .or(() -> noProviderForSectionBinder(factory, section));
@@ -837,10 +1049,19 @@ public final class SpiResourceProvider implements ResourceProvider {
     }
 
     private static Fn2<Result<?>, String, Class<?>> loaderFromComposite(ConfigurationProvider composite) {
-        var svc = ProviderBasedConfigService.providerBasedConfigService(composite);
-
-        return (section, configClass) -> refuseMisplacedPoolScope(composite, section, configClass).flatMap(_ -> svc.config(section,
+        return (section, configClass) -> refuseMisplacedPoolScope(composite, section, configClass).flatMap(_ -> bindRecord(composite,
+                                                                                                                           section,
                                                                                                                            configClass));
+    }
+
+    private static Result<?> bindRecord(ConfigurationProvider composite, String section, Class<?> configClass) {
+        return ProviderBasedConfigService.providerBasedConfigService(withoutHealthKey(composite, section)).config(section,
+                                                                                                                  configClass);
+    }
+
+    /// The key `health` is this provider's own, so a binder that refuses unknown keys must not see it.
+    private static ConfigurationProvider withoutHealthKey(ConfigurationProvider composite, String section) {
+        return KeyHidingConfigProvider.keyHidingConfigProvider(HealthRequirement.keyOf(section)::equals, composite);
     }
 
     private static Result<Unit> refuseMisplacedPoolScope(ConfigurationProvider composite,
@@ -862,9 +1083,32 @@ public final class SpiResourceProvider implements ResourceProvider {
     ///
     /// `poolId` is a fresh identity per provisioning, so the demand guard can deregister exactly the pool being closed
     /// (#2973). `resource` is always the underlying instance, never a holder's view.
-    record Provisioned<T>(T resource, ResourceFactory<T, ?> factory, Object poolId) {
+    ///
+    /// `requirement` is what the one holder of a PER-SLICE resource asks for. For a shared pool it stays at the default and
+    /// is not read: there every holder has its own, in `sharedHoldings`.
+    record Provisioned<T>(T resource, ResourceFactory<T, ?> factory, Object poolId, HealthRequirement requirement) {
         static <T> Provisioned<T> provisioned(T resource, ResourceFactory<T, ?> factory) {
-            return new Provisioned<>(resource, factory, new Object());
+            return new Provisioned<>(resource, factory, new Object(), HealthRequirement.WARN);
+        }
+
+        Provisioned<T> withRequirement(HealthRequirement asked) {
+            return new Provisioned<>(resource, factory, poolId, asked);
+        }
+    }
+
+    /// One slice's use of a shared pool through one section; a slice may name the same pool by two sections.
+    private record SharedHolding(Object poolKey, String configSection, String scope) {
+        static SharedHolding sharedHolding(Object poolKey, String configSection, String scope) {
+            return new SharedHolding(poolKey, configSection, scope);
+        }
+
+        boolean holds(Object key, SharedPools.SharedEntry entry) {
+            return poolKey.equals(key) && entry.holders()
+                                               .containsKey(scope);
+        }
+
+        ResourceHolder toHolder(HealthRequirement requirement) {
+            return ResourceHolder.resourceHolder(scope, configSection, requirement);
         }
     }
 }
