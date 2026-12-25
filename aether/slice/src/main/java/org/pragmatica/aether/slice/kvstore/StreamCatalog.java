@@ -84,7 +84,7 @@ public sealed interface StreamCatalog {
         return ResourceAddress.DEFAULT_NAMESPACE.equals(address.namespace().value()) && ResourceVersion.defaultVersion().equals(address.version());
     }
 
-    /// The configuration rows, the rows derived from them and the marks of declared losses, which go with their stream, read under one store monitor hold, so they are consistent with each other.
+    /// The configuration rows, the rows derived from them and the records of declared losses, which go with their stream, read under one store monitor hold, so they are consistent with each other.
     static Map<AetherKey, AetherValue> rows(KVStore<AetherKey, AetherValue> kvStore) {
         return kvStore.snapshotWithRevision(StreamCatalog::isCatalogRow)
                       .entries();

@@ -6,6 +6,7 @@ package org.pragmatica.aether.slice.kvstore;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 import io.netty.buffer.ByteBuf;
@@ -15,6 +16,7 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeRecordKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.ConsumerGroupKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.CursorKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.DeclaredLossKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.EntityCheckpointKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.PartitionMetaKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamDefKey;
@@ -22,6 +24,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamHolderKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamNameIndexKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.ConsumerGroupValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.CursorValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.DeclaredLossValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.GroupKind;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamHolderValue;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
@@ -185,7 +188,8 @@ class StreamKeysFenceTest {
         var keys = List.<StructuredKey>of(PartitionMetaKey.partitionMetaKey(UID, 0).unwrap(),
                                           StreamDefKey.streamDefKey(UID),
                                           StreamNameIndexKey.streamNameIndexKey(ADDRESS),
-                                          ConsumerGroupKey.consumerGroupKey(UID, GROUP));
+                                          ConsumerGroupKey.consumerGroupKey(UID, GROUP),
+                                          lossKey());
 
         keys.forEach(key -> apply(new KVCommand.Put<>(key, new PlainValue("bare"))));
 
@@ -198,12 +202,24 @@ class StreamKeysFenceTest {
         var keys = List.<StructuredKey>of(PartitionMetaKey.partitionMetaKey(UID, 0).unwrap(),
                                           StreamDefKey.streamDefKey(UID),
                                           StreamNameIndexKey.streamNameIndexKey(ADDRESS),
-                                          ConsumerGroupKey.consumerGroupKey(UID, GROUP));
+                                          ConsumerGroupKey.consumerGroupKey(UID, GROUP),
+                                          lossKey());
 
-        keys.forEach(key -> assertThat(leaderWrite(key, new PlainValue("leader"))).as(key.toString()).isTrue());
+        keys.forEach(key -> assertThat(leaderWrite(key, leaderValue(key))).as(key.toString()).isTrue());
         keys.forEach(key -> apply(new KVCommand.Remove<StructuredKey>(key, Option.none())));
 
         assertThat(keys).as("a bare Remove of a leader-authorized key").allMatch(this::stored);
+    }
+
+    private static DeclaredLossKey lossKey() {
+        return DeclaredLossKey.declaredLossKey(UID, 0, EPOCH).unwrap();
+    }
+
+    /// A key that names its value type takes no other value.
+    private static Object leaderValue(StructuredKey key) {
+        return key instanceof DeclaredLossKey
+               ? DeclaredLossValue.declaredLossValue(0L, Set.of())
+               : new PlainValue("leader");
     }
 
     private void commitNodeRecordHolding(long bootToken) {

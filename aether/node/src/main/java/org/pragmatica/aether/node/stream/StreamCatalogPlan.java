@@ -190,7 +190,7 @@ record StreamCatalogPlan(List<Step> steps, List<Step> retirements, Set<OperatorW
                                                           mint)),
                          unconfigured(rows,
                                       byAddress.keySet()).map(StreamCatalogPlan::retirement),
-                         marksOfEndedStreams(rows).map(StreamCatalogPlan::stepOnly))
+                         lossRecordsOfEndedStreams(rows).map(StreamCatalogPlan::stepOnly))
                      .flatMap(plans -> plans)
                      .reduce(NOTHING, StreamCatalogPlan::and);
     }
@@ -381,9 +381,11 @@ record StreamCatalogPlan(List<Step> steps, List<Step> retirements, Set<OperatorW
                                  Set.of());
     }
 
-    /// One step per ended stream that still has marks of declared losses. The end of a stream is final, so nothing has to be waited for; the step
-    /// expects the ended definition unchanged. It follows the end in a pass of its own, and so also takes a mark committed next to the end.
-    private static Stream<Step> marksOfEndedStreams(Map<AetherKey, AetherValue> rows) {
+    /// One step per ended stream that still has records of declared losses. The end of a stream is final, so nothing has to be waited for; the step
+    /// expects the ended definition unchanged. It follows the end in a pass of its own, and so also takes a record committed next to the end.
+    /// A record committed after the last pass stays until the next leader change or stream configuration put or removal, as only those events run
+    /// this removal again.
+    private static Stream<Step> lossRecordsOfEndedStreams(Map<AetherKey, AetherValue> rows) {
         return rows.keySet()
                    .stream()
                    .filter(DeclaredLossKey.class::isInstance)
@@ -391,28 +393,28 @@ record StreamCatalogPlan(List<Step> steps, List<Step> retirements, Set<OperatorW
                    .collect(Collectors.groupingBy(DeclaredLossKey::uid))
                    .entrySet()
                    .stream()
-                   .flatMap(marked -> marksRemoval(rows,
-                                                   marked.getKey(),
-                                                   marked.getValue()).stream());
+                   .flatMap(byStream -> lossRecordsRemoval(rows,
+                                                           byStream.getKey(),
+                                                           byStream.getValue()).stream());
     }
 
-    private static Option<Step> marksRemoval(Map<AetherKey, AetherValue> rows,
-                                             StreamUid uid,
-                                             List<DeclaredLossKey> marks) {
+    private static Option<Step> lossRecordsRemoval(Map<AetherKey, AetherValue> rows,
+                                                   StreamUid uid,
+                                                   List<DeclaredLossKey> records) {
         return StreamCatalog.definition(rows, uid)
                             .filter(definition -> definition.state() == StreamLifecycleState.TOMBSTONED)
-                            .map(definition -> marksRemoval(rows,
-                                                            new ReadWitness<>(StreamDefKey.streamDefKey(uid),
-                                                                              some(definition)),
-                                                            marks));
+                            .map(definition -> lossRecordsRemoval(rows,
+                                                                  new ReadWitness<>(StreamDefKey.streamDefKey(uid),
+                                                                                    some(definition)),
+                                                                  records));
     }
 
-    private static Step marksRemoval(Map<AetherKey, AetherValue> rows,
-                                     ReadWitness<AetherKey> ended,
-                                     List<DeclaredLossKey> marks) {
+    private static Step lossRecordsRemoval(Map<AetherKey, AetherValue> rows,
+                                           ReadWitness<AetherKey> ended,
+                                           List<DeclaredLossKey> records) {
         return Step.step(ended.key(),
                          List.of(ended),
-                         marks.stream().map(mark -> removal(rows, mark)).toList(),
+                         records.stream().map(lossRecord -> removal(rows, lossRecord)).toList(),
                          none());
     }
 

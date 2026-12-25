@@ -3606,9 +3606,10 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
             }
         }
 
-        /// The mark of one declaration that every copy of a partition is lost, whose value is [AetherValue.Streams.DeclaredLossValue]. One key per
-        /// declaration: `epoch` is the epoch of the start the declaration commits, so a later one has a key of its own. Cluster state, backed up.
-        /// A [LeaderAuthorizedKey] and a [ValueTypedKey]. The value refuses to be replaced; the mark goes when its stream is deleted.
+        /// The record of one declaration that every copy of a partition is lost, whose value is [AetherValue.Streams.DeclaredLossValue]. One key per
+        /// declaration: `epoch` is the epoch of the start that follows the declared loss (the store refuses that start until its check is built),
+        /// so a later declaration has a key of its own. Cluster state, backed up. A [LeaderAuthorizedKey] and a [ValueTypedKey]. The value refuses
+        /// to be replaced; after its stream is deleted, a later transaction of the catalog writer removes the record.
         record DeclaredLossKey(StreamUid uid, int partition, OwnerEpoch epoch) implements ClusterStateKey, LeaderAuthorizedKey, ValueTypedKey {
             private static final String PREFIX = ROOT + "declared-loss/";
 

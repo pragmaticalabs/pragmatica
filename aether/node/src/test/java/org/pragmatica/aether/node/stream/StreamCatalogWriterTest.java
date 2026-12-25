@@ -672,9 +672,9 @@ class StreamCatalogWriterTest {
         assertThat(names).allSatisfy(name -> assertThat(uidOf(name)).isNotNull());
     }
 
-    /// Also a mark that commits after the end of its stream goes, in the next pass.
+    /// Also a record that commits after the end of its stream goes, in the next pass.
     @Test
-    void deletedStream_losesItsMarksOfDeclaredLosses_andNoOtherStreamDoes() {
+    void deletedStream_losesItsRecordsOfDeclaredLosses_andNoOtherStreamDoes() {
         var writer = writer();
 
         lead(writer);
@@ -683,16 +683,16 @@ class StreamCatalogWriterTest {
         var ended = uidOf(ORDERS);
         var kept = uidOf(ALIAS);
 
-        commitMarks(lossMark(ended, 0, 1L), lossMark(ended, 0, 2L), lossMark(ended, 1, 1L), lossMark(kept, 0, 1L));
+        commitLossRecords(lossRecord(ended, 0, 1L), lossRecord(ended, 0, 2L), lossRecord(ended, 1, 1L), lossRecord(kept, 0, 1L));
         writer.onStreamConfigChange();
-        assertThat(lossMarks()).as("nothing is deleted yet").hasSize(4);
+        assertThat(lossRecords()).as("nothing is deleted yet").hasSize(4);
         delete(writer, ORDERS);
-        assertThat(lossMarks()).containsExactly(lossMark(kept, 0, 1L));
+        assertThat(lossRecords()).containsExactly(lossRecord(kept, 0, 1L));
         assertThat(transactions().getLast().guards()).as("the removal expects the ended definition")
                   .isEqualTo(List.of(new KVCommand.ReadWitness<>(StreamDefKey.streamDefKey(ended), Option.some(definition(ended)))));
-        commitMarks(lossMark(ended, 1, 3L));
+        commitLossRecords(lossRecord(ended, 1, 3L));
         writer.onStreamConfigChange();
-        assertThat(lossMarks()).containsExactly(lossMark(kept, 0, 1L));
+        assertThat(lossRecords()).containsExactly(lossRecord(kept, 0, 1L));
         assertThat(scheduled).as("nothing is left to retry").isEmpty();
     }
 
@@ -921,17 +921,17 @@ class StreamCatalogWriterTest {
     }
 
     /// The rows of a stream as an earlier leader wrote them, not counted as submitted by the node under test.
-    private static DeclaredLossKey lossMark(StreamUid uid, int partition, long seq) {
+    private static DeclaredLossKey lossRecord(StreamUid uid, int partition, long seq) {
         return DeclaredLossKey.declaredLossKey(uid, partition, OwnerEpoch.ownerEpoch(1L, seq).unwrap()).unwrap();
     }
 
-    private void commitMarks(DeclaredLossKey... marks) {
-        for (var mark : marks) {
-            commit(new KVCommand.Mutation<>(mark, Option.none(), Option.some(DeclaredLossValue.declaredLossValue(0L, Set.of()))));
+    private void commitLossRecords(DeclaredLossKey... records) {
+        for (var lossKey : records) {
+            commit(new KVCommand.Mutation<>(lossKey, Option.none(), Option.some(DeclaredLossValue.declaredLossValue(0L, Set.of()))));
         }
     }
 
-    private Set<AetherKey> lossMarks() {
+    private Set<AetherKey> lossRecords() {
         return kvStore.snapshotWithRevision(DeclaredLossKey.class::isInstance)
                       .entries()
                       .keySet();
