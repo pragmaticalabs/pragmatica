@@ -13,6 +13,8 @@ import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.api.ManagementServerError;
+import org.pragmatica.aether.api.OperationalEvent;
+import org.pragmatica.aether.api.RequestOrigin;
 import org.pragmatica.aether.config.ApiKeyEntry;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
@@ -105,8 +107,10 @@ public final class ApiKeyRoutes implements RouteSource {
 
     @SuppressWarnings("unchecked")
     private Promise<Object> handleCreateKey(CreateKeyRequest request) {
+        var origin = RequestOrigin.current();
+
         return validateCreateRequest(request).async()
-                                    .flatMap(this::createKey);
+                                    .flatMap(valid -> createKey(valid, origin));
     }
 
     /// #954: a request naming no key id or no key hash used to reach the consensus Put and fail there, answering
@@ -124,7 +128,7 @@ public final class ApiKeyRoutes implements RouteSource {
     }
 
     @SuppressWarnings("unchecked")
-    private Promise<Object> createKey(CreateKeyRequest request) {
+    private Promise<Object> createKey(CreateKeyRequest request, RequestOrigin origin) {
         var role = request.authorizationRole() == null || request.authorizationRole().isBlank()
                    ? ApiKeyValue.DEFAULT_ROLE
                    : request.authorizationRole().toUpperCase(Locale.ROOT);
@@ -142,6 +146,9 @@ public final class ApiKeyRoutes implements RouteSource {
 
         return nodeSupplier.get()
                            .<Object> apply(List.of(keyCommand, auditCommand))
+                           .onSuccess(_ -> emitKeyChanged(request.keyId(),
+                                                          "create",
+                                                          origin))
                            .map(_ -> (Object) new CreateKeyResponse(request.keyId(),
                                                                     "ACTIVE"));
     }
@@ -216,6 +223,7 @@ public final class ApiKeyRoutes implements RouteSource {
     /// The operator's route is the file: remove the declaration and restart the node. The message
     /// says so, because an error an operator cannot act on is a dead end.
     Promise<Object> handleRevokeKey(String keyId, RevokeKeyRequest request) {
+        var origin = RequestOrigin.current();
         var node = nodeSupplier.get();
         var key = ApiKeyKey.apiKeyKey(keyId);
         var existing = node.kvStore().get(key);
@@ -235,27 +243,45 @@ public final class ApiKeyRoutes implements RouteSource {
                  request.immediate(),
                  request.appliedGraceMs());
 
-        return DecidedWrite.<AetherKey, ApiKeyValue, Object> decidedWrite(node::apply,
-                                                                          List.of(key),
-                                                                          ApiKeyValue.class,
-                                                                          held -> revocationOver(keyId,
-                                                                                                 request,
-                                                                                                 held.getFirst()))
+        return DecidedWrite.<AetherKey, ApiKeyValue, Revocation> decidedWrite(node::apply,
+                                                                              List.of(key),
+                                                                              ApiKeyValue.class,
+                                                                              held -> revocationOver(keyId,
+                                                                                                     request,
+                                                                                                     held.getFirst()))
                            .submit(revocation(request, value))
+                           .onSuccess(revoked -> emitIfWritten(revoked, origin))
+                           .map(Revocation::response)
                            .mapError(cause -> revocationFailure(keyId, cause));
+    }
+
+    /// How a revocation ended: `written` when this request's own submission committed, else a revocation committed by somebody else already
+    /// ends the key no later than asked.
+    private record Revocation(String keyId, long gracePeriodMs, boolean written) {
+        Object response() {
+            return new RevokeKeyResponse(keyId, "REVOKED", gracePeriodMs);
+        }
+    }
+
+    /// The event names who changed the key, so a request whose own submission was not committed emits none.
+    @Contract
+    private void emitIfWritten(Revocation revoked, RequestOrigin origin) {
+        if (revoked.written()) {
+            emitKeyChanged(revoked.keyId(), "revoke", origin);
+        }
     }
 
     /// A refused revocation is decided again from the committed key (#4334), so it never answers for a row that does not show it: a revocation
     /// that ends the key no later than this one is the result asked for, an active key or a longer grace is revoked again, and an expired or
     /// removed key is reported, never written over.
-    private static Decision<AetherKey, Object> revocationOver(String keyId,
-                                                              RevokeKeyRequest request,
-                                                              Option<ApiKeyValue> held) {
+    private static Decision<AetherKey, Revocation> revocationOver(String keyId,
+                                                                  RevokeKeyRequest request,
+                                                                  Option<ApiKeyValue> held) {
         return held.fold(() -> new Decision.GiveUp<>(new KeyNotFoundError(keyId)),
                          value -> revocationOver(request, value));
     }
 
-    private static Decision<AetherKey, Object> revocationOver(RevokeKeyRequest request, ApiKeyValue held) {
+    private static Decision<AetherKey, Revocation> revocationOver(RevokeKeyRequest request, ApiKeyValue held) {
         if (held.isActive()) {
             return revocation(request, held);
         }
@@ -265,11 +291,11 @@ public final class ApiKeyRoutes implements RouteSource {
         }
 
         return held.revokedAt() + held.gracePeriodMs() <= System.currentTimeMillis() + request.appliedGraceMs()
-               ? new Decision.Done<>(revokedResponse(held.keyId(), held.gracePeriodMs()))
+               ? new Decision.Done<>(new Revocation(held.keyId(), held.gracePeriodMs(), false))
                : revocation(request, held);
     }
 
-    private static Decision.Write<AetherKey, Object> revocation(RevokeKeyRequest request, ApiKeyValue value) {
+    private static Decision.Write<AetherKey, Revocation> revocation(RevokeKeyRequest request, ApiKeyValue value) {
         var audit = ApiKeyAuditValue.apiKeyAuditValue(value.keyId(),
                                                       ApiKeyAuditValue.ACTION_REVOKED,
                                                       request.operatorHint());
@@ -278,17 +304,19 @@ public final class ApiKeyRoutes implements RouteSource {
         return new Decision.Write<>(List.of(new KVCommand.Put<>(ApiKeyKey.apiKeyKey(value.keyId()),
                                                                 value.withRevoked(request.appliedGraceMs())),
                                             new KVCommand.Put<>(ApiKeyAuditKey.apiKeyAuditKey(auditId), audit)),
-                                    _ -> revokedResponse(value.keyId(), request.appliedGraceMs()));
-    }
-
-    private static Object revokedResponse(String keyId, long gracePeriodMs) {
-        return new RevokeKeyResponse(keyId, "REVOKED", gracePeriodMs);
+                                    _ -> new Revocation(value.keyId(), request.appliedGraceMs(), true));
     }
 
     private static Cause revocationFailure(String keyId, Cause cause) {
         return cause instanceof EnsureWrite.NotSettled
                ? KeyNotRevokedError.FACTORY.apply(keyId, cause)
                : cause;
+    }
+
+    /// The event names the key by id only; the hash never leaves the KV entry.
+    @Contract
+    private void emitKeyChanged(String keyId, String action, RequestOrigin origin) {
+        nodeSupplier.get().route(OperationalEvent.ConfigChanged.configChanged(keyId, "api-key", action, origin));
     }
 
     private Promise<List<AuditEntry>> handleListAudit() {

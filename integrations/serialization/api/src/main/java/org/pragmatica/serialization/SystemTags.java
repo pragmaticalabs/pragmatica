@@ -1034,6 +1034,12 @@ public interface SystemTags {
         pin(table, 3215, "org.pragmatica.aether.slice.kvstore.AetherValue.BackupRemoteState");
         pin(table, 3216, "org.pragmatica.aether.slice.kvstore.AetherKey.Streams.LandingMarkKey");
         pin(table, 3217, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.LandingMarkValue");
+        pin(table, 3218, "org.pragmatica.aether.slice.stream.Keyspace");
+        pin(table, 3219, "org.pragmatica.aether.slice.stream.StreamAddress.Source.Plain");
+        pin(table, 3220, "org.pragmatica.aether.slice.stream.StreamAddress.Source.Topic");
+        pin(table, 3221, "org.pragmatica.aether.slice.stream.StreamAddress.DeadLetter");
+        pin(table, 3222, "org.pragmatica.aether.slice.stream.StreamAddress.Entity");
+        pin(table, 3223, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamSettings");
         // Rabia Wave 1 RG (C-RAB-SEQ-1.am1): the redesign's wire records, inside the rabia-w1 reservation 3300..3339 of
         // wire-tag-ranges.txt only; 3305 and 3306 are the outcome BatchCommitted carries (#4333, #4334), 3307 the refusal inside it, 3308 the refusal of a forward
         // decided under another cluster incarnation; 3309..3339 are later Rabia types.

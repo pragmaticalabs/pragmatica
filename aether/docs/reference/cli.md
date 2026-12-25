@@ -2560,7 +2560,7 @@ Seven-phase flow: Validate → Upload SSH Keys → Provision → Collect Address
 - **container** — VMs install Docker, pull `ghcr.io/.../aether-node:<tag>` (from `[runtime.default] image`), run with the composed `aether.toml` bind-mounted over `/app/aether.toml`. Started with `--restart no` on purpose: a node that exits is replaced under a fresh NodeId, never restarted in place (see [Deployment & Recovery](../operators/deployment-recovery.md)).
 - **jvm** — VMs install Eclipse Temurin 25 from Adoptium, download `aether-node.jar` from `[runtime.default] jar_url` (or auto-derived `https://github.com/pragmaticalabs/pragmatica/releases/download/v<version>{-candidate?}/aether-node.jar` — pin `jar_url` explicitly whenever that derivation doesn't match a published release tag, see [Bootstrap Config Reference](bootstrap-config.md#b-jar_url-pinning)), run via `nohup java -jar … & disown`. No process supervision (consider auto-heal for crash recovery). A release-URL JAR is checked against that release's `SHA256SUMS`; for another URL set `jar_sha256`, otherwise the JAR is installed unverified ([JAR verification](bootstrap-config.md#jar-verification)).
 
-After provisioning, the deploy phase SSHes each cloud node (via `cloud-init status --wait` preflight) and restarts the runtime with the finalized 3-part PEERS list (`nodeId:host:port`). On default (`--keep-on-failure` not set), all tracked resources (VMs, SSH keys, firewall rules, floating IPs) are cleaned up automatically on failure.
+After provisioning, the deploy phase SSHes each cloud node (via `cloud-init status --wait` preflight) and restarts the runtime with the finalized 3-part PEERS list (`nodeId:host:port`). On default (`--keep-on-failure` not set), all tracked resources (VMs, SSH keys, firewall rules, containers, Docker networks) are cleaned up automatically on failure. Floating IPs are not tracked, so this cleanup neither detaches nor releases them.
 
 **Post-bootstrap registration (#584).** A successful bootstrap registers the cluster in
 `~/.aether/clusters.toml` with the management endpoint it actually serves (`<scheme>://<ip>:<management
@@ -2595,7 +2595,8 @@ The management API refuses a drain or a shutdown of the current leader or of the
 > summary prints `Registry entry: KEPT` with the retry command — so the cluster stays
 > addressable while its VMs may still be billing. Just re-run the command. From a repo
 > checkout, `tools/cloud-reaper.sh --cluster <name>` (dry-run; add `--destroy` to delete)
-> is the label-driven safety net that finds resources no local state knows about.
+> is the label-driven safety net that finds resources no local state knows about. It covers Hetzner
+> only: on other providers, remove leftovers by hand.
 >
 > **The exit code is a retry signal (#587).** Non-zero means the registry entry was **kept** and a
 > re-run has work to do — and if the VMs were already deleted when it failed (the registry save

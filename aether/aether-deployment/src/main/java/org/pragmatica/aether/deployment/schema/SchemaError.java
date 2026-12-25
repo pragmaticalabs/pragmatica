@@ -12,8 +12,6 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaStatus;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.lang.Cause;
-import org.pragmatica.lang.Functions.Fn3;
-import org.pragmatica.lang.utils.Causes;
 
 
 public sealed interface SchemaError extends Cause {
@@ -149,6 +147,46 @@ public sealed interface SchemaError extends Cause {
         @Override
         public HttpStatus httpStatus() {
             return HttpStatus.CONFLICT;
+        }
+    }
+
+    /// #1736: the schema record changed after the operation read it, so the operation's own record was not written; the stored record
+    /// stands. HTTP 409: the caller reads the schema status and decides again.
+    record SchemaRecordMoved(String datasource, String stage) implements SchemaError, HttpStatusAware {
+        public static SchemaRecordMoved schemaRecordMoved(String datasource, String stage) {
+            return new SchemaRecordMoved(datasource, stage);
+        }
+
+        @Override
+        public String message() {
+            return "Schema record for datasource '" + datasource
+                 + "' was changed by another write (" + stage
+                 + "); the stored record was left as it is, check the schema status before trying again";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.CONFLICT;
+        }
+    }
+
+    /// #1736: the write of the schema record could not be made: no core leader is committed, or other writes refused every submission. The
+    /// stored record stands. HTTP 503: the same request can succeed once a leader is committed.
+    record SchemaRecordNotWritten(String datasource, String stage, Cause origin) implements SchemaError, Cause.Wrapped, HttpStatusAware {
+        public static SchemaRecordNotWritten schemaRecordNotWritten(String datasource, String stage, Cause origin) {
+            return new SchemaRecordNotWritten(datasource, stage, origin);
+        }
+
+        @Override
+        public String message() {
+            return "Schema record for datasource '" + datasource
+                 + "' was not written (" + stage
+                 + "): no core leader is committed, or concurrent changes refused every attempt; retry shortly";
+        }
+
+        @Override
+        public HttpStatus httpStatus() {
+            return HttpStatus.SERVICE_UNAVAILABLE;
         }
     }
 
@@ -418,26 +456,6 @@ public sealed interface SchemaError extends Cause {
         @Override
         public HttpStatus httpStatus() {
             return HttpStatus.GATEWAY_TIMEOUT;
-        }
-    }
-
-    /// #4334: surfaces as HTTP 409 — the schema record changed (a republish, an operator) while an attempt was writing its status, and
-    /// the newer record was kept. Recovery: read the schema status; repeat the undo or baseline if it is still wanted. A migration is
-    /// dispatched again by itself when the newer record is PENDING.
-    record RecordSuperseded(String datasource, SchemaStatus attempted, SchemaStatus committed, String message) implements SchemaError, HttpStatusAware {
-        static final Fn3<RecordSuperseded, String, SchemaStatus, SchemaStatus> FACTORY = Causes.forThreeValues("The schema record of datasource '%s' changed while %s was being written; the newer record (%s) was kept. "
-                                                                                                              + "The older status was not recorded; scripts this attempt already ran stay applied to the database.",
-                                                                                                               RecordSuperseded::new);
-
-        public static RecordSuperseded recordSuperseded(String datasource,
-                                                        SchemaStatus attempted,
-                                                        SchemaStatus committed) {
-            return FACTORY.apply(datasource, attempted, committed);
-        }
-
-        @Override
-        public HttpStatus httpStatus() {
-            return HttpStatus.CONFLICT;
         }
     }
 }

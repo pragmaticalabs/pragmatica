@@ -169,7 +169,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                     AtomicReference<Function<DrainLedgerTransitions.Input, Promise<Unit>>> drainLedgerSubmit,
                                     AtomicReference<Option<MembershipLiveness.ProcessLiveness>> processLiveness,
                                     Set<E4Key> e4Sightings,
-                                    ConcurrentMap<NodeId, E4Issue> e4Issues) implements ClusterTopologyManager {
+                                    ConcurrentMap<NodeId, E4Issue> e4Issues,
+                                    TimeSpan e4ReadTimeout) implements ClusterTopologyManager {
     private static final Logger log = LoggerFactory.getLogger(ClusterTopologyManager.class);
     private static final int MINIMUM_CLUSTER_SIZE = 3;
     private static final int MAX_CONSECUTIVE_PROVISIONING_FAILURES = 3;
@@ -311,6 +312,42 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                      Supplier<Option<AutoHealStateValue>> autoHealStateReader,
                                                                      MembershipLiveness liveness,
                                                                      ActivationTenure tenure) {
+        return clusterTopologyManagerRecord(observer,
+                                            lifecycleManager,
+                                            config,
+                                            deploymentMap,
+                                            snapshotSource,
+                                            clusterConfigReader,
+                                            commandApplier,
+                                            phaseSupplier,
+                                            clock,
+                                            drainSink,
+                                            drainCommandClear,
+                                            resolvedLocalConfig,
+                                            autoHealStateReader,
+                                            liveness,
+                                            tenure,
+                                            DEFAULT_E4_READ_TIMEOUT);
+    }
+
+    /// The canonical factory with the E4 by-id read bound supplied, so that a test need not wait out [#DEFAULT_E4_READ_TIMEOUT]. Production never calls it
+    /// directly: every other factory passes the default.
+    static ClusterTopologyManagerRecord clusterTopologyManagerRecord(TopologyObserver observer,
+                                                                     NodeLifecycleManager lifecycleManager,
+                                                                     AutoHealConfig config,
+                                                                     DeploymentMap deploymentMap,
+                                                                     GenerationSnapshotSource snapshotSource,
+                                                                     Supplier<Option<ClusterConfigValue>> clusterConfigReader,
+                                                                     Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> commandApplier,
+                                                                     Supplier<ClusterPhase> phaseSupplier,
+                                                                     LongSupplier clock,
+                                                                     DrainSink drainSink,
+                                                                     Consumer<NodeId> drainCommandClear,
+                                                                     Supplier<Option<TomlDocument>> resolvedLocalConfig,
+                                                                     Supplier<Option<AutoHealStateValue>> autoHealStateReader,
+                                                                     MembershipLiveness liveness,
+                                                                     ActivationTenure tenure,
+                                                                     TimeSpan e4ReadTimeout) {
         return new ClusterTopologyManagerRecord(observer,
                                                 lifecycleManager,
                                                 config,
@@ -369,7 +406,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 new AtomicReference<>(_ -> NO_LEDGER_WRITER.promise()),
                                                 new AtomicReference<>(Option.none()),
                                                 ConcurrentHashMap.newKeySet(),
-                                                new ConcurrentHashMap<>());
+                                                new ConcurrentHashMap<>(),
+                                                e4ReadTimeout);
     }
 
     @Override
@@ -4219,7 +4257,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     /// The bound on one E4 by-id read (#3413 G26 r2 M1): a read that has not answered by then completes as a failed read, which removes its marker and
     /// grants nothing, so the next tick issues one fresh read.
-    private static final TimeSpan E4_READ_TIMEOUT = TimeSpan.timeSpan(30).seconds();
+    static final TimeSpan DEFAULT_E4_READ_TIMEOUT = TimeSpan.timeSpan(30).seconds();
 
     /// E4-1: the key for the open, started entry of `target`, or none (nothing read) when any clause fails. Total, and it reads nothing from a provider.
     /// The clauses: a tenure is in force (`e != 0`); the ledger holds an entry of `target` that is started (only the head can be) with a process token
@@ -4453,7 +4491,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         var key = issue.key();
 
         return readInstance(key.id(),
-                            key.source()).timeout(E4_READ_TIMEOUT)
+                            key.source()).timeout(e4ReadTimeout)
                            .fold(result -> e4Completed(head,
                                                        issue,
                                                        answered(key, result)));
