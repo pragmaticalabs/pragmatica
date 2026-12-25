@@ -590,7 +590,7 @@ final class DeparturePushRun {
     /// Replanned(d, start, exit, refused) ==
     ///     LET R    == Ring(d)
     ///         excl == Excl(d)
-    ///         rf   == IF start THEN RFOf(R) ELSE rfAt[d]
+    ///         rf   == IF start THEN RFOf(R \cup {d}) ELSE rfAt[d]
     ///         own  == IF start THEN store[d] ELSE IF exit THEN Reread(d) ELSE inv[d]
     ///         held == Held(d, R)
     ///         tgts == IF own THEN DrainTargets(R, d, excl, rf) ELSE {}

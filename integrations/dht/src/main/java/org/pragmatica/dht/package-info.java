@@ -189,15 +189,16 @@
 ///
 /// \* The push helpers read one observation: the ring R (DeparturePushRun.observed, whose members are V) and the leaving set
 /// \* `excl` (L), both taken together by observeView.
-/// \* DeparturePushRun.departureTargets: newSet is the post-departure set; only its newcomers are targeted when self is in the
-/// \* current set, the exclusion leaves a full newSet and every excluded node is still in the ring; otherwise all of newSet.
-/// DepartureTargets(R, d, excl, rf) ==
+/// \* DeparturePushRun.gainingTargets: newSet is the post-departure set, `before` the set with d on the ring, whether or not d's
+/// \* ring already dropped it. The members that gain the key are the newcomers of newSet when d is in `before`, the exclusion
+/// \* leaves a full newSet and every other excluded node is still in the ring; otherwise all of newSet. Only they are owed the key.
+/// GainingTargets(R, d, excl, rf) ==
 ///     LET newSet == Walk(R \ excl, rf)
-///         cur    == Walk(R, rf)
-///         delta  == /\ (Fix("selfcheck") => d \in cur)
+///         before == Walk(R \cup {d}, rf)
+///         delta  == /\ (Fix("selfcheck") => d \in before)
 ///                   /\ (Fix("exhaust") => Cardinality(newSet) >= rf)
-///                   /\ (Fix("pruned") => excl \subseteq R)
-///     IN IF delta THEN newSet \ (cur \ excl) ELSE newSet
+///                   /\ (Fix("pruned") => excl \subseteq (R \cup {d}))
+///     IN IF delta THEN newSet \ (before \ excl) ELSE newSet
 ///
 /// \* DeparturePushRun.finalPrimaryCandidates walks the whole ring without self (nodesFor(key, nodeCount, not self)).
 /// WalkSeq(R, d) == SelectSeq(Order, LAMBDA x : x \in R /\ x # d)
@@ -212,12 +213,13 @@
 ///     IN IF Fix("primary") /\ \E i \in 1..Min(rf, Len(w)) : w[i] \in excl
 ///        THEN {w[i] : i \in 1..Min(FirstOutside(w, excl), Len(w))}
 ///        ELSE {}
-/// \* DeparturePushRun.drainTargets: the delta targets plus the candidates (Targets.all) ...
-/// DrainTargets(R, d, excl, rf) == DepartureTargets(R, d, excl, rf) \cup Candidates(R, d, excl, rf)
-/// \* ... and its deliverers: the delta targets when there are no candidates, else the candidates outside `excl` (the first
+/// \* DeparturePushRun.drainTargets: every member of the post-departure set, the former replicas too (#4457), plus the candidates
+/// \* (both parts of Targets) ...
+/// DrainTargets(R, d, excl, rf) == Walk(R \ excl, rf) \cup Candidates(R, d, excl, rf)
+/// \* ... and its deliverers: the gaining members when there are no candidates, else the candidates outside `excl` (the first
 /// \* unnamed node, or none).
 /// Deliverers(R, d, excl, rf) ==
-///     LET c == Candidates(R, d, excl, rf) IN IF c = {} THEN DepartureTargets(R, d, excl, rf) ELSE c \ excl
+///     LET c == Candidates(R, d, excl, rf) IN IF c = {} THEN GainingTargets(R, d, excl, rf) ELSE c \ excl
 /// \* The sole rule before #3256, no longer in the code: sole when the current set holds no survivor beyond the excluded
 /// \* nodes already pruned (read only by the plan-time report without `exit`: the code before #3576).
 /// Sole(R, d, excl, rf) == Cardinality(Walk(R, rf) \ excl) - Cardinality(excl \ R) <= 0
