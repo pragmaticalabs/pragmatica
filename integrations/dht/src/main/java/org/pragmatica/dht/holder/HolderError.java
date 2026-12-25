@@ -172,6 +172,17 @@ public sealed interface HolderError extends Cause {
         }
     }
 
+    /// A holder journal written in the frame layout that had no header checksum (#4200). It is not damaged and it is not
+    /// read: opening it is refused and the file is left as it is.
+    record JournalOlderFormat(String journal, String message) implements HolderError {
+        public static final Fn1<JournalOlderFormat, String> FACTORY = Causes.forOneValue("Stamp journal %s is in an older frame format that this version does not read",
+                                                                                         JournalOlderFormat::new);
+
+        public static JournalOlderFormat journalOlderFormat(String journal) {
+            return FACTORY.apply(journal);
+        }
+    }
+
     /// A partition whose checkpoint cannot be trusted (C-D9B-2 G2, G9; dht.md section 5): the newest anchor does not
     /// decode, the anchor's generation file is missing, the generation's snapshot is shorter than the anchor says, a
     /// snapshot-only record sits after the snapshot, or no anchor exists while only later generations do. Opening is

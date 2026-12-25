@@ -122,6 +122,10 @@ record FileBackedParticipationMarker(Path markerFile, AtomicReference<Participat
     /// BEFORE it participates in anything. Without one, absence means WIPED — record participation
     /// immediately, so the node can never LATER be mistaken for new, and report the conservative
     /// answer whether or not that write lands.
+    ///
+    /// A failed `never` write takes the state the disk then shows (#4547). Renamed into place but not
+    /// forced, it reads `never`: the node is new, and the strict rule of [#recordParticipation] applies,
+    /// because the next boot could read that marker again. Nothing on disk reads UNKNOWN.
     private static Participation writeInitial(Path markerFile, boolean creationAsserted) {
         if (!creationAsserted) {
             write(markerFile, TOKEN_PARTICIPATED);
@@ -129,9 +133,8 @@ record FileBackedParticipationMarker(Path markerFile, AtomicReference<Participat
             return Participation.PARTICIPATED;
         }
 
-        return write(markerFile, TOKEN_NEVER).isSuccess()
-               ? Participation.NEVER_PARTICIPATED
-               : Participation.UNKNOWN;
+        return write(markerFile, TOKEN_NEVER).fold(_ -> read(markerFile).or(Participation.UNKNOWN),
+                                                   _ -> Participation.NEVER_PARTICIPATED);
     }
 
     /// `Option.none()` means "no marker on disk" — distinct from a marker that is present but

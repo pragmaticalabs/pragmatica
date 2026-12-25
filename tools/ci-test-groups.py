@@ -22,6 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 GROUPS = ROOT / "tools/ci-test-groups.txt"
+DOC_READERS = ROOT / "tools/ci-doc-readers.txt"
 CI = ROOT / ".github/workflows/ci.yml"
 # The standalone `mvn verify -f examples/pom.xml` runs in the group holding these modules, so they stay together.
 EXAMPLES = "examples/"
@@ -35,8 +36,6 @@ QUARANTINED_CLASS = re.compile(r'^@Tag\("quarantine"\)', re.MULTILINE)  # the on
 # *IT classes whose every testcase is skipped in CI, with the reason. An entry fails verify-reports once its class runs or is gone.
 SKIPPED_ITS = {
     "org.pragmatica.aether.environment.hetzner.HetznerCloudIT": "needs a paid Hetzner Cloud account",
-    "org.pragmatica.terra.examples.DatabaseApplicationsIT":
-        "needs a PostgreSQL server named by -Dterra.test.jdbcUrl; no CI job starts one or passes the property",
 }
 
 
@@ -244,13 +243,80 @@ def regenerate(rows, seconds, groups, run):
     return "".join(out), [b["total"] for b in bins]
 
 
+# A string literal that names a document: a *.md file, the docs tree, the release notes.
+DOCUMENT = re.compile(r'''"(?:(?:[^" \n]*/)?[A-Za-z0-9_.-]*\.md|(?:\.\./)*(?:aether/|core/|jbct/)?docs(?:/[^" \n]*)?|changelog\.d)"''')
+COMMENT_LINE = re.compile(r"^\s*(?://|/\*|\*).*$", re.M)
+
+
+def read_doc_readers(path=DOC_READERS):
+    """({module: {class or "*"}}, {(module, class): {literals}}): what a documentation change runs, and what it need not."""
+    listed, excused = {}, {}
+    for line in path.read_text().splitlines():
+        words = line.split("#")[0].split()
+        if not words:
+            continue
+        if words[0] == "excuse":
+            excused[(words[1], words[2])] = set(words[3:])
+        else:
+            listed[words[0]] = set(words[1].split(","))
+    return listed, excused
+
+
+def unlisted_readers(root=ROOT, modules=None, listed=None, excused=None):
+    """Test sources of the grouped modules that name a document and that a documentation change would not run. A source that
+    surefire does not run by name (a helper, an *IT) is covered only when its whole module is listed."""
+    if modules is None:
+        modules = {m for owner, m in read_groups() if not owner.startswith("job:")}
+    if listed is None:
+        listed, excused = read_doc_readers()
+    problems = []
+    for module in sorted(modules):
+        # the `testing` module's helpers are shared by the tests of the others
+        for tree in ("src/test/java", "src/main/java") if module == "testing" else ("src/test/java",):
+            for source in sorted((root / module / tree).rglob("*.java")):
+                literals = set(DOCUMENT.findall(COMMENT_LINE.sub("", source.read_text(errors="replace"))))
+                names = listed.get(module, set())
+                runs = "*" in names or (source.stem in names and source.stem.endswith(("Test", "Tests")))
+                if literals - excused.get((module, source.stem), set()) and not runs:
+                    problems.append(f"{source.relative_to(root)} names {', '.join(sorted(literals))}: "
+                                    f"add it to {DOC_READERS.name}, or a documentation change merges without running it")
+    return problems
+
+
+def docs_plan(group, rows, listed):
+    """The listed modules of one group: all of them, those run whole, those run by class, and the classes."""
+    modules = [m for m in group_modules(group, rows) if m in listed]
+    classed = [m for m in modules if "*" not in listed[m]]
+    return {"modules": ",".join(modules), "whole": ",".join(m for m in modules if m not in classed),
+            "classed": ",".join(classed), "tests": ",".join(sorted({name for m in classed for name in listed[m]}))}
+
+
+def verify_doc_reports(report_dir, rows, listed):
+    """Every listed module of a group, and every listed class, wrote a report."""
+    problems = []
+    for owner, module in rows:
+        if owner.startswith("job:") or module not in listed:
+            continue
+        ran = set()
+        for kind in ("surefire-reports", "failsafe-reports"):
+            for report in (Path(report_dir) / module / "target" / kind).glob("TEST-*.xml"):
+                names = [report.stem] + [case.get("classname", "") for case in ET.parse(report).getroot().iter("testcase")]
+                ran |= {name.split("$")[0].split(".")[-1] for name in names}
+        missing = (set() if ran else {"any test"}) if "*" in listed[module] else listed[module] - ran
+        if missing:
+            problems.append(f"{module} (group {owner}) wrote no report for: {', '.join(sorted(missing))}")
+    return problems
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
     sub.add_parser("check")
-    for name in ("modules", "has-examples"):
+    for name in ("modules", "has-examples", "docs-plan"):
         sub.add_parser(name).add_argument("--group", required=True)
-    sub.add_parser("verify-reports").add_argument("dir")
+    verify = sub.add_parser("verify-reports")
+    verify.add_argument("dir")
+    verify.add_argument("--docs-only", action="store_true", help="require only what tools/ci-doc-readers.txt lists")
     regen = sub.add_parser("regenerate")
     regen.add_argument("--dir", required=True)
     regen.add_argument("--run", required=True)
@@ -269,6 +335,14 @@ def main(argv=None):
             sys.exit(f"group {args.group} has no modules in {GROUPS}")
         print(",".join(modules) if args.command == "modules"
               else ("yes" if any(m.startswith(EXAMPLES) for m in modules) else "no"))
+    elif args.command == "docs-plan":
+        for key, value in docs_plan(args.group, rows, read_doc_readers()[0]).items():
+            print(f"{key}={value}")
+    elif args.command == "verify-reports" and args.docs_only:
+        problems = verify_doc_reports(args.dir, rows, read_doc_readers()[0])
+        if problems:
+            sys.exit("\n".join(problems))
+        print("documentation only: every listed document reader wrote its report; nothing else was tested", file=sys.stderr)
     elif args.command == "verify-reports":
         problems, totals = verify_reports(args.dir, rows)
         for group, (modules, cases) in sorted(totals.items()):

@@ -71,5 +71,8 @@ class DeployFlowTest {
         assertThat(outcome.map(value -> ((DeploymentOutcomeValue) value).status())).isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
         assertThat(h.store.get(new DeploymentApplyKey(blueprintId("org.example:app:1.0.0"))).isPresent()).as("SUCCEEDED and the apply GC are one transaction")
                   .isFalse();
+        assertThat(h.effects(ClusterEffect.Log.class)).as("R-2.1: the verdict states the coverage, not that all instances are ACTIVE")
+                  .anyMatch(log -> log.message()
+                                      .contains("org.example:orders:1.0.0 1 of 2"));
     }
 }

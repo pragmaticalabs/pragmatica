@@ -13,18 +13,12 @@ import org.pragmatica.aether.config.AetherConfig;
 import org.pragmatica.aether.config.Environment;
 import org.pragmatica.lang.Result;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import static org.pragmatica.lang.io.FileOps.createDirectories;
-import static org.pragmatica.lang.io.FileOps.setPosixPermissions;
 import static org.pragmatica.lang.io.FileOps.writeString;
 import static org.pragmatica.lang.Result.success;
 
 
 public final class LocalGenerator implements Generator {
-    private static final Logger log = LoggerFactory.getLogger(LocalGenerator.class);
-
     @Override
     public boolean supports(AetherConfig config) {
         return config.environment() == Environment.LOCAL;
@@ -32,7 +26,7 @@ public final class LocalGenerator implements Generator {
 
     @Override
     public Result<GeneratorOutput> generate(AetherConfig config, Path outputDir) {
-        return Result.lift(LocalGenerator::toIoError, () -> generateScripts(config, outputDir));
+        return Result.lift(LocalGenerator::toIoError, () -> generateScripts(config, outputDir)).flatMap(GeneratedScripts::makeExecutable);
     }
 
     @SuppressWarnings("JBCT-EX-01")
@@ -55,7 +49,6 @@ public final class LocalGenerator implements Generator {
         var path = dir.resolve(name);
 
         writeString(path, content).expect("write local script: " + name);
-        makeExecutable(path);
         files.add(Path.of(name));
 
         return path;
@@ -261,13 +254,6 @@ public final class LocalGenerator implements Generator {
                              lastNode,
                              mgmtPort,
                              scheme);
-    }
-
-    @SuppressWarnings("JBCT-SEQ-01")
-    private void makeExecutable(Path path) {
-        setPosixPermissions(path, "rwxr-xr-x").onFailure(cause -> log.debug("Failed to set permissions on {}: {}",
-                                                                            path,
-                                                                            cause.message()));
     }
 
     private static GeneratorError toIoError(Throwable throwable) {

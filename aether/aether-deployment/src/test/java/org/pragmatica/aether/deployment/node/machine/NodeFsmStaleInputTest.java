@@ -127,6 +127,45 @@ class NodeFsmStaleInputTest {
         assertThat(h.record(ARTIFACT).chain().isEmpty()).isTrue();
     }
 
+    /// Red when: a chain write that outlived its goal writes FAILED for the pair once its attempts run out.
+    @Test
+    @DisplayName("N17 mid-write: a chain write with no goal left runs out of attempts and writes no FAILED")
+    void goalRemovedMidWrite_exhaustionWritesNoFailed() {
+        var h = goalRemovedWithLoadedWriteLost();
+
+        h.advance(h.timings.writeAttemptMs() * h.timings.writeAttempts());
+
+        assertThat(h.record(ARTIFACT).write().isEmpty()).as("precondition: the attempts ran out").isTrue();
+        assertThat(h.submitsOf(SliceObservedState.FAILED)).isEmpty();
+        assertThat(h.state(ARTIFACT).or(SliceObservedState.UNKNOWN)).as("the row is the leader's").isEqualTo(SliceObservedState.LOADING);
+    }
+
+    /// Red when: the attempts of the removed goal's write run out under a new goal and fail that goal, or the new goal is not driven.
+    @Test
+    @DisplayName("N17 mid-write: a goal set again meanwhile is driven once the old write runs out of attempts")
+    void goalSetAgainMidWrite_exhaustionDrivesTheNewGoal() {
+        var h = goalRemovedWithLoadedWriteLost();
+
+        h.goal(ARTIFACT, SliceGoal.LOADED, G2);
+        h.advance(h.timings.writeAttemptMs() * h.timings.writeAttempts() - 1L);
+        h.writeScript = _ -> null;
+        h.advance(1L);
+
+        assertThat(h.submitsOf(SliceObservedState.FAILED)).isEmpty();
+        assertThat(h.state(ARTIFACT).or(SliceObservedState.UNKNOWN)).isEqualTo(SliceObservedState.LOADED);
+    }
+
+    private static NodeHarness goalRemovedWithLoadedWriteLost() {
+        var h = new NodeHarness();
+
+        h.establish().permit(ARTIFACT).loseWritesOf(SliceObservedState.LOADED);
+        h.goal(ARTIFACT, SliceGoal.LOADED, G1);
+        assertThat(h.record(ARTIFACT).write().isPresent()).as("precondition: LOADED is in flight").isTrue();
+        h.removeGoal(ARTIFACT);
+
+        return h.clearEffects();
+    }
+
     /// Red when: DeploymentCompleted is routed on every ACTIVE put (a reactivation rewrites ACTIVE over ACTIVE) or not at all.
     @Test
     @DisplayName("N10: DeploymentCompleted is routed once per entry into ACTIVE")

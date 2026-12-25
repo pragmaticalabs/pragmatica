@@ -38,7 +38,7 @@ Every registered management route: 198 entries. The narrative sections are in [m
 | `CLUSTER_MEMBERSHIP_GET` | `GET /api/v1/cluster/membership` | VIEWER | `LOCAL` |
 | `CLUSTER_OWNERSHIP_GET` | `GET /api/v1/ownership/{domain}` | VIEWER | `LOCAL` |
 | `CLUSTER_STATUS` | `GET /api/v1/cluster/status` | VIEWER | `LEADER` |
-| `CLUSTER_CONFIG_APPLY` | `POST /api/v1/cluster/config` | OPERATOR | `taskGroup(DEPLOYMENT)` |
+| `CLUSTER_CONFIG_APPLY` | `POST /api/v1/cluster/config` | ADMIN | `taskGroup(DEPLOYMENT)` |
 | `CLUSTER_SCALE` | `POST /api/v1/cluster/scale` | OPERATOR | `LEADER` |
 | `CLUSTER_NODE_IDS_RESERVE` | `POST /api/v1/cluster/node-ids/reserve` | OPERATOR | `LEADER` |
 | `CLUSTER_CIRCUIT_BREAKER_STATUS` | `GET /api/v1/cluster/topology/circuit-breaker` | VIEWER | `LEADER` |

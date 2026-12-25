@@ -2228,25 +2228,25 @@ public sealed interface StreamAssembly {
                                                                                                              OperatorWarningCode.STREAM_EVENT_EXCEEDS_READ_CAP,
                                                                                                              partitionSubject(oversized),
                                                                                                              "{}",
-                                                                                                             oversized.message());
+                                                                                                             oversized);
             case OwnerActivation.ActivationBlock.HoldersUnreachable unreachable -> OperatorWarnings.raise(LOG,
                                                                                                           sink,
                                                                                                           OperatorWarningCode.STREAM_OWNER_PROMOTION_HOLDERS_UNREACHABLE,
                                                                                                           partitionSubject(unreachable),
                                                                                                           "{}",
-                                                                                                          unreachable.message());
+                                                                                                          unreachable);
             case OwnerActivation.ActivationBlock.LineageRefused refused -> OperatorWarnings.raise(LOG,
                                                                                                   sink,
                                                                                                   OperatorWarningCode.STREAM_OWNER_LINEAGE_REFUSED,
                                                                                                   partitionSubject(refused),
                                                                                                   "{}",
-                                                                                                  refused.message());
+                                                                                                  refused);
             case OwnerActivation.ActivationBlock.CatchupStalled stalled -> OperatorWarnings.raise(LOG,
                                                                                                   sink,
                                                                                                   OperatorWarningCode.STREAM_OWNER_CATCHUP_STALLED,
                                                                                                   partitionSubject(stalled),
                                                                                                   "{}",
-                                                                                                  stalled.message());
+                                                                                                  stalled);
             default -> raiseOwnerPromotionBlock(block);
         };
     }

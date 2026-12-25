@@ -116,6 +116,12 @@ final class SingleParkSleep {
     /// `;` ends a statement only outside parentheses (the `;` of a `for (init; test; step)` header does not), and every block keeps its own
     /// parenthesis depth, so a lambda body inside a call's parentheses ends statements normally.
     static List<FlakeScan.Hit> hits(String file, String[] lines, String source) {
+        // A hit needs the call's name, written out or as unicode escapes; blanking a file that has neither is most of the
+        // repository scan's time and finds nothing (#4507).
+        if (!source.contains("parkNanos") && !source.contains("\\u")) {
+            return List.of();
+        }
+
         var seen = blank(source);
         var hits = new ArrayList<FlakeScan.Hit>();
         var blocks = new ArrayDeque<Block>();
