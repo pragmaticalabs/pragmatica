@@ -1368,6 +1368,16 @@ public enum OperatorWarningCode {
     /// the core has now handshaken and agrees on every label the cluster requires to agree, so the node goes on to sync. Raised only
     /// after the warning was, once per wait episode.
     CONSENSUS_QUORUM_COMPLETE("consensus-quorum-complete", "consensus", WarningLevel.INFO, CONSENSUS_QUORUM_INCOMPLETE),
+    /// A resource that slices on this node have open failed three checks in a row (#3943), for example a database that died after the
+    /// slices loaded. Subject is the node and the section, `<node>/<section>`; the message names the type, the slices that use it and
+    /// the cause of the last failure. Only a section with `health = "required"` also takes the node out of `/health/ready`. Closed by
+    /// [#RESOURCE_HEALTHY].
+    /// Recovery action: repair what the cause names. The checks go on by themselves, so nothing has to be restarted.
+    RESOURCE_UNHEALTHY("resource-unhealthy", "resource", WarningLevel.WARNING),
+    /// The recovery of [#RESOURCE_UNHEALTHY], same subject (#3943): no resource of the section is unhealthy on this node any more. The
+    /// last one answered a check, or was released by the slices that used it; the message says which. INFO, published only after a
+    /// published warning for the subject.
+    RESOURCE_HEALTHY("resource-healthy", "resource", WarningLevel.INFO, RESOURCE_UNHEALTHY),
     /// The recovery of [#ROUTE_UNPUBLISH_AWAIT_EXPIRED], same subject: the removal that outlived the bound has settled (success or failure).
     /// Published by the node that raised the warning, only after its published warning.
     ROUTE_UNPUBLISH_AWAIT_SETTLED("route-unpublish-await-settled",

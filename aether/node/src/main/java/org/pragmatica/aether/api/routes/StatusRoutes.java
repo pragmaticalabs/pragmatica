@@ -52,6 +52,7 @@ import org.pragmatica.aether.deployment.generation.BootstrapModule;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.node.StorageFactory;
 import org.pragmatica.aether.node.lifecycle.NodeState;
+import org.pragmatica.aether.resource.ResourceHealthStatus;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DhtPartitionOwnershipKey;
@@ -562,12 +563,58 @@ public final class StatusRoutes implements RouteSource {
         var ownerEpoch = buildOwnerEpochHealth(node);
 
         components.add(ownerEpoch);
-        var ready = state.isReady() && "UP".equals(ownerEpoch.status());
+        var resources = resourcesHealth(node.resourceHealth());
+
+        components.add(resources);
+        var ready = state.isReady() && "UP".equals(ownerEpoch.status()) && !"DOWN".equals(resources.status());
         var status = ready
                      ? "UP"
                      : "DOWN";
 
         return new ReadinessResponse(status, nodeId, state.name(), ready, List.copyOf(components));
+    }
+
+    /// #3943: the resources the slices of this node have open. DOWN, and so 503, while a resource that a section marks
+    /// `health = "required"` is unhealthy; DEGRADED, which leaves the node ready, while only others are. This changes the
+    /// answer of the probe and nothing else of the node: a shared database is unhealthy on every node at once.
+    ///
+    /// The probe is answered without authentication and the cause of a failure can name hosts and users, so the detail is
+    /// built from the section, the type, the requirement, the state and its start, and never from the cause.
+    static ComponentHealth resourcesHealth(List<ResourceHealthStatus> resources) {
+        return new ComponentHealth("resources", resourcesStatus(resources), resourcesDetail(resources));
+    }
+
+    private static String resourcesStatus(List<ResourceHealthStatus> resources) {
+        var unhealthy = resources.stream().filter(StatusRoutes::isUnhealthy).toList();
+
+        if (unhealthy.isEmpty()) {
+            return "UP";
+        }
+
+        return unhealthy.stream()
+                        .anyMatch(ResourceHealthStatus::required)
+               ? "DOWN"
+               : "DEGRADED";
+    }
+
+    private static boolean isUnhealthy(ResourceHealthStatus resource) {
+        return resource.state() == ResourceHealthStatus.State.UNHEALTHY;
+    }
+
+    private static String resourcesDetail(List<ResourceHealthStatus> resources) {
+        return resources.isEmpty()
+               ? "No open resources"
+               : resources.stream().map(StatusRoutes::resourceDetail).collect(Collectors.joining("; "));
+    }
+
+    private static String resourceDetail(ResourceHealthStatus resource) {
+        return "%s (%s, %s): %s since %s".formatted(resource.section(),
+                                                    resource.type(),
+                                                    resource.required()
+                                                    ? "required"
+                                                    : "warn",
+                                                    resource.state(),
+                                                    resource.since());
     }
 
     /// #2535: a DHT put is stamped with this node's applied owner epoch, which is ZERO until the committed ownership

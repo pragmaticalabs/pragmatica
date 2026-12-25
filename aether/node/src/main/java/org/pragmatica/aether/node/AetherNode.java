@@ -107,6 +107,8 @@ import org.pragmatica.aether.http.AppHttpServer;
 import org.pragmatica.aether.http.HttpRouteRegistry;
 import org.pragmatica.aether.http.SecurityOverrideSynchronizer;
 import org.pragmatica.aether.http.forward.HttpForwardMessage;
+import org.pragmatica.aether.resource.ResourceHealthMonitor;
+import org.pragmatica.aether.resource.ResourceHealthStatus;
 import org.pragmatica.aether.resource.SpiResourceProvider;
 import org.pragmatica.aether.resource.artifact.ArtifactStore;
 import org.pragmatica.aether.resource.artifact.MavenProtocolHandler;
@@ -2042,6 +2044,7 @@ public interface AetherNode extends ManageableNode {
                           Map<String, StorageFactory.StorageSetup> storageSetups,
                           Option<StorageIdentityLock> storageLock,
                           StorageMaintenanceDriver storageMaintenanceDriver,
+                          Option<ResourceHealthMonitor> resourceHealthMonitor,
                           ClusterTopologyManager clusterTopologyManagerInstance,
                           EventLoopMetricsCollector eventLoopMetricsCollector,
                           CoreSwimHealthDetector swimHealthDetector,
@@ -2113,6 +2116,11 @@ public interface AetherNode extends ManageableNode {
                           // #4216, C-D6-1.am2: the post-formation marker check's outcome, launched by start(), not awaited by it.
                           Promise<Unit> dhtMarkerCheck) implements AetherNode {
             private static final Logger log = LoggerFactory.getLogger(aetherNode.class);
+
+            @Override
+            public List<ResourceHealthStatus> resourceHealth() {
+                return resourceHealthMonitor.map(ResourceHealthMonitor::snapshot).or(List.of());
+            }
 
             @Override
             public StorageMaintenanceProgress storageMaintenanceProgress() {
@@ -3475,8 +3483,10 @@ public interface AetherNode extends ManageableNode {
                                                                  deploymentWiring.applyRecords());
 
         ClusterEventsAssembly.eventTick(new ClusterEventsAssembly.EventTickInputs(eventAggregator, periodicTasks::defer));
-        ResourceHealthAssembly.resourceHealthTick(ResourceHealthInputs.resourceHealthInputs(resourceProviderSetup.spiProvider(),
-                                                                                            periodicTasks::defer));
+        var resourceHealthMonitor = ResourceHealthAssembly.resourceHealthTick(ResourceHealthInputs.resourceHealthInputs(config.self(),
+                                                                                                                        resourceProviderSetup.spiProvider(),
+                                                                                                                        operatorWarningSink,
+                                                                                                                        periodicTasks::defer));
         var placementReconciler = TopologyAssembly.placementReconciler(new TopologyAssembly.PlacementReconcilerInputs(config,
                                                                                                                       kvStore,
                                                                                                                       clusterNode,
@@ -4359,6 +4369,7 @@ public interface AetherNode extends ManageableNode {
                                   storageSetups,
                                   storageIdentity.lock(),
                                   storageMaintenanceDriver,
+                                  resourceHealthMonitor,
                                   clusterTopologyManager,
                                   eventLoopMetricsCollector,
                                   swimHealthDetector,

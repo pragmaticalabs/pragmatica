@@ -9,72 +9,51 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-import org.pragmatica.aether.resource.ResourceHealthListener.Change;
 import org.pragmatica.aether.resource.ResourceHealthMonitor;
-import org.pragmatica.aether.resource.ResourceHealthStatus;
 import org.pragmatica.aether.resource.SpiResourceProvider;
-import org.pragmatica.lang.Cause;
+import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
-import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.utils.SharedScheduler;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import static org.pragmatica.lang.Unit.unit;
+import org.pragmatica.utility.warning.OperatorWarningSink;
 
 
 /// The checks of the resources this node's slices have open.
 ///
-/// The monitor is given the resource provider and a clock and nothing else of the node: a shared database that dies is
-/// unhealthy on every node at once, so its health must not reach node state, placement, membership or liveness.
+/// The monitor is given the resource provider, a clock and the listener that raises the warnings, and nothing else of the
+/// node: a shared database that dies is unhealthy on every node at once, so its health must not reach node state,
+/// placement, membership or liveness. The readiness probe reads the monitor; the monitor does not know it.
 public final class ResourceHealthAssembly {
-    private static final Logger LOG = LoggerFactory.getLogger(ResourceHealthAssembly.class);
-
     private ResourceHealthAssembly() {}
 
     /// What `resourceHealthTick` reads from the assembly built so far.
-    public record ResourceHealthInputs(Option<SpiResourceProvider> spiProvider,
+    public record ResourceHealthInputs(NodeId self,
+                                       Option<SpiResourceProvider> spiProvider,
+                                       OperatorWarningSink operatorWarnings,
                                        Consumer<Supplier<ScheduledFuture<?>>> defer) {
-        public static ResourceHealthInputs resourceHealthInputs(Option<SpiResourceProvider> spiProvider,
+        public static ResourceHealthInputs resourceHealthInputs(NodeId self,
+                                                                Option<SpiResourceProvider> spiProvider,
+                                                                OperatorWarningSink operatorWarnings,
                                                                 Consumer<Supplier<ScheduledFuture<?>>> defer) {
-            return new ResourceHealthInputs(spiProvider, defer);
+            return new ResourceHealthInputs(self, spiProvider, operatorWarnings, defer);
         }
     }
 
-    /// The deferred tick that checks the resources. A node without a resource provider has none to check.
-    public static Unit resourceHealthTick(ResourceHealthInputs in) {
-        in.spiProvider().onPresent(provider -> deferTick(provider, in.defer()));
-
-        return unit();
+    /// The monitor whose deferred tick checks the resources. A node without a resource provider has none to check.
+    public static Option<ResourceHealthMonitor> resourceHealthTick(ResourceHealthInputs in) {
+        return in.spiProvider().map(provider -> deferTick(provider, in));
     }
 
-    /// Stopping the node cancels the tick; a check that already runs then can still log its answer.
-    private static Unit deferTick(SpiResourceProvider provider, Consumer<Supplier<ScheduledFuture<?>>> defer) {
+    /// Stopping the node cancels the tick; a check that already runs then can still report its answer.
+    private static ResourceHealthMonitor deferTick(SpiResourceProvider provider, ResourceHealthInputs in) {
         var monitor = ResourceHealthMonitor.resourceHealthMonitor(provider::provisionedResources,
-                                                                  ResourceHealthAssembly::logChange,
+                                                                  ResourceHealthWarnings.resourceHealthWarnings(in.self(),
+                                                                                                                in.operatorWarnings()),
                                                                   Clock.systemUTC());
 
-        defer.accept(() -> SharedScheduler.scheduleAtFixedRate(monitor::tick,
-                                                               ResourceHealthMonitor.CHECK_INTERVAL,
-                                                               ResourceHealthMonitor.CHECK_INTERVAL));
+        in.defer().accept(() -> SharedScheduler.scheduleAtFixedRate(monitor::tick,
+                                                                    ResourceHealthMonitor.CHECK_INTERVAL,
+                                                                    ResourceHealthMonitor.CHECK_INTERVAL));
 
-        return unit();
-    }
-
-    private static Unit logChange(Change change, ResourceHealthStatus status) {
-        switch (change) {
-            case UNHEALTHY -> LOG.warn("Resource {} of section {} does not answer ({} checks in a row): {}",
-                                       status.type(),
-                                       status.section(),
-                                       ResourceHealthMonitor.FAILURES_TO_UNHEALTHY,
-                                       status.cause().map(Cause::message).or("no cause"));
-            case RECOVERED -> LOG.info("Resource {} of section {} answers again", status.type(), status.section());
-            case RELEASED -> LOG.info("Resource {} of section {} was released while it did not answer",
-                                      status.type(),
-                                      status.section());
-        }
-
-        return unit();
+        return monitor;
     }
 }
