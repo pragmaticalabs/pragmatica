@@ -8,7 +8,9 @@ package org.pragmatica.aether.node.assembly;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
@@ -47,6 +49,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -90,6 +93,21 @@ class CoreRetirementWiringTest {
                                         DeploymentMap deployments,
                                         SurplusRefusals refusals,
                                         Map<NodeId, HealthHint> suspected) {
+        var fsm = mock(MembershipFsm.class);
+
+        when(fsm.coreCountedMembers()).thenReturn(Set.of(VOTER_A, VOTER_B, YOUNG, MATURE, HOSTING));
+        when(fsm.healthHints()).thenReturn(suspected);
+
+        return retire(topology, reconciler, leaderNode, deployments, refusals, fsm);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Promise<Unit> retire(ClusterTopologyManager topology,
+                                        Supplier<LeaderReconciler> reconciler,
+                                        boolean leaderNode,
+                                        DeploymentMap deployments,
+                                        SurplusRefusals refusals,
+                                        MembershipFsm fsm) {
         var cluster = (RabiaNode<KVCommand<AetherKey>>) mock(RabiaNode.class);
         var leader = mock(LeaderManager.class);
 
@@ -106,11 +124,6 @@ class CoreRetirementWiringTest {
         var store = (KVStore<AetherKey, AetherValue>) mock(KVStore.class);
 
         doReturn(Option.some(config)).when(store).getTyped(any(), any());
-
-        var fsm = mock(MembershipFsm.class);
-
-        when(fsm.coreCountedMembers()).thenReturn(Set.of(VOTER_A, VOTER_B, YOUNG, MATURE, HOSTING));
-        when(fsm.healthHints()).thenReturn(suspected);
 
         var replacements = mock(NodeReplacementIndex.class);
 
@@ -313,6 +326,70 @@ class CoreRetirementWiringTest {
         retire(topology, () -> null).await();
 
         verify(topology, never()).drainNode(any(), any());
+    }
+
+    /// #1055: the suspect leaves the count between the read of the members and the gate: the doubt read before the members still blocks.
+    @Test
+    void retireExcludedCores_suspectDiesAfterTheMembersWereRead_drainsNothing() {
+        var topology = topology();
+        var fsm = mock(MembershipFsm.class);
+        var dead = new AtomicBoolean();
+
+        when(fsm.coreCountedMembers()).thenAnswer(_ -> dead.getAndSet(true)
+                                                       ? Set.of(VOTER_A, YOUNG, MATURE, HOSTING)
+                                                       : Set.of(VOTER_A, VOTER_B, YOUNG, MATURE, HOSTING));
+        when(fsm.healthHints()).thenAnswer(_ -> dead.get() ? Map.of() : Map.of(VOTER_B, HealthHint.SUSPECTED));
+
+        retire(topology,
+               CoreRetirementWiringTest::reconcilerWhereEveryCoreIsPastTheGrace,
+               true,
+               DeploymentMap.deploymentMap(),
+               SurplusRefusals.surplusRefusals((_, _) -> {}),
+               fsm).await();
+
+        assertThat(dead).as("control: the members were read").isTrue();
+        verify(topology, never()).drainNode(any(), any());
+    }
+
+    /// #1055: the victims of one pass are drained one after another, so the gate is asked again before each later one.
+    @Test
+    void retireExcludedCores_memberSuspectedWhileTheFirstDrainIsPending_startsNoSecondDrain() {
+        var topology = topology();
+        var reconciler = reconcilerWhereEveryCoreIsPastTheGrace();
+        var firstDrain = Promise.<Unit> promise();
+        var hints = new ConcurrentHashMap<NodeId, HealthHint>();
+
+        when(topology.drainNode(any(), any())).thenReturn(firstDrain, Promise.unitPromise());
+        var pass = retire(topology, () -> reconciler, true, DeploymentMap.deploymentMap(), SurplusRefusals.surplusRefusals((_, _) -> {}), hints);
+
+        verify(topology, times(1)).drainNode(any(), any());
+        hints.put(VOTER_B, HealthHint.SUSPECTED);
+        firstDrain.succeed(Unit.unit());
+        pass.await();
+
+        verify(topology, times(1)).drainNode(any(), any());
+    }
+
+    @Test
+    void retireExcludedCores_replacementEntersFlightWhileTheFirstDrainIsPending_startsNoSecondDrain() {
+        var topology = topology();
+        var reconciler = reconcilerWhereEveryCoreIsPastTheGrace();
+
+        when(reconciler.inFlightProvisioningCount()).thenReturn(0, 1);
+        retire(topology, () -> reconciler).await();
+
+        verify(topology, times(1)).drainNode(any(), any());
+    }
+
+    /// #1055: a pass nothing interrupts drains every victim.
+    @Test
+    void retireExcludedCores_nothingBlocks_drainsEveryVictimOfThePass() {
+        var topology = topology();
+        var reconciler = reconcilerWhereEveryCoreIsPastTheGrace();
+
+        retire(topology, () -> reconciler).await();
+
+        verify(topology, times(3)).drainNode(any(), any());
     }
 
     private static LeaderReconciler reconcilerWhereEveryCoreIsPastTheGrace() {

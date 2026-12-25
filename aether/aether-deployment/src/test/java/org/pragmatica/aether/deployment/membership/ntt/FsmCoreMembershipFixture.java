@@ -4,7 +4,10 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.membership.ntt;
 
+import java.util.Set;
+
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
+import org.pragmatica.consensus.NodeId;
 
 /// Test fixture: a [`CoreMembershipSource`] over a test's real [`MembershipFsm`], with the same projection the node
 /// assembly's production adapter (`TopologyAssembly.fsmBacked`) uses — core members from `coreCountedMembers`, all
@@ -15,7 +18,11 @@ public interface FsmCoreMembershipFixture {
         return CoreMembershipSource.coreMembershipSource(fsm::coreCountedMembers,
                                                          fsm::countedMembers,
                                                          fsm::memberAgeMs,
-                                                         () -> CoreMembershipSource.suspectedAmong(fsm.coreCountedMembers(),
-                                                                                                   fsm.healthHints()));
+                                                         () -> suspectedCores(fsm));
+    }
+
+    /// The suspected cores of `fsm` now, by the production projection.
+    static Set<NodeId> suspectedCores(MembershipFsm fsm) {
+        return CoreMembershipSource.suspectedAmong(fsm.coreCountedMembers(), fsm.healthHints());
     }
 }

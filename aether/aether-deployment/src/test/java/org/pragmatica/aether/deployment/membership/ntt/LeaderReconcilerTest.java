@@ -101,6 +101,7 @@ import static org.awaitility.Awaitility.await;
 import static org.pragmatica.aether.deployment.membership.MembershipConfig.membershipConfig;
 import static org.pragmatica.aether.deployment.membership.fsm.MembershipFsm.membershipFsm;
 import static org.pragmatica.aether.deployment.membership.ntt.FsmCoreMembershipFixture.fsmCoreMembership;
+import static org.pragmatica.aether.deployment.membership.ntt.FsmCoreMembershipFixture.suspectedCores;
 import static org.pragmatica.aether.deployment.membership.ntt.LeaderReconciler.leaderReconciler;
 import static org.pragmatica.aether.deployment.membership.ntt.PresenceSampler.presenceSampler;
 import static org.pragmatica.lang.Unit.unit;
@@ -5449,6 +5450,96 @@ class LeaderReconcilerTest {
 
             assertThat(membershipFsm.healthHints()).as("control: the other member is suspected").containsKey(PEER_C);
             assertThat(ctm.provisionReplacementCalls()).as("the dead node is replaced").hasSize(1);
+        }
+
+        /// The suspect dies while the pass runs: the pass already counts it, so the doubt read before the members blocks, although the gate
+        /// sees no suspect any more.
+        @Test
+        void surplusDrain_suspectDiesAfterTheMembersWereRead_drainsNoHealthyMember() {
+            var dying = new AtomicBoolean(true);
+            configuredCoreCount.set(3);
+            seedClusterWithPeers(PEER_A, PEER_B, PEER_C);
+            membershipFsm.onSwimSuspect(PEER_C, fsmIncarnation.getAndIncrement());
+            reconcilerOver(() -> dying.getAndSet(false) ? membersReadJustBeforeTheDeathOf(PEER_C) : membershipFsm.coreCountedMembers(),
+                           () -> suspectedCores(membershipFsm));
+
+            firstPass();
+
+            assertThat(dying).as("control: the pass read the members").isFalse();
+            assertThat(membershipFsm.coreCountedMembers()).as("control: three healthy cores, no surplus").hasSize(3);
+            assertThat(ctm.drainNodeCalls()).as("the dead suspect is " + PEER_C.id()).isEmpty();
+        }
+
+        /// The other half of the union: a doubt that arrives after the members were read is seen at the gate.
+        @Test
+        void surplusDrain_memberSuspectedAfterTheMembersWereRead_isNotStarted() {
+            var arriving = new AtomicBoolean(true);
+            configuredCoreCount.set(3);
+            seedClusterWithPeers(PEER_A, PEER_B, PEER_C);
+            reconcilerOver(() -> arriving.getAndSet(false) ? membersReadJustBeforeTheDoubtOf(PEER_C) : membershipFsm.coreCountedMembers(),
+                           () -> suspectedCores(membershipFsm));
+
+            firstPass();
+
+            assertThat(membershipFsm.healthHints()).as("control: the doubt arrived").containsKey(PEER_C);
+            assertThat(ctm.drainNodeCalls()).isEmpty();
+        }
+
+        /// Both death signals are in and the removal is scheduled: the member still counts, and blocks after its hint has expired.
+        @Test
+        void surplusDrain_confirmedDeathPendingPastTheHintExpiry_drainsNoHealthyMember() {
+            membershipFsm = MembershipFsm.membershipFsm(FsmObserver.noop(), fsmWallClockMs::get, 15_000L, timeSpan(60).seconds());
+            observeCoreHealthy(SELF);
+            configuredCoreCount.set(3);
+            seedClusterWithPeers(PEER_A, PEER_B, PEER_C);
+            reconcilerOver(membershipFsm::coreCountedMembers, () -> suspectedCores(membershipFsm));
+            membershipFsm.onSwimFaulty(PEER_C, fsmIncarnation.getAndIncrement());
+            membershipFsm.onLivenessGone(PEER_C);
+            fsmWallClockMs.addAndGet(15_001L);
+
+            firstPass();
+
+            assertThat(membershipFsm.healthHints()).as("control: the hint has expired").doesNotContainKey(PEER_C);
+            assertThat(membershipFsm.memberStates()).as("control: the death is still pending").containsEntry(PEER_C, "Suspect");
+            assertThat(ctm.drainNodeCalls()).as("the dying member is " + PEER_C.id()).isEmpty();
+        }
+
+        private Set<NodeId> membersReadJustBeforeTheDeathOf(NodeId id) {
+            var members = membershipFsm.coreCountedMembers();
+
+            membershipFsm.onSwimFaulty(id, fsmIncarnation.getAndIncrement());
+            membershipFsm.onLivenessGone(id);
+            awaitDead(id);
+
+            return members;
+        }
+
+        private Set<NodeId> membersReadJustBeforeTheDoubtOf(NodeId id) {
+            var members = membershipFsm.coreCountedMembers();
+
+            membershipFsm.onSwimSuspect(id, fsmIncarnation.getAndIncrement());
+
+            return members;
+        }
+
+        private void firstPass() {
+            reconciler.activate();
+            scheduler.tasksByDelay(EXPECTED_ACTIVATION_DELAY).getLast().runIfLive();
+        }
+
+        private void reconcilerOver(Supplier<Set<NodeId>> coreMembers, Supplier<Set<NodeId>> suspected) {
+            reconciler = leaderReconciler(membershipConfig(),
+                                          sampler,
+                                          CoreMembershipSource.coreMembershipSource(coreMembers,
+                                                                                    membershipFsm::countedMembers,
+                                                                                    membershipFsm::memberAgeMs,
+                                                                                    suspected),
+                                          configuredCoreCount,
+                                          leaderTerm,
+                                          ctm,
+                                          () -> maybeClusterName("test-cluster"),
+                                          timeSource,
+                                          scheduler);
         }
     }
 
