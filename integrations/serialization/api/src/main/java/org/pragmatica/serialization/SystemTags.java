@@ -1040,6 +1040,8 @@ public interface SystemTags {
         pin(table, 3221, "org.pragmatica.aether.slice.stream.StreamAddress.DeadLetter");
         pin(table, 3222, "org.pragmatica.aether.slice.stream.StreamAddress.Entity");
         pin(table, 3223, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamSettings");
+        pin(table, 3224, "org.pragmatica.aether.slice.kvstore.AetherKey.Streams.DeclaredLossKey");
+        pin(table, 3225, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.DeclaredLossValue");
         // Rabia Wave 1 RG (C-RAB-SEQ-1.am1): the redesign's wire records, inside the rabia-w1 reservation 3300..3339 of
         // wire-tag-ranges.txt only; 3305 is the outcome BatchCommitted carries (#4333); 3306..3339 are later Rabia types.
         pin(table, 3300, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.VoterHeartbeat");
