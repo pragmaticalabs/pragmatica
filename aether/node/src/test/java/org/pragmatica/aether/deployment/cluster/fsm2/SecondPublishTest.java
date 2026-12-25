@@ -275,7 +275,8 @@ class SecondPublishTest {
         runs(SHOP, ORDERS, BILLING);
         runs(SHOP_V2, ORDERS_V2);
         assertThat(runningOrders()).as("control: 2.0.0 runs").isEqualTo("2.0.0 of " + SHOP_V2 + " on 3 nodes");
-        assertThat(ownerOf(BILLING)).as("control: billing still runs for 1.0.0").isEqualTo(Option.some(blueprintId(SHOP)));
+        assertThat(ownerOf(BILLING)).as("control: billing still runs for 1.0.0")
+                  .isEqualTo(Option.some(blueprintId(SHOP)));
         publish(SHOP, ORDERS, BILLING);
         fail(ORDERS);
         assertThat(statusOf(SHOP)).as("control: the publish failed").isEqualTo("ROLLED_BACK");
