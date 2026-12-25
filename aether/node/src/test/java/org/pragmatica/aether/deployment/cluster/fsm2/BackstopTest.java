@@ -99,6 +99,9 @@ class BackstopTest {
     /// Longer than the stop bound a STALE worker is held for (17 s): C17b runs in it (#4678).
     private static final long PAST_THE_HOLD_MS = 18_000L;
 
+    /// Longer than the hold, the wait for a lost C17b and the pass that builds it again.
+    private static final long PAST_A_LOST_CLEANUP_MS = 90_000L;
+
     /// t0: C's next re-announcement omits w1 and the evidence for it expires; the WorkerLeave input is never delivered. The
     /// leader changes a second later; the new leader's Rebuild synthesises no departure.
     private MbWorld lostDeparture() {
@@ -293,12 +296,13 @@ class BackstopTest {
         var since = w.since(W1).or(0L);
 
         w.evolveUntil(since + bounds().workerRemoval() + 1_000_000L + 31_000_000_000L, C, GOV, ALIVE_WITHOUT_W1, WITHOUT_W1);
-        // #4678: a STALE worker is held, and nothing retires its record before the hold is over.
-        w.evolve(C, GOV, ALIVE_WITHOUT_W1, WITHOUT_W1, PAST_THE_HOLD_MS);
         assertThat(w.h.warns("departure-inferred")).hasSize(1);
         assertThat(w.h.warns("departure-inferred-confirmed")).as("not while the record stands").isEmpty();
+        // #4678: a STALE worker is held, so C17b is the one remover of its record, also when its directive goes first.
+        w.h.loseKinds = Set.of();
         w.h.seedRemove(new ActivationDirectiveKey(W1));
         w.h.drain();
+        w.evolve(C, GOV, ALIVE_WITHOUT_W1, WITHOUT_W1, PAST_A_LOST_CLEANUP_MS);
         assertThat(w.recordOf(W1).isEmpty()).as("the identity is retired").isTrue();
         var confirmed = w.h.warns("departure-inferred-confirmed");
 
