@@ -456,6 +456,7 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     private final AtomicReference<Predicate<NodeId>> coreSender = new AtomicReference<>(_ -> false);
     private final AtomicReference<Predicate<NodeId>> authoritySender = new AtomicReference<>(_ -> false);
     private final AtomicReference<Predicate<NodeId>> ownGovernor = new AtomicReference<>(_ -> false);
+    private final AtomicReference<Predicate<NodeId>> departedWorkers = new AtomicReference<>(_ -> false);
 
     private final AtomicReference<Option<ClusterDirectory>> heldDirectory = new AtomicReference<>(Option.none());
 
@@ -732,14 +733,24 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
             acceptAuthoritativeView(ping);
         }
 
-        network.send(ping.sender(), buildPong(ping.observedDirectoryGeneration()));
+        answerUnlessDeparted(ping);
         if (authorized) {
             handleDrainCommand(ping);
         }
     }
 
+    /// #4678: a departed worker gets no pong. Its fence counts a core's pong as contact, so an answer would keep its instances running beside
+    /// their replacements.
+    private void answerUnlessDeparted(ClusterSyncPing ping) {
+        if (!isDepartedWorker(ping.sender())) {
+            network.send(ping.sender(), buildPong(ping.observedDirectoryGeneration()));
+        }
+    }
+
+    /// An admission probe is no core contact (#4678): a core sends it to a worker it has recorded as departed, so counting it would renew that
+    /// worker's fence for as long as the probes last.
     private void recordCoreReachability(ClusterSyncPing ping) {
-        if (coreSender.get().test(ping.sender())) {
+        if (!ping.isObservationProbe() && coreSender.get().test(ping.sender())) {
             corePingObserver.get().run();
         }
     }
@@ -1169,6 +1180,17 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     @Contract
     public void setCorePingObserver(Runnable observer) {
         corePingObserver.set(observer);
+    }
+
+    @Override
+    @Contract
+    public void setDepartedWorkers(Predicate<NodeId> isDepartedWorker) {
+        departedWorkers.set(isDepartedWorker);
+    }
+
+    @Override
+    public boolean isDepartedWorker(NodeId peer) {
+        return departedWorkers.get().test(peer);
     }
 
     @Override
