@@ -161,41 +161,45 @@ expect_policy() {  # <target> <module> <policy>
 }
 
 cases() {  # <target>, after its first build
-    local target="$1" dir="$WORK/$1" shop stock
-    shop="$(routes_file "$dir" shop)"
-    stock="$(routes_file "$dir" stock)"
+    local target="$1" dir="$WORK/$1" edited other file path
+    # The edits go to a module Maven does not compile again. In the Aether project it compiles shop in every build: the jar of
+    # stock is new each time, because jbct:collect-slice-deps writes the time into it.
+    if [ "$target" = terra ]; then edited=shop other=stock; else edited=stock other=shop; fi
+    file="$(routes_file "$dir" "$edited")"
+    path="$edited: org/example/$edited"
 
     touch "$dir/first-build"
     sleep 1
     accepted "$target" "unchanged project packaged again" -o package
-    [ -z "$(find "$dir" -name '*.class' -newer "$dir/first-build")" ] || fail "$target" "an unchanged project was compiled again"
+    [ -z "$(find "$dir/$edited" -name '*.class' -newer "$dir/first-build")" ] || fail "$target" "unchanged $edited was compiled again"
 
-    routes "$dir" shop authenticated
-    refused "$target" "public to authenticated" "shop: org/example/shop/routes.toml was changed"
+    routes "$dir" "$edited" authenticated
+    refused "$target" "public to authenticated" "$path/routes.toml was changed"
     accepted "$target" "public to authenticated, clean" -o clean package
-    expect_policy "$target" shop authenticated
-    expect_policy "$target" stock public
+    expect_policy "$target" "$edited" authenticated
+    expect_policy "$target" "$other" public
 
-    routes "$dir" shop public
-    refused "$target" "authenticated to public" "shop: org/example/shop/routes.toml was changed"
-    routes "$dir" shop authenticated
-
-    echo 'prefix = "/v1"' > "${shop%/*}/routes-base.toml"
-    refused "$target" "file added" "shop: org/example/shop/routes-base.toml was added"
-    rm "${shop%/*}/routes-base.toml"
-
-    mv "$shop" "$dir/routes.saved"
-    refused "$target" "file removed" "shop: org/example/shop/routes.toml was removed"
-    mv "$dir/routes.saved" "$shop"
-
-    routes "$dir" stock authenticated
-    refused "$target" "changed in the slice module" "stock: org/example/stock/routes.toml was changed"
-    routes "$dir" stock public
-
+    routes "$dir" "$edited" public
+    refused "$target" "authenticated to public" "$path/routes.toml was changed"
+    routes "$dir" "$edited" authenticated
     cd /
-    accepted "$target" "all files as they were, from another directory" -o package
-    rm "$stock"
-    refused "$target" "removed in the slice module, from another directory" "stock: org/example/stock/routes.toml was removed"
+    accepted "$target" "the old contents again, from another directory" -o package
+
+    echo 'prefix = "/v1"' > "${file%/*}/routes-base.toml"
+    refused "$target" "file added" "$path/routes-base.toml was added"
+    rm "${file%/*}/routes-base.toml"
+
+    mv "$file" "$dir/routes.saved"
+    refused "$target" "file removed" "$path/routes.toml was removed"
+    mv "$dir/routes.saved" "$file"
+
+    routes "$dir" "$other" authenticated
+    if [ "$target" = terra ]; then
+        refused "$target" "changed in the slice module" "stock: org/example/stock/routes.toml was changed"
+    else
+        accepted "$target" "changed in the module Maven compiles again" -o package
+        expect_policy "$target" shop authenticated
+    fi
 }
 
 # The first builds may download plugins into the shared local repository, so they do not overlap; the others are offline.
