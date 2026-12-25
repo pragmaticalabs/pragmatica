@@ -1477,7 +1477,8 @@ public class AetherCli implements Runnable {
             while (System.currentTimeMillis() < deadline) {
                 var currentInstances = queryCurrentInstances();
 
-                if (currentInstances >= instances) {
+                // #4577: exit 0 only on the requested count itself; `>=` passes a scale-down that has not happened
+                if (currentInstances == instances) {
                     System.out.printf("Scaling complete: %s now has %d instances.%n", artifact, currentInstances);
 
                     return ExitCode.SUCCESS;
