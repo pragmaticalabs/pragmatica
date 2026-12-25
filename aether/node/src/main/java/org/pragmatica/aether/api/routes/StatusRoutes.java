@@ -52,6 +52,7 @@ import org.pragmatica.aether.deployment.generation.BootstrapModule;
 import org.pragmatica.aether.node.ClusterIncarnation;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.node.StorageFactory;
+import org.pragmatica.aether.node.backup.RestoreGate;
 import org.pragmatica.aether.node.lifecycle.NodeState;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
@@ -578,8 +579,9 @@ public final class StatusRoutes implements RouteSource {
     /// nothing to fence.
     ///
     /// #4585: a record minted provisionally (before the incarnation commit) does not count once the incarnation is
-    /// committed: its rewrite is pending, and a put stamped before the rewrite applies and checked after it is refused.
-    /// While the incarnation is uncommitted (a refused restore) the provisional record stands and the node is ready.
+    /// committed or due (the restore decision is terminal, so the leader mints it): its rewrite is coming, and a put stamped
+    /// before the rewrite applies and checked after it is refused. With neither (no restore decision yet, or a restore still
+    /// in progress) the provisional record counts and the node is ready.
     private static ComponentHealth buildOwnerEpochHealth(ManageableNode node) {
         return ownerEpochHealth(node.dhtNode().isPresent(),
                                 () -> appliedOwnerEpoch(node));
@@ -595,7 +597,7 @@ public final class StatusRoutes implements RouteSource {
 
     private static boolean awaitsRewrite(Epoch epoch, ManageableNode node) {
         return epoch.mintable()
-                    .isFailure() && ClusterIncarnation.current(node.kvStore()) != ClusterIncarnation.NONE;
+                    .isFailure() && (ClusterIncarnation.current(node.kvStore()) != ClusterIncarnation.NONE || RestoreGate.isOpen(node.kvStore()));
     }
 
     /// `appliedEpoch` is the owner epoch applied here, empty until the ownership record is; read only when the node runs a DHT.
