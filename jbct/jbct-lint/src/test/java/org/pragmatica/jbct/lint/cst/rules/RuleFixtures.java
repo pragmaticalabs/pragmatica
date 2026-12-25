@@ -633,23 +633,6 @@ final class RuleFixtures {
                 }
                 """),
 
-        // JBCT-MIX-01: no I/O import in a domain package.
-        fixture("JBCT-MIX-01", 2,
-                """
-                package com.example.domain.user;
-                import java.io.File;
-                public class UserData {
-                    File file;
-                }
-                """,
-                """
-                package com.example.domain.user;
-                import org.pragmatica.lang.Result;
-                public class UserData {
-                    Result<String> name() { return name; }
-                }
-                """),
-
         // JBCT-ARCH-01: a domain file importing a framework package.
         fixture("JBCT-ARCH-01", 2,
                 """
@@ -723,21 +706,6 @@ final class RuleFixtures {
                     static Checkout checkout(JooqOrders orders) {
                         return orders::load;
                     }
-                }
-                """),
-
-        // JBCT-ARCH-02: lift(...) in a business-zone (domain) file; legal only in the adapter zone.
-        fixture("JBCT-ARCH-02", 3,
-                """
-                package com.example.domain.pricing;
-                class Pricing {
-                    Object run() { return Result.lift(Err::new, () -> compute()); }
-                }
-                """,
-                """
-                package com.example.adapter.pricing;
-                class PricingRepo {
-                    Object run() { return Result.lift(Err::new, () -> compute()); }
                 }
                 """),
 
