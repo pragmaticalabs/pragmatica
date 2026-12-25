@@ -108,11 +108,6 @@ class AetherSchemaManagerPinnedBoundTest {
             return config;
         }
 
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.success(true);
-        }
-
         private static <T> Promise<T> unexpected(String what) {
             return Causes.cause("statement outside the pinned scope: " + what).promise();
         }
