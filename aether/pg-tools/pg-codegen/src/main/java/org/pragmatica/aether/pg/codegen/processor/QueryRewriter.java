@@ -11,8 +11,6 @@ import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import org.pragmatica.aether.pg.codegen.NamingConvention;
-
 
 public final class QueryRewriter {
     private QueryRewriter() {}
@@ -31,8 +29,14 @@ public final class QueryRewriter {
     public record RecordField(String fieldName, String columnName) {}
 
     public static RewrittenQuery rewriteNamedParams(String sql, List<String> methodParamNames) {
+        return rewriteNumberedAndNamedParams(sql, List.of());
+    }
+
+    /// Numbers the `:name` placeholders after the `numbered` ones: record expansion has already written `$1`..`$n` for
+    /// those, in this order. The returned order starts with them, so entry `n` is always the value behind `$n`.
+    public static RewrittenQuery rewriteNumberedAndNamedParams(String sql, List<String> numbered) {
         var paramPositions = new LinkedHashMap<String, Integer>();
-        var paramOrder = new ArrayList<String>();
+        var paramOrder = new ArrayList<String>(numbered);
         var result = new StringBuilder();
         // #1707 review: matched on the code-only text (same length), so a `:name` inside a literal or comment is left as is.
         var matcher = NAMED_PARAM_PATTERN.matcher(sqlCodeOnly(sql));
@@ -242,12 +246,5 @@ public final class QueryRewriter {
         }
 
         return sql;
-    }
-
-    public static List<RecordField> fieldsToRecordFields(List<String> fieldNames) {
-        return fieldNames.stream()
-                         .map(f -> new RecordField(f,
-                                                   NamingConvention.toSnakeCase(f)))
-                         .toList();
     }
 }
