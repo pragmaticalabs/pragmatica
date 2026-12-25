@@ -13,34 +13,35 @@
  *  See the License for the specific language governing permissions and
  *  limitations under the License.
  */
-
 package org.pragmatica.dht;
-
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.RegisterExtension;
-import org.pragmatica.consensus.NodeId;
-import org.pragmatica.dht.DHTRebalancerTest.EventRecorder;
-import org.pragmatica.dht.DHTRebalancerTest.Reply;
-import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
-import org.pragmatica.lang.Option;
-import org.pragmatica.lang.io.TimeSpan;
-import org.pragmatica.lang.utils.Time;
-import org.pragmatica.testing.ControlledTime;
 
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.dht.DHTRebalancerTest.EventRecorder;
+import org.pragmatica.dht.DHTRebalancerTest.Reply;
+import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Time;
+import org.pragmatica.testing.ControlledTime;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
 import static org.pragmatica.dht.DHTNode.dhtNode;
 import static org.pragmatica.dht.DHTRebalancerTest.LOCAL;
 import static org.pragmatica.dht.DHTRebalancerTest.PEER_A;
 import static org.pragmatica.dht.DHTRebalancerTest.key;
 import static org.pragmatica.dht.DHTRebalancerTest.value;
 import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine;
+import static org.pragmatica.lang.Option.option;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// No exit attempt starts once the attempts deadline has passed, whether or not the deadline timer has run. The pre-exit probe is
 /// never answered and `resendAfter` is longer than the window, so the probe's wait and the deadline timer fall due at the same
@@ -67,18 +68,20 @@ class DepartureExitDeadlineTest {
     }
 
     private void runWithUnansweredProbe(int attempt) {
-        var ring = ConsistentHashRing.<NodeId>consistentHashRing();
+        var ring = ConsistentHashRing.<NodeId> consistentHashRing();
+
         List.of(LOCAL, PEER_A).forEach(ring::addNode);
         var node = dhtNode(LOCAL, memoryStorageEngine(), ring, RF1);
+
         node.putLocal(key("late-exit"), value("payload")).await();
         var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
+
         network.probesAnswer(_ -> Reply.DROP);
         var handle = new AtomicReference<DeparturePushRun>();
         var run = departureRun(node, network, handle);
         var report = run.run();
 
         time.until(report::isResolved, ms(10_000));
-
         assertThat(run.exitAttempts()).as("exit attempts of run " + attempt).isEqualTo(1);
         assertThat(report.await().unwrap().owed()).as("the unprobed key stays owed").isEqualTo(1);
     }
@@ -87,16 +90,37 @@ class DepartureExitDeadlineTest {
                                                  ScriptedNetwork network,
                                                  AtomicReference<DeparturePushRun> handle) {
         var registry = new ConcurrentHashMap<String, DeparturePushRun.Page>();
-        var tuning = new DeparturePushTuning(ms(RESEND_MS), ms(4 * RESEND_MS), DeparturePushTuning.DEFAULT.reportAfter(), ms(200));
+        var tuning = new DeparturePushTuning(ms(RESEND_MS),
+                                             ms(4 * RESEND_MS),
+                                             DeparturePushTuning.DEFAULT.reportAfter(),
+                                             ms(200));
         var t0 = Time.nanos();
         var window = DepartureWindow.departureWindow(t0 + ms(WINDOW_MS).nanos() + tuning.eventDeliveryWait().nanos(),
-                                                     () -> Option.option(handle.get())
-                                                                 .filter(run -> run.exitAttempts() > RUNAWAY_EXITS)
-                                                                 .isPresent());
-        var run = DeparturePushRun.departurePushRun(node, network, registry, 1, Set::of, t0, window, tuning, new EventRecorder(() -> {}));
+                                                     () -> runaway(handle));
+        var run = DeparturePushRun.departurePushRun(node,
+                                                    network,
+                                                    registry,
+                                                    1,
+                                                    Set::of,
+                                                    t0,
+                                                    window,
+                                                    tuning,
+                                                    new EventRecorder(() -> {}));
+
         handle.set(run);
-        network.ackVia(ack -> Option.option(registry.get(ack.requestId())).onPresent(page -> page.onAck(ack)));
+        network.ackVia(ack -> routeAck(registry, ack));
+
         return run;
+    }
+
+    private static boolean runaway(AtomicReference<DeparturePushRun> handle) {
+        return option(handle.get()).filter(run -> run.exitAttempts() > RUNAWAY_EXITS)
+                     .isPresent();
+    }
+
+    private static void routeAck(ConcurrentHashMap<String, DeparturePushRun.Page> registry,
+                                 DHTMessage.MigrationDataAck ack) {
+        option(registry.get(ack.requestId())).onPresent(page -> page.onAck(ack));
     }
 
     private static TimeSpan ms(long millis) {

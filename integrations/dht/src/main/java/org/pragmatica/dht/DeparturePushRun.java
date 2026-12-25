@@ -1159,10 +1159,12 @@ final class DeparturePushRun {
         }
     }
 
-    /// Under `transitions`.
+    /// Under `transitions`. No exit starts once the attempts deadline passed, by the clock [#probeStopped] reads: its probes end
+    /// unsent at once, and each end would start the next exit in the same call stack until the deadline timer ran.
     private boolean claimExit() {
-        var ready = !closed && !closing && !exitInFlight && pages.stream().noneMatch(this::liveInChain) && owed(false).stream()
-                                                                                                               .allMatch(key -> key.absent);
+        var ready = !closed && !closing && !exitInFlight && Time.nanos() < attemptsDeadline && pages.stream()
+                                                                                                    .noneMatch(this::liveInChain) && owed(false).stream()
+                                                                                                                                         .allMatch(key -> key.absent);
 
         exitInFlight = exitInFlight || ready;
 
