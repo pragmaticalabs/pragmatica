@@ -42,7 +42,7 @@ class DepartureHoldTest {
                 .directive(dead, Fixtures.worker("c1"))
                 .directive(survivor, Fixtures.worker("c1"))
                 .target(ORDERS, 1, "WORKERS_ONLY")
-                .instance(dead, ORDERS, SliceGoal.ACTIVE, SliceObservedState.ACTIVE, G1, 0x11L)
+                .instance(dead, ORDERS, SliceGoal.ACTIVE, SliceObservedState.ACTIVE, gen(1L), 0x11L)
                 .activate();
     }
 
