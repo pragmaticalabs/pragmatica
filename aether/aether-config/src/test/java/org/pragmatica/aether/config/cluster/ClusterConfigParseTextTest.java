@@ -31,6 +31,7 @@ class ClusterConfigParseTextTest {
     @TestFactory
     Stream<DynamicTest> malformedText_refusalNamesTheLine_neverQuotesIt() {
         return stream(Stream.of(named("cluster configuration", refusal(ClusterBootstrapConfigParser.parse(MALFORMED))),
+                                named("submitted cluster configuration", refusal(ClusterBootstrapConfigParser.parseSubmitted(MALFORMED))),
                                 named("rollback policy", refusal(RollbackPolicyParser.fromClusterToml(Option.some(MALFORMED)))),
                                 named("replication defaults",
                                       refusal(ReplicationDefaultsParser.fromClusterToml(Option.some(MALFORMED))))),
