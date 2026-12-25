@@ -271,7 +271,7 @@ public class AlertForwarder implements AsyncCloseable {
         var sb = new StringBuilder();
 
         sb.append("{");
-        sb.append("\"alertId\":\"").append(event.alertId()).append("\",");
+        sb.append("\"alertId\":\"").append(escapeJson(event.alertId())).append("\",");
         sb.append("\"timestamp\":").append(event.timestamp()).append(",");
         sb.append("\"severity\":\"").append(event.severity()).append("\",");
         switch (event) {
@@ -288,16 +288,16 @@ public class AlertForwarder implements AsyncCloseable {
 
     private void appendSliceFailureFields(StringBuilder sb, AlertEvent.SliceFailureAlert sfa) {
         sb.append("\"type\":\"SLICE_ALL_INSTANCES_FAILED\",");
-        sb.append("\"artifact\":\"").append(sfa.artifact().asString()).append("\",");
-        sb.append("\"method\":\"").append(sfa.method().name()).append("\",");
-        sb.append("\"requestId\":\"").append(sfa.requestId()).append("\",");
+        sb.append("\"artifact\":\"").append(escapeJson(sfa.artifact().asString())).append("\",");
+        sb.append("\"method\":\"").append(escapeJson(sfa.method().name())).append("\",");
+        sb.append("\"requestId\":\"").append(escapeJson(sfa.requestId())).append("\",");
         sb.append("\"attemptedNodes\":[");
         var first = true;
 
         for (var nodeId : sfa.attemptedNodes()) {
             if (!first) sb.append(",");
 
-            sb.append("\"").append(nodeId.id()).append("\"");
+            sb.append("\"").append(escapeJson(nodeId.id())).append("\"");
             first = false;
         }
 
@@ -310,15 +310,15 @@ public class AlertForwarder implements AsyncCloseable {
     /// affected by the failure being reported — a webhook POST needs no leader, no quorum and no healthy peer.
     private void appendNodeHealthFields(StringBuilder sb, AlertEvent.NodeHealthAlert nha) {
         sb.append("\"type\":\"NODE_FAILED\",");
-        sb.append("\"nodeId\":\"").append(nha.nodeId().id()).append("\",");
-        sb.append("\"observedBy\":\"").append(nha.observedBy().id()).append("\",");
+        sb.append("\"nodeId\":\"").append(escapeJson(nha.nodeId().id())).append("\",");
+        sb.append("\"observedBy\":\"").append(escapeJson(nha.observedBy().id())).append("\",");
         sb.append("\"reason\":\"").append(escapeJson(nha.reason())).append("\"");
     }
 
     private void appendThresholdFields(StringBuilder sb, AlertEvent.ThresholdAlert ta) {
         sb.append("\"type\":\"THRESHOLD_EXCEEDED\",");
-        sb.append("\"metric\":\"").append(ta.metric()).append("\",");
-        sb.append("\"nodeId\":\"").append(ta.nodeId().id()).append("\",");
+        sb.append("\"metric\":\"").append(escapeJson(ta.metric())).append("\",");
+        sb.append("\"nodeId\":\"").append(escapeJson(ta.nodeId().id())).append("\",");
         sb.append("\"value\":").append(ta.value()).append(",");
         sb.append("\"threshold\":").append(ta.threshold());
     }
@@ -329,13 +329,7 @@ public class AlertForwarder implements AsyncCloseable {
     }
 
     private String escapeJson(String s) {
-        return Option.option(s)
-                     .map(str -> str.replace("\\", "\\\\")
-                                    .replace("\"", "\\\"")
-                                    .replace("\n", "\\n")
-                                    .replace("\r", "\\r")
-                                    .replace("\t", "\\t"))
-                     .or("");
+        return JsonText.escape(s);
     }
 
     public void shutdown() {

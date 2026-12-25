@@ -199,7 +199,7 @@ class ClusterBootstrapCommandTest {
     class AbortedBootstrapExitCode {
 
         @Test
-        void bootstrap_abortedAtConfirmationPrompt_returnsNonZeroExitCode() throws Exception {
+        void bootstrap_abortedAtConfirmationPrompt_exitsCancelled() throws Exception {
             var tomlPath = writeCanonicalForgeToml("abort-test");
             var cmd = new ClusterBootstrapCommand();
             new CommandLine(cmd).parseArgs(tomlPath.toString());
@@ -218,8 +218,44 @@ class ClusterBootstrapCommandTest {
 
                 assertNotEquals(-1, out.indexOf("Aborted."),
                                 "expected the confirmation-prompt abort path, got: " + out);
-                assertEquals(ExitCode.ERROR, exit,
+                assertEquals(ExitCode.CANCELLED, exit,
                              "an aborted bootstrap must exit non-zero — nothing was provisioned");
+            } finally {
+                System.setIn(originalIn);
+                System.setOut(originalOut);
+                System.setErr(originalErr);
+            }
+        }
+    }
+
+    /// `[cluster.core] max_unavailable` was removed: a bootstrap file carrying it is refused before the confirmation prompt.
+    @Nested
+    class RemovedMaxUnavailableKey {
+
+        @Test
+        void bootstrap_fileWithTheKey_isRefusedNamingTheLine() throws Exception {
+            var tomlPath = writeCanonicalForgeToml("removed-key");
+            Files.writeString(tomlPath,
+                              Files.readString(tomlPath) + "\n[cluster.core]\nmax_unavailable = 1\n",
+                              StandardCharsets.UTF_8);
+            var cmd = new ClusterBootstrapCommand();
+            new CommandLine(cmd).parseArgs(tomlPath.toString());
+
+            var originalIn = System.in;
+            var originalOut = System.out;
+            var originalErr = System.err;
+            var captured = new ByteArrayOutputStream();
+
+            System.setIn(new ByteArrayInputStream(new byte[0]));
+            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            System.setErr(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            try {
+                var exit = cmd.call();
+                var out = captured.toString(StandardCharsets.UTF_8);
+
+                assertNotEquals(ExitCode.SUCCESS, exit);
+                assertNotEquals(-1, out.indexOf("Delete the max_unavailable line"), "expected the refusal, got: " + out);
+                assertEquals(-1, out.indexOf("Aborted."), "the file must be refused before the prompt: " + out);
             } finally {
                 System.setIn(originalIn);
                 System.setOut(originalOut);
@@ -259,9 +295,6 @@ class ClusterBootstrapCommandTest {
                    [cluster]
                    name = "%s"
                    version = "1.0.0"
-
-                   [core_topology]
-                   maxUnavailable = 1
 
                    [sources.forge]
                    type = "forge"

@@ -7,19 +7,19 @@ import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Result;
 
 
-/// Pure, reflection-free, boundary-neutral descriptor of how a value object `T` maps to and from a
-/// single primitive representation `P`. It is the pair of functions a value object already owns:
+/// Pure, reflection-free, boundary-neutral descriptor of how a value object `T` maps to and from its
+/// representation `P`: one primitive, or a record with one component per database column. It is the
+/// pair of functions a value object already owns:
 ///
-///   - `lower` — the total accessor `T -> P` that unwraps the value object to its primitive
-///     representation (e.g. `SeatId::raw`, `SeatState::code`). Unwrapping a valid value object can
-///     never fail.
-///   - `lift`  — the fallible factory `P -> Result<T>` that re-parses the raw primitive back into
-///     the value object (e.g. `SeatId::seatId`, `SeatState::seatState`). Decoding is
+///   - `lower` — the total accessor `T -> P` that unwraps the value object to its representation
+///     (e.g. `SeatId::raw`, `SeatState::code`). Unwrapping a valid value object can never fail.
+///   - `lift`  — the fallible factory `P -> Result<T>` that re-parses the raw representation back
+///     into the value object (e.g. `SeatId::seatId`, `SeatState::seatState`). Decoding is
 ///     parse-don't-validate at the boundary: a corrupt raw value fails the decode with a typed
 ///     cause rather than producing an invalid value object or throwing an exception.
 ///
 /// The descriptor carries no DB, HTTP, or wire dependency — only [Fn1] and [Result] from Pragmatica
-/// Core — so a value object declares its representation once, against its own domain primitive `P`,
+/// Core — so a value object declares its representation once, against its own domain type `P`,
 /// without importing persistence or transport. Every boundary derives its binding from that single
 /// declaration and composes the framework-owned `P <-> wire` leg itself, so no transport specifics
 /// (SQL column, HTTP path segment, wire codec) ever leak into value-object code.
@@ -37,12 +37,29 @@ import org.pragmatica.lang.Result;
 ///     object's `lift` so a value-object path/query segment is parsed to its primitive then lifted
 ///     into the value object, a lift failure yielding a typed 400.
 ///
-/// Scope is single-primitive value objects (the wrapper 90%: IDs, enums, `Percent`). Multi-primitive
-/// value objects (`Money(amountMinor, currency)`) need a future composite descriptor and are out of
-/// scope here.
+/// A value object stored in several columns (`Money(amount, currency)`) uses the same descriptor with a
+/// record as `P`, whose components are the columns:
+///
+/// ```java
+/// public record Money(BigDecimal amount, String currency) {
+///     public record Columns(BigDecimal amount, String currency) {
+///         public static Columns columns(BigDecimal amount, String currency) {
+///             return new Columns(amount, currency);
+///         }
+///     }
+///
+///     public static ValueMapping<Money, Columns> valueMapping() {
+///         return ValueMapping.valueMapping(money -> Columns.columns(money.amount(), money.currency()),
+///                                          columns -> money(columns.amount(), columns.currency()));
+///     }
+/// }
+/// ```
+///
+/// Only the DB boundary binds such a mapping. HTTP has no single path or query value for several
+/// columns, so `slice-processor` refuses it there at compile time.
 ///
 /// @param <T> the value object type
-/// @param <P> the primitive representation (e.g. `UUID`, `String`, `Long`)
+/// @param <P> the representation: a primitive (e.g. `UUID`, `String`, `Long`) or a record of columns
 public record ValueMapping<T, P>(Fn1<P, T> lower, Fn1<Result<T>, P> lift) {
     /// Builds a descriptor from the value object's total accessor and fallible factory.
     public static <T, P> ValueMapping<T, P> valueMapping(Fn1<P, T> lower, Fn1<Result<T>, P> lift) {

@@ -26,6 +26,7 @@ import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.testlogging.LogCapture;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,6 +40,7 @@ import static org.pragmatica.utility.warning.OperatorWarningCode.REPLICA_FSYNC_F
 class OperatorWarningsTest {
     private static final String LOGGER_NAME = "org.pragmatica.utility.warning.OperatorWarningsTest.site";
     private static final Logger SITE_LOG = LoggerFactory.getLogger(LOGGER_NAME);
+    private static final String SENTINEL = "/var/lib/aether/sentinel-4109";
 
     private final List<OperatorWarning> emitted = new CopyOnWriteArrayList<>();
     private static final String HAND_OFF_LOGGER = OperatorWarningSink.HandOff.class.getName();
@@ -76,6 +78,77 @@ class OperatorWarningsTest {
         assertThat(capture.entries().getFirst().level()).isEqualTo(Level.WARN);
         assertThat(capture.entries().getFirst().message())
             .isEqualTo("[replica-fsync-failed] sync failed for orders[3]");
+    }
+
+    /// #4109: `GET /api/events` reads the emitted warning, so it gets a cause's client text; the node log gets the
+    /// cause's full message.
+    @Test
+    void raise_causeArgument_eventCarriesClientText_logKeepsFullMessage() {
+        var cause = Causes.fromThrowable(new IllegalStateException(SENTINEL));
+
+        OperatorWarnings.raise(SITE_LOG,
+                               OperatorWarningSink.handingOffTo(emitted::add),
+                               REPLICA_FSYNC_FAILED,
+                               "orders[3]",
+                               "sync of {} failed: {}",
+                               "orders",
+                               cause);
+
+        await(() -> !emitted.isEmpty());
+        assertThat(emitted.getFirst().message()).doesNotContain(SENTINEL)
+                                                .isEqualTo("sync of orders failed: Internal error");
+        assertThat(capture.entries().getFirst().message())
+            .startsWith("[replica-fsync-failed] sync of orders failed: ")
+            .contains(SENTINEL);
+    }
+
+    /// #4109: the same split for a raw throwable, which SLF4J would otherwise drop from the text when it is the last
+    /// argument.
+    @Test
+    void raise_throwableArgument_eventCarriesClientText_logKeepsItsText() {
+        OperatorWarnings.raise(SITE_LOG,
+                               OperatorWarningSink.handingOffTo(emitted::add),
+                               REPLICA_FSYNC_FAILED,
+                               "orders[3]",
+                               "sync failed: {}",
+                               new IllegalStateException(SENTINEL));
+
+        await(() -> !emitted.isEmpty());
+        assertThat(emitted.getFirst().message()).isEqualTo("sync failed: Internal error");
+        assertThat(capture.entries().getFirst().message())
+            .isEqualTo("[replica-fsync-failed] sync failed: java.lang.IllegalStateException: " + SENTINEL);
+    }
+
+    @Test
+    void recordedText_hiddenText_returnsClientText_logsFullMessage() {
+        var cause = Causes.fromThrowable(new IllegalStateException(SENTINEL));
+
+        try (var own = LogCapture.capture(OperatorWarnings.class.getName(), Level.TRACE, false)) {
+            var recorded = OperatorWarnings.recordedText(cause);
+
+            assertThat(recorded).isEqualTo(cause.clientMessage())
+                                .doesNotContain(SENTINEL);
+            assertThat(own.messages()).singleElement()
+                                      .asString()
+                                      .contains(SENTINEL);
+        }
+    }
+
+    @Test
+    void raise_splitTextAroundACause_eventCarriesClientText_logKeepsFullMessage() {
+        var cause = Causes.fromThrowable(new IllegalStateException(SENTINEL));
+
+        OperatorWarnings.raise(SITE_LOG,
+                               OperatorWarningSink.handingOffTo(emitted::add),
+                               REPLICA_FSYNC_FAILED,
+                               "orders[3]",
+                               "{}",
+                               OperatorWarnings.SplitText.splitText("sync failed (", cause, "); retrying"));
+
+        await(() -> !emitted.isEmpty());
+        assertThat(emitted.getFirst().message()).isEqualTo("sync failed (" + cause.clientMessage() + "); retrying")
+                                                .doesNotContain(SENTINEL);
+        assertThat(capture.entries().getFirst().message()).contains(SENTINEL);
     }
 
     /// #752: an INFO code (a recovery notice) is logged at INFO, not WARN, and still reaches the sink.

@@ -25,6 +25,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -253,7 +254,7 @@ public class RabiaEngine<C extends Command> {
 
     /// One failed restore of a responder snapshot: who sent it, the phase it claims, the SHA-256 of its bytes and the
     /// cause (#2316).
-    private record FailedRestore(NodeId responder, Phase phase, String digest, String cause) {}
+    private record FailedRestore(NodeId responder, Phase phase, String digest, Cause cause) {}
 
     /// The failed responder restores since the last successful restore (#2316).
     ///
@@ -318,6 +319,7 @@ public class RabiaEngine<C extends Command> {
                  + ", phase " + latest.phase()
                  + ", digest " + latest.digest()
                  + "): " + latest.cause()
+                                 .message()
                  + ". This node stays in Syncing until a responder snapshot restores";
         }
     }
@@ -1848,6 +1850,7 @@ public class RabiaEngine<C extends Command> {
                  : "voter",
                  currentPhase.get(),
                  pendingBatches.size());
+        logPendingCommandKinds();
         // Restore announce before the buffered Decisions, as in [#activate] (#3452). Then replay through
         // the live ordering guard: a remaining gap starts synchronization; only a decision at the applied
         // frontier can mutate the state machine.
@@ -1856,6 +1859,26 @@ public class RabiaEngine<C extends Command> {
         if (!pendingBatches.isEmpty() || requestedConfiguration.isPresent()) {
             safeExecute(this::startPhase);
         }
+    }
+
+    /// #4509: a batch that waited out the pause commits after it, against a cluster that has moved on, so the resume says what waited.
+    @Contract
+    private void logPendingCommandKinds() {
+        if (!pendingBatches.isEmpty()) {
+            log.info("Node {} resumes with pending commands by kind: {}", self, pendingCommandKinds());
+        }
+    }
+
+    /// How many commands of each kind (the simple name of the command's type) are in the pending batches, in name order.
+    Map<String, Long> pendingCommandKinds() {
+        return pendingBatches.values()
+                             .stream()
+                             .flatMap(batch -> batch.commands()
+                                                    .stream())
+                             .collect(Collectors.groupingBy(command -> command.getClass()
+                                                                              .getSimpleName(),
+                                                            TreeMap::new,
+                                                            Collectors.counting()));
     }
 
     /// Requests a Rabia §4 voter reconfiguration to the complete roster `target`.
@@ -3143,7 +3166,7 @@ public class RabiaEngine<C extends Command> {
         var failure = new FailedRestore(response.sender(),
                                         response.state().lastCommittedPhase(),
                                         snapshotDigest(response.state().snapshot()),
-                                        cause.message());
+                                        cause);
         var failures = restoreFailures.fold(() -> RestoreFailures.first(failure), prior -> prior.next(failure));
 
         restoreFailures = Option.some(failures);

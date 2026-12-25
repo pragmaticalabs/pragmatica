@@ -22,9 +22,8 @@ final class PgRowAccessor implements RowAccessor {
     @Override
     public Result<String> getString(String column) {
         try {
-            var value = row.getString(column);
-
-            return Result.success(option(value).or(""));
+            return option(row.getString(column)).toResult(DatabaseConnectorError.queryFailed("getString(" + column + ")",
+                                                                                             "Column value was NULL"));
         } catch (Exception e) {
             return DatabaseConnectorError.queryFailed("getString(" + column + ")", e).result();
         }
@@ -74,9 +73,8 @@ final class PgRowAccessor implements RowAccessor {
     @Override
     public Result<byte[]> getBytes(String column) {
         try {
-            var value = row.getBytes(column);
-
-            return Result.success(option(value).or(new byte[0]));
+            return option(row.getBytes(column)).toResult(DatabaseConnectorError.queryFailed("getBytes(" + column + ")",
+                                                                                            "Column value was NULL"));
         } catch (Exception e) {
             return DatabaseConnectorError.queryFailed("getBytes(" + column + ")", e).result();
         }

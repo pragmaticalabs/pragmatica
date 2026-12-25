@@ -40,6 +40,7 @@ import org.pragmatica.aether.slice.*;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerCoveredKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerCoveredValue;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
 import org.pragmatica.aether.update.DeploymentManager;
@@ -292,7 +293,7 @@ public sealed interface ClusterBootstrapAssembly {
         // self-healing, leader-armed shape as the bootstrap admin key; a restored value is left alone.
         var clusterIncarnationRegistrar = ClusterIncarnationRegistrar.clusterIncarnationRegistrar(ClusterIncarnationRegistrar.genesisLeg(() -> kvStore,
                                                                                                                                          clusterCommandApplier,
-                                                                                                                                         ClusterIncarnation.Mint.mint(config.deploymentEngine(),
+                                                                                                                                         ClusterIncarnation.Mint.mint(DeploymentEngine.FSM2,
                                                                                                                                                                       config.self())));
 
         allEntries.add(MessageRouter.Entry.route(LeaderNotification.LeaderChange.class,
@@ -313,7 +314,6 @@ public sealed interface ClusterBootstrapAssembly {
         // #1533: the restore decision precedes every cluster-state seeder — on EVERY node, so a leader
         // without [backup] still commits DISABLED and opens the gate its backup-enabled peers hold closed.
         var backupRestoreCoordinator = BackupRestoreCoordinator.backupRestoreCoordinator(config.self(),
-                                                                                         config.deploymentEngine(),
                                                                                          kvStore,
                                                                                          clusterCommandApplier,
                                                                                          restoreSource(config,
@@ -457,8 +457,8 @@ public sealed interface ClusterBootstrapAssembly {
     /// #2654: the incarnation-commit re-drive. While the life's incarnation is `ClusterIncarnation.NONE` the bootstrap
     /// module mints the core partition's ownership only provisionally, at incarnation 0 (know 0cced4f7d6), and on a fresh
     /// cluster the restore decision (`FRESH`) commits BEFORE the registrar's genesis, so this hook is the re-drive that
-    /// rewrites that record under the committed incarnation. It re-opens the module's attempt budget
-    /// ([BootstrapModule#onIncarnationCommitted]): a provisional mint that spent the last attempt must not leave the record
+    /// rewrites that record under the committed incarnation. It clears the module's count of
+    /// provisional mints ([BootstrapModule#onIncarnationCommitted]): mints that reached their cap must not leave the record
     /// at incarnation 0. The hook reads the incarnation from the put: it applies the put to the mirror the module's epoch supplier
     /// reads before it re-drives, so the re-drive mints at the committed incarnation whichever route the router
     /// delivers first (the mirror's own route sets the same value, so applying it twice is idempotent).

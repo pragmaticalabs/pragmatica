@@ -453,14 +453,17 @@ public class PromiseTest {
 
     @Test
     void successActionsAreNotExecutedWhenPromiseIsResolvedToFailure() throws InterruptedException {
-        var latch = new CountDownLatch(1);
+        var latch = new CountDownLatch(2);
         var ref1 = new AtomicReference<Integer>();
         var ref2 = new AtomicBoolean(false);
         var ref3 = new AtomicBoolean(false);
         var promise = Promise.<Integer>promise();
 
+        // The event handlers of one promise run one after another, in attach order, on another thread (#1605): the last one proves the
+        // forbidden ones before it had their turn. The with* chain runs apart from them and has its own count.
         promise.onSuccess(ref1::set)
                .onSuccessRun(() -> ref2.set(true))
+               .onResultRun(latch::countDown)
                .withSuccess(_ -> ref3.set(true))
                .withFailure(_ -> latch.countDown());
 
@@ -508,14 +511,17 @@ public class PromiseTest {
 
     @Test
     void failureActionsAreNotExecutedWhenPromiseIsResolvedToSuccess() throws InterruptedException {
-        var latch = new CountDownLatch(1);
+        var latch = new CountDownLatch(2);
         var ref1 = new AtomicReference<Cause>();
         var ref2 = new AtomicBoolean(false);
         var ref3 = new AtomicBoolean(false);
         var promise = Promise.<Integer>promise();
 
+        // The event handlers of one promise run one after another, in attach order, on another thread (#1605): the last one proves the
+        // forbidden ones before it had their turn. The with* chain runs apart from them and has its own count.
         promise.onFailure(ref1::set)
                .onFailureRun(() -> ref2.set(true))
+               .onResultRun(latch::countDown)
                .withFailure(_ -> ref3.set(true))
                .withSuccess(_ -> latch.countDown());
 

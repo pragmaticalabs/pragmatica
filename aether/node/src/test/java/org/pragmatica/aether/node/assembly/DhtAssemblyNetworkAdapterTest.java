@@ -27,6 +27,7 @@ import org.pragmatica.lang.Promise;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #2583 P1: the DHT network adapter's `send` returns the cluster network's own outcome, so a refusal reaches the DHT
 /// quorum fail-fast instead of a constant `Sent`.
@@ -82,6 +83,18 @@ class DhtAssemblyNetworkAdapterTest {
         when(config.self()).thenReturn(SELF);
 
         return config;
+    }
+
+    /// #2073: the caller's TTL reaches the transport, which drops the buffered frame at it instead of at its own cap.
+    @Test
+    void send_passesTheCallersOfflineTtlToTheNetwork() {
+        var network = mock(ClusterNetwork.class);
+        var sent = Promise.<WriteOutcome>success(new WriteOutcome.Sent(TARGET));
+        var ttl = timeSpan(2).seconds();
+
+        when(network.send(TARGET, MESSAGE, ttl)).thenReturn(sent);
+
+        assertThat(adapterOver(network).send(TARGET, MESSAGE, ttl)).isSameAs(sent);
     }
 
     /// `send` reads only the cluster node's network; the config and DHT node feed `livePeers`, which these cases never

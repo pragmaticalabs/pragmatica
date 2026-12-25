@@ -62,7 +62,7 @@ jobs:
   # checks that exist only on a pull request (lint, flake allow-list, .temper). The label `full-ci` turns this off: it is read
   # from the API, so "Re-run all jobs" sees a label added after the run started. A fork, an unreadable answer and every
   # merge_group, push and workflow_dispatch run is not light. The steps read one switch, `no_tests` (light, or documentation
-  # only; build-and-test reads `light`, since the test groups run on a documentation change). Until the queue runs them, such a PR has NOT run on GitHub:
+  # only; build-and-test reads `light`; on documentation the test groups run the document readers only). Until the queue runs them, such a PR has NOT run on GitHub:
   # the module tests, forge-tests with its blueprint JBCT check, the shards and the stub suites. Tests that only depend on the
   # change (ember, the blueprint deployments) may run for the first time in the queue. A change to consensus, membership, DHT,
   # ownership or node start/stop should carry `full-ci`.
@@ -468,7 +468,19 @@ jobs:
 
       - name: Plan this group
         id: plan
+        env:
+          DOCS_ONLY: ${{ needs.push-dedupe.outputs.docs_only }}
         run: |
+          # Documentation only: this group runs the tests that read documents (tools/ci-doc-readers.txt) and nothing else.
+          if [ "$DOCS_ONLY" = true ]; then
+            python3 -B tools/ci-test-groups.py docs-plan --group "${{ matrix.group }}" > docs-plan.txt
+            cat docs-plan.txt >> "$GITHUB_OUTPUT"
+            modules=$(sed -n 's/^modules=//p' docs-plan.txt)
+            tr ',' '\n' <<< "$modules" > "test-group-${{ matrix.group }}.txt"
+            echo "examples=no" >> "$GITHUB_OUTPUT"
+            echo "::notice::not tested in this run - the change touches documentation only; this group runs only the document readers of: ${modules:-no module}"
+            exit 0
+          fi
           python3 -B tools/ci-test-groups.py modules --group "${{ matrix.group }}" | tr ',' '\n' > "test-group-${{ matrix.group }}.txt"
           modules=$(python3 -B tools/ci-test-groups.py modules --group "${{ matrix.group }}")
           examples=$(python3 -B tools/ci-test-groups.py has-examples --group "${{ matrix.group }}")
@@ -476,6 +488,7 @@ jobs:
           echo "examples=$examples" >> "$GITHUB_OUTPUT"
 
       - name: Install this group's upstream modules
+        if: steps.plan.outputs.modules != ''
         run: mvn install -B -DskipTests -pl "${{ steps.plan.outputs.modules }}" -am
         timeout-minutes: 15
 
@@ -483,6 +496,7 @@ jobs:
       # group's images first, 4 attempts at 10/20/40 s, failing the job here when one still fails. The list is checked
       # against the test sources by the static-gates job.
       - name: Pre-pull this group's Testcontainers images
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         run: tools/ci-prepull-images.sh "test-group-${{ matrix.group }}.txt"
         timeout-minutes: 10
 
@@ -490,18 +504,41 @@ jobs:
       # records every container create from here to the comparison step below. Testcontainers applies the mirror prefix from
       # the environment, so the daemon is the one place that sees every image without a test dependency in each pom.
       - name: Record the images the tests start
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         id: record
         run: tools/ci-record-started-images.sh start started-images.txt
         timeout-minutes: 2
 
+      # aether/node alone in its group has the runner to itself and runs 3 test forks. Elsewhere 2: aether/aether-deployment and
+      # aether/aether-stream read the same property and run beside other modules.
+      # Default fork heap is a quarter of the runner's 16 GB, so 3 forks may take 12 GB and 4 would take all of it.
       # Ember's and Consensus's tests run in their shard jobs; postgres-async's integration tests are off by default and on here.
       # aether.requireDocker: a live-database test that finds no Docker daemon FAILS here instead of self-skipping (#2591, #3089).
       # Every Docker guard goes through org.pragmatica.testing.DockerRequirement; ubuntu-latest runners carry a Docker daemon.
       - name: Test this group's modules
+        if: needs.push-dedupe.outputs.docs_only != 'true'
         run: >
           mvn verify -B -pl "${{ steps.plan.outputs.modules }}"
           -Dember.skipTests=true -Dconsensus.skipTests=true -Dpostgres-async.skipTests=false -Daether.requireDocker=true
+          -Daether.test.forks=${{ steps.plan.outputs.modules == 'aether/node' && '3' || '2' }}
         timeout-minutes: 35
+
+      # A module listed with classes runs those in surefire; one listed whole runs as it always does. verify-reports --docs-only
+      # fails a listed module or class that wrote no report.
+      - name: Test the document readers of this group
+        if: needs.push-dedupe.outputs.docs_only == 'true' && steps.plan.outputs.modules != ''
+        env:
+          WHOLE: ${{ steps.plan.outputs.whole }}
+          CLASSED: ${{ steps.plan.outputs.classed }}
+          TESTS: ${{ steps.plan.outputs.tests }}
+        run: |
+          if [ -n "$CLASSED" ]; then
+            mvn test -B -pl "$CLASSED" -Dtest="$TESTS" -Dsurefire.failIfNoSpecifiedTests=false -Daether.requireDocker=true
+          fi
+          if [ -n "$WHOLE" ]; then
+            mvn verify -B -pl "$WHOLE" -Daether.requireDocker=true
+          fi
+        timeout-minutes: 20
 
       # Fails by name when this group started an image tools/ci-test-images.txt does not list for its modules, and when the record
       # is empty although the group's modules start containers (a dead recorder reads as "nothing started").
@@ -518,7 +555,7 @@ jobs:
       # It writes NO report files (surefire has no property for a separate reports directory): the failing XML would overwrite the real
       # TEST-...JdbcSqlConnectorPinnedTest.xml that the uploaded artifact must carry. The log it greps is its only output.
       - name: Docker-hidden control (the require guard must fail, never skip)
-        if: matrix.group == 'g3'
+        if: matrix.group == 'g3' && needs.push-dedupe.outputs.docs_only != 'true'
         run: |
           if mvn test -B -pl aether/resource/db-jdbc -Daether.hideDocker=true -Daether.requireDocker=true \
                -Dtest=JdbcSqlConnectorPinnedTest -Dsurefire.failIfNoSpecifiedTests=false \
@@ -584,7 +621,9 @@ jobs:
       # It also fails a reactor module's *IT class that no group's failsafe reports name (#3517): an unbound or skipped failsafe.
       - name: Every grouped module reported
         if: needs.push-dedupe.outputs.light != 'true'
-        run: python3 -B tools/ci-test-groups.py verify-reports reports
+        env:
+          DOCS_ONLY: ${{ needs.push-dedupe.outputs.docs_only == 'true' && '--docs-only' || '' }}
+        run: python3 -B tools/ci-test-groups.py verify-reports $DOCS_ONLY reports
 
       - name: Upload merged test results
         if: needs.push-dedupe.outputs.light != 'true'
@@ -1019,8 +1058,8 @@ jobs:
   #
   # Runaway guard: each suite runs in its own process group. The whole group is killed at 300s or 300
   # processes, whichever comes first. Measured: the job took 7-8s with one suite (test-cloud-helpers.sh,
-  # under 1s); #1053's test-chaos-harness.sh took 21s locally and 59s at load average 34. 300s is about 5x
-  # the contended figure. A wedged suite costs ~307s (300s wait + 2s TERM grace + up to 5s for the KILL),
+  # under 1s); test-chaos-harness.sh, the slowest suite, takes 52s on a build host and 95s with its CPUs
+  # contended (#4632; run-stub-suites.sh has the figures). 300s is about 3x the contended figure. A wedged suite costs ~307s (300s wait + 2s TERM grace + up to 5s for the KILL),
   # so three suites all wedged are ~15.4 min; the 25-minute job cap covers that plus setup, holds a fourth
   # suite, and still stops a runner-level hang long before GitHub's 6-hour default.
   stub-suites:

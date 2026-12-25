@@ -1,8 +1,8 @@
 package com.example.uuidslice;
 
+import java.io.File;
 import java.util.List;
 import java.util.Set;
-import java.util.UUID;
 import org.pragmatica.aether.slice.MethodHandle;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.ResourceProviderFacade;
@@ -36,7 +36,7 @@ public final class UuidSliceFactory {
                         MethodName.methodName("byId").expect("method name literal: byId"),
                         delegate::byId,
                         new TypeToken<String>() {},
-                        new TypeToken<UUID>() {}
+                        new TypeToken<File>() {}
                     )
                 );
             }
@@ -50,11 +50,11 @@ public final class UuidSliceFactory {
             public SliceCodec codec(SliceCodec parent) {
                 return SliceCodec.sliceCodec(parent, List.of(
                 ),
-                    Set.of(java.util.UUID.class));
+                    Set.of(java.io.File.class));
             }
 
             @Override
-            public Promise<String> byId(UUID id) {
+            public Promise<String> byId(File id) {
                 return delegate.byId(id);
             }
         }

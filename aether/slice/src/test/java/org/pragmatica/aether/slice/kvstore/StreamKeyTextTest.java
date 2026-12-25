@@ -17,8 +17,8 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.PartitionMetaKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamDefKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamHolderKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamNameIndexKey;
-import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
+import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Result;
@@ -56,8 +56,28 @@ class StreamKeyTextTest {
         assertThat(CursorKey.cursorKey(UID, GROUP, 3).unwrap().asString()).isEqualTo("streams/cursor/" + UID_TEXT + "/orders/fold/3");
         assertThat(StreamHolderKey.streamHolderKey(UID, NODE, ARTIFACT, 4L).unwrap().asString())
             .isEqualTo("streams/holder/" + UID_TEXT + "/core-7/org.example:orders:1.0.0/4");
-        assertThat(StreamNameIndexKey.streamNameIndexKey(ResourceAddress.resourceAddress("orders", "events", "1.0.0").unwrap()).asString())
+        assertThat(StreamNameIndexKey.streamNameIndexKey(StreamAddress.streamAddress("orders:events:1.0.0").unwrap()).asString())
             .isEqualTo("streams/name-index/orders:events:1.0.0");
+    }
+
+    @Test
+    void nameIndexKey_roundTripsEveryKindOfAddress() {
+        List.of("orders:events:1.0.0",
+                "topic:orders:events:1.0.0",
+                "orders:events:1.0.0.dlq",
+                "topic:orders:events:1.0.0.dlq",
+                "entity:orders",
+                "entity:orders:events:1.0.0.dlq")
+            .forEach(StreamKeyTextTest::assertNameIndexRoundTrip);
+        assertRefused(StreamNameIndexKey::streamNameIndexKey, "streams/name-index/entity:orders/eu");
+        assertRefused(StreamNameIndexKey::streamNameIndexKey, "streams/name-index/topic:events:1.0.0");
+    }
+
+    private static void assertNameIndexRoundTrip(String address) {
+        var key = StreamNameIndexKey.streamNameIndexKey(StreamAddress.streamAddress(address).unwrap());
+
+        assertThat(key.asString()).isEqualTo("streams/name-index/" + address);
+        assertThat(StreamNameIndexKey.streamNameIndexKey(key.asString()).unwrap()).isEqualTo(key);
     }
 
     @Test

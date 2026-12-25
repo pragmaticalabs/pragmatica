@@ -2183,6 +2183,7 @@ class DHTRebalancerTest {
     static final class ScriptedNetwork implements DHTNetwork {
         private final CopyOnWriteArrayList<TimedSend> sends = new CopyOnWriteArrayList<>();
         private final CopyOnWriteArrayList<TimedSend> probes = new CopyOnWriteArrayList<>();
+        private final CopyOnWriteArrayList<TimeSpan> offlineTtls = new CopyOnWriteArrayList<>();
         private final CopyOnWriteArrayList<String> ackedKeys = new CopyOnWriteArrayList<>();
         private final AtomicReference<Consumer<DHTMessage.MigrationDataAck>> ackSink = new AtomicReference<>(ack -> {});
         private final AtomicReference<Runnable> viewChangeSink = new AtomicReference<>(() -> {});
@@ -2232,6 +2233,12 @@ class DHTRebalancerTest {
             watchedRing.map(ring -> Set.copyOf(ring.nodes()))
                        .filter(view -> !view.equals(lastView.getAndSet(view)))
                        .onPresent(_ -> Thread.ofVirtual().start(viewChangeSink.get()));
+        }
+
+        @Override
+        public Promise<WriteOutcome> send(NodeId target, ProtocolMessage message, TimeSpan offlineTtl) {
+            offlineTtls.add(offlineTtl);
+            return send(target, message);
         }
 
         @Override
@@ -2293,6 +2300,11 @@ class DHTRebalancerTest {
         /// Answer `sent` now with `reply` (a late or stale answer a test delivers itself).
         void deliver(TimedSend sent, Reply reply) {
             respond(reply, sent);
+        }
+
+        /// The offline-buffer TTL of every send that carried one.
+        List<TimeSpan> offlineTtls() {
+            return List.copyOf(offlineTtls);
         }
 
         List<TimedSend> sends() {

@@ -8,9 +8,9 @@ import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.function.BiFunction;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
-import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 
@@ -26,13 +26,12 @@ import static org.pragmatica.aether.management.route.ManagementRoute.COMMUNITY_P
 /// #241: clears ONE parked community placement operation, by community id, after the operator looked at the nodes the `community-placement-parked`
 /// warning names. The clear closes the operation and nothing else: the previous worker and the replacement are left as they are, and the next pass
 /// recomputes the community from what is there. The cluster refuses (nothing cleared) for a community with no operation, for an operation that is
-/// not parked, and on a node that is not the leader. Exit codes: 0 cleared, 3 no such operation, 1 any other refusal or failure, 64 (`ExitCode.USAGE`,
+/// not parked, and on a node that is not the leader. Exit codes: 0 cleared, 3 no such operation, 1 any other refusal or failure, 2 (`ExitCode.USAGE`,
 /// as `cluster clear-unconfirmed` uses for its own argument check) for a missing or blank `--reason`.
 @Command(name = "clear-placement", description = "Clear a parked community placement operation after you checked the nodes it names")
 @SuppressWarnings({"JBCT-RET-01", "JBCT-PAT-01"})
 class ClusterClearPlacementCommand implements Callable<Integer> {
     private static final int HTTP_NOT_FOUND = 404;
-    private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
     /// The request seam (community id, JSON request body) -> response body; tests replace it, the default is the management route.
     static BiFunction<String, String, Result<String>> requester = ClusterClearPlacementCommand::request;
 
@@ -68,7 +67,7 @@ class ClusterClearPlacementCommand implements Callable<Integer> {
 
         fields.put("reason", reason);
 
-        return MAPPER.writeAsString(fields);
+        return CliJson.mapper().writeAsString(fields);
     }
 
     /// The route parameters of the clear: the community id, which is the route's one path parameter.

@@ -8,7 +8,7 @@ import org.pragmatica.lang.Verify;
 import static org.pragmatica.lang.Option.option;
 
 
-/// A stored bcrypt hash (B-10). Producing and checking one is the adapter's work (conduit.adapter.password).
+/// A stored bcrypt hash (B-10). Producing and checking one is the adapter's work (conduit.io.password).
 public record PasswordHash(String value) {
     /// The minimal stable invariant: non-blank. The hash format is the adapter's business, so it is not checked here.
     public static Result<PasswordHash> passwordHash(String value) {

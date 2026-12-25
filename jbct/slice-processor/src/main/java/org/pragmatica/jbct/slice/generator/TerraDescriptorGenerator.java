@@ -42,7 +42,8 @@ public final class TerraDescriptorGenerator {
         }
 
         if (model.hasConfigUpdateSubscriptions()) {
-            return refuse(model, "Terra does not yet support live configuration callbacks");
+            return refuse(model,
+                          "Terra does not support live configuration callbacks: restart the instance after a configuration change");
         }
 
         for (var dependency : model.dependencies()) {
@@ -74,8 +75,7 @@ public final class TerraDescriptorGenerator {
         return type.equals("org.pragmatica.aether.slice.StreamPublisher") || type.equals("org.pragmatica.aether.slice.StreamAccess") || type.contains("DurableEntity");
     }
 
-    // PlainInterfaceModel currently leaves dependencies empty. Inspect the same factory
-    // parameters used by FactoryClassGenerator instead of relying on that placeholder list.
+    // Inspect the same factory parameters used by FactoryClassGenerator.
     private boolean unsupportedStepResource(DependencyModel step) {
         var type = environment.getElementUtils().getTypeElement(step.interfaceQualifiedName());
         var factoryName = NamingHelpers.lowercaseFirst(step.interfaceSimpleName());

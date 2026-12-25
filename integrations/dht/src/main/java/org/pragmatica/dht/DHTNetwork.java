@@ -21,6 +21,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.io.TimeSpan;
 
 
 /// Minimal network abstraction for DHT inter-node messaging.
@@ -35,6 +36,13 @@ public interface DHTNetwork {
     ///
     /// See `aether/docs/specs/dht-resilience-spec.md` Layer 1 and Layer 3.
     Promise<WriteOutcome> send(NodeId target, ProtocolMessage message);
+
+    /// Sends a request frame whose caller waits at most `offlineTtl`. A transport that buffers frames for a disconnected peer
+    /// must not deliver this one after `offlineTtl` has passed. The default is the plain [#send(NodeId, ProtocolMessage)],
+    /// which is right only for a network that holds nothing back; a buffering transport has to override it.
+    default Promise<WriteOutcome> send(NodeId target, ProtocolMessage message, TimeSpan offlineTtl) {
+        return send(target, message);
+    }
 
     /// Currently-reachable peer set. Used by `DistributedDHTClient` to filter the static
     /// consistent-hash target list down to peers that can actually be addressed right now

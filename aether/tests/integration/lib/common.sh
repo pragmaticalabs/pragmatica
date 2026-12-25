@@ -331,30 +331,47 @@ proc_untrack() {
 
 # proc_start <cmd> [args...]: run in the background, registered. The pid is left in PROC_LAST.
 proc_start() {
+    _proc_install_trap
     "$@" &
     PROC_LAST=$!
     proc_track "$PROC_LAST"
 }
 
+_proc_rc() { return "$1"; }
+
 # Signals reap, then leave with the conventional status; the EXIT trap (ours, or the caller's if one was already set) follows.
 # An EXIT trap that was already set is kept and runs first, then the reap.
+# Call it BEFORE a fork: a child signalled before bash has reset the traps it took over runs its parent's EXIT trap (#4526),
+# so that trap does nothing in any process but the one that installed it. BASHPID is unset on bash 3.2, hence the sh.
 _proc_install_trap() {
-    local me="${BASHPID:-$$}" prev
-    [ "$PROC_TRAP_OWNER" = "$me" ] && return 0
+    local me="${BASHPID:-$$}" prev="" pid body=""
+    # A trap the caller set since is wrapped again; only the top shell can tell (a subshell's `trap -p` may be its parent's).
+    if [ "$PROC_TRAP_OWNER" = "$me" ]; then
+        [ "$me" = "$$" ] || return 0
+        case "$(trap -p EXIT)" in *_proc_rc*) return 0 ;; esac
+    fi
     PROC_TRAP_OWNER="$me"
+    pid="${BASHPID:-$(exec sh -c 'echo $PPID')}"
+    # bash 5 reports the PARENT's traps in a subshell until the subshell's first `trap` command, which forgets them (ignored
+    # signals stay, being inherited). Make one first, so that only the subshell's own traps count below.
+    [ "$me" = "$$" ] || trap - EXIT
     # A signal trap the caller already set is theirs and stays (the EXIT reap still covers a normal exit).
     [ -n "$(trap -p TERM)" ] || trap 'proc_reap_all; exit 143' TERM
     [ -n "$(trap -p INT)" ] || trap 'proc_reap_all; exit 130' INT
     [ -n "$(trap -p HUP)" ] || trap 'proc_reap_all; exit 129' HUP
-    # Chain a caller's EXIT trap only in the shell that set it: inside a subshell `trap -p` still reports the PARENT's traps,
-    # and running those again in the subshell would repeat the parent's cleanup.
-    [ "$me" = "$$" ] && prev=$(trap -p EXIT) || prev=""
+    # Chain a caller's EXIT trap only in the top shell: a subshell that took over the parent's would repeat its cleanup.
+    [ "$me" = "$$" ] && prev=$(trap -p EXIT)
     if [ -n "$prev" ]; then
         eval "set -- ${prev}"
-        trap "$3"$'\n''proc_reap_all' EXIT
-    else
-        trap 'proc_reap_all' EXIT
+        body=$3
     fi
+    # `_proc_rc ... && :` hands the caller's trap the exit status without tripping errexit.
+    trap "_proc_status=\$?
+if [ \"\${BASHPID:-$pid}\" = $pid ]; then
+_proc_rc \"\$_proc_status\" && :
+$body
+proc_reap_all
+fi" EXIT
 }
 
 _proc_alive() {
@@ -487,6 +504,7 @@ _run_with_timeout() {
     local outfile errfile rc pid waited=0
     outfile=$(mktemp)
     errfile=$(mktemp)
+    _proc_install_trap
     "$@" >"$outfile" 2>"$errfile" &
     pid=$!
     proc_track "$pid"
@@ -577,6 +595,7 @@ _fork_bounded() {
     local had_monitor=0
     case "$-" in *m*) had_monitor=1 ;; esac
     [ "$had_monitor" -eq 0 ] && set -m
+    _proc_install_trap
     ( "$@" ) &
     local cpid=$!
     # `command sleep`, not bare `sleep`: this subshell is a fork of the caller's own
@@ -1228,13 +1247,14 @@ poll_until() {
         # Each call runs in the background so a hanging predicate is cut at the deadline instead of overrunning it (#3424).
         # A predicate therefore cannot set variables in the caller's shell; it is judged by its exit code only.
         # It is registered, so proc_reap ends it and everything it forked (nested subshells included) on a timeout or a signal.
-        # The predicate runs at least once before the deadline is judged: a 0 deadline (TIMEOUT_SCALE=0) gives the first call 1 s.
+        # The predicate runs at least once before the deadline is judged: a 0 deadline (TIMEOUT_SCALE=0) gives the first call a full second.
+        _proc_install_trap
         "$@" > /dev/null 2>&1 < /dev/null &
         pid=$!
         proc_track "$pid"
         attempts=$((attempts + 1))
         limit=$deadline
-        [ "$attempts" -eq 1 ] && [ "$timeout" -lt 1 ] && limit=$((SECONDS + 1))
+        [ "$attempts" -eq 1 ] && [ "$timeout" -lt 1 ] && limit=$((SECONDS + 2))  # SECONDS is whole: +1 could be milliseconds
         while kill -0 "$pid" 2>/dev/null; do
             if [ "$SECONDS" -ge "$limit" ]; then
                 proc_reap "$pid"

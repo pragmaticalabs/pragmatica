@@ -9,6 +9,8 @@ import java.util.List;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.api.routes.NodeLifecycleRoutes;
@@ -86,12 +88,29 @@ class ManagementServerNodeIdRouteWiringTest {
         assertThat(writer.writes()).containsExactly(HttpStatus.NOT_FOUND);
     }
 
+    /// The dispatch binds the request's id around the route handler, so an event the handler emits names the request.
+    @Test
+    @SuppressWarnings("unchecked")
+    void dispatchManagementRequest_emitsAnEventNamingTheRequestId() {
+        var events = new java.util.concurrent.CopyOnWriteArrayList<ClusterEvent>();
+        alertManager = AlertManager.alertManager(mock(org.pragmatica.cluster.node.ClusterNode.class),
+                                                 (org.pragmatica.cluster.state.kvstore.KVStore<AetherKey, AetherValue>) mock(org.pragmatica.cluster.state.kvstore.KVStore.class));
+        alertManager.bindEventSink(events::add, org.pragmatica.hlc.HlcClock.hlcClock(SELF));
+
+        dispatch("/api/v1/alerts/inject", "{\"name\":\"drill\",\"severity\":\"INFO\",\"message\":\"fire drill\"}");
+        org.awaitility.Awaitility.await().until(() -> !events.isEmpty());
+
+        assertThat(events.getFirst().details()).containsEntry("requestId", "req-node-ids");
+    }
+
     private void dispatch(String path, String body) {
         server().dispatchManagementRequest(new PostRequest(path, body),
                                            InstrumentedResponseWriter.instrumentedResponseWriter(writer),
                                            "POST",
                                            System.nanoTime());
     }
+
+    private AlertManager alertManager = mock(AlertManager.class);
 
     private ManagementServerImpl server() {
         var node = mock(ManageableNode.class);
@@ -118,7 +137,7 @@ class ManagementServerNodeIdRouteWiringTest {
         return new ManagementServerImpl(0,
                                         () -> node,
                                         mock(EntityCheckpointDriver.class),
-                                        mock(AlertManager.class),
+                                        alertManager,
                                         mock(ObservabilityConfigRegistry.class),
                                         mock(InvocationTraceStore.class),
                                         mock(LogLevelRegistry.class),

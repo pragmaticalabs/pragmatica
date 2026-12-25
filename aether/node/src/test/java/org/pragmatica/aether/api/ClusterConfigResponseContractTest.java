@@ -9,6 +9,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import org.pragmatica.aether.api.ManagementApiResponses.ClusterConfigResponse;
+import org.pragmatica.aether.api.ManagementApiResponses.ClusterConfigTextResponse;
 import org.pragmatica.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -22,12 +23,26 @@ class ClusterConfigResponseContractTest {
 
     @Test
     void clusterConfigResponse_carriesTheFenceVersion_underTheNameTheCliReads() {
-        var response = new ClusterConfigResponse("", "prod", "1.0.0", 3, List.of(), 3, 9, "hetzner", 7, 0);
+        var response = new ClusterConfigResponse("prod", "1.0.0", 3, List.of(), 3, 9, "hetzner", 7, 0);
 
         var json = MAPPER.writeAsString(response).flatMap(MAPPER::readTree);
 
         assertThat(json.isSuccess()).as(json.toString()).isTrue();
         assertThat(json.unwrap().path("configVersion").asLong(-1)).isEqualTo(7);
         assertThat(json.unwrap().path("version").asText()).as("the CLI's already-at-version check reads this name").isEqualTo("1.0.0");
+    }
+
+    /// `aether cluster export` reads these names from `GET /api/v1/cluster/config/text`.
+    @Test
+    void clusterConfigTextResponse_carriesTheTextAndTheHeaderFields_underTheNamesTheCliReads() {
+        var response = new ClusterConfigTextResponse("[cluster]", "prod", "1.0.0", 3, List.of(), 3, 9, "hetzner", 7, 0);
+
+        var json = MAPPER.writeAsString(response).flatMap(MAPPER::readTree);
+
+        assertThat(json.isSuccess()).as(json.toString()).isTrue();
+        assertThat(json.unwrap().path("tomlContent").asText()).isEqualTo("[cluster]");
+        assertThat(json.unwrap().path("clusterName").asText()).isEqualTo("prod");
+        assertThat(json.unwrap().path("configVersion").asLong(-1)).isEqualTo(7);
+        assertThat(json.unwrap().path("coreCount").asInt(-1)).isEqualTo(3);
     }
 }

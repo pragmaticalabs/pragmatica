@@ -1835,7 +1835,7 @@ public final class StreamPartitionManager implements AutoCloseable {
 
     /// #1278 (rulings B/C): a name whose committed life this node has applied is ADOPTED — hydrated from the committed
     /// config, never re-proposed. Only a name with no applied life (never created, or destroyed here) gets a fresh
-    /// proposal, which always carries a newly minted incarnation.
+    /// proposal. It carries a newly minted incarnation unless the given config already holds one ([#withIncarnation]).
     private Result<Unit> createAbsentStream(StreamConfig config, CommitMode commitMode) {
         return option(entries.appliedConfigs().get(config.name())).fold(() -> createFreshStream(config, commitMode),
                                                                         committed -> adoptCommittedLife(committed,
@@ -4132,7 +4132,7 @@ public final class StreamPartitionManager implements AutoCloseable {
                                            streamName,
                                            partition,
                                            keep,
-                                           cause.message());
+                                           cause);
                 }
             }
         }
@@ -5190,7 +5190,7 @@ public final class StreamPartitionManager implements AutoCloseable {
                                                  + "storage-wal-writable when a whole-cluster restart reopens the log under the same node id.",
                                                   streamName,
                                                   partition,
-                                                  cause.message()));
+                                                  cause));
 
         return unit();
     }
@@ -7968,9 +7968,11 @@ public final class StreamPartitionManager implements AutoCloseable {
                        .toList();
     }
 
-    /// The incarnation a fresh proposal carries (#1278, ruling C): always a newly minted one when the config is
-    /// committed through a cluster — a name with an applied life never reaches here ([#createAbsentStream]). A manager
-    /// without a cluster has no cluster-wide life to distinguish, so the config keeps the incarnation it was built with.
+    /// The incarnation a fresh proposal carries (#1278, ruling C): a newly minted one when the config is committed through a
+    /// cluster and holds none yet. A config that already holds one keeps it: a caller that read the committed config before a
+    /// delete and creates from it afterwards proposes the deleted life again, not a new one. A name with an applied life never
+    /// reaches here ([#createAbsentStream]). A manager without a cluster has no cluster-wide life to distinguish, so the config
+    /// keeps the incarnation it was built with.
     private StreamConfig withIncarnation(StreamConfig config) {
         if (config.incarnation() != StreamConfig.NO_INCARNATION || clusterNode.isEmpty()) {
             return config;

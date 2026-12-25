@@ -147,6 +147,10 @@ The per-node addressed forms of the status, slice and in-flight reads are:
 | `GET /api/v1/nodes/slices/{id}` | [`GET /api/v1/nodes/slices`](#get-apiv1nodesslices), from node `{id}` | VIEWER |
 | `GET /api/v1/nodes/inflight/{id}` | [`GET /api/v1/nodes/inflight`](#get-apiv1nodesinflight), from node `{id}` | VIEWER |
 
+## Request Bodies
+
+An endpoint that reads a JSON body accepts only the members it declares, at the top level and in nested objects. Any other member is answered `400 Bad Request` with `Unknown field '<path>'` (for example `canary.stages[1].observeMinutes`), and nothing is applied: remove or correct the named member and send the request again. An endpoint that reads no body ignores what is sent. Application (slice) routes follow their own JSON options.
+
 ---
 
 ## Cluster Status
@@ -559,7 +563,7 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 
 `SELF_DRAIN_INITIATED` (severity `WARNING`) is emitted by the draining node itself when its `SelfDrainCoordinator` flips from `ACTIVE` to `DRAINING` (see `aether/docs/specs/membership-architecture-v2-spec.md`). Unlike most other events, this one is NOT leader-gated — a partition victim is the only authoritative source for "I'm self-draining" and may not be able to reach the leader at all. `details` carries `nodeId` (the draining node), `reason` (one of `sustained-below-quorum`, `quorum-disappeared`, `rabia-paused`), and `graceMs` (the configured in-flight grace before forced halt). Best-effort: if the publish does not reach a quorum before `Runtime.halt(2)` lands, the event is lost.
 
-`DEPARTURE_PUSH_INCOMPLETE` (severity `WARNING`, issue #427) is emitted by a gracefully-departing node when its bounded departure-push (which forwards every locally-held DHT chunk to its new replicas before the node halts) could not confirm all chunks reached a surviving replica within the drain grace window. Like `SELF_DRAIN_INITIATED` it is NOT leader-gated — the leaving node is the only source of truth for its own unpushed chunks. `details` carries `nodeId`, `keysAtRisk` (count of unconfirmed chunks), and `sampleKeys` (a bounded, comma-joined hex sample of the at-risk keys, for operator follow-up). Best-effort: the keys are named rather than silently lost, but if the publish does not land before `Runtime.halt(2)`, the event is lost.
+`DEPARTURE_PUSH_INCOMPLETE` (severity `WARNING`, issue #427) is emitted by a gracefully-departing node when its bounded departure-push (which forwards every locally-held DHT chunk to its new replicas before the node halts) could not confirm all chunks reached a surviving replica within the drain grace window. Like `SELF_DRAIN_INITIATED` it is NOT leader-gated — the leaving node is the only source of truth for its own unpushed chunks. `details` carries `nodeId`, `keysAtRisk` (count of unconfirmed chunks), and `sampleKeys` (a bounded, comma-joined hex sample of the at-risk keys, for operator follow-up). Best-effort: the keys are named rather than silently lost, but if the publish does not land before `Runtime.halt(2)`, the event is lost, and a push that a core absence cuts while it runs (#3374) emits none.
 
 `OPERATOR_WARNING` (issue #1574) is one generic event for many conditions. Use `details.code` to identify the warning: it is a stable kebab-case identifier from the `OperatorWarningCode` catalogue, never renamed once shipped. Filter on it with `GET /api/v1/events?code=<code>` or `aether events --code <code>` (#1631), and select a minimum severity with `severity=` / `--severity`. `details` also carries `subsystem`, `subject` (the peer, `stream[partition]` or `core` the warning is about), `nodeId` (the reporting node) and `suppressedSince`. `summary` is the exact message the node logged, and the node's log line carries the same text prefixed with `[code]`. Emission is throttled to one event per `(code, subject)` per 60 s per node, except an INFO recovery code, which follows the warning it closes (see `stream-consumer-state-repaired`); `suppressedSince` counts the occurrences held back since the previous event for that key, and the log line is written for every occurrence. A full window is consumed only by an event that is published: after a failed publish (bootstrap, replay) the key waits a 5 s retry window, then the next occurrence goes through and counts the lost one. A key whose publishes keep failing is attempted at most once per 5 s; the first success restores the 60 s window. A key idle for 120 s is evicted; if it still held occurrences back, one aggregate WARN log line reports their total. The node hands each warning to a bounded queue (256), so raising one never waits for the event log; a burst beyond that drops events (never log lines) and the next accepted warning logs how many were dropped. Current codes:
 
@@ -706,11 +710,18 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `kv-dispatch-slow-handler-returned` (INFO — its recovery, same subject: that handler returned, delivery moves again)
 - `kv-dispatch-read-ahead` (INFO — a KV notification handler read a key a later batch had already written, so it saw state ahead of its notification; the first per key type per process, subject the key type; `aether.kv.dispatch.readahead.reads` counts every one)
 - `kv-dispatcher-failed` (CRITICAL — the node's KV notification dispatcher failed: the store is closed, waiting writes fail as outcome-unknown and the node stops; a production node halts with exit code 70. Subject is the store (the node id). No recovery code: restart the node; the node log carries the failure, the batch and a thread dump. Best-effort: the halt can overtake the publish)
-- `dht-departure-sole-copy-at-risk` (CRITICAL — a draining node holds DHT keys whose only copy it may be, and no target has acknowledged them yet. Subject `<nodeId>@<drainStartMillis>`, one drain episode; `details` count and the first 16 keys are in the message, the full list in the node's WARN log. Raised once per drain. If the node halts with keys still unacknowledged the drain reports "completed with data at risk" and the event stays open (no operator closer yet): restore or re-put the named keys from their source of truth. Count 0 means the inventory was not enumerated before the drain deadline: the at-risk set is unknown)
+- `dht-departure-sole-copy-at-risk` (CRITICAL — a draining node holds DHT keys whose only copy it may be, and no target has acknowledged them yet. Subject `<nodeId>@<drainStartMillis>`, one drain episode; `details` count and the first 16 keys are in the message, the full list in the node's WARN log. Raised once per drain. If the node halts with keys still unacknowledged the drain reports "completed with data at risk" and the event stays open (no operator closer yet): restore or re-put the named keys from their source of truth. Count 0 means the inventory was not enumerated before the drain deadline: the at-risk set is unknown. A push that a core absence cuts while it runs (#3374) may halt the node without raising this. A drain that a core absence ends while it still waits for a community movement completion does not report "completed with data at risk"; what the push had raised itself stays (#3374))
 - `dht-departure-sole-copy-delivered` (INFO — recovery of `dht-departure-sole-copy-at-risk`, same subject: every sole-copy key was acknowledged, before the draining node halted, by a node that is not leaving and that then answered a probe)
 - `dht-departure-hold-ended` (INFO — the other recovery of `dht-departure-sole-copy-at-risk`, same subject: a held drain ended without every sole-copy key acknowledged, because an operator accepted the loss or because the node was declared dead while held. The message names the keys owed as of the last report and their digest; they may be lost: restore them from their source of truth. Raised by the leader, which opens the at-risk warning on its own event layer first when it has not seen it, so the log may show that warning twice for one episode. Not raised yet: the drain hold that raises it is later work of #3345)
 - `dht-departure-loss-accepted` (INFO — standalone, closes nothing: an operator accepted the loss of a held drain's unacknowledged DHT keys. Subject is the drain episode; the event carries the key count, the digest the operator confirmed, a sample of the keys and the time of the report they were read from. The at-risk warning stays open until `dht-departure-hold-ended`. Not raised yet: the drain hold that raises it is later work of #3345)
 - `backup-restore-orphan-cursor-dropped` (INFO — standalone, closes nothing: a whole-cluster restore withheld a stream cursor whose consumer group the backup does not hold, because no group can admit it; the restore completes and that consumer position is lost. One event per cursor; subject `kv-backup`, the message names the cursor key)
+- `stream-catalog-entry-refused` (WARNING — a committed stream configuration gets no stream catalog entry: its name is no stream address (a bare alias must be a resource name, `[a-z][a-z0-9-]{0,63}`), it carries no incarnation, its partition count or a factor is not positive, another configuration of the same address has the entry, or a newer version wrote the stored definition. Raised by the leader, once per leadership and reason; subject is the stored configuration name, the message names the reason)
+- `stream-catalog-entry-accepted` (INFO — the recovery of `stream-catalog-entry-refused`, same subject: nothing refuses the configuration any more, because it was changed or is gone. Raised by the leader that raised the warning, in the same leadership: a cause that ends during a leader change gets no recovery event)
+- `stream-settings-change-refused` (WARNING — the committed configuration of a stream lowers its replication or confirmation factor, or changes a setting that is fixed for the life of a stream; the stream catalog keeps the earlier settings. Raised by the leader, once per leadership while the difference lasts; subject is the stored configuration name)
+- `stream-settings-change-settled` (INFO — the recovery of `stream-settings-change-refused`, same subject: the committed configuration asks for no refused change any more, or is gone. Raised by the leader that raised the warning, in the same leadership: a cause that ends during a leader change gets no recovery event)
+- `stream-definition-retired` (INFO — standalone, closes nothing: the leader retired the catalog entry of a stream whose committed configuration is gone; a stream created again under the name is a new stream. Not raised when the retirement was committed but its answer was lost, for example to an apply timeout, or when the stream was created again before the leader had seen it gone. The ended definition row is kept and nothing removes it yet, so every delete leaves one row in the cluster store and its backups. Subject is the stream address)
+- `stream-catalog-write-stalled` (WARNING — the leader's writes to the stream catalog do not go through: it retries without an attempt limit, after 500 ms doubling to 30 s, and warns once when the wait has reached 30 s. Until a write goes through the catalog can lag behind stream creates, deletes and changes. A pass that finds the stream rows changed under it repeats at once and restarts the wait, so writes that fail while those rows keep changing raise no warning. Subject is the leader node)
+- `stream-catalog-write-resumed` (INFO — the recovery of `stream-catalog-write-stalled`, same subject: the catalog is up to date again. Raised by the leader that raised the warning, in the same leadership: a stall that ends during a leader change gets no recovery event)
 
 Best-effort like every per-node event: during a partition or bootstrap the publish can be dropped, and the log line is then the only record.
 
@@ -1670,13 +1681,13 @@ Get Prometheus-format metrics for scraping.
 
 **Content-Type**: `text/plain; version=0.0.4; charset=utf-8`
 
-Includes the consensus-load gauges (#674): `consensus_decisions_total`, `consensus_proposals_total`,
-`consensus_vote_round1_total`, `consensus_vote_round2_total`,
-`consensus_sync_success_total`, `consensus_sync_failure_total`, `consensus_apply_timeouts_total` (monotonic
-totals), `consensus_pending_batches` and `consensus_oldest_pending_batch_age_ms` (levels) — the same names
-and values as the comprehensive response's `consensus` block (`oldestPendingBatchAgeMs`, `applyTimeoutCount`).
+Includes the consensus-load gauges (#674): `consensus_decisions`, `consensus_proposals`,
+`consensus_vote_round1`, `consensus_vote_round2`,
+`consensus_sync_success`, `consensus_sync_failure`, `consensus_apply_timeouts` (monotonic
+totals), `consensus_pending_batches` and `consensus_oldest_pending_batch_age_ms` (levels) — the same
+values as the comprehensive response's `consensus` block (`oldestPendingBatchAgeMs`, `applyTimeoutCount`).
 The age is 0 when no batch is pending (#1117): a value that keeps growing is a submission the cluster has not
-decided, and `consensus_apply_timeouts_total` counts the applies that were never answered within the apply
+decided, and `consensus_apply_timeouts` counts the applies that were never answered within the apply
 timeout (30 s by default). The engine also logs `SLOW-APPLY-RUNNING` with the worker's stack once a consensus
 task has run longer than one second.
 
@@ -1685,6 +1696,17 @@ Includes the streams gauges: `aether_streams_memory_used_bytes`, `aether_streams
 `aether_streams_wal_failstopped` (#2201 D-01): the number of partitions materialized on this node whose WAL fail-stopped, 0 from
 boot and at least 1 while a partition refuses every publish (`storage-wal-fail-stopped`, `wal.failStopped`). Each sample line ends in its
 value; the registry writes no timestamp.
+
+Includes the transport loss gauges (#3154), one series per lane (`CONSENSUS`, `KV`, `METRICS`, `INVOKE`, `FORWARD`, `DHT`,
+`CONTROL`, `SYNC`), every series present from boot and 0 until its first event. Both are cumulative since the node started:
+- `quic_refused_total` (tag `lane`): sends refused because the lane was not writable; the sender was told, nothing was written;
+- `quic_dropped_after_sent_total` (tags `lane`, `site`): frames dropped on this node after the send was reported successful.
+  `site` is one of `drain`, `pendingLaneWrite`, `retryGaveUp`, `writeFailed`, `offlineOldest`, `laneOpenOldest`,
+  `replacedConnection`, `backstopEviction`, `removedAtRetry`.
+
+Both are registered as gauges, and the Prometheus client drops the `_total` suffix from a gauge's name: the scrape shows
+`quic_refused{lane="KV"}` and `quic_dropped_after_sent{lane="KV",site="drain"}`. `GET /api/v1/metrics/transport` carries the
+same values under the full names.
 
 Includes the storage maintenance gauges (#800): `aether_storage_maintenance_consecutive_failed_ticks` (maintenance ticks
 in a row with a failed pass, 0 after a tick with none), `aether_storage_maintenance_seconds_since_last_pass` (seconds since
@@ -1708,6 +1730,16 @@ Get transport-layer metrics. **Scope: node-local** — a flat map of **node-leve
 failures, backpressure and write-failure indicators, stream-zombie heal counters. All counters are
 monotonic; consumers difference them over their own window.
 
+**Also on Prometheus, without `_total`.** Every `quic_*` counter of this endpoint and `boot_token_refusals_total` is also in
+the scrape of `GET /api/v1/metrics/prometheus`, as a gauge without the `_total` suffix: `quic_offline_expired`,
+`quic_backpressure_queued`, `quic_backpressure_retries`, `quic_backpressure_queue_depth`, `quic_stream_zombie_lazy_opens`,
+`quic_stream_zombie_evictions`, `quic_stream_zombie_lazy_open_coalesced`, `quic_stream_zombie_lazy_open_drops`,
+`quic_drop_to_unknown_peer`, `quic_unknown_type_tag_drops`, `quic_boot_token_drops`, `quic_inbound_unbound_drops`,
+`quic_inbound_policy_drops`, `quic_inbound_fault_filter_drops`, `quic_superseded_closes`,
+`quic_superseded_lane_streams_at_risk`, `quic_loser_drains_flushed`, `quic_loser_drains_bound_hit`, `boot_token_refusals`,
+and the message, byte, handshake, dial, write-failure and backpressure-drop counters named here.
+`membership_process_evidence_refusals_total` is on this endpoint only.
+
 **`quic_handshake_failures_total` / `quic_dial_failures_total` (#1489).** `quic_handshake_failures_total`
 counts only outbound QUIC connects that failed in their TLS handshake. `quic_dial_failures_total` counts
 every failed outbound dial, whatever the stage: unreachable, refused, timed out, identity or boot-token
@@ -1721,6 +1753,10 @@ boundary — the serialized frame handed to the channel on send, and the frame d
 buffer on receive — after the pipeline has already stripped QUIC framing, TLS encryption overhead,
 and retransmits. This is **not a wire-byte or bandwidth figure**; do not treat it as one.
 
+**Refusals and drops per lane (#3154).** `quic_refused_total.<lane>` and `quic_dropped_after_sent_total.<lane>.<site>`, for
+example `quic_refused_total.FORWARD` and `quic_dropped_after_sent_total.KV.writeFailed`: the counters described under
+`GET /api/v1/metrics/prometheus`, with the same lanes and sites. Every key is present, 0 until its first event.
+
 **Boot-token refusals (#1528, terminal removal).** Non-zero means a process tried to use a NodeId
 that belongs to a different (dead or retired) process:
 - `boot_token_refusals_total` — admissions the node's shared boot-token registry refused (SWIM
@@ -1730,11 +1766,14 @@ that belongs to a different (dead or retired) process:
 - `quic_inbound_unbound_drops_total`, `quic_inbound_policy_drops_total` and `quic_inbound_fault_filter_drops_total` —
   inbound messages refused after they were counted in `quic_messages_received_total`: the claimed origin is not
   the authenticated peer, the installed inbound message policy refused it, or the fault filter dropped it. The
-  first two also log a WARN on the first and every power-of-two occurrence. These three are on this endpoint only, not on the Prometheus transport surface;
+  first two also log a WARN on the first and every power-of-two occurrence;
 - `quic_superseded_closes_total` and `quic_superseded_lane_streams_at_risk_total` — connections closed at once
   because a fresh handshake superseded them, and the lane streams (writes not yet accepted by quiche, or
   written within the last 2 s) that close put at risk of discarding writes; unacked writes themselves are not
   observable. An INFO line names the peer and the shape (same-direction re-dial or dual-dial loser);
+- `quic_loser_drains_flushed_total` and `quic_loser_drains_bound_hit_total` (#2030) — how the drain of a dual-dial
+  loser ended: every lane stream closed within the 2 s bound, or the bound passed with lanes still open. "Flushed" is
+  not a delivery guarantee: it does not show that the peer received every frame;
 - `membership_process_evidence_refusals_total` — governor/worker-admission evidence the membership
   FSM refused (different token, or a DEAD/DEPARTING identity).
 
@@ -3102,7 +3141,7 @@ Start a new deployment.
 | `blueprint` | string | Yes | Blueprint coordinates (group:artifact:version) |
 | `strategy` | string | Yes | `CANARY`, `BLUE_GREEN`, `ROLLING` |
 | `instances` | integer | No | Number of new version instances (default: 3). Values below 3 are refused with `400` — the rollout writes this count onto every slice of the blueprint, so it carries the same floor as the blueprint's own `instances` (#1495) |
-| `thresholds` | object | No | `maxErrorRate` (default: 0.01), `maxLatencyMs` (default: 500). Stored, not evaluated |
+| `thresholds` | object | No | `maxErrorRate` (default: 0.01), `maxLatencyMs` (default: 500), numbers (a quoted number is read as written); a value such as `"high"` is refused with `400`. Stored, not evaluated |
 | `cleanupPolicy` | string | No | `IMMEDIATE`, `GRACE_PERIOD` (default), `MANUAL`. Stored, not acted on |
 | `canary` | object | For `CANARY` | `stages`, a non-empty list of `trafficPercent` (1 to 100, each higher than the one before it) and `observationMinutes` (0 or more); other values are refused with `400`. No percentage of traffic is split off, and no observation period is enforced |
 | `blueGreen` | object | No | `drainTimeoutMs` (default: 30000). Nothing acts on it |
@@ -3987,7 +4026,13 @@ command:
 
 ### POST /api/v1/cluster/keys
 
-Create or update an API key entry. Used by `aether cluster rotate-key` to push new keys.
+Create an API key entry. Used by `aether cluster rotate-key` to push new keys and by bootstrap to store the admin
+key.
+
+An id that exists is not replaced. Sending the same create again is safe: when the record held under the id is
+`ACTIVE` with the same `keyHash` and `authorizationRole`, the answer is the normal success and nothing is written (no
+second audit entry). With any other record under the id (another hash, another role, revoked or expired) the request
+is refused with `409 Conflict` and nothing is written.
 
 **RBAC:** ADMIN
 
@@ -4005,8 +4050,8 @@ Create or update an API key entry. Used by `aether cluster rotate-key` to push n
 **Response:**
 ```json
 {
-  "status": "stored",
-  "keyId": "ak_1a2b3c4d"
+  "keyId": "ak_1a2b3c4d",
+  "status": "ACTIVE"
 }
 ```
 
@@ -4057,13 +4102,37 @@ A `config` record's `keyId` is synthetic (`config:<declared name>`) and never th
 timestamps are `-1` because a file declaration has no creation, expiry or revocation event. It is
 reported `ACTIVE` because the node does accept it.
 
+#### When no stored ADMIN key is valid
+
+The leader creates the bootstrap admin key only when it finds no record of it and no ADMIN key record. A stored
+record is final while the cluster has it: a key that was revoked or has expired stays so, and no new bootstrap admin
+key is created beside it. After a whole-cluster restart that brings no record back, **the same key is created again,
+valid as `ADMIN`**, unless the cluster secret was changed. A restore of a backup taken before the revocation brings
+the key back as valid too. When the stored records include no valid ADMIN key, a node logs one `WARN`, the first time
+it becomes leader after its start, that names the way back: a key with role ADMIN in the configuration file of
+**every node**, brought in by replacing the nodes one at a time (call with a `replacement` id and start each new node
+yourself) or by a whole-cluster restart with a restore. The steps, and what happens while only some nodes have the
+entry, are in
+[backup-recovery.md](../operators/runbooks/backup-recovery.md#when-no-stored-admin-key-is-valid).
+
+`[verified: EmberConfigAdminKeyRecoveryTest, for new nodes that have the entry and for the whole-cluster restart;
+the replacement id call: read from the code]`
+
 **Clients that act on this listing must filter on `source`.** `aether cluster rotate-key` does:
 it considers only `cluster` records, because a `config` record cannot be retired here. A record
 with no `source` field comes from an older node and is treated as `cluster`.
 
 ### POST /api/v1/cluster/keys/revoke/{id}
 
-Revoke an API key. The key remains valid during its grace period.
+Revoke an API key. The key remains valid during its grace period, but never past its `expiresAt`. Validity is computed
+from the stored record, and a revocation takes the earlier of the end in the record it reads and the requested end. A
+repeated revocation keeps the first `revokedAt` of the record it reads, and `gracePeriodMs` is counted from there, so
+it can differ from the grace period the request asked for. The answer carries the stored `gracePeriodMs`.
+
+The store refuses a revocation that would move the end of validity later than the record held, so a revocation decided
+on a copy that is behind does not replace a newer record. When it is refused and the record held is no longer
+`ACTIVE`, the answer reports that record's `status` and `gracePeriodMs`, and no audit entry is written. When the record
+still reads `ACTIVE`, the answer is `409 Conflict`: the key was not revoked.
 
 **RBAC:** ADMIN
 
@@ -4801,10 +4870,10 @@ Which guard applied — and why — is always visible in `message`, both on succ
 }
 ```
 
-**Response (core target — budget exceeded, 409 Conflict):**
+**Response (core target — budget exceeded, 409 Conflict):** the `type` is part of the contract: `aether cluster destroy` recognises this refusal by it, while the wording of `detail` may change.
 ```json
 {
-  "type": "about:blank",
+  "type": "urn:pragmatica:problem:refusal.budget-not-held",
   "title": "Conflict",
   "status": 409,
   "detail": "Disruption budget exceeded: draining node-3 would leave less than a voter majority of cores (role=core; worker drains bypass this guard)"
@@ -5416,14 +5485,18 @@ the stuck state #724 fixed) — and would strand the record with no automatic cl
 `POST /api/v1/schema/retry/{datasource}` accepts `PENDING` immediately: `writeRetryStatus` re-triggers
 dispatch, not only once the record has since failed — the `409` body's "or use retry if it has since
 failed" below describes the common case, not a precondition retry actually enforces. Dispatch itself
-requires this node's deployment FSM to be the elected leader and `Active` (the consensus Put that
-`writeRetryStatus` writes is only ever consumed by that state's handler); given that, it still
+requires this node's deployment FSM to be the elected leader and `Active` (the record write that
+`writeRetryStatus` makes is only ever consumed by that state's handler); given that, it still
 no-ops when either guard `SchemaOrchestratorService.acquireLock` checks is already held — the local
 per-JVM fence (`inFlightMigrations`) or the cross-node consensus lock — so a retry racing an
 in-progress attempt for the same datasource returns `LOCK_HELD` rather than starting a second run.
 `migrate` itself does not re-trigger dispatch `[mechanism: SchemaRoutes.guardReactivation switches on
 the observed status before any orchestrator effect and returns SchemaAlreadyPending for PENDING
 without writing MIGRATING]`.
+
+The write replaces only the record the request read. If it changed meanwhile the answer is `409 Conflict`
+(`SchemaRecordMoved`) and the stored record stands; with no committed core leader it is `503 Service
+Unavailable` (`SchemaRecordNotWritten`).
 
 **Response (success):**
 ```json
@@ -5467,6 +5540,8 @@ On success the response reflects a re-read of what the orchestrator actually did
 version is the artifact's real current version afterward, not the version requested. Preserves the
 existing record's artifact coordinates and owning blueprint.
 
+A schema record that changed while the undo ran (a deploy armed a migration) is not overwritten: `409 Conflict` (`SchemaRecordMoved`). If the record cannot be written because no core leader is committed, the answer is `503 Service Unavailable` (`SchemaRecordNotWritten`). Both messages say whether the undo scripts already ran.
+
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `targetVersion` | int | no | Version to undo to (defaults to `0` when absent; a non-integer value is a `400`) |
@@ -5501,6 +5576,10 @@ Works when the datasource is in `FAILED` **or `PENDING`** state; `MIGRATING` (a 
 in flight) and `COMPLETED` (nothing marked it failed) are refused with `409 Conflict` and
 ``Schema for datasource '<name>' is not in FAILED state (currently <STATUS>) — retry applies to FAILED or PENDING migrations only``
 (the observed status is named, so the refusal explains itself without a second call).
+
+The write replaces only the record the request read. If it changed meanwhile the answer is `409 Conflict`
+(`SchemaRecordMoved`) and the stored record stands; with no committed core leader it is `503 Service
+Unavailable` (`SchemaRecordNotWritten`).
 
 **Response:**
 ```json
@@ -5541,9 +5620,12 @@ that cannot read the status) is refused with `409 Conflict` (`BaselineOverInFlig
 in-flight migration would silently never run. Wait for it to finish or fail, then baseline. To
 baseline over it deliberately, pass `force=true`; the override is written to the audit log
 (`SCHEMA_BASELINE_FORCED`). `force` does not bypass the leader binding or `BaselineConflict`. The status
-is checked again under the orchestrator's migration fence, before the database is touched and just before
-`COMPLETED` is written, so a deploy that arms a migration while the baseline runs is not overwritten; that
-refusal names the stage (after the second check the database baseline has already run).
+is checked again under the orchestrator's migration fence, before the database is touched, and `COMPLETED`
+replaces only the record that check admitted, with or without `force`. A record that changed after it (a
+deploy armed a migration while the baseline ran) is not overwritten: `409 Conflict` (`SchemaRecordMoved`),
+and the armed migration is dispatched again. If the record cannot be written because no core leader is
+committed, the answer is `503 Service Unavailable` (`SchemaRecordNotWritten`). Both messages say whether
+the database baseline already ran.
 [verified: `aether/node/src/test/java/org/pragmatica/aether/api/routes/SchemaRoutesBaselineTest.java` `InFlightGuard` — route plus the real orchestrator over a fake schema manager, not a cluster run]
 
 > **Likewise guarded against a republish**: a publish that declares a version above the one baseline left is refused with
@@ -6767,7 +6849,8 @@ Reuses the same `api-keys` configuration as the management API. Requests must in
 `X-API-Key` header. `security_mode` defaults to `api-key` when omitted (issue #290). If no key is
 provisioned, the first elected leader generates one random ADMIN key on first startup and prints
 it once, prominently, to its log -- capture it, since it is not retrievable afterward except by
-rotating it via `/api/v1/cluster/keys`.
+rotating it via `/api/v1/cluster/keys`. It is not created again while the cluster has an ADMIN key record, see
+[When no stored ADMIN key is valid](#when-no-stored-admin-key-is-valid).
 
 ```toml
 [app-http]

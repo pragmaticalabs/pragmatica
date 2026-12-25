@@ -72,7 +72,7 @@ class StorageMaintenanceDriverProgressTest {
 
         assertThat(failed.outcome()).isEqualTo(Outcome.FAILED);
         assertThat(failed.consecutiveFailedTicks()).isEqualTo(2);
-        assertThat(failed.lastFailure().fold(() -> "", message -> message)).contains("tier gone");
+        assertThat(failed.lastFailure().fold(() -> "", message -> message)).isEqualTo("Internal error");
         assertThat(failed.demoted()).as("a failed pass adds nothing").isEqualTo(7);
 
         doReturn(1).when(demotion).demote();
@@ -81,7 +81,7 @@ class StorageMaintenanceDriverProgressTest {
 
         assertThat(recovered.outcome()).isEqualTo(Outcome.OK);
         assertThat(recovered.consecutiveFailedTicks()).as("a good tick restarts the streak").isZero();
-        assertThat(recovered.lastFailure().fold(() -> "", message -> message)).as("the latest cause is kept").contains("tier gone");
+        assertThat(recovered.lastFailure().fold(() -> "", message -> message)).as("the latest cause is kept").isEqualTo("Internal error");
         assertThat(recovered.demoted()).isEqualTo(8);
     }
 
@@ -93,7 +93,7 @@ class StorageMaintenanceDriverProgressTest {
         driver.tick();
 
         assertThat(driver.progress().outcome()).isEqualTo(Outcome.FAILED);
-        assertThat(driver.progress().lastFailure().fold(() -> "", message -> message)).contains("gc boom");
+        assertThat(driver.progress().lastFailure().fold(() -> "", message -> message)).isEqualTo("Internal error");
     }
 
     @Test
@@ -107,7 +107,7 @@ class StorageMaintenanceDriverProgressTest {
 
         assertThat(codes(1)).containsExactly(FAILED);
         assertThat(raised.getFirst().subject()).isEqualTo("storage-maintenance/demotion");
-        assertThat(raised.getFirst().message()).contains("tier gone");
+        assertThat(raised.getFirst().message()).contains("Internal error").doesNotContain("tier gone");
         assertThat(driver.progress().collected()).as("GC ran although demotion threw").isEqualTo(10);
 
         doReturn(0).when(demotion).demote();
@@ -163,7 +163,7 @@ class StorageMaintenanceDriverProgressTest {
 
         assertThat(codes(1)).containsExactly(FAILED);
         assertThat(raised.getFirst().subject()).isEqualTo("storage-maintenance/promotion");
-        assertThat(raised.getFirst().message()).contains("no thread");
+        assertThat(raised.getFirst().message()).contains("Internal error").doesNotContain("no thread");
     }
 
     @Test
@@ -184,11 +184,11 @@ class StorageMaintenanceDriverProgressTest {
 
         assertThatCode(driver::tick).as("the tick survives a throwing retry").doesNotThrowAnyException();
         assertThat(driver.progress().outcome()).as("the tick recorded its progress").isEqualTo(Outcome.FAILED);
-        assertThat(driver.progress().lastFailure().fold(() -> "", message -> message)).contains("retry boom");
+        assertThat(driver.progress().lastFailure().fold(() -> "", message -> message)).isEqualTo("Internal error");
         assertThat(driver.progress().collected()).as("passes before the retry still counted").isEqualTo(2);
         assertThat(codes(1)).containsExactly(FAILED);
         assertThat(raised.getFirst().subject()).isEqualTo("storage-maintenance/retry-pending");
-        assertThat(raised.getFirst().message()).contains("retry boom");
+        assertThat(raised.getFirst().message()).contains("Internal error").doesNotContain("retry boom");
 
         retryThrows = false;
         driver.tick();

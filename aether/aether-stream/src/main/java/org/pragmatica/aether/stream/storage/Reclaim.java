@@ -12,11 +12,10 @@ import org.pragmatica.lang.Result;
 /// What a reclaim below a floor removes: the `dropped` blocks (every block that ends below the floor; a block that holds the
 /// floor or anything above it stays whole), the `remaining` index, and the low floor once they are gone.
 ///
-/// The last block is never dropped, even when it ends below the floor. The anchor holds the block index and nothing else, so
-/// an empty index would forget where the sealed range ended: after a restart the log would accept an append at an offset that
-/// was already served, and a read below the old low offset would be an empty success instead of an expired cursor (N-11). The
-/// cost is at most one retained block per partition `[marked guess: the alternative is a floor field in the anchor frame,
-/// a P1 format change]`.
+/// The last block is never dropped, even when it ends below the floor, so a reclaim never leaves an empty index: the end of the
+/// sealed range stays where the last block ends, an append never takes an offset that was already served, and a read below the low
+/// offset is an expired cursor rather than an empty success. The cost is at most one retained block per partition `[marked guess:
+/// the anchor's low floor could carry the end of the range instead]`.
 record Reclaim(List<BlockIndexEntry> dropped, AnchorBlockIndex remaining, long lowFloor) {
     static Result<Reclaim> reclaim(SealedExtent current, long floor) {
         var entries = current.index().entries();

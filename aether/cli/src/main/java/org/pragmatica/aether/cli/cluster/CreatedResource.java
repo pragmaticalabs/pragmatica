@@ -69,22 +69,6 @@ public sealed interface CreatedResource {
         }
     }
 
-    record FloatingIpAssignment(String provider, String floatingIp, String targetNodeId) implements CreatedResource {
-        static FloatingIpAssignment floatingIpAssignment(String provider, String floatingIp, String targetNodeId) {
-            return new FloatingIpAssignment(provider, floatingIp, targetNodeId);
-        }
-
-        @Override
-        public String description() {
-            return "Floating IP " + floatingIp + " -> " + targetNodeId;
-        }
-
-        @Override
-        public String resourceId() {
-            return floatingIp;
-        }
-    }
-
     record DockerContainer(String containerId, String sourceName) implements CreatedResource {
         static DockerContainer dockerContainer(String containerId, String sourceName) {
             return new DockerContainer(containerId, sourceName);
@@ -142,27 +126,6 @@ public sealed interface CreatedResource {
         @Override
         public String description() {
             return "SSH key " + sshKeyId + " (" + name + ", provider=" + provider + ")";
-        }
-    }
-
-    record SshDeployedConfig(String host, String remotePath) implements CreatedResource {
-        static SshDeployedConfig sshDeployedConfig(String host, String remotePath) {
-            return new SshDeployedConfig(host, remotePath);
-        }
-
-        @Override
-        public String provider() {
-            return "ssh";
-        }
-
-        @Override
-        public String resourceId() {
-            return host + ":" + remotePath;
-        }
-
-        @Override
-        public String description() {
-            return "Config " + remotePath + " on " + host;
         }
     }
 }

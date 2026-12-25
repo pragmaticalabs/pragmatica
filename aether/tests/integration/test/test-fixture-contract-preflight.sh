@@ -21,6 +21,10 @@
 #   C6  a stale jar directly under a coordinate (not via its blueprint's slice list) is refused too.
 # Fixtures are compiled here with javac from a stub source: the preflight reads the same thing the runtime's
 # factory exposes, a `routeSecurityContract()` method on the class listed in META-INF/services.
+#
+# JDK starts dominate this suite's time (#4632). So each distinct jar is built once and copied where it is needed
+# (one per stamp, one blueprint jar per slice coordinate), and the preflight runs are started together. Every case
+# owns its repository, so no case sees another's edit and no preflight result is reused.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -43,6 +47,13 @@ trap 'rm -rf "$WORK"' EXIT
 
 # make_jar <jarfile> <stamp|none>: a slice jar whose registered factory class stamps <stamp>, or has no stamp method.
 make_jar() {
+    local jarfile="$1" stamp="$2" tpl="${WORK}/stamp-${2}.jar"
+    [ -f "$tpl" ] || compile_jar "$tpl" "$stamp"
+    mkdir -p "$(dirname "$jarfile")"
+    cp "$tpl" "$jarfile" || { echo "cp failed"; exit 2; }
+}
+
+compile_jar() {
     local jarfile="$1" stamp="$2" b
     b="$(mktemp -d "${WORK}/jar.XXXXXX")"
     mkdir -p "$b/src/fx" "$b/out/META-INF/services"
@@ -55,17 +66,19 @@ make_jar() {
     fi
     javac -d "$b/out" "$b/src/fx/FxRoutes.java" || { echo "javac failed"; exit 2; }
     echo "fx.FxRoutes" > "$b/out/META-INF/services/org.pragmatica.aether.http.adapter.SliceRouterFactory"
-    mkdir -p "$(dirname "$jarfile")"
     jar cf "$jarfile" -C "$b/out" . || { echo "jar failed"; exit 2; }
 }
 
 # make_blueprint <jarfile> <slice artifact coordinate>: a blueprint jar listing one slice, as jbct:generate-blueprint writes it.
 make_blueprint() {
-    local jarfile="$1" b
-    b="$(mktemp -d "${WORK}/bp.XXXXXX")"
-    mkdir -p "$b/META-INF"
-    printf '[[slices]]\nartifact = "%s"\ninstances = 1\n' "$2" > "$b/META-INF/blueprint.toml"
-    jar cf "$jarfile" -C "$b" META-INF || { echo "jar failed"; exit 2; }
+    local jarfile="$1" tpl="${WORK}/bp-${2//:/_}.jar" b
+    if [ ! -f "$tpl" ]; then
+        b="$(mktemp -d "${WORK}/bp.XXXXXX")"
+        mkdir -p "$b/META-INF"
+        printf '[[slices]]\nartifact = "%s"\ninstances = 1\n' "$2" > "$b/META-INF/blueprint.toml"
+        jar cf "$tpl" -C "$b" META-INF || { echo "jar failed"; exit 2; }
+    fi
+    cp "$tpl" "$jarfile" || { echo "cp failed"; exit 2; }
 }
 
 # build_repo <dir> <stamp>: every coordinate the suites reference, as the real build leaves it: a plain jar and
@@ -84,23 +97,83 @@ build_repo() {
                  "${INTEG_DIR}/suites" "${INTEG_DIR}/lib" 2> /dev/null | sort -u)
 }
 
-# run_preflight <repo>: output in $OUT, rc in $RC.
-run_preflight() {
-    OUT="$(AETHER_JAVA_OPTS="-Dmaven.repo.local=$1" bash "$PREFLIGHT" 2>&1)"; RC=$?
+# start_preflight <case> <repo>: run the preflight in the background. collect <case>: output in $OUT, rc in $RC.
+start_preflight() {
+    ( AETHER_JAVA_OPTS="-Dmaven.repo.local=$2" bash "$PREFLIGHT" > "${WORK}/$1.out" 2>&1; echo $? > "${WORK}/$1.rc" ) &
 }
+collect() { OUT="$(cat "${WORK}/$1.out")"; RC="$(cat "${WORK}/$1.rc")"; }
+
+# new_repo <case>: a fresh all-current repository for one case, path in $R.
+new_repo() {
+    R="${WORK}/repo-$1"
+    cp -R "$REPO" "$R" || { echo "  FAIL  cannot copy the fixture repository"; exit 2; }
+}
+# first_jar <find predicates...>: the first matching jar of repository $R.
+first_jar() { find "$R" "$@" | sort | head -1; }
+truncate_jar() { head -c 100 "$1" > "${1}.cut" && mv "${1}.cut" "$1"; }
 
 REPO="${WORK}/repo"
 build_repo "$REPO" "$CURRENT"
 # The stale fixture is a slice artifact reached only through a blueprint's slice list: the shape of the observed defect.
-FIRST="$(find "$REPO" -name '*-fx-slice-*.jar' | sort | head -1)"
+R="$REPO"
+FIRST="$(first_jar -name '*-fx-slice-*.jar')"
 [ -n "$FIRST" ] || { echo "  FAIL  no fixture jars were built, the test examined nothing"; exit 2; }
 STALE_ARTIFACT="$(basename "$(dirname "$(dirname "$FIRST")")")"
 
-run_preflight "$REPO"
+start_preflight c1 "$REPO"
+
+new_repo c2; make_jar "$(first_jar -name '*-fx-slice-*.jar')" none
+start_preflight c2 "$R"
+
+if [ "$CURRENT" -gt 0 ]; then
+    new_repo c4; make_jar "$(first_jar -name '*-fx-slice-*.jar')" "$((CURRENT - 1))"
+    start_preflight c4 "$R"
+fi
+
+new_repo c5; make_jar "$(first_jar -name '*-fx-slice-*.jar')" "$((CURRENT + 1))"
+start_preflight c5 "$R"
+
+new_repo c6
+OWN6="$(first_jar -name '*[0-9].jar' ! -name '*-fx-slice-*' ! -name '*-blueprint.jar')"
+make_jar "$OWN6" none
+start_preflight c6 "$R"
+
+new_repo c7
+F7="$(first_jar -name '*-fx-slice-*.jar')"
+make_jar "$F7" field
+start_preflight c7 "$R"
+
+for big in 100 1000; do
+    new_repo "c8-${big}"; make_jar "$(first_jar -name '*-fx-slice-*.jar')" "$big"
+    start_preflight "c8-${big}" "$R"
+done
+
+new_repo c9
+F9="$(first_jar -name '*-fx-slice-*.jar')"
+truncate_jar "$F9"
+start_preflight c9 "$R"
+
+new_repo c10a
+F10="$(first_jar -name '*[0-9].jar' ! -name '*-fx-slice-*' ! -name '*-blueprint.jar')"
+truncate_jar "$F10"
+start_preflight c10a "$R"
+
+new_repo c10b
+B10="$(first_jar -name '*-blueprint.jar')"
+truncate_jar "$B10"
+start_preflight c10b "$R"
+
+new_repo c11
+F11="$(first_jar -name '*-fx-slice-*.jar')"
+rm -f "$F11"
+start_preflight c11 "$R"
+
+wait
+
+collect c1
 if [ "$RC" -eq 0 ] && echo "$OUT" | grep -q "present and current"; then ok "C1 all-current repository passes"; else fail "C1 all-current repository refused (rc ${RC}): ${OUT}"; fi
 
-make_jar "$FIRST" none
-run_preflight "$REPO"
+collect c2
 if [ "$RC" -eq 1 ]; then ok "C2 pre-contract fixture refused (rc 1)"; else fail "C2 pre-contract fixture NOT refused (rc ${RC}); the preflight checks presence only"; fi
 if echo "$OUT" | grep -q "$STALE_ARTIFACT" && echo "$OUT" | grep -q "routeSecurityContract=0" && echo "$OUT" | grep -q "current ${CURRENT}" && echo "$OUT" | grep -q "clean install"; then
     ok "C3 refusal names ${STALE_ARTIFACT}, the stamp, the current contract and the rebuild command"
@@ -109,63 +182,40 @@ else
 fi
 
 if [ "$CURRENT" -gt 0 ]; then
-    make_jar "$FIRST" "$((CURRENT - 1))"
-    run_preflight "$REPO"
+    collect c4
     if [ "$RC" -eq 1 ] && echo "$OUT" | grep -q "routeSecurityContract=$((CURRENT - 1))"; then ok "C4 fixture stamped below current refused"; else fail "C4 below-current stamp not refused (rc ${RC}): ${OUT}"; fi
 fi
 
-make_jar "$FIRST" "$((CURRENT + 1))"
-run_preflight "$REPO"
+collect c5
 if [ "$RC" -eq 0 ]; then ok "C5 fixture stamped above current accepted"; else fail "C5 above-current stamp refused (rc ${RC}): ${OUT}"; fi
 
 # C6: the coordinate's own plain jar is read too (the blueprint module's jar carries a factory in the real build).
-build_repo "${WORK}/repo6" "$CURRENT"
-OWN6="$(find "${WORK}/repo6" -name '*[0-9].jar' ! -name '*-fx-slice-*' ! -name '*-blueprint.jar' | sort | head -1)"
-make_jar "$OWN6" none
-run_preflight "${WORK}/repo6"
+collect c6
 if [ "$RC" -eq 1 ] && echo "$OUT" | grep -q "$(basename "$OWN6")"; then ok "C6 stale coordinate jar refused, named"; else fail "C6 stale coordinate jar not refused (rc ${RC}): ${OUT}"; fi
 
 # C7: a stamp that is not a constant cannot be read, so it is refused (never read as current).
-build_repo "${WORK}/repo7" "$CURRENT"
-F7="$(find "${WORK}/repo7" -name '*-fx-slice-*.jar' | sort | head -1)"
-make_jar "$F7" field
-run_preflight "${WORK}/repo7"
+collect c7
 if [ "$RC" -eq 1 ] && echo "$OUT" | grep -q "$(basename "$F7")" && echo "$OUT" | grep -q "unreadable"; then ok "C7 non-constant stamp refused, named, 'unreadable'"; else fail "C7 non-constant stamp not refused (rc ${RC}): ${OUT}"; fi
 
 # C8: stamps compiled to bipush / sipush (above iconst_5) are parsed: 100 and 1000 are current-or-newer, so accepted.
 for big in 100 1000; do
-    build_repo "${WORK}/repo8" "$CURRENT"
-    make_jar "$(find "${WORK}/repo8" -name '*-fx-slice-*.jar' | sort | head -1)" "$big"
-    run_preflight "${WORK}/repo8"
+    collect "c8-${big}"
     if [ "$RC" -eq 0 ]; then ok "C8 stamp ${big} (bipush/sipush) parsed and accepted"; else fail "C8 stamp ${big} refused (rc ${RC}): ${OUT}"; fi
-    rm -rf "${WORK}/repo8"
 done
 
 # C9: a truncated slice jar is refused and named (empty read must not pass as 'not a slice jar').
-build_repo "${WORK}/repo9" "$CURRENT"
-F9="$(find "${WORK}/repo9" -name '*-fx-slice-*.jar' | sort | head -1)"
-head -c 100 "$F9" > "${F9}.cut" && mv "${F9}.cut" "$F9"
-run_preflight "${WORK}/repo9"
+collect c9
 if [ "$RC" -eq 1 ] && echo "$OUT" | grep -q "$(basename "$F9")"; then ok "C9 truncated slice jar refused, named"; else fail "C9 truncated slice jar not refused (rc ${RC}): ${OUT}"; fi
 
 # C10: a truncated coordinate jar and a truncated blueprint jar are refused and named too.
-build_repo "${WORK}/repo10" "$CURRENT"
-F10="$(find "${WORK}/repo10" -name '*[0-9].jar' ! -name '*-fx-slice-*' ! -name '*-blueprint.jar' | sort | head -1)"
-head -c 100 "$F10" > "${F10}.cut" && mv "${F10}.cut" "$F10"
-run_preflight "${WORK}/repo10"
+collect c10a
 if [ "$RC" -eq 1 ] && echo "$OUT" | grep -q "$(basename "$F10")"; then ok "C10a truncated coordinate jar refused, named"; else fail "C10a truncated coordinate jar not refused (rc ${RC}): ${OUT}"; fi
-build_repo "${WORK}/repo10b" "$CURRENT"
-B10="$(find "${WORK}/repo10b" -name '*-blueprint.jar' | sort | head -1)"
-head -c 100 "$B10" > "${B10}.cut" && mv "${B10}.cut" "$B10"
-run_preflight "${WORK}/repo10b"
+collect c10b
 if [ "$RC" -eq 1 ] && echo "$OUT" | grep -q "$(basename "$B10")"; then ok "C10b truncated blueprint jar refused, named"; else fail "C10b truncated blueprint jar not refused (rc ${RC}): ${OUT}"; fi
 
 # C11: a slice jar the blueprint lists but the repository lacks is refused (not warned), and the PASS wording
 # "current" is reserved for a run where every listed slice was read.
-build_repo "${WORK}/repo11" "$CURRENT"
-F11="$(find "${WORK}/repo11" -name '*-fx-slice-*.jar' | sort | head -1)"
-rm -f "$F11"
-run_preflight "${WORK}/repo11"
+collect c11
 if [ "$RC" -eq 1 ] && echo "$OUT" | grep -q "$(basename "$F11")" && ! echo "$OUT" | grep -q "present and current"; then ok "C11 missing blueprint-listed slice jar refused, named"; else fail "C11 missing listed slice not refused (rc ${RC}): ${OUT}"; fi
 
 echo ""

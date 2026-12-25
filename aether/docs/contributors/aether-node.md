@@ -31,8 +31,8 @@ An Aether cluster consists of multiple AetherNodes that:
 │  └──────────────┘   └──────────────┘   └──────────────┘         │
 │                                                                  │
 │  ┌──────────────────────────────────────────────────────────┐   │
-│  │               NodeDeploymentManager                       │   │
-│  │               ClusterDeploymentManager (leader only)      │   │
+│  │               NodeFsm                                     │   │
+│  │               ClusterFsm (leader only)                    │   │
 │  └──────────────────────────────────────────────────────────┘   │
 │                                                                  │
 ├─────────────────────────────────────────────────────────────────┤
@@ -50,8 +50,8 @@ An Aether cluster consists of multiple AetherNodes that:
 | `RabiaNode` | Rabia consensus protocol implementation |
 | `KVStore` | Distributed key-value store for cluster state |
 | `SliceStore` | Slice lifecycle management (load/activate/deactivate) |
-| `NodeDeploymentManager` | Watches KV-store, executes local slice operations |
-| `ClusterDeploymentManager` | Leader-only orchestration (allocation, reconciliation) |
+| `NodeFsm` | Watches KV-store, executes local slice operations |
+| `ClusterFsm` | Leader-only orchestration (allocation, reconciliation) |
 | `MetricsCollector` | JVM and call metrics collection |
 | `MetricsScheduler` | Cluster-wide metrics aggregation |
 | `ControlLoop` | Runs decision controllers for scaling |
@@ -195,15 +195,16 @@ The cluster state is stored in a distributed KV-store with structured keys:
 |-------------|-------------|
 | `blueprint/{artifact}` | Desired slice configuration |
 | `app-blueprint/{id}` | Application blueprint definition |
-| `slices/{nodeId}/{artifact}` | Slice state on specific node |
+| `slice-desired/{nodeId}/{artifact}` | Leader's goal for a slice on a node |
+| `slice-observed/{nodeId}/{artifact}` | Slice state written by that node |
 | `endpoints/{artifact}/{method}:{instance}` | Endpoint registration |
 | `routes/{method}:{pathHash}` | HTTP route registration |
 
 ### State Flow
 
 1. **Blueprint deployed** → Stored in KV-store
-2. **ClusterDeploymentManager** (leader) → Allocates slices to nodes
-3. **NodeDeploymentManager** → Watches for local allocations
+2. **ClusterFsm** (leader) → Allocates slices to nodes
+3. **NodeFsm** → Watches for local allocations
 4. **SliceStore** → Loads and activates slices
 5. **EndpointRegistry** → Registers slice endpoints
 

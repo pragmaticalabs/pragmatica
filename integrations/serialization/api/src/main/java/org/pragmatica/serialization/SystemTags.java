@@ -1034,6 +1034,12 @@ public interface SystemTags {
         pin(table, 3215, "org.pragmatica.aether.slice.kvstore.AetherValue.BackupRemoteState");
         pin(table, 3216, "org.pragmatica.aether.slice.kvstore.AetherKey.Streams.LandingMarkKey");
         pin(table, 3217, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.LandingMarkValue");
+        pin(table, 3218, "org.pragmatica.aether.slice.stream.Keyspace");
+        pin(table, 3219, "org.pragmatica.aether.slice.stream.StreamAddress.Source.Plain");
+        pin(table, 3220, "org.pragmatica.aether.slice.stream.StreamAddress.Source.Topic");
+        pin(table, 3221, "org.pragmatica.aether.slice.stream.StreamAddress.DeadLetter");
+        pin(table, 3222, "org.pragmatica.aether.slice.stream.StreamAddress.Entity");
+        pin(table, 3223, "org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamSettings");
         // Rabia Wave 1 RG (C-RAB-SEQ-1.am1): the redesign's wire records, inside the rabia-w1 reservation 3300..3339 of
         // wire-tag-ranges.txt only; 3305 is the outcome BatchCommitted carries (#4333); 3306..3339 are later Rabia types.
         pin(table, 3300, "org.pragmatica.consensus.rabia.RabiaProtocolMessage.Asynchronous.VoterHeartbeat");
@@ -1047,6 +1053,24 @@ public interface SystemTags {
         pin(table, 3340, "org.pragmatica.aether.slice.kvstore.AetherKey.AdmissionEpochKey");
         pin(table, 3341, "org.pragmatica.aether.slice.kvstore.AetherValue.AdmissionEpochValue");
         pin(table, 3342, "org.pragmatica.aether.slice.kvstore.AetherValue.IncarnationPair");
+        // #4459: the JDK value types of JdkValueCodecs, inside the 3350..3369 reservation of wire-tag-ranges.txt.
+        pin(table, 3350, "java.util.UUID");
+        pin(table, 3351, "java.net.URI");
+        pin(table, 3352, "java.math.BigInteger");
+        pin(table, 3353, "java.time.LocalDate");
+        pin(table, 3354, "java.time.LocalTime");
+        pin(table, 3355, "java.time.LocalDateTime");
+        pin(table, 3356, "java.time.OffsetDateTime");
+        pin(table, 3357, "java.time.ZonedDateTime");
+        pin(table, 3358, "java.time.ZoneOffset");
+        pin(table, 3359, "java.time.ZoneId");
+        pin(table, 3360, "java.time.Duration");
+        pin(table, 3361, "java.time.Period");
+        pin(table, 3362, "java.util.Locale");
+        pin(table, 3363, "java.util.Currency");
+        // #3010: core money value types, inside the 3370..3379 reservation of wire-tag-ranges.txt.
+        pin(table, 3370, "org.pragmatica.lang.vo.Currency");
+        pin(table, 3371, "org.pragmatica.lang.vo.Money");
         // ---- unpinned numbers up to 16383 RESERVED: reserve a range in wire-tag-ranges.txt first ----
         rejectDuplicateTags(table);
 

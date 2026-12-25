@@ -23,6 +23,7 @@ For AI-assisted development the structure is fixed: slices, resources and routes
 | Slices spread across nodes by a cluster runtime | no | yes |
 | Streams, durable entities, schedules | no, refused when the slice is compiled | yes |
 | Durable topics | no, refused at startup (`durability` other than `ephemeral`) | yes |
+| Configuration changes delivered to a running slice (configuration callbacks, `Watched`/`Live`) | no: a callback is refused when the slice is compiled, `watched` at construction; restart the instance after a configuration change | yes |
 | Pub-sub across processes | no, not refused: a publish with no local subscriber succeeds and reaches no other process | yes |
 | The same slice sources and blueprint syntax | yes | yes |
 
