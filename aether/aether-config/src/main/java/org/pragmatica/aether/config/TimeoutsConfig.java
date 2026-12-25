@@ -137,12 +137,12 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
     /// slices. (The signal is the leader's broadcast, NOT `SpokesmanPingLoop`'s governor-targeted ping:
     /// that loop only activates once a spokesman role is assigned, and nothing currently assigns one.)
     ///
-    /// **`coreAbsence` MUST be strictly less than `communityAbsence`** — checked by `ConfigValidator`
-    /// via [ClusterTimeouts#absenceWindowsOrdered]. If the core re-placed a community's work before
-    /// that community stopped serving it, both would be live on the same slices at once. The gap
-    /// between them is the safety margin for that hand-off.
+    /// **[ClusterTimeouts#workerStopBound] MUST be strictly less than `communityAbsence`** — checked by
+    /// `ConfigValidator` via [ClusterTimeouts#absenceWindowsOrdered]. If the core re-placed a community's
+    /// work before that community stopped serving it, both would be live on the same slices at once.
+    /// Comparing `coreAbsence` alone is not enough (#3374): a fenced worker still notices late and drains.
     ///
-    /// The defaults are multiples of the 1s `pingInterval`: 10s to fence, 20s to re-place. `coreAbsence`
+    /// The defaults are multiples of the 1s `pingInterval`: 10s to fence, 17s to have stopped, 20s to re-place. `coreAbsence`
     /// has a second floor to clear — pings originate from the leader, so a leader election is a
     /// legitimate ping gap, and a value below worst-case election time dissolves healthy communities
     /// during a routine election.
@@ -162,8 +162,7 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
         /// How long a node that fenced itself on core absence waits for its requests in flight before it exits (#3374). Shorter than
         /// the default drain grace because the core may already be re-placing its slices; a request that runs longer is killed.
         /// A guess, not a measured value: `FullCutWorkerStopTest` logs the drain of an idle worker only, so it does not settle it; drain
-        /// times under load would. The one definition: the latest stop of a worker fenced this way is `coreAbsence` + `pingInterval` +
-        /// one detector tick + this.
+        /// times under load would. [#workerStopBound] is the latest stop it leads to.
         public static final TimeSpan CORE_ABSENCE_DRAIN_GRACE = timeSpan(5).seconds();
 
         public static ClusterTimeouts clusterTimeouts() {
@@ -176,13 +175,23 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
                                        timeSpan(30).seconds());
         }
 
+        /// How long after a worker lost the core it may still run (#3374): `coreAbsence`, the ping that was under way when the core went
+        /// silent, one tick of the detector that notices (it checks once per `pingInterval`), and the grace its drain gets. The one
+        /// definition: the leader holds the slots of a worker declared Dead for this long, 17 s at the defaults. It bounds a process that
+        /// runs; one paused for longer (a stopped VM) is outside it.
+        public TimeSpan workerStopBound() {
+            return coreAbsence.plus(pingInterval)
+                              .plus(pingInterval)
+                              .plus(CORE_ABSENCE_DRAIN_GRACE);
+        }
+
         /// The #590 ordering invariant as a predicate, so the one comparison that matters lives beside
-        /// the two fields it relates. Reported as a validation error by `ConfigValidator` rather than
+        /// the fields it relates. Reported as a validation error by `ConfigValidator` rather than
         /// enforced by a throwing factory: an operator-supplied value that is merely wrong belongs in
         /// the collected-errors report with every other config problem, not as an exception that hides
         /// the rest.
         public boolean absenceWindowsOrdered() {
-            return coreAbsence.nanos() < communityAbsence.nanos();
+            return workerStopBound().nanos() < communityAbsence.nanos();
         }
     }
 

@@ -73,7 +73,7 @@ public sealed interface Handlers {
             case ClusterInput.WorkerLeave gone -> DepartureFlow.onDeparture(m,
                                                                             ctx,
                                                                             gone.node(),
-                                                                            DepartureCause.WORKER_LEAVE);
+                                                                            gone.cause());
             // C-W1-GENESIS (#4268): a newly known boot token may be the last one genesis gate (d) waits for.
             case ClusterInput.ProcessKnown known -> MembershipSlice.attemptGenesis(Joins.onProcessKnown(m,
                                                                                                         ctx,

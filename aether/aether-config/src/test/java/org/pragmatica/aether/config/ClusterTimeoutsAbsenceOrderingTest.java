@@ -111,6 +111,30 @@ class ClusterTimeoutsAbsenceOrderingTest {
                                                                       .contains("timeouts.cluster.community_absence"));
     }
 
+    /// #3374: the bound the fence keeps and the leader waits for: core absence 10 s, one ping, one detector tick, drain grace 5 s.
+    @Test
+    void workerStopBound_defaults_is17Seconds() {
+        assertThat(ClusterTimeouts.clusterTimeouts().workerStopBound()).isEqualTo(timeSpan(17).seconds());
+    }
+
+    /// #3374: ordered windows are not enough. With a core absence of 14 s the worker may run for 21 s, longer than the 20 s after which
+    /// the core re-places its slices; 12 s leaves 19 s and is accepted.
+    @Test
+    void validate_coreAbsenceBelowButStopBoundAboveCommunityAbsence_fails() {
+        ConfigValidator.validate(configWith(windows(timeSpan(14).seconds(), timeSpan(20).seconds())))
+                       .onSuccessRun(Assertions::fail)
+                       .onFailure(cause -> assertThat(cause.message()).contains("worker stop bound"));
+        ConfigValidator.validate(configWith(windows(timeSpan(12).seconds(), timeSpan(20).seconds())))
+                       .onFailureRun(Assertions::fail);
+    }
+
+    /// A stop bound equal to the community absence is refused: the two deadlines would race.
+    @Test
+    void validate_stopBoundEqualToCommunityAbsence_fails() {
+        ConfigValidator.validate(configWith(windows(timeSpan(13).seconds(), timeSpan(20).seconds())))
+                       .onSuccessRun(Assertions::fail);
+    }
+
     @Test
     void validate_equalAbsenceWindows_fails() {
         ConfigValidator.validate(configWith(windows(timeSpan(20).seconds(), timeSpan(20).seconds())))

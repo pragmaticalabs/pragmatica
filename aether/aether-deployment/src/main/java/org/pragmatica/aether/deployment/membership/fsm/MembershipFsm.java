@@ -1863,7 +1863,8 @@ public final class MembershipFsm {
         /// each drain episode starts unacknowledged and an acknowledgement observed before the drain can never
         /// pre-arm it. A newer incarnation cannot carry a latch forward either: in DEPARTING the only
         /// newer-incarnation edge is the `SwimHealthy` recovery to MEMBER, which ends the episode, so the next drain
-        /// re-enters DEPARTING and resets. Read only by [`#isWithdrawableDrain`]. Mutated only under this monitor.
+        /// re-enters DEPARTING and resets. Read by [`#isWithdrawableDrain`] and, with the tenure
+        /// it belongs to, at the DEAD edge ([`#applyEvent`], #3374). Mutated only under this monitor.
         private boolean drainAcknowledged = false;
         /// Transport-connectivity flag for the join-grace reaper gate (gate RCA fix,
         /// 2026-06-11): flipped by the [`PeerConnected`] / [`PeerDisconnected`] events already
@@ -2108,7 +2109,7 @@ public final class MembershipFsm {
             }
 
             if (!wasDead && isDead()) {
-                enteredDead(event, emissions);
+                enteredDead(event, wasDeparting && drainInitiated && drainAcknowledged, emissions);
             }
 
             if (!wasReachable && everReachable) {
@@ -2203,8 +2204,9 @@ public final class MembershipFsm {
         /// fires only from OBSERVED, so the event check uniquely identifies it; the other DEAD paths
         /// — graceful `SwimDeparted`, co-confirmed eviction, DEPARTING timeout — do NOT fire it), and
         /// emit the REMOVED delta for a previously-JOINED member (clearing `everJoined` so a fenced
-        /// rejoin re-emits JOINED).
-        private synchronized void enteredDead(MembershipEvent triggeringEvent, List<Runnable> emissions) {
+        /// rejoin re-emits JOINED). `commanded` (#3374) says the member died in the DEPARTING tenure of a drain it had acknowledged. It
+        /// needs that tenure: both drain flags outlive a recovery to MEMBER, and a member that recovered and then died was not drained.
+        private synchronized void enteredDead(MembershipEvent triggeringEvent, boolean commanded, List<Runnable> emissions) {
             cancelEvictionBackstop();
             cancelJoinGrace();
             emissions.add(() -> onEnteredDead.accept(id));
@@ -2224,7 +2226,8 @@ public final class MembershipFsm {
                 var edge = new MembershipDeltaEdge(id,
                                                    MembershipDeltaEdge.Kind.REMOVED,
                                                    incarnation(),
-                                                   descriptor.role());
+                                                   descriptor.role(),
+                                                   commanded);
 
                 emissions.add(() -> deltaSink.accept(edge));
 
@@ -2522,7 +2525,7 @@ public final class MembershipFsm {
         /// Latch this episode's drain acknowledgement (#1054 round 2) — see [`#drainAcknowledged`]. The caller
         /// holds the transition guard, so a latch cannot land between a firing expiry's read of
         /// [`#isWithdrawableDrain`] and its dispatch. Harmless outside a drain-initiated DEPARTING: the flag is
-        /// read only there, and every entry into DEPARTING clears it.
+        /// read only for such a tenure, and every entry into DEPARTING clears it.
         @Contract
         private synchronized void latchDrainAcknowledgement() {
             drainAcknowledged = true;
