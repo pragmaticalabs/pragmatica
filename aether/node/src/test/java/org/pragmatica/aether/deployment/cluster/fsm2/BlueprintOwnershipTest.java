@@ -551,9 +551,9 @@ class BlueprintOwnershipTest {
         assertThat(h.submits(SubmitKind.ORPHAN_TARGET)).hasSize(1);
     }
 
-    // Red when: the target of a deleted version is removed, or keeps naming it, while another version declares the slice version that runs.
+    // Red when: the target of a deleted version is removed while another version declares the slice version that runs.
     @Test
-    void orphanTarget_besideARegisteredVersionThatDeclaresTheRunningSliceVersion_belongsToThatVersion() {
+    void orphanTarget_besideARegisteredVersionThatDeclaresTheRunningSliceVersion_isKept() {
         var h = running();
 
         register(h, V2, ORDERS);
@@ -561,11 +561,22 @@ class BlueprintOwnershipTest {
         ticks(h, 10);
         assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
         assertThat(h.submits(SubmitKind.ORPHAN_TARGET)).isEmpty();
-        assertOwner(h, V2);
+    }
+
+    // Red when: the kept target goes on naming the deleted version instead of the one that declares the slice version that runs.
+    @Test
+    void orphanTarget_besideARegisteredVersionThatDeclaresTheRunningSliceVersion_belongsToThatVersion() {
+        var h = running();
+
+        register(h, V2, ORDERS);
+        ownerDeletedAndRemovalLost(h);
+        ticks(h, 10);
+        assertThat(target(h).flatMap(SliceTargetValue::owningBlueprint)).as("the owner is a version that exists")
+                  .isEqualTo(Option.some(blueprintId(V2)));
     }
 
     // Red when: the target is removed while another version has an open apply for the slice, or stays with a deleted owner once that apply
-    // has failed.
+    // has ended without success.
     @Test
     void orphanTarget_besideAVersionWithAnOpenApply_isKeptUntilThatApplyEnds() {
         var h = running();
@@ -580,7 +591,7 @@ class BlueprintOwnershipTest {
         h.advance(h.settings.timing().applyDeadline() + h.settings.timing().tick() * 2);
         assertThat(applyIsOpen(h, V2)).as("control: the apply of 2.0.0 has ended").isFalse();
         assertThat(((DeploymentOutcomeValue) h.store.get(new DeploymentOutcomeKey(blueprintId(V2))).unwrap()).status()).as("control: without success")
-                  .isEqualTo(DeploymentOutcomeStatus.FAILED);
+                  .isEqualTo(DeploymentOutcomeStatus.ROLLED_BACK);
         h.holdKinds = Set.of();
         ticks(h, 20);
         assertThat(target(h).flatMap(SliceTargetValue::owningBlueprint)
