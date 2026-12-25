@@ -109,7 +109,7 @@ public sealed interface ResourceProvisioningError extends Cause {
 
     /// The key `health` in a resource's own section has a value that is neither "warn" nor "required".
     record InvalidHealthValue(String configSection, String value, String message) implements ResourceProvisioningError {
-        private static final Fn2<InvalidHealthValue, String, String> FACTORY = Causes.forTwoValues("Config key `%s.health` is \"%s\"; it must be \"warn\" or \"required\"",
+        private static final Fn2<InvalidHealthValue, String, String> FACTORY = Causes.forTwoValues("Config key `%s.health` is '%s'; it must be 'warn' or 'required'",
                                                                                                    InvalidHealthValue::new);
 
         public static InvalidHealthValue invalidHealthValue(String configSection, String value) {
@@ -119,7 +119,7 @@ public sealed interface ResourceProvisioningError extends Cause {
 
     /// A section says `health = "required"` for a resource type that has no health check: nobody could keep that promise.
     record HealthNotChecked(String configSection, String resourceType, String message) implements ResourceProvisioningError {
-        private static final Fn2<HealthNotChecked, String, String> FACTORY = Causes.forTwoValues("Config key `%s.health` is \"required\", but %s has no health check; remove the key or set it to \"warn\"",
+        private static final Fn2<HealthNotChecked, String, String> FACTORY = Causes.forTwoValues("Config key `%s.health` is 'required', but %s has no health check; remove the key or set it to 'warn'",
                                                                                                  HealthNotChecked::new);
 
         public static HealthNotChecked healthNotChecked(Class<?> resourceType, String configSection) {
