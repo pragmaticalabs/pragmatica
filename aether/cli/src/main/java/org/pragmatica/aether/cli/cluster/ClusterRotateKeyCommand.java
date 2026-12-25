@@ -13,6 +13,7 @@ import java.util.Locale;
 import java.util.concurrent.Callable;
 import java.util.stream.IntStream;
 
+import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
@@ -233,7 +234,7 @@ class ClusterRotateKeyCommand implements Callable<Integer> {
 
     @SuppressWarnings("JBCT-EX-01")
     private static Result<String> writeKeyFile(ClusterName clusterName, String newKey) {
-        var keyFile = Path.of(System.getProperty("user.home"), ".aether", "clusters", clusterName.value(), "api-key");
+        var keyFile = CliEnvironment.underHome(".aether", "clusters", clusterName.value(), "api-key");
 
         try {
             Files.createDirectories(keyFile.getParent());

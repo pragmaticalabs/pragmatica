@@ -16,6 +16,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.metrics.DrainCommandRegistry;
+import org.pragmatica.testlogging.SourceText;
 import org.pragmatica.testlogging.SourceWalk;
 
 import org.junit.jupiter.api.Test;
@@ -56,10 +57,7 @@ class DrainRegistrySingleWriterScanTest {
 
     private static String code(Path path) {
         try {
-            return Files.readAllLines(path)
-                        .stream()
-                        .filter(line -> !line.stripLeading().startsWith("//"))
-                        .reduce("", (all, line) -> all + line + "\n");
+            return SourceText.withoutCommentLines(path);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

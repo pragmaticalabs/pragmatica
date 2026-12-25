@@ -385,7 +385,7 @@ class DockerNetworkBootstrapTest {
         @SuppressWarnings("JBCT-EX-01")
         static void deleteLedger(ClusterName name) {
             try {
-                var dir = BootstrapStatePersistence.AETHER_DIR.resolve(name.value());
+                var dir = BootstrapStatePersistence.aetherDir().resolve(name.value());
 
                 java.nio.file.Files.deleteIfExists(dir.resolve(BootstrapStatePersistence.STATE_FILE_NAME));
                 java.nio.file.Files.deleteIfExists(dir);

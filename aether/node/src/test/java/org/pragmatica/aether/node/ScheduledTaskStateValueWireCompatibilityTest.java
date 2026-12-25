@@ -4,6 +4,8 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
+import java.util.Map;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 
@@ -12,11 +14,9 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskStateKey;
-import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskClaimValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskStateValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue_ScheduledTaskStateValueCodec;
 import org.pragmatica.aether.slice.kvstore.LegacyScheduledTaskStateValue;
-import org.pragmatica.cluster.state.kvstore.KVCommand.Put;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
@@ -83,16 +83,12 @@ class ScheduledTaskStateValueWireCompatibilityTest {
     @Test
     void aSnapshotMixingAnOldRowAndNewRows_restores() {
         var writer = SliceCodec.sliceCodec(CODEC, List.of(LegacyScheduledTaskStateValue.CODEC));
-        var older = new KVStore<AetherKey, Object>(MessageRouter.mutable(), writer, writer);
-
-        // A bound row is admitted only under the claim it names, as in a node.
-        var claim = ScheduledTaskClaimValue.claimed(Option.none(), new NodeId("a"), 1, "claim-token", 1);
-
-        older.process(older.createBatch(List.of(new Put<>(AetherKey.ScheduledTaskClaimKey.scheduledTaskClaimKey("bound", ARTIFACT, METHOD), claim),
-                                                new Put<>(key("old"), OLD_SHAPE),
-                                                new Put<>(key("unbound"), UNBOUND),
-                                                new Put<>(key("bound"), UNBOUND.boundTo(Option.some("claim-token"))))));
-        var snapshot = older.makeSnapshot().unwrap();
+        // The snapshot as the previous release wrote it: its codec, over its rows. A current store does not take the old shape as a write (#4546).
+        var rows = new HashMap<>(Map.<AetherKey, Object>of(
+                                  key("old"), OLD_SHAPE,
+                                  key("unbound"), UNBOUND,
+                                  key("bound"), UNBOUND.boundTo(Option.some("claim-token"))));
+        var snapshot = writer.canonical().encode(rows);
 
         var restored = new KVStore<AetherKey, Object>(MessageRouter.mutable(), CODEC, CODEC);
 

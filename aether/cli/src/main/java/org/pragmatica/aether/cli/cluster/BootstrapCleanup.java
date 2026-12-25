@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.function.LongConsumer;
 import java.util.stream.Collectors;
 
+import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.ComputeProvider;
 import org.pragmatica.aether.environment.InstanceInfo;
@@ -69,7 +70,7 @@ sealed interface BootstrapCleanup {
             return new CleanupResolvers(ProviderResolver::resolveCloudComputeForCleanup,
                                         ProviderResolver::resolveCloudComputeFromHandle,
                                         BootstrapCleanup::defaultHetznerClient,
-                                        System::getenv,
+                                        CliEnvironment::variableOrNull,
                                         BootstrapCleanup::hetznerClientFromToken,
                                         BootstrapCleanup::sleepQuietly,
                                         BootstrapStatePersistence::appendResource);
@@ -137,7 +138,7 @@ sealed interface BootstrapCleanup {
         }
 
         /// #1022 test seam. The default writes the REAL `~/.aether/clusters/<name>/bootstrap-state.json`,
-        /// resolved from `user.home` at class load, so a sweep test running under a borrowed cluster name
+        /// resolved from the home directory of the current run, so a sweep test under a borrowed cluster name
         /// would append records to an operator's genuine ledger. Injecting the recorder keeps the
         /// assertion on WHAT the sweep offers the ledger without any test touching the owner's home.
         CleanupResolvers withLedgerRecorder(Fn2<Result<Unit>, ClusterName, CreatedResource> recorder) {
@@ -390,8 +391,8 @@ sealed interface BootstrapCleanup {
     /// never raw `HCLOUD_TOKEN`.
     ///
     /// #1022 — `ledgerRecorder` is a REQUIRED parameter here rather than defaulting, because the default
-    /// writes the real `~/.aether/clusters/<name>/bootstrap-state.json` (`AETHER_DIR` is resolved from
-    /// `user.home` at class load and cannot be redirected). These tests sweep under borrowed cluster
+    /// writes the real `~/.aether/clusters/<name>/bootstrap-state.json` (under the home directory of the
+    /// current run). These tests sweep under borrowed cluster
     /// names like `prod`; a default would let a green test append records to an operator's genuine
     /// ledger on any machine that happens to have one. Making it explicit removes that by construction
     /// instead of by nobody having such a ledger today.
@@ -1114,7 +1115,7 @@ sealed interface BootstrapCleanup {
             return new UnsupportedSshKeyProvider(providerName).result();
         }
 
-        var token = System.getenv("HCLOUD_TOKEN");
+        var token = CliEnvironment.variableOrNull("HCLOUD_TOKEN");
 
         if (token == null || token.isBlank()) {
             return HetznerCredentialsMissing.INSTANCE.result();
