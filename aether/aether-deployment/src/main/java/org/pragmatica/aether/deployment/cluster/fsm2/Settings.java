@@ -71,8 +71,7 @@ public record Settings(NodeId self,
                             DEFAULT_SUBMISSION_EXPIRY,
                             UNKNOWN_PROCESS,
                             _ -> 0.5d,
-                            ClusterTimeouts.clusterTimeouts()
-                                           .workerStopBound());
+                            ClusterTimeouts.clusterTimeouts().workerStopBound());
     }
 
     public Settings withTiming(Timing value) {

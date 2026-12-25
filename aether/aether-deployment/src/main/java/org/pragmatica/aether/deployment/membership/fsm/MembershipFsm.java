@@ -2206,7 +2206,9 @@ public final class MembershipFsm {
         /// emit the REMOVED delta for a previously-JOINED member (clearing `everJoined` so a fenced
         /// rejoin re-emits JOINED). `commanded` (#3374) says the member died in the DEPARTING tenure of a drain it had acknowledged. It
         /// needs that tenure: both drain flags outlive a recovery to MEMBER, and a member that recovered and then died was not drained.
-        private synchronized void enteredDead(MembershipEvent triggeringEvent, boolean commanded, List<Runnable> emissions) {
+        private synchronized void enteredDead(MembershipEvent triggeringEvent,
+                                              boolean commanded,
+                                              List<Runnable> emissions) {
             cancelEvictionBackstop();
             cancelJoinGrace();
             emissions.add(() -> onEnteredDead.accept(id));

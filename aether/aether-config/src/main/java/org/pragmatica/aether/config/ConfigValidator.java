@@ -171,10 +171,10 @@ public final class ConfigValidator {
             errors.add(("the worker stop bound (%s) must be strictly less than timeouts.cluster.community_absence (%s): a community has to stop "
                        + "serving before the core re-places its slices, or both run at once. The bound is timeouts.cluster.core_absence (%s) + "
                        + "2 x timeouts.cluster.ping_interval (%s) + a drain grace of %s").formatted(cluster.workerStopBound(),
-                                                                                                   cluster.communityAbsence(),
-                                                                                                   cluster.coreAbsence(),
-                                                                                                   cluster.pingInterval(),
-                                                                                                   TimeoutsConfig.ClusterTimeouts.CORE_ABSENCE_DRAIN_GRACE));
+                                                                                                    cluster.communityAbsence(),
+                                                                                                    cluster.coreAbsence(),
+                                                                                                    cluster.pingInterval(),
+                                                                                                    TimeoutsConfig.ClusterTimeouts.CORE_ABSENCE_DRAIN_GRACE));
         }
     }
 
