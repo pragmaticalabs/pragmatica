@@ -6,4 +6,5 @@
 - Newly generated API keys and cluster secrets never begin with `-`; existing ones stay valid.
   `[mechanism: a draw that would begin with '-' is replaced by a new one]`
 - A key typed as `--api-key` that resembles a declared option (for example one that begins with `-k`) is still refused;
-  `AETHER_API_KEY` takes any key, and the help text says so. The messages do not repeat option values.
+  `AETHER_API_KEY` takes any key, and the help text says so.
+- A refused command line does not repeat the value of `--api-key`.
