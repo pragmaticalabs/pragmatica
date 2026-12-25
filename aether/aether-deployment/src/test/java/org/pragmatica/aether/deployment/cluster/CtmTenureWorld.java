@@ -4,6 +4,11 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
+import static org.assertj.core.api.Assertions.fail;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import org.pragmatica.lang.io.Time;
+import org.awaitility.core.ConditionFactory;
+import org.awaitility.Awaitility;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -58,6 +63,7 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.net.tcp.NodeAddress;
+import org.pragmatica.testing.ControlledTime;
 import org.pragmatica.testing.Pause;
 import org.pragmatica.testlogging.LogCapture;
 
@@ -66,7 +72,6 @@ import org.apache.logging.log4j.Level;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 
 
 /// The harness for the tenure reds (#3413): a real `ClusterTopologyManagerRecord`, active, with the production order of events for a reap that
@@ -231,7 +236,11 @@ final class CtmTenureWorld implements AutoCloseable {
     private final LogCapture capture;
     private final ClusterTopologyManagerRecord ctm;
 
-    private CtmTenureWorld() {
+    /// The controlled clock of the row, when it holds one. A row that parks a scheduler thread runs on real time: a parked thread is never quiet.
+    private final Option<ControlledTime> heldTime;
+
+    private CtmTenureWorld(Option<ControlledTime> heldTime) {
+        this.heldTime = heldTime;
         capture = LogCapture.capture(LOGGER_NAME,
                                      Level.DEBUG,
                                      false,
@@ -242,7 +251,29 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     static CtmTenureWorld ctmTenureWorld() {
-        return new CtmTenureWorld();
+        return new CtmTenureWorld(Option.none());
+    }
+
+    /// As [#ctmTenureWorld()] on `heldTime`, when present: every wait and pause of the world then moves that clock.
+    static CtmTenureWorld ctmTenureWorld(Option<ControlledTime> heldTime) {
+        return new CtmTenureWorld(heldTime);
+    }
+
+    private Wait await() {
+        return new Wait("condition");
+    }
+
+    private Wait await(String alias) {
+        return new Wait(alias);
+    }
+
+    private void pause(Duration span) {
+        heldTime.onPresent(time -> time.advance(spanOf(span)))
+                .onEmpty(() -> Pause.pause(span));
+    }
+
+    private static TimeSpan spanOf(Duration span) {
+        return timeSpan(span.toNanos()).nanos();
     }
 
     ClusterTopologyManagerRecord ctm() {
@@ -394,16 +425,18 @@ final class CtmTenureWorld implements AutoCloseable {
     }
 
     private void rivalReadsFenceThenChainRuns(NodeId node, NodeId rival) {
-        var rivalChain = new Thread(() -> ctm.onMembershipDecision(MembershipDecision.nodeRemoved(rival, List.of(SELF))));
-
-        rivalChain.start();
-        awaitEnded(rivalChain);
+        Promise.<Unit> promise()
+               .async(ended -> runRivalChain(rival, ended))
+               .await(timeSpan(10).seconds())
+               .onFailure(cause -> fail("the rival's chain did not run to its end: " + cause.message()));
         ctm.onMembershipDecision(MembershipDecision.nodeRemoved(node, List.of(SELF)));
         chainThread.set(Thread.currentThread());
     }
 
-    private static void awaitEnded(Thread thread) {
-        await().atMost(Duration.ofSeconds(10)).until(() -> !thread.isAlive());
+    @Contract
+    private void runRivalChain(NodeId rival, Promise<Unit> ended) {
+        ctm.onMembershipDecision(MembershipDecision.nodeRemoved(rival, List.of(SELF)));
+        ended.succeed(Unit.unit());
     }
 
     /// Whether the hook of the last act ran on the thread that ran the chain under test, not on a thread of another chain.
@@ -1446,7 +1479,7 @@ final class CtmTenureWorld implements AutoCloseable {
         reactivate();
         reapGivenUp(node);
         await("the re-check's write was refused").atMost(Duration.ofSeconds(10)).until(() -> refusals.get() >= 2);
-        Pause.pause(Duration.ofMillis(1600));
+        pause(Duration.ofMillis(1600));
 
         return new RaisedWhileRefused(refusals.get(), operatorOnlyWarningsOf(node));
     }
@@ -1478,11 +1511,11 @@ final class CtmTenureWorld implements AutoCloseable {
 
         recheckReleased.set(true);
         await("two re-checks ran inside the clear").atMost(Duration.ofSeconds(10)).until(() -> tickEnds.get() >= endsBefore + 2);
-        Pause.pause(Duration.ofMillis(300));
+        pause(Duration.ofMillis(300));
         delete.succeed(Unit.unit());
         awaitAnswered(clear);
         write.succeed(Unit.unit());
-        Pause.pause(Duration.ofMillis(1000));
+        pause(Duration.ofMillis(1000));
 
         return new RaisedThenCleared(raisedNotAdopted, acceptedWritesOf(mark) - 2, !storedMarkOf(node).isEmpty(), operatorOnlyWarningsOf(node));
     }
@@ -1511,7 +1544,7 @@ final class CtmTenureWorld implements AutoCloseable {
         }
 
         listing.succeed(List.of());
-        Pause.pause(Duration.ofMillis(2500));
+        pause(Duration.ofMillis(2500));
 
         return new RaisedThenCleared(raisedNotAdopted, acceptedWritesOf(mark) - 1, !storedMarkOf(node).isEmpty(), operatorOnlyWarningsOf(node));
     }
@@ -1540,9 +1573,9 @@ final class CtmTenureWorld implements AutoCloseable {
         var markAtTheAnswer = !storedMarkOf(node).isEmpty();
 
         firstAnswer.succeed(Unit.unit());
-        Pause.pause(Duration.ofMillis(300));
+        pause(Duration.ofMillis(300));
         recheckReleased.set(true);
-        Pause.pause(Duration.ofMillis(2500));
+        pause(Duration.ofMillis(2500));
 
         return new LateAnswerOfAnEarlierIncarnation(markAtTheAnswer, operatorOnlyWarningsOf(node));
     }
@@ -1612,14 +1645,14 @@ final class CtmTenureWorld implements AutoCloseable {
                                                                               key -> Option.option(committedValues.get(key)),
                                                                               this::applyCommands));
         reapGivenUp(node);
-        Pause.pause(Duration.ofMillis(300));
+        pause(Duration.ofMillis(300));
         var markInTheStore = !storedMarkOf(node).isEmpty();
         var refusedWrites = refusals.get();
 
         lateAnswer.run();
-        Pause.pause(Duration.ofMillis(300));
+        pause(Duration.ofMillis(300));
         recheckReleased.set(true);
-        Pause.pause(Duration.ofMillis(2500));
+        pause(Duration.ofMillis(2500));
 
         return new RaisedRefusedAfterAnEarlierMark(markInTheStore,
                                                    refusedWrites,
@@ -1654,7 +1687,7 @@ final class CtmTenureWorld implements AutoCloseable {
         var entryKept = ctm.marks().read(node).marked();
 
         recheckReleased.set(true);
-        Pause.pause(Duration.ofMillis(2500));
+        pause(Duration.ofMillis(2500));
 
         return new OldDeleteDeliveredLate(secondStored, entryKept, !storedMarkOf(node).isEmpty(), operatorOnlyWarningsOf(node));
     }
@@ -1692,7 +1725,7 @@ final class CtmTenureWorld implements AutoCloseable {
         var callsBefore = countOf(listings, node) + countOf(terminations, node);
 
         recheckReleased.set(true);
-        Pause.pause(Duration.ofMillis(2500));
+        pause(Duration.ofMillis(2500));
         var writesAfterTheDelete = acceptedWritesOf(mark) - 2;
         var operatorOnly = operatorOnlyWarningsOf(node);
         var providerCalls = countOf(listings, node) + countOf(terminations, node) - callsBefore;
@@ -1730,7 +1763,7 @@ final class CtmTenureWorld implements AutoCloseable {
         }
 
         answer.succeed(Unit.unit());
-        Pause.pause(Duration.ofMillis(2000));
+        pause(Duration.ofMillis(2000));
 
         return deleteRaceOf(node, unconfirmed);
     }
@@ -2095,7 +2128,7 @@ final class CtmTenureWorld implements AutoCloseable {
     @Contract
     private void parkTheRecheck() {
         recheckEntering.set(true);
-        Pause.pause(Duration.ofMillis(holdEntryMillis.getAndSet(0)));
+        pause(Duration.ofMillis(holdEntryMillis.getAndSet(0)));
         recheckParked.set(true);
         await().atMost(Duration.ofSeconds(60)).until(recheckReleased::get);
     }
@@ -2162,7 +2195,7 @@ final class CtmTenureWorld implements AutoCloseable {
         return clear.get();
     }
 
-    private static void awaitAnswered(Promise<Unit> clear) {
+    private void awaitAnswered(Promise<Unit> clear) {
         await("the answer of the operator's clear").atMost(Duration.ofSeconds(10)).until(clear::isResolved);
     }
 
@@ -2973,7 +3006,7 @@ final class CtmTenureWorld implements AutoCloseable {
                                                                          clusterConfig::get,
                                                                          _ -> Promise.success(List.of()),
                                                                          () -> ClusterPhase.NORMAL,
-                                                                         System::currentTimeMillis,
+                                                                         Time::millis,
                                                                          DrainSink.synchronous(_ -> {},
                                                                                                _ -> {}),
                                                                          _ -> {},
@@ -3128,4 +3161,92 @@ final class CtmTenureWorld implements AutoCloseable {
             return "core".equals(tagFilter.get("aether-role")) && !tagFilter.containsKey("aether-source");
         }
     }
+
+    /// The waits of the world: Awaitility on real time; on the held clock the same condition, met by moving from timer to timer.
+    private final class Wait {
+        private final String alias;
+        private Duration limit = Duration.ofSeconds(10);
+        private Duration delay = Duration.ZERO;
+        private Option<Duration> interval = Option.none();
+
+        private Wait(String alias) {
+            this.alias = alias;
+        }
+
+        Wait atMost(Duration value) {
+            limit = value;
+
+            return this;
+        }
+
+        Wait pollDelay(Duration value) {
+            delay = value;
+
+            return this;
+        }
+
+        Wait pollInterval(Duration value) {
+            interval = Option.some(value);
+
+            return this;
+        }
+
+        @Contract
+        void until(BooleanSupplier condition) {
+            heldTime.onPresent(time -> untilOnHeldClock(time, condition))
+                    .onEmpty(() -> realWait().until(condition::getAsBoolean));
+        }
+
+        @Contract
+        void untilAsserted(Runnable assertion) {
+            heldTime.onPresent(time -> assertedOnHeldClock(time, assertion))
+                    .onEmpty(() -> realWait().untilAsserted(assertion::run));
+        }
+
+        private ConditionFactory realWait() {
+            var factory = Awaitility.await(alias)
+                                    .atMost(limit)
+                                    .pollDelay(delay);
+
+            return interval.map(factory::pollInterval)
+                           .or(factory);
+        }
+
+        @Contract
+        private void untilOnHeldClock(ControlledTime time, BooleanSupplier condition) {
+            time.advance(spanOf(delay));
+            assertThatCode(() -> time.until(condition, spanOf(limit))).as(alias)
+                                                                     .doesNotThrowAnyException();
+        }
+
+        @Contract
+        private void assertedOnHeldClock(ControlledTime time, Runnable assertion) {
+            time.advance(spanOf(delay));
+
+            if (!holdsWithin(time, assertion)) {
+                assertion.run();
+            }
+        }
+
+        private boolean holdsWithin(ControlledTime time, Runnable assertion) {
+            try {
+                time.until(() -> passes(assertion), spanOf(limit));
+
+                return true;
+            } catch (AssertionError _) {
+                return false;
+            }
+        }
+
+        private boolean passes(Runnable assertion) {
+            try {
+                assertion.run();
+
+                return true;
+            } catch (AssertionError _) {
+                return false;
+            }
+        }
+    }
+
 }

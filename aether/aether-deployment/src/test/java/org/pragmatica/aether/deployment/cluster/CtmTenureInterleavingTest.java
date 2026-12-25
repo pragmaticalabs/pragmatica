@@ -4,6 +4,17 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
+import java.lang.annotation.Target;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Retention;
+import java.lang.annotation.ElementType;
+import org.pragmatica.testing.ControlledTime;
+import org.pragmatica.lang.Contract;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.extension.ExtensionContext;
+import org.junit.jupiter.api.extension.BeforeEachCallback;
+import org.junit.jupiter.api.extension.AfterTestExecutionCallback;
+import org.junit.jupiter.api.extension.AfterEachCallback;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -49,11 +60,15 @@ import static org.assertj.core.api.SoftAssertions.assertSoftly;
 /// after the fence of the node has answered: the world waits for the DEBUG line the fence logs when it drops the stale continuation, and a fence that
 /// never answers fails the row on that wait, naming the node, not on a count read too early.
 class CtmTenureInterleavingTest {
+    /// The rows that park a scheduler thread run on real time, as a parked thread is never quiet; every other row holds the controlled clock.
+    @RegisterExtension
+    final ClockUnlessParking clock = new ClockUnlessParking();
+
     private CtmTenureWorld world;
 
     @BeforeEach
     void setUp() {
-        world = CtmTenureWorld.ctmTenureWorld();
+        world = CtmTenureWorld.ctmTenureWorld(clock.held);
         world.activateForDrains();
     }
 
@@ -183,6 +198,7 @@ class CtmTenureInterleavingTest {
     }
 
     @Test
+    @ParksTheScheduler
     void chainE_tenureReplacedBetweenFormationTimerFireAndItsFence_noFormationEndInTheNewTenure() {
         world.formationCompletesUndisturbed();
         var ends = world.formationActsAfterReplacementAtTimer();
@@ -418,6 +434,7 @@ class CtmTenureInterleavingTest {
     /// C-CTM4138-1.am2 (5), schedule 1 (am4): a failed capacity return STOPS the clear before the mark delete; going on would leave a half-done state nothing
     /// reconciles. The background re-check is held, so nothing else touches the mark: it stays and the retry clears it.
     @Test
+    @ParksTheScheduler
     void chainG6_schedule1_recheckHeld_capacityReturnFails_markStaysRefusalTypedAndTheRetryReturnsCapacityOnce() {
         var run = world.recheckHeldWhileAForcedClearFailsAndIsRetried(PEER_D);
 
@@ -443,6 +460,7 @@ class CtmTenureInterleavingTest {
     /// C-CTM4138-1.am4, schedule 2: the background re-check that confirms the node gone may close the mark while the operator's clear is in flight; that is
     /// correct. The clear still answers its typed refusal, the retry then answers the existing not-found, and the mark is closed once, by the re-check alone.
     @Test
+    @ParksTheScheduler
     void chainG6_schedule2_recheckConfirmsGone_capacityReturnFails_markClosedByTheRecheckAndTheRetryIsNotFound() {
         var run = world.recheckConfirmsGoneAfterAForcedClearFailed(PEER_D);
 
@@ -490,6 +508,7 @@ class CtmTenureInterleavingTest {
     }
 
     @Test
+    @ParksTheScheduler
     void chainG6_adoptionRace_clearedMarkIsNotRecreatedByTheNewTenure() {
         var run = world.adoptionRaceAfterReplacementDuringMarkDelete(PEER_D);
 
@@ -504,6 +523,7 @@ class CtmTenureInterleavingTest {
     /// C-4186-R3.am1: the origin guard. A committed delete of a mark key drops the entry a tenure ADOPTED (control) and never the entry it RAISED itself, whose own
     /// mark write is still in flight.
     @Test
+    @ParksTheScheduler
     void chainG6_committedMarkDelete_dropsTheAdoptedEntryAndKeepsTheRaisedOne() {
         var outcome = world.committedMarkDeleteOfAnAdoptedAndOfARaisedEntry(PEER_D, PEER_E);
 
@@ -521,6 +541,7 @@ class CtmTenureInterleavingTest {
     /// C-4186-F1: the delete of an ADOPTED mark has committed in the store, but its ValueRemove is not delivered yet (the manager's handler has not run); the
     /// re-check of that window reads no mark and a listing that comes back empty. It must not write the mark back nor raise the warning again.
     @Test
+    @ParksTheScheduler
     void chainG6_adoptedMarkDeletedButNotYetDelivered_isNotRecreatedByTheRecheck() {
         var run = world.recheckAfterAnUndeliveredDeleteOfAnAdoptedMark(PEER_D);
 
@@ -540,6 +561,7 @@ class CtmTenureInterleavingTest {
     /// #4363: the schedule that failed the row above in the merge queue. A re-check of an older tenure is still entering the hold when the adopting tenure's own
     /// re-check reaches it: the hold must stop both, or the second one acts on the mark before its delete and the row counts its write and its warning.
     @Test
+    @ParksTheScheduler
     void chainG6_olderTickEnteringTheHold_theAdoptingTenuresRecheckIsHeldToo() {
         var run = world.recheckAfterAnUndeliveredDeleteWhileAnOlderTickEntersTheHold(PEER_D);
 
@@ -570,6 +592,7 @@ class CtmTenureInterleavingTest {
     /// #4363: the delete commits after the adoption's first read of the marks. The adoption must decide from ONE read: a second read that finds the mark gone
     /// leaves the node unconfirmed but not ADOPTED, so neither the delivered delete nor the C-4186-F1 skip drops it, and the re-check re-creates the mark.
     @Test
+    @ParksTheScheduler
     void chainG6_markDeletedDuringTheAdoption_isNotRecreatedByTheRecheck() {
         var run = world.recheckAfterADeleteDuringTheAdoption(PEER_D);
 
@@ -650,12 +673,14 @@ class CtmTenureInterleavingTest {
 
     /// #4363 (F2): a RAISED entry whose mark committed is STORED: a re-check that finds the mark gone, before the clear has ended, skips it.
     @Test
+    @ParksTheScheduler
     void chainG6_raisedEntryCleared_aRecheckBeforeTheClearEndsNeitherWritesNorWarns() {
         assertNotTouchedAfterTheDelete(world.raisedAndClearedWhileARecheckRuns(PEER_D, false));
     }
 
     /// #4363 (F2): as above, any write of the re-check being answered only after the clear has ended.
     @Test
+    @ParksTheScheduler
     void chainG6_raisedEntryCleared_aWriteAnsweredAfterTheClearNeitherRestoresTheMarkNorWarns() {
         assertNotTouchedAfterTheDelete(world.raisedAndClearedWhileARecheckRuns(PEER_D, true));
     }
@@ -681,6 +706,7 @@ class CtmTenureInterleavingTest {
     /// #4363: an answer that belongs to the mark of an EARLIER incarnation does not make the entry raised since STORED: its own mark was never written, so
     /// skipping it as cleared would lose its warning.
     @Test
+    @ParksTheScheduler
     void chainG6_answerOfAnEarlierIncarnationsWrite_doesNotSilenceTheEntryRaisedSince() {
         var run = world.answerOfAnEarlierIncarnationsWrite(PEER_D);
 
@@ -692,12 +718,14 @@ class CtmTenureInterleavingTest {
 
     /// #4363 (F6): as above across a tenure: the answer of the write an earlier tenure made says nothing about the entry this tenure raised.
     @Test
+    @ParksTheScheduler
     void chainG6_answerOfAnEarlierTenuresWrite_doesNotSilenceTheEntry() {
         assertRefusedRaiseIsWarnedOnce(world.answerOfAnEarlierTenuresWrite(PEER_D));
     }
 
     /// #4363 (F7): that the mark of the incarnation before the rejoin was stored says nothing about the entry raised since.
     @Test
+    @ParksTheScheduler
     void chainG6_storedThenRejoinedThenRaisedRefused_warns() {
         assertRefusedRaiseIsWarnedOnce(world.storedThenRejoinedThenRaisedRefused(PEER_D));
     }
@@ -705,6 +733,7 @@ class CtmTenureInterleavingTest {
     /// #4363: as the row of the earlier tenure, a clear between the two raises. The clear attested that the instance is gone, so the re-check that is not
     /// silenced closes the second warning instead of asking for a hand; a silenced entry would leave it open for good.
     @Test
+    @ParksTheScheduler
     void chainG6_clearedAndRaisedAgain_theEarlierWritesAnswerDoesNotSilenceIt() {
         var run = world.clearedAndRaisedAgain(PEER_D);
 
@@ -727,6 +756,7 @@ class CtmTenureInterleavingTest {
     /// #4363: why the delivered delete drops an ADOPTED entry only, although the re-check skips every STORED one. The delete of the mark a rejoin removed is
     /// delivered after the node was raised again and its new mark stored: it does not describe the entry, which stays and is warned about.
     @Test
+    @ParksTheScheduler
     void chainG6_oldDeleteDeliveredAfterTheNodeWasRaisedAgain_theEntryStaysAndIsWarned() {
         var run = world.oldDeleteDeliveredAfterTheNodeWasRaisedAgain(PEER_D);
 
@@ -741,6 +771,7 @@ class CtmTenureInterleavingTest {
     /// #4363: a STORED entry whose mark was deleted by a clear that then lost its answer stays in memory. Nothing reports it as marked, and the entry is what
     /// lets the operator's retry finish the clear and close the warning; after that the node is not marked.
     @Test
+    @ParksTheScheduler
     void chainG6_clearCommittedAndItsAnswerLost_theEntryIsNotReportedAndTheRetryClosesTheWarning() {
         var run = world.clearedWithALostAnswer(PEER_D);
 
@@ -796,6 +827,7 @@ class CtmTenureInterleavingTest {
     /// delivered inside that tick, between the filter and the per-node act (from the liveness call for the node). The handler dropped the entry: the tick
     /// must not list nor terminate the node whose mark the operator cleared.
     @Test
+    @ParksTheScheduler
     void chainG6_entryDroppedDuringTheTick_isNotRecheckedAgain() {
         var run = world.recheckAfterTheHandlerDropsAnAdoptedEntryMidTick(PEER_D);
 
@@ -817,6 +849,7 @@ class CtmTenureInterleavingTest {
     /// a committed delete empties it. The adopted mark is replaced in the store right after the re-check read it; the rewrite (`operatorWarned`) carries the
     /// value it read as its expected value, the store refuses it, and the other value stands. A future write that does not carry the read value breaks this row.
     @Test
+    @ParksTheScheduler
     void chainG6_rewriteOfAnAdoptedMark_isACompareAndSetOnTheValueRead() {
         var run = world.rewriteOfAnAdoptedMarkReplacedAfterTheRecheckRead(PEER_D);
 
@@ -833,6 +866,7 @@ class CtmTenureInterleavingTest {
     /// C-CTM4138-1.am2 (5), A2-1 (#4186 v4186e): a FORCED clear whose capacity return succeeded and whose identity retirement failed STOPS before the mark delete
     /// and says so; the retry after the fault clears completes it and returns no second capacity.
     @Test
+    @ParksTheScheduler
     void chainG6_forcedClear_identityRetireFails_markStaysStepFailedNamesCapacityDoneAndTheRetryReturnsNoSecondCapacity() {
         var run = world.recheckHeldWhileAForcedClearFailsItsIdentityRetireAndIsRetried(PEER_D);
 
@@ -952,4 +986,35 @@ class CtmTenureInterleavingTest {
                               + "answer and the identity retire of the reap is left undone, as today. #4226 turns this row around to the baseline")
                   .isZero();
     }
+
+    /// A row whose hook holds a scheduler thread until the row releases it.
+    @Retention(RetentionPolicy.RUNTIME)
+    @Target(ElementType.METHOD)
+    @interface ParksTheScheduler {}
+
+    static final class ClockUnlessParking implements BeforeEachCallback, AfterTestExecutionCallback, AfterEachCallback {
+        private final ControlledTime time = ControlledTime.controlledTime();
+        private Option<ControlledTime> held = Option.none();
+
+        @Contract
+        @Override
+        public void beforeEach(ExtensionContext context) {
+            held = Option.some(time)
+                         .filter(_ -> !context.getRequiredTestMethod().isAnnotationPresent(ParksTheScheduler.class));
+            held.onPresent(clock -> clock.beforeEach(context));
+        }
+
+        @Contract
+        @Override
+        public void afterTestExecution(ExtensionContext context) {
+            held.onPresent(clock -> clock.afterTestExecution(context));
+        }
+
+        @Contract
+        @Override
+        public void afterEach(ExtensionContext context) {
+            held.onPresent(clock -> clock.afterEach(context));
+        }
+    }
+
 }
