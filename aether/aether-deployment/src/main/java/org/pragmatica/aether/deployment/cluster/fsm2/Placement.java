@@ -246,8 +246,9 @@ public sealed interface Placement {
         var eligible = Set.copyOf(audience);
         var desired = target.targetInstances();
         var placed = placedOn(m, artifact, eligible);
+        var held = Holds.heldSlots(m, ctx, artifact);
 
-        scaleToDesired(m, ctx, artifact, target, audience, placed);
+        scaleToDesired(m, ctx, artifact, target, audience, placed, held);
 
         return balance(m,
                        ctx,
@@ -255,6 +256,7 @@ public sealed interface Placement {
                        policy,
                        audience,
                        placed.size(),
+                       held,
                        desired,
                        retireDisplaced(m, artifact, eligible, desired));
     }
@@ -268,20 +270,26 @@ public sealed interface Placement {
                    .toList();
     }
 
+    /// A held slot (#3374) counts as missing and gets no goal: only what is missing beyond the held slots is placed.
     private static ClusterModel scaleToDesired(ClusterModel m,
                                                Ctx ctx,
                                                Artifact artifact,
                                                SliceTargetValue target,
                                                List<NodeId> audience,
-                                               List<SlicePair> placed) {
+                                               List<SlicePair> placed,
+                                               int held) {
         var desired = target.targetInstances();
+
+        if (isWaitingForHeld(placed.size(), held, desired)) {
+            return m;
+        }
 
         if (placed.size() < desired) {
             return scaleUp(m,
                            ctx,
                            artifact,
                            audience,
-                           desired - placed.size(),
+                           desired - placed.size() - held,
                            adjustment(artifact, placed.size(), desired));
         }
 
@@ -294,15 +302,28 @@ public sealed interface Placement {
                : m;
     }
 
-    /// A count that differs from the target is reported and resets the imbalance clock; a matching one may be levelled.
+    /// Everything that is missing is held.
+    private static boolean isWaitingForHeld(int placed, int held, int desired) {
+        return placed < desired && placed + held >= desired;
+    }
+
+    /// A count that differs from the target is reported and resets the imbalance clock; a matching one may be levelled. Nothing is adjusted,
+    /// and nothing reported, while everything missing is held.
     private static ClusterModel balance(ClusterModel m,
                                         Ctx ctx,
                                         Artifact artifact,
                                         PlacementPolicy policy,
                                         List<NodeId> audience,
                                         int placed,
+                                        int held,
                                         int desired,
                                         boolean displaced) {
+        if (isWaitingForHeld(placed, held, desired)) {
+            m.imbalancedTicks = m.imbalancedTicks.remove(artifact);
+
+            return m;
+        }
+
         if (placed != desired) {
             adjusted(m, ctx, artifact, placed, desired);
             m.imbalancedTicks = m.imbalancedTicks.remove(artifact);
