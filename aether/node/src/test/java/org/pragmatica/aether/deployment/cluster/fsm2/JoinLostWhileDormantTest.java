@@ -26,6 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// again, so it is dropped. The `Rebuild` snapshot carries the admission and the core view, not the join. The instance the core lost comes back
 /// without an operator, but only once the core has been listed for `AbsenceBounds#coreSuspicion` (264.6 s with these bounds).
 /// This test pins the healing, not the time: the wait is read from the bounds, and the seconds above are calculated from them, not measured.
+/// Since #4509 a core that answers the new leader's ping does not wait that long; the answer tests pin that path and its limits.
 class JoinLostWhileDormantTest {
     private static final Set<NodeId> ALL_CORES = Set.of(CORE_1, CORE_2, CORE_3);
     private static final long TOKEN_2 = 0x2222L;

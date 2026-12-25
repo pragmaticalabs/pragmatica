@@ -16,6 +16,8 @@ import org.pragmatica.consensus.NodeId;
 /// snapshot's view is sampled at `Rebuild` and only starts the clock; it never supersedes by itself.
 ///
 /// - **Window**: `AbsenceBounds#coreSuspicion` `[guess: one window, per the ruling]`.
+/// - **Answer** (#4509): a listed core that answers this leader's ping with its own boot token resolves its window at once, with the same result
+///   as the completed window. The listing is still required, and a core that does not answer waits the whole window.
 /// - **Pending** (G-4): a departed core that `coreView` lists is liveness-pending, and its C17b is deferred until the window
 ///   resolves: positively when the window completes (the core becomes joined, so the record is superseded and rewritten, or J8's core arm
 ///   records a different known process, W3'), negatively
@@ -59,6 +61,25 @@ public sealed interface Liveness {
         completed(m, ctx).forEach(node -> windowCompleted(m, ctx, node));
 
         return m;
+    }
+
+    /// CI-15d (#4509): `node` answered this leader's ping with boot token `token`. It resolves an open window positively without waiting for it
+    /// (ruling C-4509-PONG): the answer of a core that is not pending ([#isPending]) or that carries no token changes nothing. A token the model
+    /// did not have is learned first ([Joins#onProcessKnown]), so the record is compared with the answering process.
+    static ClusterModel onAnswer(ClusterModel m, Ctx ctx, NodeId node, long token) {
+        if (token == 0L || !isPending(m, node)) {
+            return m;
+        }
+
+        return windowCompleted(withProcess(m, ctx, node, token), ctx, node);
+    }
+
+    private static ClusterModel withProcess(ClusterModel m, Ctx ctx, NodeId node, long token) {
+        return m.admissions.get(node)
+                           .or(Admission.UNKNOWN)
+                           .token() == token
+               ? m
+               : Joins.onProcessKnown(m, ctx, node, token);
     }
 
     /// W3' (CTO ruling 2026-10-14): a positive resolution for a core whose DEPARTED record names a different known process than `admissions[n]`
@@ -120,6 +141,7 @@ public sealed interface Liveness {
     /// The `joined` term is also enforced by C17b's own guard (`DepartureFlow#cleanup` builds nothing for a joined node), so it changes no C17b
     /// decision; it keeps this predicate meaning what G-4 names: a window not yet resolved. A node whose committed membership record says it
     /// departed has no window to wait for: no listing joins it, so its rows are removed while it is listed.
+    /// The same predicate says whether an answer of the core can resolve the window early (#4509, [#onAnswer]).
     static boolean isPending(ClusterModel m, NodeId node) {
         return ! m.livenessVetoed.contains(node)
                && !m.membership.isDeparted(node)

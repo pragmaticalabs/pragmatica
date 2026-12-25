@@ -505,6 +505,13 @@ public final class Fsm2System {
         cluster.deliver(new ClusterInput.NodeDraining(draining));
     }
 
+    /// CI-15d (#4509): a core answered this node's ping (a metrics pong) with its boot `token`. The cluster FSM takes it only while it is the
+    /// leader's and the core's join is still open ([ClusterFsmInterpreter#coreAnswered]).
+    @Contract
+    public void onCoreAnswered(NodeId answered, long token) {
+        cluster.coreAnswered(answered, token);
+    }
+
     // -- B14: the state restore ---------------------------------------------------------------------------------------
     /// The committed snapshot was restored under this node (`onStateRestored`). A restore is bracketed by the genuine quorum edges (PASSIVE first), so
     /// the node FSM needs nothing and its replay burst is dropped by the core rule; only the leader's FSM is judged, and only if it is Active, which

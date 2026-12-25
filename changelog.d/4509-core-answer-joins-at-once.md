@@ -1,0 +1,3 @@
+### Fixed (2026-12-25 — #4509: a core that returned while the leader was dormant waited a full absence window to be joined)
+- **A core's join dropped while the cluster FSM was dormant was recovered only after the core had been listed for the whole core-suspicion window**, so the instances it still ran stayed lost for that long.
+- A listed core that answers the new leader's ping with its own boot token is now joined at once, with the same result as the completed window. The listing is still required, a core that does not answer waits the whole window, and an answer fed to an earlier activation is dropped. `[verified: aether/node/src/test/java/org/pragmatica/aether/deployment/cluster/fsm2/JoinLostWhileDormantTest.java]`

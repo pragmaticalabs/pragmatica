@@ -7,6 +7,7 @@ package org.pragmatica.aether.deployment.wiring;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -15,6 +16,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterEffect;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterFsm;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
+import org.pragmatica.aether.deployment.cluster.fsm2.Liveness;
 import org.pragmatica.aether.deployment.cluster.fsm2.Seams;
 import org.pragmatica.aether.deployment.cluster.fsm2.TimerId;
 import org.pragmatica.consensus.NodeId;
@@ -55,7 +57,15 @@ public final class ClusterFsmInterpreter extends FsmRuntime<ClusterInput, TimerI
                         Consumer<ClusterEffect> sink,
                         StepObserver observer) {}
 
+    /// What a core's last fed answer carried: the activation it was fed in and the process that answered.
+    private record Answer(long incarnation, long token) {
+        static Answer answer(long incarnation, long token) {
+            return new Answer(incarnation, token);
+        }
+    }
+
     private final Parts parts;
+    private final Map<NodeId, Answer> fedAnswers = new ConcurrentHashMap<>();
     private volatile ClusterState state = ClusterState.initial();
 
     private ClusterFsmInterpreter(Parts parts, long stopWaitMs) {
@@ -256,6 +266,24 @@ public final class ClusterFsmInterpreter extends FsmRuntime<ClusterInput, TimerI
     /// CI-15b: the seam reports a token for `node` that it reported as unknown before.
     public boolean processKnown(NodeId node, long token) {
         return deliver(new ClusterInput.ProcessKnown(node, token));
+    }
+
+    /// CI-15d (#4509): core `node` answered this node's ping with its own boot `token`. Fed only while Active, only for a core whose join is
+    /// still open ([Liveness#isPending]), and once per activation and token: the pongs repeat at the ping interval. The predicate is read before
+    /// the answer is recorded, so an answer that arrives before the core is listed is not used up.
+    public boolean coreAnswered(NodeId node, long token) {
+        return state instanceof ClusterState.Active active
+               && Liveness.isPending(active.model(), node)
+               && isFirst(node,
+                          Answer.answer(active.model().incarnation(),
+                                        token))
+               && deliver(new ClusterInput.CoreAnswered(node,
+                                                        token,
+                                                        active.model().incarnation()));
+    }
+
+    private boolean isFirst(NodeId node, Answer answer) {
+        return ! answer.equals(fedAnswers.put(node, answer));
     }
 
     // -- activation ----------------------------------------------------------------------------------------------------

@@ -448,6 +448,45 @@ class ClusterFsmInterpreterTest {
         }
     }
 
+    /// #4509: the pong feed of `CoreAnswered`.
+    @Nested
+    class CoreAnswers {
+        private static Seams listing(Set<NodeId> view) {
+            return Seams.UNWIRED.withCountedCores(Set.of(SELF, ClusterRig.CORE_2, ClusterRig.CORE_3))
+                        .withReady(Set.of(SELF, ClusterRig.CORE_2, ClusterRig.CORE_3))
+                        .withCoreView(Option.some(view));
+        }
+
+        // Red when: an answer that arrives before the core is listed is recorded as fed, so the listed core waits its whole window; when the
+        // repeating pongs are each delivered; or when an answer fed in one activation is refused in the next.
+        @Test
+        void anAnswer_isFedOncePerActivation_andNotBeforeTheListing() {
+            try (var rig = new ClusterRig()) {
+                rig.activate();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("unlisted: not fed").isFalse();
+                rig.interpreter.refreshSeams(listing(Set.of(SELF, ClusterRig.CORE_2)));
+                rig.settle();
+                var flushes = rig.countOf("Flush");
+
+                rig.holdConsumerAt("Flush");
+                rig.interpreter.deliver(new ClusterInput.Flush());
+                rig.awaitThat(() -> rig.countOf("Flush") > flushes);
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("listed: fed").isTrue();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("the next pong, before the first is stepped").isFalse();
+                rig.release();
+                rig.settle();
+                assertThat(rig.countOf("CoreAnswered")).isEqualTo(1);
+
+                rig.interpreter.deactivate();
+                rig.settle();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("Dormant: not fed").isFalse();
+                rig.supplied = listing(Set.of(SELF, ClusterRig.CORE_2));
+                rig.activate();
+                assertThat(rig.interpreter.coreAnswered(ClusterRig.CORE_2, 7L)).as("a new activation").isTrue();
+            }
+        }
+    }
+
     /// B14, design 4.4: `onStateRestored` under an Active leader's FSM. A restore implies PASSIVE first, so the leader's FSM is normally Dormant when
     /// it fires and nothing happens; if it is not, it is re-incarnated in one dispatch.
     @Nested
