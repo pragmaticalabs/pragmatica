@@ -944,7 +944,11 @@ public sealed interface Blueprints {
 
     /// #2141: the put is sent again only onto the committed value it was derived from: absent stays expected absent, so a target committed
     /// meanwhile refuses it. A target that still names the running version is declared afresh, so a count committed since the first put survives.
-    private static ClusterModel resend(ClusterModel m, Ctx ctx, BlueprintId owner, Artifact artifact, SliceTargetValue pending) {
+    private static ClusterModel resend(ClusterModel m,
+                                       Ctx ctx,
+                                       BlueprintId owner,
+                                       Artifact artifact,
+                                       SliceTargetValue pending) {
         var base = artifact.base();
         var target = m.targets.get(base)
                               .flatMap(_ -> declaredSlice(m, owner, artifact))
