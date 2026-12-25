@@ -549,18 +549,26 @@ class IoReferenceRuleTest {
         assertEquals(List.of(), lines(declared, source));
     }
 
-    /// A qualifier the run does not see (declared in a dependency) is flagged; the workaround silences the factory.
+    /// The run cannot tell whether an annotation declared outside it marks a resource, so it claims no error.
     @Test
-    void sliceFactoryResourceParameter_qualifierOfADependency_isFlagged_unlessTheFactorySuppresses() {
-        var imported = "import com.acme.shared.OrdersDb;";
-        var source = SLICE.formatted("@OrdersDb SqlConnector db", "var load = Load.load(db); return id -> id;")
-                          .replace("@Slice\n", imported + "\n@Slice\n");
+    void sliceFactoryResourceParameter_qualifierDeclaredOutsideTheRun_isAWarningNamingIt() {
+        var source = SLICE.formatted("@OrdersDb SqlConnector db", "var load = db.query(); return id -> db.find(id);")
+                          .replace("@Slice\n", "import com.acme.shared.OrdersDb;\n@Slice\n");
+        var found = findings(rooted("com.acme"), source);
 
-        assertEquals(List.of(9), lines(rooted("com.acme"), source));
-        assertEquals(List.of(),
-                     lines(rooted("com.acme"),
-                           source.replace("    static Orders orders(",
-                                          "    @SuppressWarnings(\"JBCT-IO-01\")\n    static Orders orders(")));
+        assertEquals(List.of(9), found.stream().map(Diagnostic::line).toList());
+        assertEquals(DiagnosticSeverity.WARNING, found.getFirst().severity());
+        assertTrue(found.getFirst().message().contains("@OrdersDb declared outside this run, not checked"),
+                   found.getFirst().message());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SqlConnector db", "@Deprecated SqlConnector db", "@SuppressWarnings(\"unused\") SqlConnector db"})
+    void sliceFactoryResourceParameter_withNoPossibleQualifier_isAnError(String parameter) {
+        var found = findings(rooted("com.acme"), SLICE.formatted(parameter, "return id -> id;"));
+
+        assertEquals(List.of(9), found.stream().map(Diagnostic::line).toList());
+        assertEquals(DiagnosticSeverity.ERROR, found.getFirst().severity());
     }
 
     @Test

@@ -179,6 +179,24 @@ class RunFactsTest {
         assertEquals(List.of(), found);
     }
 
+    /// The run sees this annotation and that it is no qualifier, so the parameter is an ordinary I/O reference.
+    @Test
+    void run_annotationDeclaredInAnotherFileWithoutTheMarker_isAnError() throws IOException {
+        var module = module("plain", ROOTED);
+
+        source(module, "main", "com.example.db", "OrdersDb.java", "package com.example.db;\npublic @interface OrdersDb {}\n");
+        source(module, "main", "com.example.orders", "Orders.java", QUALIFIED_SLICE);
+
+        var found = probed(plan(module), new Probe(), StructureRules.ALL).findings()
+                                                                         .stream()
+                                                                         .filter(finding -> finding.ruleId()
+                                                                                                   .equals("JBCT-IO-01"))
+                                                                         .map(finding -> finding.line() + " " + finding.severity())
+                                                                         .toList();
+
+        assertEquals(List.of("8 ERROR"), found);
+    }
+
     /// I4: every row of the registry prints its line, in registry order, whatever it judged.
     @Test
     void everyRegistryRow_printsItsLine_inRegistryOrder() throws IOException {
