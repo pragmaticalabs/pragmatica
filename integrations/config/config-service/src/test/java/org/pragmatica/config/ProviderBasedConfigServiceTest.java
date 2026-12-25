@@ -15,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.config.ProviderBasedConfigService.providerBasedConfigService;
 import static org.pragmatica.config.ProviderBasedConfigService.toSnakeCase;
 
@@ -29,6 +30,9 @@ class ProviderBasedConfigServiceTest {
     // --- Test records ---
 
     record SimpleConfig(String name, int port, boolean enabled) {}
+
+    @StrictKeys(foreignKeys = "health")
+    record ForeignKeyConfig(String name) {}
 
     record TimeoutConfig(Duration connectionTimeout, Duration idleTimeout) {}
 
@@ -156,6 +160,15 @@ class ProviderBasedConfigServiceTest {
             assertThat(config.name()).isEqualTo("myapp");
             assertThat(config.port()).isEqualTo(8080);
             assertThat(config.enabled()).isTrue();
+        }
+
+        @Test
+        void config_strictRecord_acceptsForeignKey_refusesItsMisspelling() {
+            assertThat(serviceFrom(Map.of("test.name", "myapp", "test.health", "warn")).config("test", ForeignKeyConfig.class)
+                                                                                       .isSuccess()).isTrue();
+            serviceFrom(Map.of("test.name", "myapp", "test.healht", "warn")).config("test", ForeignKeyConfig.class)
+                                                                            .onSuccess(_ -> fail("healht must be refused"))
+                                                                            .onFailure(cause -> assertThat(cause).isInstanceOf(ConfigError.UnknownKey.class));
         }
     }
 
