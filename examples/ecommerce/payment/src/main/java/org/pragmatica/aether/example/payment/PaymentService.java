@@ -231,8 +231,101 @@ public interface PaymentService {
         SELECT transaction_id, order_id, customer_id, amount_cents, currency, card_type, masked_card, status
         FROM transactions WHERE transaction_id = ?""";
 
-    static PaymentService paymentService(@Sql SqlConnector db) {
-        record paymentService(SqlConnector db, Random random) implements PaymentService {
+    @FunctionalInterface
+    interface LoadTransaction {
+        Promise<Option<PaymentResult>> byId(String transactionId);
+
+        static LoadTransaction loadTransaction(@Sql SqlConnector db) {
+            return transactionId -> db.queryOptional(SELECT_TRANSACTION, LoadTransaction::mapTransaction, transactionId);
+        }
+
+        private static Result<PaymentResult> mapTransaction(RowMapper.RowAccessor row) {
+            return Result.all(row.getString("transaction_id"),
+                              row.getString("order_id"),
+                              row.getInt("amount_cents"),
+                              row.getString("currency"),
+                              row.getString("card_type"),
+                              row.getString("masked_card"),
+                              row.getString("status"))
+                         .flatMap(LoadTransaction::buildPaymentResult);
+        }
+
+        private static Result<PaymentResult> buildPaymentResult(String txnId,
+                                                                String orderId,
+                                                                int amountCents,
+                                                                String currency,
+                                                                String cardType,
+                                                                String maskedCard,
+                                                                String status) {
+            return Result.all(OrderId.orderId(orderId),
+                              Money.money(BigDecimal.valueOf(amountCents, 2),
+                                          Currency.getInstance(currency)))
+                         .map((oid, amount) -> new PaymentResult(txnId,
+                                                                 oid,
+                                                                 amount,
+                                                                 cardType,
+                                                                 maskedCard,
+                                                                 Instant.now(),
+                                                                 PaymentResult.PaymentStatus.valueOf(status)));
+        }
+    }
+
+    @FunctionalInterface
+    interface PersistTransaction {
+        Promise<PaymentResult> persist(PaymentResult result);
+
+        static PersistTransaction persistTransaction(@Sql SqlConnector db) {
+            return result -> insert(db, result);
+        }
+
+        private static Promise<PaymentResult> insert(SqlConnector db, PaymentResult result) {
+            var amountCents = result.amount().amount().movePointRight(2).intValue();
+
+            return db.update(INSERT_TRANSACTION,
+                             result.transactionId(),
+                             result.orderId().value(),
+                             "",
+                             amountCents,
+                             result.amount().currency().getCurrencyCode(),
+                             result.cardType(),
+                             result.maskedCard(),
+                             result.status().name())
+                     .map(_ -> result);
+        }
+    }
+
+    @FunctionalInterface
+    interface PersistRefund {
+        Promise<RefundResult> persist(String originalTransactionId, Money refundAmount);
+
+        static PersistRefund persistRefund(@Sql SqlConnector db) {
+            return (originalTransactionId, refundAmount) -> insert(db, originalTransactionId, refundAmount);
+        }
+
+        private static Promise<RefundResult> insert(SqlConnector db, String originalTransactionId, Money refundAmount) {
+            var refund = RefundResult.refundResult(originalTransactionId, refundAmount);
+            var amountCents = refundAmount.amount().movePointRight(2).intValue();
+
+            return db.update(INSERT_TRANSACTION,
+                             refund.refundId(),
+                             "",
+                             "",
+                             amountCents,
+                             refundAmount.currency().getCurrencyCode(),
+                             "REFUND",
+                             "",
+                             "REFUNDED")
+                     .map(_ -> refund);
+        }
+    }
+
+    static PaymentService paymentService(LoadTransaction loadTransaction,
+                                         PersistTransaction persistTransaction,
+                                         PersistRefund persistRefund) {
+        record paymentService(LoadTransaction loadTransaction,
+                              PersistTransaction persistTransaction,
+                              PersistRefund persistRefund,
+                              Random random) implements PaymentService {
             private static final double DECLINE_RATE = 0.05;
             private static final long FRAUD_CHECK_DELAY_MS = 100;
 
@@ -240,49 +333,17 @@ public interface PaymentService {
             public Promise<PaymentResult> processPayment(ProcessPaymentRequest request) {
                 return simulateFraudCheck().flatMap(_ -> validatePaymentAmount(request.amount()))
                                          .flatMap(_ -> simulateAuthorization(request))
-                                         .flatMap(this::persistTransaction);
+                                         .flatMap(persistTransaction::persist);
             }
 
             @Override
             public Promise<RefundResult> processRefund(RefundRequest request) {
-                return db.queryOptional(SELECT_TRANSACTION,
-                                        paymentService::mapTransaction,
-                                        request.transactionId())
-                         .flatMap(opt -> opt.toResult(new PaymentError.TransactionNotFound(request.transactionId()))
-                                            .async())
-                         .flatMap(original -> validateRefundAmount(request, original).async())
-                         .flatMap(refundAmount -> persistRefund(request.transactionId(),
-                                                                refundAmount));
-            }
-
-            private static Result<PaymentResult> mapTransaction(RowMapper.RowAccessor row) {
-                return Result.all(row.getString("transaction_id"),
-                                  row.getString("order_id"),
-                                  row.getInt("amount_cents"),
-                                  row.getString("currency"),
-                                  row.getString("card_type"),
-                                  row.getString("masked_card"),
-                                  row.getString("status"))
-                             .flatMap(paymentService::buildPaymentResult);
-            }
-
-            private static Result<PaymentResult> buildPaymentResult(String txnId,
-                                                                    String orderId,
-                                                                    int amountCents,
-                                                                    String currency,
-                                                                    String cardType,
-                                                                    String maskedCard,
-                                                                    String status) {
-                return Result.all(OrderId.orderId(orderId),
-                                  Money.money(BigDecimal.valueOf(amountCents, 2),
-                                              Currency.getInstance(currency)))
-                             .map((oid, amount) -> new PaymentResult(txnId,
-                                                                     oid,
-                                                                     amount,
-                                                                     cardType,
-                                                                     maskedCard,
-                                                                     Instant.now(),
-                                                                     PaymentResult.PaymentStatus.valueOf(status)));
+                return loadTransaction.byId(request.transactionId())
+                                      .flatMap(opt -> opt.toResult(new PaymentError.TransactionNotFound(request.transactionId()))
+                                                         .async())
+                                      .flatMap(original -> validateRefundAmount(request, original).async())
+                                      .flatMap(refundAmount -> persistRefund.persist(request.transactionId(),
+                                                                                     refundAmount));
             }
 
             private Result<Money> validateRefundAmount(RefundRequest request, PaymentResult original) {
@@ -349,39 +410,8 @@ public interface PaymentService {
                                                                 request.paymentMethod())
                                                     .capture());
             }
-
-            private Promise<PaymentResult> persistTransaction(PaymentResult result) {
-                var amountCents = result.amount().amount().movePointRight(2).intValue();
-
-                return db.update(INSERT_TRANSACTION,
-                                 result.transactionId(),
-                                 result.orderId().value(),
-                                 "",
-                                 amountCents,
-                                 result.amount().currency().getCurrencyCode(),
-                                 result.cardType(),
-                                 result.maskedCard(),
-                                 result.status().name())
-                         .map(_ -> result);
-            }
-
-            private Promise<RefundResult> persistRefund(String originalTransactionId, Money refundAmount) {
-                var refund = RefundResult.refundResult(originalTransactionId, refundAmount);
-                var amountCents = refundAmount.amount().movePointRight(2).intValue();
-
-                return db.update(INSERT_TRANSACTION,
-                                 refund.refundId(),
-                                 "",
-                                 "",
-                                 amountCents,
-                                 refundAmount.currency().getCurrencyCode(),
-                                 "REFUND",
-                                 "",
-                                 "REFUNDED")
-                         .map(_ -> refund);
-            }
         }
 
-        return new paymentService(db, new Random());
+        return new paymentService(loadTransaction, persistTransaction, persistRefund, new Random());
     }
 }

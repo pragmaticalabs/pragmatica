@@ -125,8 +125,8 @@ public interface UrlShortener {
 
         static ShortCodes shortCodes() {
             return url -> getSha256Digest().map(digest -> digest.digest(url.getBytes(StandardCharsets.UTF_8)))
-                             .map(ShortCodes::formatHashBytes)
-                             .map(ShortCodes::sevenBytesToBase62);
+                                         .map(ShortCodes::formatHashBytes)
+                                         .map(ShortCodes::sevenBytesToBase62);
         }
 
         private static String sevenBytesToBase62(String hexHash) {
@@ -167,9 +167,7 @@ public interface UrlShortener {
     static UrlShortener urlShortener(UrlPersistence persistence,
                                      @ClickEventPublisher Publisher<ClickEvent> clickPublisher,
                                      ShortCodes shortCodes) {
-        record urlShortener(UrlPersistence persistence,
-                            Publisher<ClickEvent> clickPublisher,
-                            ShortCodes shortCodes) implements UrlShortener {
+        record urlShortener(UrlPersistence persistence, Publisher<ClickEvent> clickPublisher, ShortCodes shortCodes) implements UrlShortener {
             @Override
             public Promise<ShortenResponse> shorten(ShortenRequest request) {
                 var url = request.url();
@@ -196,8 +194,9 @@ public interface UrlShortener {
             }
 
             private Promise<ShortenResponse> createNewShortUrl(String url) {
-                return shortCodes.shortCode(url).async()
-                                       .flatMap(shortCode -> insertNewUrl(url, shortCode));
+                return shortCodes.shortCode(url)
+                                 .async()
+                                 .flatMap(shortCode -> insertNewUrl(url, shortCode));
             }
 
             private Promise<ShortenResponse> insertNewUrl(String url, String shortCode) {
