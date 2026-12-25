@@ -102,6 +102,26 @@ class AetherKeyWriteRuleTest {
         softly.assertAll();
     }
 
+    /// #4546: a value of a type the table does not name is not stored, so no write escapes the rule stated for its key.
+    @Test
+    void plainPut_ofAValueTheTableDoesNotName_isRefused() {
+        var softly = new SoftAssertions();
+
+        keyTypes().forEach(keyType -> putForeign(softly, keyType));
+        softly.assertAll();
+    }
+
+    private void putForeign(SoftAssertions softly, Class<? extends AetherKey> keyType) {
+        var key = guarded(mock(keyType));
+        var store = store();
+        AetherValue foreign = mock(AetherValue.class);
+
+        put(store, key, foreign);
+        softly.assertThat(store.get(key).isEmpty())
+              .as("foreign value stored under %s", keyType.getSimpleName())
+              .isTrue();
+    }
+
     private void putTwice(SoftAssertions softly, Class<? extends AetherKey> keyType) {
         var key = guarded(mock(keyType));
         var rule = AetherKeyWriteRule.writeRuleOf(key);
