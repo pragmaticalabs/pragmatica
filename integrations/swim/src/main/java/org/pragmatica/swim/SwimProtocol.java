@@ -916,11 +916,12 @@ public final class SwimProtocol implements SwimMessageHandler {
     }
 
     /// #4713: ping `peer` once if it is held FAULTY. Probe selection skips FAULTY peers ([#isProbable]), so two nodes
-    /// that hold each other FAULTY would otherwise meet again only through the residency sweep ([#cleanupFaultyMembers]).
+    /// that hold each other FAULTY do not meet again by themselves unless a third node relays (#4643): the residency sweep
+    /// ([#cleanupFaultyMembers]) only forgets the peer, and a later seed or ANNOUNCE has to bring it back.
     /// Called per event, never per round: this node's own isolation ended ([#clearIsolationOnReconnect]) or the link to
     /// `peer` came up ([#applyReachableHint]). So a peer that is really gone costs one Ping per event. Nothing is
-    /// re-admitted here: the peer comes back by its own higher incarnation. A lost Ping is not repeated; the sweep stays
-    /// the fallback.
+    /// re-admitted here: the peer comes back by its own higher incarnation. A lost Ping is not repeated before
+    /// the next event.
     private void probeFaultyPeer(NodeId peer) {
         requireConfined("probeFaultyPeer");
         if (isStopped()) {
@@ -1286,7 +1287,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// notice answers is always present, whatever the gossip buffer holds. No pending probe is registered (D4): a lost isolation ping is the expected outcome while isolated, so its
     /// timeout must neither raise the LHM score nor send PingReqs nor suspect the peer. The same holds for the ping of a
     /// FAULTY peer after a heal ([#probeFaultyPeer]). Design-out: the send failure is absorbed at debug level because the
-    /// next isolated round retries another peer, and after a heal the sweep of FAULTY members is the fallback.
+    /// next isolated round retries another peer, and after a heal the next event does.
     private void sendFaultyPing(SwimMember target) {
         requireConfined("sendFaultyPing");
         var ping = Ping.ping(selfId, sequenceCounter.incrementAndGet(), ackPiggyback());
