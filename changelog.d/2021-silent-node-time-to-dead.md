@@ -1,0 +1,2 @@
+### Changed (2026-12-25 — #2021: time for a silent but connected node to be declared Dead is documented)
+- **The time differs per observer and is now stated from the settings**, with measured values and their conditions, in `aether/docs/reference/timeout-configuration.md`; the sentences claiming 1-2 s detection are corrected. No product behaviour change. [verified: aether/ember/src/test/java/org/pragmatica/aether/ember/SilentNodeTimeToDeadTest.java]
