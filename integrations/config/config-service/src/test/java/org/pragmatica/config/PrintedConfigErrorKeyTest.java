@@ -40,6 +40,25 @@ class PrintedConfigErrorKeyTest {
             .contains("prot (did you mean 'port'?)");
     }
 
+    @Test
+    void suggestionsForUnknownKeys_areHeldUnderThePrintedKey() {
+        var one = ConfigError.unknownKey("app-http.api-keys", List.of(SEGMENT), Map.of(SEGMENT, "port"));
+
+        assertThat(one.toString()).doesNotContain(SEGMENT);
+        assertThat(one.message()).contains("<redacted> (did you mean 'port'?)");
+    }
+
+    /// Two masked keys print the same, so neither suggestion can be attributed to one of them.
+    @Test
+    void suggestionsForSeveralMaskedKeys_areLeftOut() {
+        var several = ConfigError.unknownKey("app-http.api-keys",
+                                             List.of(SEGMENT + "-1", SEGMENT + "-2"),
+                                             Map.of(SEGMENT + "-1", "port", SEGMENT + "-2", "host"));
+
+        assertThat(several.toString()).doesNotContain(SEGMENT);
+        assertThat(several.message()).endsWith("<redacted>, <redacted>");
+    }
+
     private static List<ConfigError> errorsNaming(String key) {
         return Stream.<ConfigError> of(ConfigError.sectionNotFound(key),
                                        ConfigError.missingField(key, "Owner.field"),

@@ -95,7 +95,8 @@ class RefusalWithoutContentTest {
 
     @Test
     void everySpellingOfTheKeySection_masksTheSegmentAfterIt() {
-        for (var section : List.of("app-http.api_keys.", "app-http.api-key.", "app-http.api_key.", "app-http.api-keys.")) {
+        for (var section : List.of("app-http.api_keys.", "app-http.api-key.", "app-http.api_key.", "app-http.api-keys.", "app-http.apikeys.", "app-http.apiKeys.", "app-http.apikey.")) {
+            assertThat(PrintedKey.holdsSecretNames(section.substring(0, section.length() - 1))).isTrue();
             assertThat(PrintedKey.printedKey(section + MARKER)).isEqualTo(section + "<redacted>");
             assertThat(refusal("[" + section + "MARK7]\na = 1\n[" + section + "MARK7]\n")).contains(section).doesNotContain(MARKER);
         }
