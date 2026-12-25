@@ -15,9 +15,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiConsumer;
 import java.util.stream.IntStream;
 
-import org.awaitility.Awaitility;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.api.routes.ManagementRouter;
 import org.pragmatica.aether.api.routes.NodeLifecycleRoutes;
 import org.pragmatica.aether.config.ApiKeyEntry;
@@ -70,6 +67,10 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
+import org.awaitility.Awaitility;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -77,6 +78,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+
 
 /// #4679: a management handler runs only for a path [ManagementRoute#match] accepts, or one under `/repository` that the
 /// Maven handler serves. A request whose path matches no route used to run the handler of a parent route. Every test drives
@@ -86,16 +88,22 @@ class ManagementRouteExactDispatchTest {
     private static final String REPOSITORY = "/repository";
     private static final String UNKNOWN_CHILD = "/zz-unknown";
     private static final String CONFIG_CHILD = ManagementRoute.CLUSTER_CONFIG_APPLY.prefix() + UNKNOWN_CHILD;
-
     private static final String ADMIN_KEY = "admin-key-4679";
     private static final String OPERATOR_KEY = "operator-key-4679";
     private static final String VIEWER_KEY = "viewer-key-4679";
+
     private static final Map<String, ApiKeyEntry> KEYS = Map.of(ADMIN_KEY,
-                                                                ApiKeyEntry.apiKeyEntry("admin", Set.of("service"), "ADMIN"),
+                                                                ApiKeyEntry.apiKeyEntry("admin",
+                                                                                        Set.of("service"),
+                                                                                        "ADMIN"),
                                                                 OPERATOR_KEY,
-                                                                ApiKeyEntry.apiKeyEntry("operator", Set.of("service"), "OPERATOR"),
+                                                                ApiKeyEntry.apiKeyEntry("operator",
+                                                                                        Set.of("service"),
+                                                                                        "OPERATOR"),
                                                                 VIEWER_KEY,
-                                                                ApiKeyEntry.apiKeyEntry("viewer", Set.of("service"), "VIEWER"));
+                                                                ApiKeyEntry.apiKeyEntry("viewer",
+                                                                                        Set.of("service"),
+                                                                                        "VIEWER"));
 
     private static final String STORED_TOML = """
         config_version = "1.0.0"
@@ -126,6 +134,7 @@ class ManagementRouteExactDispatchTest {
     private final TestKVStore store = new TestKVStore();
     private final ManageableNode node = mock(ManageableNode.class);
     private final MavenProtocolHandler maven = mock(MavenProtocolHandler.class);
+
     private final StreamPartitionManager partitionManager = StreamPartitionManager.streamPartitionManager(64 * 1024 * 1024);
 
     @AfterEach
@@ -137,13 +146,15 @@ class ManagementRouteExactDispatchTest {
     void unknownChildOfTheConfigRoute_isNotFound_andStoresNothing() {
         store.storage.put(ClusterConfigKey.CURRENT, committedConfig(7));
         var body = JsonMapper.defaultJsonMapper()
-                             .writeAsString(Map.of("tomlContent", STORED_TOML.replace("count = 2", "count = 4"), "expectedVersion", 7))
+                             .writeAsString(Map.of("tomlContent",
+                                                   STORED_TOML.replace("count = 2", "count = 4"),
+                                                   "expectedVersion",
+                                                   7))
                              .unwrap();
-
         var writer = send(server(), HttpMethod.POST, CONFIG_CHILD, Option.some(ADMIN_KEY), body);
 
-        assertThat(writer.status()).isEqualTo(HttpStatus.NOT_FOUND);
         assertThat(((ClusterConfigValue) store.storage.get(ClusterConfigKey.CURRENT)).configVersion()).isEqualTo(7L);
+        assertThat(writer.status()).isEqualTo(HttpStatus.NOT_FOUND);
         verify(node, never()).apply(any());
     }
 
@@ -156,14 +167,16 @@ class ManagementRouteExactDispatchTest {
         for (var route : ManagementRoute.values()) {
             var child = route.prefix() + UNKNOWN_CHILD;
 
-            if (route.paramCount() != 0
-                || route.prefix().startsWith(REPOSITORY)
-                || ManagementRoute.match(route.method(), child).isSuccess()) {
+            if (route.paramCount() != 0 || route.prefix().startsWith(REPOSITORY) || ManagementRoute.match(route.method(),
+                                                                                                          child)
+                                                                                                   .isSuccess()) {
                 continue;
             }
 
             examined++;
-            var expected = knownToAnyMethod(child) ? HttpStatus.METHOD_NOT_ALLOWED : HttpStatus.NOT_FOUND;
+            var expected = knownToAnyMethod(child)
+                           ? HttpStatus.METHOD_NOT_ALLOWED
+                           : HttpStatus.NOT_FOUND;
             var actual = statusOf(server, route.method(), child);
 
             if (!actual.equals(expected.toString())) {
@@ -179,6 +192,7 @@ class ManagementRouteExactDispatchTest {
     @Test
     void everyRegisteredRoute_isMatchedUnderItsOwnName() {
         var sources = new ArrayList<RouteSource>();
+
         server(captured -> {
             sources.addAll(Arrays.asList(captured));
 
@@ -189,19 +203,23 @@ class ManagementRouteExactDispatchTest {
 
         for (var route : routes) {
             var declared = Arrays.stream(ManagementRoute.values())
-                                 .filter(candidate -> candidate.name().equals(route.name()))
+                                 .filter(candidate -> candidate.name()
+                                                               .equals(route.name()))
                                  .findFirst();
 
             if (declared.isEmpty() || declared.get().method() != route.method()) {
-                mismatches.add(route.method() + " " + route.path() + " name='" + route.name() + "' has no ManagementRoute entry");
-
+                mismatches.add(route.method()
+                              + " " + route.path()
+                              + " name='" + route.name()
+                              + "' has no ManagementRoute entry");
                 continue;
             }
 
             var path = declared.get().assemble(placeholders(declared.get().paramCount())).unwrap();
 
             for (var requested : List.of(path, path + "/")) {
-                var matched = ManagementRoute.match(route.method(), requested).map(found -> found.route().name());
+                var matched = ManagementRoute.match(route.method(), requested).map(found -> found.route()
+                                                                                                 .name());
 
                 if (!matched.map(route.name()::equals).or(false)) {
                     mismatches.add(route.name() + ": " + requested + " does not match back to it");
@@ -218,18 +236,21 @@ class ManagementRouteExactDispatchTest {
         var router = new ArrayList<ManagementRouter>();
         var server = server(sources -> ManagementRouter.managementRouter(sources).onSuccess(router::add));
         var unregistered = Arrays.stream(ManagementRoute.values())
-                                 .filter(route -> router.getFirst().registered(route.name()).isEmpty())
+                                 .filter(route -> router.getFirst()
+                                                        .registered(route.name())
+                                                        .isEmpty())
                                  .toList();
 
-        assertThat(unregistered).isNotEmpty()
-                                .allSatisfy(route -> assertThat(route.prefix()).startsWith(REPOSITORY));
-
+        assertThat(unregistered).isNotEmpty().allSatisfy(route -> assertThat(route.prefix()).startsWith(REPOSITORY));
         for (var route : unregistered) {
             var path = route.assemble(placeholders(route.paramCount())).unwrap();
             var writer = send(server, route.method(), path, Option.some(ADMIN_KEY), "");
 
             Awaitility.await().until(() -> !writer.statuses.isEmpty());
-            assertThat(writer.status()).as("%s %s", route.method(), path).isNotIn(HttpStatus.NOT_FOUND, HttpStatus.METHOD_NOT_ALLOWED);
+            assertThat(writer.status()).as("%s %s",
+                                           route.method(),
+                                           path)
+                      .isNotIn(HttpStatus.NOT_FOUND, HttpStatus.METHOD_NOT_ALLOWED);
         }
     }
 
@@ -250,10 +271,8 @@ class ManagementRouteExactDispatchTest {
         var server = server();
 
         assertThat(ManagementRoute.match(HttpMethod.GET, path).isFailure()).isTrue();
-        assertThat(ManagementServerImpl.resolvePermission("GET", path))
-            .isEqualTo(ManagementRoutePermissions.permissionFor(ManagementRoute.ARTIFACT_GET));
+        assertThat(ManagementServerImpl.resolvePermission("GET", path)).isEqualTo(ManagementRoutePermissions.permissionFor(ManagementRoute.ARTIFACT_GET));
         assertThat(statusOf(server, HttpMethod.GET, path, Option.none())).isEqualTo(HttpStatus.UNAUTHORIZED.toString());
-
         var writer = send(server, HttpMethod.GET, path, Option.some(VIEWER_KEY), "");
 
         Awaitility.await().until(() -> !writer.statuses.isEmpty());
@@ -266,7 +285,9 @@ class ManagementRouteExactDispatchTest {
     }
 
     private static List<String> placeholders(int count) {
-        return IntStream.range(0, count).mapToObj(i -> "v" + i).toList();
+        return IntStream.range(0, count)
+                        .mapToObj(i -> "v" + i)
+                        .toList();
     }
 
     private String statusOf(ManagementServerImpl server, HttpMethod method, String path) {
@@ -278,9 +299,13 @@ class ManagementRouteExactDispatchTest {
         try {
             var writer = send(server, method, path, key, "");
 
-            return writer.statuses.isEmpty() ? "nothing yet" : writer.status().toString();
+            return writer.statuses.isEmpty()
+                   ? "nothing yet"
+                   : writer.status()
+                           .toString();
         } catch (RuntimeException failure) {
-            return "a thrown " + failure.getClass().getSimpleName();
+            return "a thrown " + failure.getClass()
+                                        .getSimpleName();
         }
     }
 
@@ -323,7 +348,6 @@ class ManagementRouteExactDispatchTest {
                                                                                    SELF,
                                                                                    (_, _) -> Option.none(),
                                                                                    StreamReadForwardMetrics.NOOP));
-
         when(appHttpServer.httpRoutePublisher()).thenReturn(Option.none());
         when(node.self()).thenReturn(SELF);
         when(node.isLeader()).thenReturn(true);
@@ -338,13 +362,11 @@ class ManagementRouteExactDispatchTest {
         when(node.kvStore()).thenReturn(store);
         when(node.apply(any())).thenAnswer(call -> applied(call.getArgument(0)));
         when(node.mavenProtocolHandler()).thenReturn(maven);
-
         var ok = Promise.success(new MavenResponse(200, "text/plain", "ok".getBytes(StandardCharsets.UTF_8)));
 
         when(maven.handleGet(anyString())).thenReturn(ok);
         when(maven.handlePut(anyString(), any())).thenReturn(ok);
         when(maven.handleDelete(anyString())).thenReturn(ok);
-
         var server = new ManagementServerImpl(0,
                                               () -> node,
                                               mock(EntityCheckpointDriver.class),
@@ -381,7 +403,8 @@ class ManagementRouteExactDispatchTest {
         var transaction = (KVCommand.LeaderTransaction<?, ?>) commands.getFirst();
         var mutation = transaction.mutations().getFirst();
 
-        store.storage.put((AetherKey) mutation.key(), (AetherValue) mutation.replacement().unwrap());
+        store.storage.put((AetherKey) mutation.key(),
+                          (AetherValue) mutation.replacement().unwrap());
 
         return Promise.success(List.of(new KVCommand.TransactionResult(transaction.transactionId(), true)));
     }
@@ -399,7 +422,9 @@ class ManagementRouteExactDispatchTest {
                 return Option.some(type.cast(new LeaderValue(SELF, 1)));
             }
 
-            return Option.option(storage.get(key)).filter(type::isInstance).map(type::cast);
+            return Option.option(storage.get(key))
+                         .filter(type::isInstance)
+                         .map(type::cast);
         }
 
         @Override
