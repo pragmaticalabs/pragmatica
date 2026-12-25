@@ -132,7 +132,7 @@ class SchemaOrchestratorRetrySingleFlightTest {
 
             var orchestrator = orchestrator();
 
-            // Attempt 1 fails (transient) — schedules a real backoff timer ~15s out and leaves status PENDING.
+            // Attempt 1 fails (transient) — schedules a backoff timer ~15s out and leaves status PENDING.
             orchestrator.migrateIfNeeded(DATASOURCE)
                         .await()
                         .onSuccess(_ -> Assertions.fail("Expected attempt 1 to fail (fake datasource is unreachable)"))

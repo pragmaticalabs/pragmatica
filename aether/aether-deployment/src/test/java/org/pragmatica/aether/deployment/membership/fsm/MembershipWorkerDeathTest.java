@@ -5,7 +5,9 @@
 package org.pragmatica.aether.deployment.membership.fsm;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 import org.pragmatica.consensus.NodeId;
@@ -92,7 +94,9 @@ class MembershipWorkerDeathTest {
         var id = new NodeId("worker-seam");
 
         membership.onMembershipDelta(edges::add);
-        membership.onConfirmedDeparture(_ -> seenByFanOut.add(state(membership, id) + " removed=" + removedEmitted(edges)));
+        membership.onConfirmedDeparture(_ -> seenByFanOut.add(CompletableFuture.supplyAsync(() -> state(membership, id))
+                                                                                .orTimeout(5, TimeUnit.SECONDS)
+                                                                                .join() + " removed=" + removedEmitted(edges)));
         membership.onWorkerAdmissionHealthy(id, 1, worker());
         membership.onSwimFaulty(id, 1);
 
@@ -440,7 +444,6 @@ class MembershipWorkerDeathTest {
                                                      timeSpan(BACKSTOP_MS).millis(),
                                                      timeSpan(BACKSTOP_MS).millis(),
                                                      timeSpan(BACKSTOP_MS).millis());
-        membership.setMonotonicClock(Time::nanos);
         var id = new NodeId("w-wall-step");
         var governor = new NodeId("governor");
 
