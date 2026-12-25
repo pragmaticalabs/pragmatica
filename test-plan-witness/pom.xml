@@ -57,5 +57,11 @@
             <artifactId>junit-platform-launcher</artifactId>
             <scope>provided</scope>
         </dependency>
+        <!-- AwaitFirstLook (#3954) sets Awaitility's defaults where a module's tests have it; provided, so no module gets it from here. -->
+        <dependency>
+            <groupId>org.awaitility</groupId>
+            <artifactId>awaitility</artifactId>
+            <scope>provided</scope>
+        </dependency>
     </dependencies>
 </project>

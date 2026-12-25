@@ -66,6 +66,7 @@ final class ClusterRig implements AutoCloseable {
     final Set<String> stepThreads = Collections.synchronizedSet(new java.util.HashSet<>());
     final AtomicInteger snapshots = new AtomicInteger();
     final ClusterFsmInterpreter interpreter;
+    private static final int SETTLE_ROUNDS = 100;
     private final AtomicInteger barrier = new AtomicInteger();
     private volatile java.util.concurrent.CountDownLatch gate = new java.util.concurrent.CountDownLatch(0);
     private volatile String gatedInput = "";
@@ -329,14 +330,25 @@ final class ClusterRig implements AutoCloseable {
     }
 
     ClusterRig settle() {
+        // A step may enqueue a follow-up behind a barrier already queued, so one barrier does not prove the mailbox idle.
+        for (var round = 0; round < SETTLE_ROUNDS; round++) {
+            passBarrier();
+
+            if (interpreter.mailboxDepth() == 0) {
+                return this;
+            }
+        }
+
+        throw new AssertionError("the mailbox did not go idle after " + SETTLE_ROUNDS + " barriers");
+    }
+
+    private void passBarrier() {
         var mark = barrier.incrementAndGet();
         var before = countOf("ProcessKnown");
 
         // An inert input: an unknown node's token 0 is what the admission already holds for it, so it changes no row and no clock.
         interpreter.deliver(new ClusterInput.ProcessKnown(NodeId.nodeId("barrier-" + mark).unwrap(), 0L));
         await().atMost(Duration.ofSeconds(10)).until(() -> countOf("ProcessKnown") > before);
-
-        return this;
     }
 
     long countOf(String input) {
