@@ -221,10 +221,7 @@ public sealed interface JsonError extends Cause {
     }
 
     private static String fieldPath(JacksonException failure) {
-        var path = failure.getPath()
-                          .stream()
-                          .map(JsonError::pathSegment)
-                          .collect(Collectors.joining());
+        var path = failure.getPath().stream().map(JsonError::pathSegment).collect(Collectors.joining());
 
         return path.startsWith(".")
                ? path.substring(1)
