@@ -515,6 +515,32 @@ class NodeFsmChainTest {
             assertThat(h.effectsOf(NodeFsmEffect.Submit.class)).isEmpty();
         }
 
+        /// #4509. Red when: a cleanup leaves no line that names the node and the artifact, or a removal with nothing to clean up writes one.
+        @Test
+        @DisplayName("NT-65 a forced cleanup is logged with the node and the artifact")
+        void nt65_forcedCleanup_isLogged() {
+            var h = new NodeHarness();
+
+            h.establish().permit(ARTIFACT).goal(ARTIFACT, SliceGoal.LOADED, G1);
+            h.clearEffects().removeGoal(ARTIFACT);
+
+            assertThat(infoLines(h)).singleElement()
+                                    .asString()
+                                    .contains("FORCED_CLEANUP", ARTIFACT.asString(), NodeHarness.SELF.id());
+
+            h.clearEffects().removeGoal(ARTIFACT);
+
+            assertThat(infoLines(h)).as("nothing was loaded").isEmpty();
+        }
+
+        private static List<String> infoLines(NodeHarness h) {
+            return h.effectsOf(NodeFsmEffect.Log.class)
+                    .stream()
+                    .filter(line -> line.level() == NodeFsmEffect.Level.INFO)
+                    .map(NodeFsmEffect.Log::message)
+                    .toList();
+        }
+
         /// Red when: the committed LOADED row of the removed goal counts as the slice being there, so the new goal starts no chain.
         @Test
         @DisplayName("NT-65 a goal set again after its removal loads the slice again")
@@ -538,6 +564,31 @@ class NodeFsmChainTest {
 
             assertThat(h.slicesInStore).contains(ARTIFACT);
             assertThat(h.model.isLoaded(ARTIFACT)).isTrue();
+            assertThat(stateOf(h)).isEqualTo(SliceObservedState.ACTIVE);
+        }
+
+        /// #4509: the leader adopts the row a departure left, so the goal comes back at the generation the row already names and nothing in it
+        /// says that the slice must be loaded again.
+        /// Red when: the goal is answered as settled by the ACTIVE row of a slice that is gone.
+        @Test
+        @DisplayName("NT-65 an ACTIVE goal adopted at the row's own generation after a removal loads and activates")
+        void nt65_activeGoalAdoptedAtTheRowsGeneration_loadsAndActivates() {
+            var h = new NodeHarness();
+
+            h.establish().permit(ARTIFACT).goal(ARTIFACT, SliceGoal.ACTIVE, G1).removeGoal(ARTIFACT);
+
+            assertThat(stateOf(h)).as("precondition: the row stays ACTIVE").isEqualTo(SliceObservedState.ACTIVE);
+            assertThat(h.slicesInStore).as("precondition: nothing is loaded").doesNotContain(ARTIFACT);
+
+            h.clearEffects().goal(ARTIFACT, SliceGoal.ACTIVE, G1);
+
+            assertThat(h.localSteps()).contains(LocalStep.LOAD, LocalStep.PUBLISH_ROUTES);
+            assertThat(h.writtenStates()).containsExactly(SliceObservedState.LOADING,
+                                                          SliceObservedState.LOADED,
+                                                          SliceObservedState.ACTIVATING,
+                                                          SliceObservedState.ACTIVE);
+            assertThat(h.slicesInStore).contains(ARTIFACT);
+            assertThat(h.record(ARTIFACT).serving()).isTrue();
             assertThat(stateOf(h)).isEqualTo(SliceObservedState.ACTIVE);
         }
 

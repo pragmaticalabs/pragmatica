@@ -6,10 +6,10 @@ package org.pragmatica.aether.cli.cluster;
 import java.util.List;
 import java.util.concurrent.Callable;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.cli.DestructiveAction;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormatter;
-import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
 
@@ -29,7 +29,6 @@ import static org.pragmatica.aether.management.route.ManagementRoute.NODE_LIFECY
 class ClusterDrainCommand implements Callable<Integer> {
     private static final int POLL_INTERVAL_MS = 2000;
     private static final int DEFAULT_TIMEOUT_SECONDS = 120;
-    private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
 
     @Parameters(index = "0", description = "Node ID to drain")
     private String nodeId;
@@ -67,7 +66,7 @@ class ClusterDrainCommand implements Callable<Integer> {
                                                                  List.of(nodeId),
                                                                  ClusterHttpClient.forceQuery(overrideFloor),
                                                                  "{}"))
-                            .flatMap(MAPPER::readTree)
+                            .flatMap(CliJson.mapper()::readTree)
                             .fold(this::onDrainFailed, this::onDrainInitiated);
     }
 
@@ -153,7 +152,7 @@ class ClusterDrainCommand implements Callable<Integer> {
     }
 
     private static String describeState(Result<String> lifecycle) {
-        return lifecycle.flatMap(MAPPER::readTree)
+        return lifecycle.flatMap(CliJson.mapper()::readTree)
                         .map(ClusterDrainCommand::extractState)
                         .or("UNKNOWN");
     }

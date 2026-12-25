@@ -32,6 +32,8 @@ import org.pragmatica.lang.Option.Some;
 import org.pragmatica.lang.Result.Failure;
 import org.pragmatica.lang.Result.Success;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.vo.Currency;
+import org.pragmatica.lang.vo.Money;
 import org.pragmatica.serialization.SliceCodec.TagMapper;
 import org.pragmatica.serialization.SliceCodec.TypeCodec;
 
@@ -74,6 +76,8 @@ public sealed interface FrameworkCodecs {
                        stringCodec(),
                        instantCodec(),
                        bigDecimalCodec(),
+                       currencyCodec(),
+                       moneyCodec(),
                        listCodec(),
                        setCodec(),
                        mapCodec(),
@@ -199,6 +203,29 @@ public sealed interface FrameworkCodecs {
                                TAG_BIG_DECIMAL,
                                (_, buf, val) -> writeBigDecimal(buf, val),
                                (_, buf) -> readBigDecimal(buf));
+    }
+
+    // Registered here and not generated: a generated codec reads through the constructor, and the slice processor
+    // generates one for every type this registry lacks.
+    private static TypeCodec<Currency> currencyCodec() {
+        return new TypeCodec<>(Currency.class,
+                               deterministicTag("org.pragmatica.lang.vo.Currency"),
+                               (_, buf, val) -> writeString(buf, val.code()),
+                               (_, buf) -> Currency.currency(readString(buf)).getOrThrow(IllegalArgumentException::new,
+                                                                                         "Currency"));
+    }
+
+    // Read through the factory: the peer's JDK may give a currency other fraction digits, and an amount this node cannot
+    // hold exactly must fail the read, not enter as a Money with a foreign scale.
+    private static TypeCodec<Money> moneyCodec() {
+        return new TypeCodec<>(Money.class,
+                               deterministicTag("org.pragmatica.lang.vo.Money"),
+                               (codec, buf, val) -> {
+                                   codec.write(buf, val.amount());
+                                   codec.write(buf, val.currency());
+                               },
+                               (codec, buf) -> Money.money(codec.<BigDecimal> read(buf), codec.<Currency> read(buf)).getOrThrow(IllegalArgumentException::new,
+                                                                                                                                "Money"));
     }
 
     // --- Collections ---

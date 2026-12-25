@@ -470,8 +470,8 @@ final class JsonTypeAnalyzer {
     }
 
     // The JBCT factory: static, not private, named after the type in lower camel case, taking exactly the
-    // record's components in order, returning Result<ThisRecord>. Whether this holder can call it is decided
-    // by the caller, so the shape alone decides what is a value object.
+    // record's components in order, returning Result<ThisRecord> (core Currency: Currency itself). Whether this
+    // holder can call it is decided by the caller, so the shape alone decides what is a value object.
     private Option<ExecutableElement> findFactory(TypeElement element) {
         var simple = element.getSimpleName().toString();
         var factoryName = Character.toLowerCase(simple.charAt(0)) + simple.substring(1);
@@ -485,8 +485,8 @@ final class JsonTypeAnalyzer {
             var method = (ExecutableElement) enclosed;
 
             if (!method.getModifiers().contains(Modifier.STATIC) || method.getModifiers().contains(Modifier.PRIVATE) || method.getParameters()
-                                                                                                                              .size() != components.size() || !returnsResultOf(method,
-                                                                                                                                                                               element)) {
+                                                                                                                              .size() != components.size() || !returnsRecord(method,
+                                                                                                                                                                             element)) {
                 continue;
             }
 
@@ -503,6 +503,11 @@ final class JsonTypeAnalyzer {
         }
 
         return Option.none();
+    }
+
+    private boolean returnsRecord(ExecutableElement method, TypeElement element) {
+        return returnsResultOf(method, element) || JsonType.RecordDefinition.isCoreCurrency(element) && types.isSameType(method.getReturnType(),
+                                                                                                                         element.asType());
     }
 
     private boolean returnsResultOf(ExecutableElement method, TypeElement element) {

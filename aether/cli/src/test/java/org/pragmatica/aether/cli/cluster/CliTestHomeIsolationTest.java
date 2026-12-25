@@ -6,12 +6,12 @@ package org.pragmatica.aether.cli.cluster;
 
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Field;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
 
-/// The CLI keeps its state under `<user.home>/.aether`, resolved once at class load. A test that
+/// The CLI keeps its state under `<user.home>/.aether`, resolved from the run's home, which for a direct call is `user.home`. A test that
 /// resolves that to the real home writes into the developer's (or CI worker's) own ledgers and registry:
 /// a verifier's probe wrote a ledger under `~/.aether/clusters/x/`, and the real `~/.aether/clusters`
 /// already holds hundreds of leftover test directories. The module's surefire run therefore forks with
@@ -32,23 +32,17 @@ class CliTestHomeIsolationTest {
     }
 
     @Test
-    void everyResolvedStateLocation_isUnderTheTestHome() throws Exception {
+    void everyResolvedStateLocation_isUnderTheTestHome() {
         var testHome = normalized(Path.of(System.getProperty("user.home")));
 
-        assertThat(normalized(BootstrapStatePersistence.AETHER_DIR).startsWith(testHome)).isTrue();
-        assertThat(normalized(staticPath(ClusterRegistry.class, "DEFAULT_REGISTRY_PATH")).startsWith(testHome)).isTrue();
+        assertThat(normalized(BootstrapStatePersistence.aetherDir()).startsWith(testHome)).isTrue();
+        ClusterRegistry.load()
+                       .onFailure(cause -> fail(cause.message()))
+                       .onSuccess(registry -> assertThat(normalized(registry.registryPath()).startsWith(testHome)).isTrue());
     }
 
     @Test
     void testHome_isUnderTheBuildDirectory() {
         assertThat(normalized(Path.of(System.getProperty("user.home"))).toString()).contains("target");
-    }
-
-    private static Path staticPath(Class<?> type, String name) throws Exception {
-        Field field = type.getDeclaredField(name);
-
-        field.setAccessible(true);
-
-        return (Path) field.get(null);
     }
 }
