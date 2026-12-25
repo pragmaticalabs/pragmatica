@@ -359,7 +359,10 @@ value `<Type>Json.CODEC` and its `decode` and `encode` shortcuts read and write,
 response) it is a JSON object like any record: `{"value":"a@b.c"}`. A top-level document is never a bare scalar.
 Decoding calls the factory in both forms, so a value the factory refuses fails the decode with `InvalidField`. A
 record with more components and such a factory is decoded through the factory too; one without a factory through its
-canonical constructor. The value-object rule, root and nested alike, is the one `JsonMapper.valueObjectJsonMapper()`
+canonical constructor. Core `Currency` is a value object by name: `"USD"` nested, `{"value":"USD"}` as the whole
+document. Any other record whose factory returns the type itself instead of a `Result` is not one, and stays an object
+wherever it is. Core `Money` is an object of two components read through its factory:
+`{"amount":10.50,"currency":"USD"}`. The value-object rule, root and nested alike, is the one `JsonMapper.valueObjectJsonMapper()`
 applies on the Jackson side, so both produce the same wire form.
 
 ```java

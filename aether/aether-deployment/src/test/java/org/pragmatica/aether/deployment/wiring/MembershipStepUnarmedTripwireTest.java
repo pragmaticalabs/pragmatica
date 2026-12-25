@@ -4,10 +4,6 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.wiring;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
@@ -15,6 +11,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.pragmatica.aether.deployment.RepositorySources;
 import org.pragmatica.aether.deployment.cluster.fsm2.Admission;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
 import org.pragmatica.aether.deployment.cluster.fsm2.MembershipSlice;
@@ -35,7 +32,6 @@ import org.pragmatica.cluster.state.kvstore.KVStoreNotification;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Unit;
-import org.pragmatica.testlogging.SourceWalk;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -515,51 +511,17 @@ class MembershipStepUnarmedTripwireTest {
     }
 
     private static List<String> productionFilesNaming(String symbol, Set<String> exempt) {
-        try {
-            return SourceWalk.files(repoRoot())
-                             .stream()
-                             .filter(MembershipStepUnarmedTripwireTest::isMainSource)
-                             .filter(path -> !exempt.contains(path.getFileName().toString()))
-                             .filter(path -> code(path).contains(symbol))
-                             .map(path -> path.getFileName().toString())
-                             .sorted()
-                             .toList();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
-
-    private static Path repoRoot() {
-        var dir = Path.of("").toAbsolutePath();
-
-        while (dir != null && !(Files.isDirectory(dir.resolve("aether")) && Files.isDirectory(dir.resolve("integrations")))) {
-            dir = dir.getParent();
-        }
-
-        return dir;
-    }
-
-    private static boolean isMainSource(Path path) {
-        return path.toString()
-                   .endsWith(".java")
-               && path.toString()
-                      .contains("/src/main/java/")
-               && !path.toString()
-                       .contains("/target/");
-    }
-
-    /// The source without its comment lines, so a javadoc mention is not a caller.
-    private static String code(Path path) {
-        try {
-            return Files.readAllLines(path)
-                        .stream()
-                        .filter(line -> !line.stripLeading()
-                                             .startsWith("//"))
-                        .reduce("",
-                                (all, line) -> all + line + "\n");
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        return RepositorySources.mainCode()
+                                .entrySet()
+                                .stream()
+                                .filter(source -> source.getValue()
+                                                        .contains(symbol))
+                                .map(source -> source.getKey()
+                                                     .getFileName()
+                                                     .toString())
+                                .filter(name -> !exempt.contains(name))
+                                .sorted()
+                                .toList();
     }
 
     /// Verifier v4137a m1: a `JOIN_TIMEOUT` armed by any timer would leave the assertion green if the clock never moved. The spec gives

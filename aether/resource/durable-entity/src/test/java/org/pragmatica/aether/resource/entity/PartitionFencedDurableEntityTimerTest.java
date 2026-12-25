@@ -708,6 +708,115 @@ class PartitionFencedDurableEntityTimerTest {
         return entity;
     }
 
+    /// Text with an unpaired surrogate has no UTF-8 form: the log keeps `?` in its place, so two such keys (or
+    /// tokens) were distinct until a replay and one entry after it (#4607).
+    @Nested
+    class UnpairedSurrogates {
+        private static final String HIGH = "secret\uD800";
+        private static final String LOW = "secret\uDC00";
+
+        @Test
+        void replay_keysDifferingOnlyInASurrogate_doNotBecomeOneEntity() {
+            var entity = ownedEntity();
+
+            entity.create(HIGH, 1).await();
+            entity.create(LOW, 2).await();
+
+            assertThat(read(ownedEntity(), "secret?")).isEqualTo(Option.none());
+        }
+
+        @Test
+        void replay_tokensDifferingOnlyInASurrogate_doNotBecomeOneTimer() {
+            var entity = seededEntity();
+
+            entity.scheduleTimer("k1", DELAY, new IntOp.Add(5), DurableEntity.TimerToken.timerToken(HIGH)).await();
+            entity.scheduleTimer("k1", DELAY, new IntOp.Add(7), DurableEntity.TimerToken.timerToken(LOW)).await();
+            var replayed = ownedEntity();
+
+            assertThat(read(replayed, "k1")).isEqualTo(Option.some(1));
+            assertThat(replayed.fold().isTimerPending(arc.partitionOf("k1"), "k1", "secret?")).isFalse();
+        }
+
+        @Test
+        void everyVerb_refusesAKeyWithoutAUtf8Form_andWritesNothing() {
+            var entity = ownedEntity();
+
+            assertKeyRefused(entity.create(HIGH, 1));
+            assertKeyRefused(entity.get(HIGH));
+            assertKeyRefused(entity.get(HIGH, ReadConsistency.BOUNDED_STALE));
+            assertKeyRefused(entity.get(HIGH, ReadConsistency.LINEARIZABLE));
+            // A non-owner is where the serve would answer by itself, with an ownership refusal naming the key.
+            assertKeyRefused(entityAs(SELF, fixedOwner(OTHER)).get(HIGH, ReadConsistency.LINEARIZABLE));
+            assertKeyRefused(entity.update(HIGH, new IntOp.Add(1)));
+            assertKeyRefused(entity.delete(HIGH));
+            assertKeyRefused(entity.scheduleTimer(HIGH, DELAY, new IntOp.Add(1)));
+            assertKeyRefused(entity.cancelTimer(HIGH, DurableEntity.TimerToken.timerToken("token")));
+            assertThat(substrate.attempts).isEmpty();
+        }
+
+        @Test
+        void everyForwardedVerb_refusesAKeyWithoutAUtf8Form_andWritesNothing() {
+            var entity = ownedEntity();
+            var key = IntDeserializer.UNPAIRED_KEY.getBytes(StandardCharsets.UTF_8);
+            var command = "Add:5".getBytes(StandardCharsets.UTF_8);
+
+            assertKeyRefused(entity.createForwarded(key, "1".getBytes(StandardCharsets.UTF_8)));
+            assertKeyRefused(entity.getForwarded(key));
+            assertKeyRefused(entity.applyForwarded(key, command));
+            assertKeyRefused(entity.deleteForwarded(key));
+            assertKeyRefused(entity.scheduleTimerForwarded(key, DELAY.toMillis(), command, "token"));
+            assertKeyRefused(entity.cancelTimerForwarded(key, "token"));
+            assertThat(substrate.attempts).isEmpty();
+        }
+
+        @Test
+        void everyTimerVerb_refusesATokenWithoutAUtf8Form_andWritesNothing() {
+            var entity = seededEntity();
+            var token = DurableEntity.TimerToken.timerToken(HIGH);
+            var key = "k1".getBytes(StandardCharsets.UTF_8);
+            var command = "Add:5".getBytes(StandardCharsets.UTF_8);
+            var writes = substrate.attempts.size();
+
+            assertTokenRefused(entity.scheduleTimer("k1", DELAY, new IntOp.Add(1), token));
+            assertTokenRefused(entity.cancelTimer("k1", token));
+            assertTokenRefused(entity.scheduleTimerForwarded(key, DELAY.toMillis(), command, HIGH));
+            assertTokenRefused(entity.cancelTimerForwarded(key, HIGH));
+            assertThat(substrate.attempts).hasSize(writes);
+        }
+
+        @Test
+        void surrogatePair_inKeyAndToken_survivesAReplay() {
+            var key = "order-\uD83D\uDE00";
+            var entity = ownedEntity();
+
+            assertThat(entity.create(key, 1).await().isSuccess()).isTrue();
+            var token = DurableEntity.TimerToken.timerToken("timer-\uD83D\uDE00");
+
+            assertThat(entity.scheduleTimer(key, DELAY, new IntOp.Add(5), token).await().isSuccess()).isTrue();
+            var replayed = ownedEntity();
+
+            assertThat(read(replayed, key)).isEqualTo(Option.some(1));
+            assertThat(replayed.fold()
+                               .isTimerPending(arc.partitionOf(key), key, "timer-\uD83D\uDE00")).isTrue();
+        }
+
+        private <T> void assertKeyRefused(Promise<T> result) {
+            assertRefused(result, EntityError.NoUtf8Form.KEY);
+        }
+
+        private <T> void assertTokenRefused(Promise<T> result) {
+            assertRefused(result, EntityError.NoUtf8Form.TIMER_TOKEN);
+        }
+
+        private <T> void assertRefused(Promise<T> result, EntityError.NoUtf8Form expected) {
+            result.await()
+                  .onSuccess(value -> fail("accepted: " + value))
+                  .onFailure(cause -> assertThat(cause).isSameAs(expected));
+            assertThat(expected.message()).doesNotContain("secret");
+            assertThat(expected.key()).isEmpty();
+        }
+    }
+
     private PartitionFencedDurableEntity<String, Integer, IntOp> ownedEntity() {
         return entityAs(SELF, fixedOwner(SELF));
     }
@@ -998,10 +1107,17 @@ class PartitionFencedDurableEntityTimerTest {
     /// Non-numeric text decodes to itself: the arriving-forward verbs decode a KEY through this same
     /// deserializer, and this suite's keys (`k1`) are strings while its states are digits.
     private record IntDeserializer(boolean throwOnMultiply) implements Deserializer {
+        /// Decodes to a key with an unpaired surrogate, which no UTF-8 bytes can spell.
+        static final String UNPAIRED_KEY = "unpaired-key";
+
         @Override
         @SuppressWarnings("unchecked")
         public <T> T decode(byte[] bytes) {
             var text = new String(bytes, StandardCharsets.UTF_8);
+
+            if (text.equals(UNPAIRED_KEY)) {
+                return (T) "secret\uD800";
+            }
 
             if (text.startsWith("Add:")) {
                 return (T) new IntOp.Add(Integer.parseInt(text.substring(4)));

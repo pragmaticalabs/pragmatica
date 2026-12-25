@@ -9,11 +9,13 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Disabled;
@@ -24,13 +26,33 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.config.RepositoryType;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
+import org.pragmatica.aether.deployment.cluster.fsm2.Liveness;
+import org.pragmatica.aether.deployment.cluster.fsm2.Seams;
 import org.pragmatica.aether.deployment.cluster.fsm2.SlicePair;
 import org.pragmatica.aether.node.AetherNode;
+import org.pragmatica.aether.node.deployment.Fsm2System;
+import org.pragmatica.aether.node.deployment.SeamPoller;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.Slice;
 import org.pragmatica.aether.slice.SliceMethod;
 import org.pragmatica.aether.slice.SliceState;
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ProcessIncarnation;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
+import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.leader.LeaderNotification;
+import org.pragmatica.consensus.leader.fsm.LeaderElectionDefaults;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.type.TypeToken;
@@ -41,8 +63,8 @@ import io.micrometer.core.instrument.Counter;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.ember.StreamTripwireSupport.awaitUntil;
 
-/// #4049: quorum is lost a second time while the nodes still register their slices again after the first loss. After the last return the slice
-/// keeps being served: calls from a node that serves it succeed. Two stronger claims do not hold yet and are disabled beside it: that every
+/// #4049: quorum is lost a second time while the nodes still register their slices again after the first loss. After the last return a
+/// node serves the slice again, and calls from a node that serves it succeed. Two stronger claims do not hold yet and are disabled beside it: that every
 /// node serves again within a minute (#4509), and that every node notices each loss in time (#4508).
 ///
 /// The gate holds the reactivation in the bridge registration, the call of [Slice#codec] made there, so the second cut always falls inside it.
@@ -75,6 +97,22 @@ class EmberQuorumFlapServesAgainTest {
     /// second cut waits as long: a peer seen too briefly to be admitted again is not reported lost in time (#4508).
     private static final long SETTLE_MS = 10_000L;
     private static final long SERVING_WINDOW_MS = 10_000L;
+    /// Estimate, not derived: the reconcile (queued at once), its commits and the load of the slice. 125 ms were seen for a load on an idle host;
+    /// the rest is room for a busy one.
+    private static final long RELOAD_ESTIMATE_MS = 5_000L;
+    /// How long no node may serve after [#SETTLE_MS]: a leader that changed then has to be elected and to take the cores back before it places
+    /// the slice again. The sum, 18 s at the defaults Ember runs with:
+    /// - election, 7 s: the grace for the KV sync (3 s), the base delay (2 s) and 1 s per rank, for the last of [#CORES] cores (rank 2). One
+    ///   attempt: a failed proposal and its retry are not counted. 4.2 to 4.5 s were seen;
+    /// - the leader's next sample of the core view, 5 s: a core that is not listed cannot join;
+    /// - the leader's next ping, 1 s (`timeouts.cluster.pingInterval`): the answer of a listed core joins it;
+    /// - [#RELOAD_ESTIMATE_MS], the only estimate.
+    private static final long SERVES_AGAIN_BOUND_MS = LeaderElectionDefaults.DEFAULT_KV_SYNC_GRACE_DELAY.millis()
+                                                      + LeaderElectionDefaults.DEFAULT_BASE_ELECTION_DELAY.millis()
+                                                      + (CORES - 1) * LeaderElectionDefaults.DEFAULT_PER_RANK_DELAY.millis()
+                                                      + SeamPoller.INTERVAL_MS
+                                                      + 1_000L
+                                                      + RELOAD_ESTIMATE_MS;
     private static final String REGISTERING_THREAD = "local-op-REGISTER_BRIDGE";
     private static final Artifact SLICE = Artifact.artifact("org.example:quorum-flap-slice:1.0.0").unwrap();
     private static final MethodName ANSWER = MethodName.methodName("answer").unwrap();
@@ -141,6 +179,7 @@ class EmberQuorumFlapServesAgainTest {
 
         awaitUntil(() -> !servingNodes().isEmpty(), STATE_BOUND_MS, "a node serves the slice after the second return");
         StreamTripwireSupport.sleepQuietly(SETTLE_MS);
+        awaitUntil(() -> !servingNodes().isEmpty(), SERVES_AGAIN_BOUND_MS, "a node serves the slice once the views settled");
         assertCallsKeepSucceeding();
         assertThat(servingNodes()).as("at least one instance serves: %s", clusterView()).isNotEmpty();
         assertThat(ids(cluster.allNodes())).as("no node stopped itself in a cut shorter than the split timeout").containsAll(ids(nodes));
@@ -173,6 +212,130 @@ class EmberQuorumFlapServesAgainTest {
         awaitUntil(() -> HELD.get() == CORES, STATE_BOUND_MS, "every node registers the slice again");
         loseQuorum(nodes);
         returnQuorum(nodes);
+    }
+
+    /// #4509: a departure decided before a quorum pause can commit after the return, when the leader has activated again and taken the core back. The
+    /// core is then recorded DEPARTED and its goal and routes are gone, but it runs and answers. It has to be admitted and to serve again from what
+    /// the activation already knows: the leader's poller is stopped, so there is no sample after those the cores answered with.
+    ///
+    /// The late commit is made by hand, with the writes a departure makes, because no cut produces it on demand.
+    @Test
+    @Timeout(600)
+    void lateDeparture_afterTheLeaderActivatedAgain_nodeServesAgainWithoutASecondSample() throws IOException {
+        startWithTheSlice();
+        var nodes = List.copyOf(cluster.allNodes());
+        var leader = leader();
+        var departed = nodes.stream().filter(node -> !node.self().equals(leader.self())).findFirst().orElseThrow();
+        var pair = SlicePair.slicePair(departed.self(), SLICE);
+
+        awaitUntil(() -> nodes.stream().allMatch(EmberQuorumFlapServesAgainTest::seesEveryNode), STATE_BOUND_MS, "every node sees the others");
+        system(leader).seamPoller().stop();
+        activateAgain(leader);
+        var view = viewOf(leader);
+
+        assertThat(view.countedCores()).as("the leader's FSM counts the node").contains(departed.self());
+        assertThat(view.ready().or(Set.of())).as("the leader's FSM knows that the node is ready").contains(departed.self());
+
+        var rowBefore = observed(leader, pair).unwrap();
+        var record = commitDeparture(leader, departed, pair);
+
+        awaitUntil(() -> admittedAfter(leader, departed.self(), record), STATE_BOUND_MS, "the departed node is admitted again");
+        awaitUntil(() -> servesAgain(leader, departed, pair, rowBefore), STATE_BOUND_MS, "the departed node has its goal back and serves again");
+        assertThat(viewOf(leader)).as("no sample reached the leader's FSM after the cores had answered").isSameAs(view);
+        assertThat(ids(cluster.allNodes())).as("the same nodes run").containsAll(ids(nodes));
+    }
+
+    /// The leader's FSM ends its activation and starts another, and every other core is taken back by its answer to a ping.
+    private void activateAgain(AetherNode leader) {
+        var interpreter = system(leader).clusterInterpreter();
+        var before = interpreter.activeIncarnation();
+        var answers = applied(leader, "cluster", "CoreAnswered");
+
+        system(leader).onLeaderChange(LeaderNotification.leaderChange(Option.none(), false));
+        awaitUntil(() -> interpreter.activeIncarnation() == 0L, STATE_BOUND_MS, "the activation of the leader ends");
+        system(leader).onLeaderChange(LeaderNotification.leaderChange(Option.some(leader.self()), true));
+        awaitUntil(() -> interpreter.activeIncarnation() > before, STATE_BOUND_MS, "the leader is activated again");
+        awaitUntil(() -> applied(leader, "cluster", "CoreAnswered") >= answers + CORES - 1 && joinedTheOthers(interpreter.state(), leader.self()),
+                   STATE_BOUND_MS,
+                   "the other cores are joined by their answers");
+    }
+
+    /// The view the leader's FSM holds. Each sample replaces the whole object, whichever input carries it, so the same object means no sample since.
+    private static Seams viewOf(AetherNode leader) {
+        var state = system(leader).clusterInterpreter().state();
+
+        assertThat(state).as("the leader's FSM is active").isInstanceOf(ClusterState.Active.class);
+
+        return ((ClusterState.Active) state).model().seams();
+    }
+
+    /// No other core's join is still open. The cores answer every ping, so an answer can be applied more than once and the count alone says nothing.
+    private boolean joinedTheOthers(ClusterState state, NodeId self) {
+        return state instanceof ClusterState.Active active
+               && cluster.allNodes()
+                         .stream()
+                         .map(AetherNode::self)
+                         .filter(node -> !node.equals(self))
+                         .noneMatch(node -> Liveness.isPending(active.model(), node));
+    }
+
+    /// The writes of a departure (`DepartureFlow`): the DEPARTED record, and the removal of the goal and the routes. The observed row stays.
+    private static NodeDepartureValue commitDeparture(AetherNode leader, AetherNode departed, SlicePair pair) {
+        var store = leader.kvStore();
+        var key = new AetherKey.NodeDepartureKey(departed.self());
+        var expected = store.getTyped(key, NodeDepartureValue.class);
+        var record = new NodeDepartureValue(DepartureState.DEPARTED,
+                                            expected.map(NodeDepartureValue::epoch).or(0L),
+                                            expected.map(NodeDepartureValue::process).or(new ProcessIncarnation(0L, departed.bootToken())),
+                                            Option.some(DepartureCause.NODE_REMOVED),
+                                            System.currentTimeMillis());
+        var recorded = new KVCommand.Mutation<AetherKey, AetherValue>(key, expected.map(AetherValue.class::cast), Option.some(record));
+        var removals = Stream.of(pair.desiredKey(), new AetherKey.NodeRoutesKey(departed.self(), SLICE))
+                             .flatMap(removed -> store.getTyped(removed, AetherValue.class).map(value -> removal(removed, value)).stream())
+                             .toList();
+        var id = UUID.randomUUID().toString();
+        var transaction = new KVCommand.LeaderTransaction<AetherKey, AetherValue>(key,
+                                                                                  id,
+                                                                                  store.getTyped(LeaderKey.INSTANCE, LeaderValue.class).unwrap(),
+                                                                                  List.of(),
+                                                                                  Stream.concat(Stream.of(recorded), removals.stream()).toList());
+
+        assertThat(removals).as("the goal is removed with the record").anyMatch(removed -> removed.key().equals(pair.desiredKey()));
+        assertThat(leader.<Object> apply(List.of(transaction)).await(CALL_BOUND).unwrap()).as("the departure commits")
+                                                                                         .anyMatch(result -> isAccepted(result, id));
+
+        return record;
+    }
+
+    private static KVCommand.Mutation<AetherKey, AetherValue> removal(AetherKey key, AetherValue value) {
+        return new KVCommand.Mutation<>(key, Option.some(value), Option.none());
+    }
+
+    private static boolean isAccepted(Object result, String id) {
+        return result instanceof KVCommand.TransactionResult answer && answer.transactionId().equals(id) && answer.accepted();
+    }
+
+    private static boolean admittedAfter(AetherNode leader, NodeId node, NodeDepartureValue departure) {
+        return leader.kvStore()
+                     .getTyped(new AetherKey.NodeDepartureKey(node), NodeDepartureValue.class)
+                     .filter(record -> record.state() == DepartureState.ADMITTED && record.epoch() > departure.epoch())
+                     .isPresent();
+    }
+
+    /// The goal is back, the node loaded the slice for it (a newer ACTIVE row than before the departure), and its instance answers.
+    private static boolean servesAgain(AetherNode leader, AetherNode node, SlicePair pair, SliceObservedValue before) {
+        var goal = leader.kvStore().getTyped(pair.desiredKey(), SliceDesiredValue.class).filter(value -> value.goal() == SliceGoal.ACTIVE);
+        var row = observed(leader, pair).filter(value -> value.state() == SliceObservedState.ACTIVE && value.version() > before.version());
+
+        return goal.isPresent() && row.isPresent() && serves(node) && "served".equals(call(node));
+    }
+
+    private static Option<SliceObservedValue> observed(AetherNode node, SlicePair pair) {
+        return node.kvStore().getTyped(pair.observedKey(), SliceObservedValue.class);
+    }
+
+    private static Fsm2System system(AetherNode node) {
+        return node.deploymentWiring().system().unwrap();
     }
 
     /// Two cuts, the second one while at least one node is held in the registration of its slice. The gate keeps it there while the views settle.
@@ -335,10 +498,15 @@ class EmberQuorumFlapServesAgainTest {
     }
 
     private static double losses(AetherNode node) {
+        return applied(node, "node", "QuorumDisappeared");
+    }
+
+    /// How many inputs of one kind the node's `fsm` ("node" or "cluster") has applied.
+    private static double applied(AetherNode node, String fsm, String input) {
         return node.deploymentWiring()
                    .meters()
                    .find("aether_deployment_fsm_inputs_total")
-                   .tags("fsm", "node", "input", "QuorumDisappeared", "result", "applied")
+                   .tags("fsm", fsm, "input", input, "result", "applied")
                    .counters()
                    .stream()
                    .mapToDouble(Counter::count)

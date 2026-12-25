@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.config.toml.TomlParser;
 import org.pragmatica.lang.Cause;
@@ -25,9 +26,9 @@ import static org.pragmatica.lang.Result.success;
 public record ClusterRegistry(Path registryPath, Option<String> currentContext, List<ClusterEntry> entries) {
     private static final String CLUSTERS_PREFIX = "clusters.";
 
-    private static final Path DEFAULT_REGISTRY_PATH = Path.of(System.getProperty("user.home"),
-                                                              ".aether",
-                                                              "clusters.toml");
+    private static Path defaultRegistryPath() {
+        return CliEnvironment.underHome(".aether", "clusters.toml");
+    }
 
     public record ClusterEntry(String name, String endpoint, Option<String> apiKeyEnv) {}
 
@@ -70,7 +71,7 @@ public record ClusterRegistry(Path registryPath, Option<String> currentContext, 
     }
 
     public static Result<ClusterRegistry> load() {
-        return load(DEFAULT_REGISTRY_PATH);
+        return load(defaultRegistryPath());
     }
 
     public static Result<ClusterRegistry> load(Path path) {

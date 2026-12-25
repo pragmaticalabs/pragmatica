@@ -8,10 +8,12 @@ import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.DeclaredType;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.stream.Stream;
 import java.util.stream.Collectors;
 
 import org.pragmatica.lang.Result;
@@ -48,13 +50,15 @@ public record SliceModel(String packageName,
         return extractMethods(element, env).flatMap(methods -> validateNoOverloads(methods).flatMap(_ -> findFactoryMethod(element,
                                                                                                                            simpleName).flatMap(factoryMethod -> validateReturnType(factoryMethod,
                                                                                                                                                                                    qualifiedName).flatMap(_2 -> extractDependencies(factoryMethod,
-                                                                                                                                                                                                                                    env).flatMap(dependencies -> validateNoDuplicateResources(dependencies).map(_3 -> assembleSliceModel(packageName,
-                                                                                                                                                                                                                                                                                                                                         simpleName,
-                                                                                                                                                                                                                                                                                                                                         qualifiedName,
-                                                                                                                                                                                                                                                                                                                                         methods,
-                                                                                                                                                                                                                                                                                                                                         dependencies,
-                                                                                                                                                                                                                                                                                                                                         factoryMethod,
-                                                                                                                                                                                                                                                                                                                                         env)))))));
+                                                                                                                                                                                                                                    env).flatMap(dependencies -> validateNoDuplicateResources(dependencies).flatMap(_3 -> buildPlainInterfaceModels(dependencies,
+                                                                                                                                                                                                                                                                                                                                                    env).map(plainModels -> assembleSliceModel(packageName,
+                                                                                                                                                                                                                                                                                                                                                                                               simpleName,
+                                                                                                                                                                                                                                                                                                                                                                                               qualifiedName,
+                                                                                                                                                                                                                                                                                                                                                                                               methods,
+                                                                                                                                                                                                                                                                                                                                                                                               dependencies,
+                                                                                                                                                                                                                                                                                                                                                                                               factoryMethod,
+                                                                                                                                                                                                                                                                                                                                                                                               plainModels,
+                                                                                                                                                                                                                                                                                                                                                                                               env))))))));
     }
 
     private static SliceModel assembleSliceModel(String packageName,
@@ -63,9 +67,8 @@ public record SliceModel(String packageName,
                                                  List<MethodModel> methods,
                                                  List<DependencyModel> dependencies,
                                                  ExecutableElement factoryMethod,
+                                                 List<PlainInterfaceModel> plainModels,
                                                  ProcessingEnvironment env) {
-        var plainModels = buildPlainInterfaceModels(dependencies, env);
-
         return new SliceModel(packageName,
                               simpleName,
                               qualifiedName,
@@ -109,29 +112,80 @@ public record SliceModel(String packageName,
                                    .anyMatch(PlainInterfaceModel::hasAnnotatedMethods);
     }
 
+    /// Every resource a parameter of this slice's factories declares: the slice factory's own, then those of each
+    /// plain-interface step factory. The one list the generated provisions, topic bindings, codecs and manifest
+    /// are all derived from.
+    public List<DependencyModel> factoryResources() {
+        return Stream.concat(dependencies.stream().filter(DependencyModel::isResource),
+                             plainInterfaceModels.stream().flatMap(step -> step.dependencies()
+                                                                               .stream()))
+                     .toList();
+    }
+
+    /// The resources the step factory behind the slice factory parameter `parameterName` declares, in order.
+    public List<DependencyModel> stepResources(String parameterName) {
+        return plainInterfaceModels.stream()
+                                   .filter(step -> step.parameterName()
+                                                       .equals(parameterName))
+                                   .flatMap(step -> step.dependencies()
+                                                        .stream())
+                                   .toList();
+    }
+
     /// Build PlainInterfaceModel instances for plain interface dependencies,
     /// scanning their methods for reactive annotations (subscriptions, scheduled, etc.).
-    private static List<PlainInterfaceModel> buildPlainInterfaceModels(List<DependencyModel> dependencies,
-                                                                       ProcessingEnvironment env) {
-        var result = new ArrayList<PlainInterfaceModel>();
+    private static Result<List<PlainInterfaceModel>> buildPlainInterfaceModels(List<DependencyModel> dependencies,
+                                                                               ProcessingEnvironment env) {
+        return Result.allOf(dependencies.stream()
+                                        .filter(DependencyModel::isPlainInterface)
+                                        .map(dep -> plainInterfaceModel(dep, env))
+                                        .toList());
+    }
 
-        for (var dep : dependencies) {
-            if (!dep.isPlainInterface()) {
-                continue;
-            }
+    private static Result<PlainInterfaceModel> plainInterfaceModel(DependencyModel dep, ProcessingEnvironment env) {
+        var factoryMethodName = Character.toLowerCase(dep.interfaceSimpleName().charAt(0)) + dep.interfaceSimpleName()
+                                                                                                .substring(1);
+        var annotatedMethods = scanPlainInterfaceAnnotatedMethods(dep, env);
 
-            var annotatedMethods = scanPlainInterfaceAnnotatedMethods(dep, env);
-            var factoryMethodName = Character.toLowerCase(dep.interfaceSimpleName().charAt(0)) + dep.interfaceSimpleName()
-                                                                                                    .substring(1);
+        return stepFactoryResources(dep, factoryMethodName, env).map(resources -> new PlainInterfaceModel(dep.interfaceLocalName(),
+                                                                                                          factoryMethodName,
+                                                                                                          dep.parameterName(),
+                                                                                                          resources,
+                                                                                                          annotatedMethods));
+    }
 
-            result.add(new PlainInterfaceModel(dep.interfaceLocalName(),
-                                               factoryMethodName,
-                                               dep.parameterName(),
-                                               List.of(),
-                                               annotatedMethods));
+    /// The `@ResourceQualifier` parameters of a step's factory, modelled exactly as slice factory parameters are and
+    /// named `step_parameter`, the variable the generated factory provisions them into.
+    private static Result<List<DependencyModel>> stepFactoryResources(DependencyModel step,
+                                                                      String factoryMethodName,
+                                                                      ProcessingEnvironment env) {
+        var typeElement = env.getElementUtils().getTypeElement(step.interfaceQualifiedName());
+
+        if (typeElement == null) {
+            return Result.success(List.of());
         }
 
-        return result;
+        return Result.allOf(typeElement.getEnclosedElements()
+                                       .stream()
+                                       .filter(e -> e.getKind() == ElementKind.METHOD)
+                                       .map(ExecutableElement.class::cast)
+                                       .filter(m -> m.getModifiers()
+                                                     .contains(Modifier.STATIC) && m.getSimpleName()
+                                                                                    .toString()
+                                                                                    .equals(factoryMethodName))
+                                       .limit(1)
+                                       .flatMap(m -> m.getParameters()
+                                                      .stream())
+                                       .filter(param -> ResourceQualifierModel.fromParameter(param, env).isPresent())
+                                       .map(param -> stepFactoryResource(step, param, env))
+                                       .toList());
+    }
+
+    private static Result<DependencyModel> stepFactoryResource(DependencyModel step,
+                                                               VariableElement param,
+                                                               ProcessingEnvironment env) {
+        return DependencyModel.dependencyModel(param, env).map(model -> model.renamed(step.parameterName()
+                                                                                     + "_" + model.parameterName()));
     }
 
     /// Scan a plain interface's non-static, non-default methods for reactive annotations.

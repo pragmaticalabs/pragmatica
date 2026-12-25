@@ -38,6 +38,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.utils.Time;
 import org.pragmatica.messaging.MessageReceiver;
 
 
@@ -651,7 +652,7 @@ public interface ClusterTopologyManager extends TopologyManager {
                                                                          clusterConfigReader,
                                                                          commandApplier,
                                                                          phaseSupplier,
-                                                                         System::currentTimeMillis);
+                                                                         Time::millis);
     }
 
     /// Membership v2 / B5b production factory. Wires the leader's DRAIN command channel:
@@ -685,7 +686,7 @@ public interface ClusterTopologyManager extends TopologyManager {
                                                                          clusterConfigReader,
                                                                          commandApplier,
                                                                          phaseSupplier,
-                                                                         System::currentTimeMillis,
+                                                                         Time::millis,
                                                                          drainSink,
                                                                          drainCommandClear,
                                                                          autoHealStateReader,
@@ -731,7 +732,7 @@ public interface ClusterTopologyManager extends TopologyManager {
                                                                          clusterConfigReader,
                                                                          commandApplier,
                                                                          phaseSupplier,
-                                                                         System::currentTimeMillis,
+                                                                         Time::millis,
                                                                          drainSink,
                                                                          drainCommandClear,
                                                                          resolvedLocalConfig,
