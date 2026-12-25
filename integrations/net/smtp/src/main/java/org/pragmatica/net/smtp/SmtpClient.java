@@ -17,6 +17,7 @@ package org.pragmatica.net.smtp;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 import org.pragmatica.lang.Option;
@@ -45,6 +46,7 @@ import org.slf4j.LoggerFactory;
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
 import static org.pragmatica.lang.Unit.unit;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 
 /// Asynchronous SMTP client using Netty TCP pipeline.
@@ -85,6 +87,8 @@ record SmtpClientImpl(SmtpConfig config,
                       boolean ownsEventLoop,
                       Supplier<Result<SslContext>> tlsContext) implements SmtpClient {
     private static final int MAX_LINE_LENGTH = 512;
+    /// #4645: the owned loop ends with no quiet period and within this bound.
+    private static final long SHUTDOWN_TIMEOUT_MS = 5_000L;
 
     /// A TLS mode whose context cannot be built FAILS the send, before a connection is opened. The
     /// previous shape logged the failure, dropped it and went on WITHOUT a context — in STARTTLS
@@ -103,8 +107,9 @@ record SmtpClientImpl(SmtpConfig config,
             return Promise.success(unit());
         }
 
-        return Promise.promise(promise -> eventLoopGroup.shutdownGracefully()
-                                                        .addListener(_ -> promise.succeed(unit())));
+        return Promise.<Unit> promise(promise -> eventLoopGroup.shutdownGracefully(0, SHUTDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                                                               .addListener(_ -> promise.succeed(unit())))
+                      .timeout(timeSpan(SHUTDOWN_TIMEOUT_MS + 1_000L).millis());
     }
 
     private void initiateSend(SmtpMessage message, Promise<String> promise, Option<SslContext> sslContext) {

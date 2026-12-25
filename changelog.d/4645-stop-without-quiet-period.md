@@ -1,0 +1,2 @@
+### Fixed (2026-12-25 — #4645: stopping a node waited two seconds for idle network threads)
+- The QUIC cluster server and client, the HTTP client and the SMTP client now stop their own event loops with no quiet period and a bounded timeout, as the HTTP, TCP, Redis and Postgres parts already did. A node stop no longer spends two seconds with nothing left to do. Peers are still told at once: connections are closed before the loop ends. [verified: `QuicClusterStopNoticeTest`]

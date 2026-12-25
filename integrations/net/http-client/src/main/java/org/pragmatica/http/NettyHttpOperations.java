@@ -94,6 +94,8 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
     private static final int DEFAULT_HTTPS_PORT = 443;
     /// Parity with the server's default `readTimeout`.
     private static final TimeSpan DEFAULT_STREAM_IDLE_TIMEOUT = timeSpan(60).seconds();
+    /// #4645: the owned loop ends with no quiet period and within this bound.
+    private static final long SHUTDOWN_TIMEOUT_MS = 5_000L;
 
     private final EventLoopGroup eventLoopGroup;
     private final Option<QuicSslContext> quicSslContext;
@@ -184,8 +186,9 @@ public final class NettyHttpOperations implements HttpOperations, AsyncCloseable
             return Promise.success(unit());
         }
 
-        return Promise.promise(promise -> eventLoopGroup.shutdownGracefully()
-                                                        .addListener(_ -> promise.succeed(unit())));
+        return Promise.<Unit> promise(promise -> eventLoopGroup.shutdownGracefully(0, SHUTDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                                                               .addListener(_ -> promise.succeed(unit())))
+                      .timeout(timeSpan(SHUTDOWN_TIMEOUT_MS + 1_000L).millis());
     }
 
     // --- HTTP/1.1 ---
