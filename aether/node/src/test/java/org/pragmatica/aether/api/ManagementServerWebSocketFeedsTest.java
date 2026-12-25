@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -29,6 +30,7 @@ import org.pragmatica.aether.config.TimeoutsConfig.ForwardingTimeouts;
 import org.pragmatica.aether.deployment.DeploymentMap;
 import org.pragmatica.aether.http.TlsProbe;
 import org.pragmatica.aether.http.security.SecurityValidator;
+import org.pragmatica.aether.http.security.StoredApiKeys;
 import org.pragmatica.aether.invoke.InvocationTraceStore;
 import org.pragmatica.aether.invoke.ScheduledTaskManager;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry;
@@ -60,6 +62,9 @@ import static org.mockito.Mockito.when;
 class ManagementServerWebSocketFeedsTest {
     private static final TimeSpan START_BOUND = TimeSpan.timeSpan(30).seconds();
     private static final long WAIT_SECONDS = 10;
+    private static final long TICK_WAIT_SECONDS = 60;
+    private static final String KEY_ID = "feed-key";
+    private static final String KEY = "feed-key-value-01";
 
     /// As in `ManagementServerDhtCatchUpGaugeTest`: unstubbed collaborators answer `Option.none()` for
     /// optional parts and a nested mock for the rest.
@@ -129,21 +134,73 @@ class ManagementServerWebSocketFeedsTest {
                                                                       .isEqualTo("{\"type\":\"AUTH_REQUIRED\"}");
     }
 
+    /// The server hands an API-key record change to the sessions of both feeds.
+    @Test
+    @Timeout(60)
+    void bothFeeds_endTheSession_whenTheRecordOfItsKeyChanges_overARealSocket() throws Exception {
+        var keys = StoredApiKeys.storedApiKeys();
+        var status = new FeedListener();
+        var events = new FeedListener();
+
+        keys.putActive(KEY_ID, KEY);
+        start(true, keys.validator(Map.of()));
+        authenticate("/ws/status", status);
+        authenticate("/ws/events", events);
+        keys.putRevoked(KEY_ID, KEY, 0);
+        server.onApiKeyChange();
+
+        assertEnded(status);
+        assertEnded(events);
+    }
+
+    /// The started server re-checks its sessions on its own: nothing announces a change here. Takes one tick, 30 s.
+    @Test
+    @Timeout(120)
+    void feed_endsTheSession_onTheServersOwnTick_overARealSocket() throws Exception {
+        var keys = StoredApiKeys.storedApiKeys();
+        var status = new FeedListener();
+
+        keys.putActive(KEY_ID, KEY);
+        start(true, keys.validator(Map.of()));
+        authenticate("/ws/status", status);
+        keys.remove(KEY_ID);
+
+        assertThat(status.closed.await(TICK_WAIT_SECONDS, TimeUnit.SECONDS)).as("closed on the tick").isTrue();
+        assertEnded(status);
+    }
+
+    private void authenticate(String path, FeedListener listener) throws Exception {
+        connect(path, listener).sendText("{\"type\":\"AUTH\",\"apiKey\":\"" + KEY + "\"}", true)
+                               .get(WAIT_SECONDS, TimeUnit.SECONDS);
+        assertThat(listener.receives("{\"type\":\"AUTH_SUCCESS\"}")).as("control: the key opens a session on " + path)
+                                                                  .isTrue();
+    }
+
+    private static void assertEnded(FeedListener listener) throws Exception {
+        assertThat(listener.receives("{\"type\":\"AUTH_FAILED\",\"reason\":\"key_ended\"}")).as("the reason").isTrue();
+        assertThat(listener.closed.await(WAIT_SECONDS, TimeUnit.SECONDS)).as("closed by the server").isTrue();
+        assertThat(listener.texts).as("nothing after the end").isEmpty();
+    }
+
     private void start(boolean securityEnabled) {
-        server = managementServer(securityEnabled);
+        start(securityEnabled, mock(SecurityValidator.class, NONE_OR_MOCK));
+    }
+
+    private void start(boolean securityEnabled, SecurityValidator validator) {
+        server = managementServer(securityEnabled, validator);
 
         TlsProbe.requireStarted(server.start().await(START_BOUND), "management listener");
         port = server.boundPort().or(0);
         assertThat(port).as("control: the started listener reports its bound port").isPositive();
     }
 
-    private void connect(String path, FeedListener listener) throws Exception {
-        client.newWebSocketBuilder()
-              .buildAsync(URI.create("ws://127.0.0.1:" + port + path), listener)
-              .get(WAIT_SECONDS, TimeUnit.SECONDS);
+    private WebSocket connect(String path, FeedListener listener) throws Exception {
+        return client.newWebSocketBuilder()
+                     .buildAsync(URI.create("ws://127.0.0.1:" + port + path), listener)
+                     .get(WAIT_SECONDS, TimeUnit.SECONDS);
     }
 
-    private ManagementServer managementServer(boolean securityEnabled) {
+    private ManagementServer managementServer(boolean securityEnabled, SecurityValidator validator) {
         var node = mock(ManageableNode.class, NONE_OR_MOCK);
 
         // Registered at start; a final type the default answer leaves null.
@@ -164,7 +221,7 @@ class ManagementServerWebSocketFeedsTest {
                                                  mock(SliceInvoker.class, NONE_OR_MOCK),
                                                  mock(ScheduledTaskStateRegistry.class, NONE_OR_MOCK),
                                                  Option.none(),
-                                                 mock(SecurityValidator.class, NONE_OR_MOCK),
+                                                 validator,
                                                  securityEnabled,
                                                  Map::of,
                                                  Option.none(),
@@ -180,7 +237,31 @@ class ManagementServerWebSocketFeedsTest {
 
     private static final class FeedListener implements WebSocket.Listener {
         private final BlockingQueue<String> texts = new LinkedBlockingQueue<>();
+        private final CountDownLatch closed = new CountDownLatch(1);
         private final StringBuilder partial = new StringBuilder();
+
+        /// Takes texts off the queue until `expected` arrives; false when none does in time.
+        private boolean receives(String expected) throws InterruptedException {
+            var text = texts.poll(WAIT_SECONDS, TimeUnit.SECONDS);
+
+            while (text != null && !text.equals(expected)) {
+                text = texts.poll(WAIT_SECONDS, TimeUnit.SECONDS);
+            }
+
+            return text != null;
+        }
+
+        @Override
+        public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+            closed.countDown();
+
+            return null;
+        }
+
+        @Override
+        public void onError(WebSocket webSocket, Throwable error) {
+            closed.countDown();
+        }
 
         @Override
         public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {

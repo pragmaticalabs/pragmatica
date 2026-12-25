@@ -920,7 +920,7 @@ public interface ScheduledTaskManager {
         /// Computed lazily, AFTER invoke settles: computing this eagerly (before invoke) would report
         /// the WRONG next match whenever the invocation runs longer than the interval between cron
         /// matches. `0` on parse failure mirrors the pre-existing warn-only defense-in-depth fallback in
-        /// [#startCronTimer] — activation-time validation ([NodeDeploymentState]) is the real gate.
+        /// [#startCronTimer] — activation-time validation (`NodeDeploymentState`) is the real gate.
         ///
         /// **Clock source is NODE-LOCAL (#273 item 3, documented rather than changed).** `Instant.now()`
         /// is this JVM's wall clock, read as UTC by [CronExpression]; there is no cluster clock and the

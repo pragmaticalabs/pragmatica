@@ -59,6 +59,36 @@ class OutcomesSurvivorPinsTest {
         assertThat(Outcomes.applyOutstanding(closed, ORDERS)).as("closed, current attempt").isFalse();
     }
 
+    /// Red when: one open apply is enough while another blueprint that declares the artifact has a missing or a closed one. A registerOnly
+    /// blueprint has no apply to wait for and does not count.
+    @Test
+    void applyOutstanding_needsAnOpenApply_ofEveryDeclaringBlueprint() {
+        var m = withApply(ATTEMPT, ATTEMPT);
+        var other = declareOther(m, false);
+
+        assertThat(Outcomes.applyOutstanding(m, ORDERS)).as("the other blueprint has no apply").isFalse();
+
+        Indexer.indexApply(m, other, new DeploymentApplyValue(ATTEMPT, Option.none(), 0L));
+        assertThat(Outcomes.applyOutstanding(m, ORDERS)).as("both applies are open").isTrue();
+
+        Indexer.indexOutcome(m, other, DeploymentOutcomeValue.succeeded(1L, 1L, ATTEMPT));
+        assertThat(Outcomes.applyOutstanding(m, ORDERS)).as("the other blueprint's apply is closed").isFalse();
+
+        var registered = withApply(ATTEMPT, ATTEMPT);
+
+        declareOther(registered, true);
+        assertThat(Outcomes.applyOutstanding(registered, ORDERS)).as("a registerOnly blueprint is not waited for").isTrue();
+    }
+
+    private static BlueprintId declareOther(ClusterModel m, boolean registerOnly) {
+        var value = blueprint("org.example:other:1.0.0", registerOnly, ATTEMPT, slice(ORDERS, 1, 1, Set.of()));
+        var id = value.blueprint().id();
+
+        Indexer.indexBlueprint(m, id, value);
+
+        return id;
+    }
+
     private static ClusterModel deployed() {
         var m = withApply(ATTEMPT, ATTEMPT);
         var pair = SlicePair.slicePair(CORE_1, ORDERS);

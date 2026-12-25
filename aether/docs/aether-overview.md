@@ -302,7 +302,8 @@ Aether still has a leader — for **coordination** (deploy, scale, auto-heal are
 
 **What's stored in consensus (KV-Store):**
 - `SliceTargetKey` — desired deployment state (artifact, instance count, blueprint)
-- `SliceNodeKey` — actual per-node slice state (LOADING, ACTIVE, etc.)
+- `SliceDesiredKey` — the leader's goal per node and slice (LOADED, ACTIVE, UNLOADED)
+- `SliceObservedKey` — actual per-node slice state, written by that node (LOADING, ACTIVE, etc.)
 - `EndpointKey` — service discovery (which node hosts which method)
 - `HttpNodeRouteKey` — HTTP route-to-node mapping (one entry per node per route)
 - `AppBlueprintKey` — application blueprints
@@ -328,7 +329,7 @@ Artifacts are stored in a consistent hash ring with configurable replication:
 ### Event-Driven State Management
 
 Everything is reactive. KV-Store changes emit notifications:
-- `SliceTargetKey` put → `ClusterDeploymentManager` schedules deployment
+- `SliceTargetKey` put → `ClusterFsm` schedules deployment
 - `EndpointKey` put → `EndpointRegistry` updates local routing cache
 - `HttpNodeRouteKey` put → `HttpRouteRegistry` updates local route table
 - Node removed → `SliceInvoker` immediately retries in-flight requests on surviving nodes

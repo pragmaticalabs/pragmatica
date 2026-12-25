@@ -703,7 +703,7 @@ public final class ClusterConfigRoutes implements RouteSource {
     }
 
     private static Result<ClusterBootstrapConfig> parseAndValidateConfig(String tomlContent) {
-        return ClusterBootstrapConfigParser.parse(tomlContent).flatMap(ClusterBootstrapConfigValidator::validate);
+        return ClusterBootstrapConfigParser.parseSubmitted(tomlContent).flatMap(ClusterBootstrapConfigValidator::validate);
     }
 
     private static Promise<Object> checkVersionAsync(long storedVersion, long expectedVersion) {
