@@ -1065,8 +1065,12 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
                                                          String methodName,
                                                          ValueMappingResolver.Descriptor descriptor,
                                                          FactoryGenerator.MethodInfo info) {
-        return compositeRead(execElement, methodName, descriptor, wholeLabel(descriptor), Option.none(), false)
-            .fold(() -> null, info::readingWhole);
+        var voName = descriptor.vo().getSimpleName().toString();
+
+        return columnsNamedOnce(execElement, voName, wholeFields(descriptor))
+               ? compositeRead(execElement, methodName, descriptor, wholeLabel(descriptor), Option.none(), false)
+                   .fold(() -> null, info::readingWhole)
+               : null;
     }
 
     private Option<List<FactoryGenerator.RowRead>> componentReads(ExecutableElement execElement,
@@ -1078,7 +1082,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
             return Option.some(List.copyOf(columns));
         }
 
-        if (!columnsNamedOnce(execElement, record)) {
+        if (!columnsNamedOnce(execElement, record.getSimpleName().toString(), componentFields(record))) {
             return Option.none();
         }
 
@@ -1092,15 +1096,16 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
                      .map(all -> all.stream().flatMap(List::stream).toList());
     }
 
-    private boolean columnsNamedOnce(ExecutableElement execElement, TypeElement record) {
+    private boolean columnsNamedOnce(ExecutableElement execElement,
+                                     String owner,
+                                     List<TypeMirrorResolver.FieldInfo> fields) {
         var seen = new HashSet<String>();
-        var clashes = componentFields(record).stream()
+        var clashes = fields.stream()
                                      .map(field -> NamingConvention.toSnakeCase(field.name()))
                                      .filter(column -> !seen.add(column))
                                      .toList();
 
-        clashes.forEach(column -> error(ProcessorError.columnNamedTwice(record.getSimpleName().toString(), column),
-                                        execElement));
+        clashes.forEach(column -> error(ProcessorError.columnNamedTwice(owner, column), execElement));
 
         return clashes.isEmpty();
     }
@@ -1122,7 +1127,7 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
                                                                                name,
                                                                                Option.some(name),
                                                                                optionElement(component.asType()).isPresent())
-                                                       .map(List::of));
+                                                       .map(read -> List.of(read)));
     }
 
     /// The read of one composite value, named `label` in failures: the record component `component`, or the whole result
@@ -1167,6 +1172,11 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
                                                                    expectedFactorySignature(columnsType)));
         }
 
+        if (factory.filter(found -> accessibleFrom(execElement, found)).isEmpty()) {
+            return refusedRead(execElement,
+                               ProcessorError.compositeColumnsInaccessible(columnsType.getQualifiedName().toString()));
+        }
+
         var fallible = factory.map(found -> isFallibleFactory(execElement, methodName, columnsType, found))
                               .or(false);
         var columns = mapping.fields(component)
@@ -1176,6 +1186,22 @@ public class QueryAnnotationProcessor extends AbstractProcessor {
         var columnsFactory = BatchedAllRenderer.Factory.factory(columnsType.getQualifiedName().toString(), fallible);
 
         return Option.some(FactoryGenerator.CompositeRead.compositeRead(mapping.readExpr(label, columns, columnsFactory)));
+    }
+
+    /// Whether generated code in the package of `user` may name `element` and every type around it.
+    private boolean accessibleFrom(Element user, Element element) {
+        var elements = processingEnv.getElementUtils();
+        var samePackage = elements.getPackageOf(user).equals(elements.getPackageOf(element));
+
+        return Stream.iterate(element,
+                              current -> current.getKind() != ElementKind.PACKAGE,
+                              Element::getEnclosingElement)
+                     .allMatch(current -> isVisible(current, samePackage));
+    }
+
+    private static boolean isVisible(Element element, boolean samePackage) {
+        return element.getModifiers().contains(Modifier.PUBLIC)
+               || samePackage && !element.getModifiers().contains(Modifier.PRIVATE);
     }
 
     /// The columns some values are written to, with the compile errors of malformed composites among them. A malformed

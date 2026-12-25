@@ -46,6 +46,12 @@ public final class ProcessorError {
         return PREFIX + "Record " + columnsType + " has no components, so its value object has no columns";
     }
 
+    public static String compositeColumnsInaccessible(String columnsType) {
+        return PREFIX
+             + "Record " + columnsType
+             + " or its factory is not accessible from the repository's package, where the generated code reads it; make both public";
+    }
+
     public static String compositePartUnsupported(String part, String type, String columnsType) {
         return PREFIX
              + "Component '" + part

@@ -8,7 +8,9 @@ import java.util.stream.IntStream;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
 
 import org.pragmatica.aether.pg.codegen.BatchedAllRenderer;
@@ -41,6 +43,8 @@ import org.pragmatica.lang.utils.Causes;
 /// - The value is only ever built by the `lift` of its value object, from all its parts.
 /// - A plain `Vo` needs a value in the column of every part which is not an `Option`; otherwise the decode fails.
 /// - An `Option<Vo>` is empty when every column is NULL, and a partly NULL composite fails the decode.
+/// - `Promise<Option<Vo>>` means there may be no row; a row is read strictly.
+/// - `Columns` and its factory must be accessible from the repository's package, where the generated code reads them.
 ///
 /// Generated code names the value object and its parts by qualified name, since the nested `Columns` records of two value
 /// objects share a simple name and could not both be imported.
@@ -112,11 +116,22 @@ record CompositeMapping(String voName, List<Part> parts, boolean optional) {
         var binding = ValueMappingResolver.descriptor(type)
                                           .filter(descriptor -> !descriptor.isComposite())
                                           .map(CompositeMapping::partBinding);
-        var oneColumn = binding.isPresent() || QueryAnnotationProcessor.isScalarType(type.toString());
+        var oneColumn = binding.isPresent() || isColumnType(type);
 
         return oneColumn && !QueryAnnotationProcessor.isMarked(component)
                ? Result.success(Part.part(name, boxedName(type), element.isPresent(), binding))
                : Causes.cause(ProcessorError.compositePartUnsupported(name, type.toString(), columnsType)).result();
+    }
+
+    private static boolean isColumnType(TypeMirror type) {
+        return type instanceof ArrayType array
+               ? isColumnArrayElement(array.getComponentType())
+               : QueryAnnotationProcessor.isScalarType(type.toString());
+    }
+
+    // `byte[]` is one value; any other array is read through a class literal, which only column types have.
+    private static boolean isColumnArrayElement(TypeMirror element) {
+        return element.getKind() == TypeKind.BYTE || element.getKind() == TypeKind.DECLARED && JavaTypeAccessor.SCALARS.containsKey(element.toString());
     }
 
     private static ColumnRepr partBinding(ValueMappingResolver.Descriptor descriptor) {
@@ -205,7 +220,9 @@ record CompositeMapping(String voName, List<Part> parts, boolean optional) {
 
     private static String partRead(Part part, String column) {
         var binding = part.repr(part.optional());
-        var accessor = binding.map(ColumnRepr::pAccessor).or(() -> requiredAccessor(part.columnType()));
+        var accessor = binding.filter(_ -> part.optional())
+                              .map(ColumnRepr::pAccessor)
+                              .or(() -> requiredAccessor(part.columnType()));
         var lift = binding.map(ColumnRepr::liftExpr).or("");
 
         return FactoryGenerator.columnExpr(FactoryGenerator.MapperColumn.mapperColumn(column,
