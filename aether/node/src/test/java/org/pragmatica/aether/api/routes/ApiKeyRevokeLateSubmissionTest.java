@@ -34,7 +34,15 @@ class ApiKeyRevokeLateSubmissionTest {
     private static final String KEY_ID = "key-1";
     private static final ApiKeyKey KEY = ApiKeyKey.apiKeyKey(KEY_ID);
     private static final ApiKeyValue ACTIVE = ApiKeyValue.apiKeyValue(KEY_ID, "hash-1", 0L, "ADMIN");
-    private static final ApiKeyValue ROTATED = ApiKeyValue.apiKeyValue(KEY_ID, "hash-2", 0L, "ADMIN");
+    /// The same credential given an expiry: a newer write of the key that the store's fence admits and that leaves it active.
+    private static final ApiKeyValue DATED = ApiKeyValue.apiKeyValue(KEY_ID,
+                                                                     "hash-1",
+                                                                     ACTIVE.createdAt(),
+                                                                     System.currentTimeMillis() + 7_200_000L,
+                                                                     ACTIVE.status(),
+                                                                     -1L,
+                                                                     0L,
+                                                                     "ADMIN");
     private static final RevokeKeyRequest NOW = new RevokeKeyRequest(true, 0L, "test");
 
     private final LateSubmissions cluster = new LateSubmissions();
@@ -51,13 +59,13 @@ class ApiKeyRevokeLateSubmissionTest {
     }
 
     @Test
-    void aRevocationOvertakenByANewerKey_revokesTheNewerKey() {
-        cluster.overtakenBy(put(ROTATED));
+    void aRevocationOvertakenByANewerRecord_revokesTheNewerRecord() {
+        cluster.overtakenBy(put(DATED));
 
         revoke(NOW).onFailure(cause -> fail(cause.message()));
 
         assertThat(held().isRevoked()).as("success is only answered for a revoked row").isTrue();
-        assertThat(held().keyHash()).as("the newer key is the one revoked").isEqualTo("hash-2");
+        assertThat(held().expiresAt()).as("the newer record is the one revoked").isEqualTo(DATED.expiresAt());
     }
 
     @Test
@@ -80,22 +88,24 @@ class ApiKeyRevokeLateSubmissionTest {
     }
 
     @Test
-    void aRevocationOvertakenByTheExpiry_isReported_andTheExpiredKeyStays() {
+    void aRevocationOvertakenByTheExpiry_answersExpired_andTheExpiredKeyStays() {
         cluster.overtakenBy(put(ACTIVE.withExpired()));
 
         var result = revoke(new RevokeKeyRequest(false, 60_000L, "test"));
 
-        assertThat(message(result)).contains("expired").contains("nothing was changed");
+        result.onFailure(cause -> fail(cause.message()))
+              .onSuccess(response -> assertThat(response).hasFieldOrPropertyWithValue("status", "EXPIRED"));
+        assertThat(cluster.writes).as("the refused submission only").hasSize(1);
         assertThat(held().isValidForAuth()).as("a grace period must not make an expired key valid again").isFalse();
     }
 
     @Test
-    void aRevocationOvertakenEveryTime_isAnErrorThatSaysNothingWasChanged() {
+    void aRevocationOvertakenEveryTime_isAnErrorThatSaysTheKeyWasNotRevoked() {
         cluster.alwaysOvertaken();
 
         var result = revoke(NOW);
 
-        assertThat(message(result)).contains("NOT revoked").contains("changed nothing");
+        assertThat(message(result)).contains("was not revoked");
         result.onFailure(cause -> assertThat(((HttpStatusAware) cause).httpStatus()).isEqualTo(HttpStatus.CONFLICT));
         assertThat(held().isActive()).isTrue();
     }
@@ -123,7 +133,7 @@ class ApiKeyRevokeLateSubmissionTest {
 
     @Test
     void aRevocationCommittedOnTheSecondSubmission_emitsOneEvent() {
-        cluster.overtakenBy(put(ROTATED));
+        cluster.overtakenBy(put(DATED));
         var node = cluster.node();
 
         ApiKeyRoutes.apiKeyRoutes(() -> node, Map::of).handleRevokeKey(KEY_ID, NOW).await().onFailure(cause -> fail(cause.message()));

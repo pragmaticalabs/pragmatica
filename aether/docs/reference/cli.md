@@ -2722,7 +2722,7 @@ aether cluster revoke-key <keyId> [--immediate]
 | `--immediate` | Skip grace period, revoke immediately |
 
 The grace period never reaches past the expiry of the key. A repeated revocation takes the earlier of the end in the record it reads and the
-requested end. A revocation decided on a copy that is behind can replace a newer record.
+requested end. The store refuses a revocation that would move the end of validity later than the record held.
 
 ### `aether cluster list-keys`
 

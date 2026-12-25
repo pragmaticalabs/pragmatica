@@ -4123,6 +4123,11 @@ on a copy that is behind does not replace a newer record. When it is refused and
 `ACTIVE`, the answer reports that record's `status` and `gracePeriodMs`, and no audit entry is written. When the record
 still reads `ACTIVE`, the answer is `409 Conflict`: the key was not revoked.
 
+A revocation that reaches the store after a newer write of the key is refused whole and decided again from the committed
+record, at most 3 submissions in all. A record that is no longer `ACTIVE` and ends no later than asked is then the
+answer, with nothing written and no event. When every submission is refused this way, the answer is the same
+`409 Conflict`.
+
 **RBAC:** ADMIN
 
 **Only `source: "cluster"` keys can be revoked here.** Revocation commits a `REVOKED` record
