@@ -22,11 +22,19 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
+import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.FileOps;
 import org.pragmatica.lang.utils.Causes;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 
 /// #1212 — [ParticipationMarker] held in a single fsynced file. See that interface for WHY this is
@@ -42,6 +50,10 @@ record FileBackedParticipationMarker(Path markerFile, AtomicReference<Participat
     /// than being silently misparsed as one of the two known states.
     private static final String TOKEN_NEVER = "aether-participation-v1:never";
     private static final String TOKEN_PARTICIPATED = "aether-participation-v1:participated";
+    private static final Logger log = LoggerFactory.getLogger(FileBackedParticipationMarker.class);
+
+    /// Test seam around the directory force (#4547); production runs the force as given.
+    static volatile Fn2<Result<Unit>, Path, Supplier<Result<Unit>>> forceSeam = (_, force) -> force.get();
 
     static ParticipationMarker create(Path markerFile, boolean creationAsserted) {
         return new FileBackedParticipationMarker(markerFile,
@@ -82,7 +94,28 @@ record FileBackedParticipationMarker(Path markerFile, AtomicReference<Participat
     /// An existing marker ALWAYS wins; `creationAsserted` is consulted only when none exists. That is
     /// what makes a stale creation assertion in a config file harmless across restarts.
     private static Participation initialState(Path markerFile, boolean creationAsserted) {
-        return read(markerFile).or(() -> writeInitial(markerFile, creationAsserted));
+        return read(markerFile).onPresent(_ -> forceExistingEntry(markerFile))
+                   .or(() -> writeInitial(markerFile, creationAsserted));
+    }
+
+    /// The process that renamed this marker into place may have died before its directory force, and a
+    /// `participated` marker read here is never written again, so the entry is forced now.
+    ///
+    /// FER (degrade forward): a failed force is a WARN and the state read stands, because only a node
+    /// reading `never` depends on a later write. The residual is the one this force narrows: after a
+    /// power loss an entry that was never durable can give way to the earlier `never` marker.
+    @Contract
+    private static void forceExistingEntry(Path markerFile) {
+        forceEntry(markerFile.toAbsolutePath().getParent()).onFailure(cause -> warnUnforced(markerFile, cause));
+    }
+
+    @Contract
+    private static void warnUnforced(Path markerFile, Cause cause) {
+        log.warn("Directory of participation marker {} could not be forced: {}", markerFile, cause.message());
+    }
+
+    private static Result<Unit> forceEntry(Path directory) {
+        return forceSeam.apply(directory, () -> FileOps.forceDirectory(directory));
     }
 
     /// Absent marker. With a creation assertion this node is being created now, so record newness
@@ -130,11 +163,15 @@ record FileBackedParticipationMarker(Path markerFile, AtomicReference<Participat
         return Participation.UNKNOWN;
     }
 
-    /// Write-temp, fsync, atomic-rename, expressed without `throw` or a `throws` clause so the
+    /// Write-temp, fsync, atomic-rename, directory force, expressed without `throw` or a `throws` clause so the
     /// failure is a value (JBCT-EX-01). A plain `Files.writeString` would leave the marker vulnerable
     /// to exactly the crash it exists to survive: a torn or unflushed marker after a power loss reads
     /// as an unrecognised token, and while that IS conservative, it would turn every crashed new node
     /// into an amnesiac one and reintroduce the wedge this ticket removes.
+    ///
+    /// The write succeeds only once the directory entry is forced (#4547), and directories created on
+    /// the way have theirs forced too: without it a power loss can bring the earlier `never` marker
+    /// back after this node has voted, and the node presents itself as new.
     ///
     /// The `finally` cleans the temp file on the failure path and is a harmless no-op on the success
     /// path, where `ATOMIC_MOVE` has already consumed it.
@@ -145,9 +182,14 @@ record FileBackedParticipationMarker(Path markerFile, AtomicReference<Participat
     }
 
     private static Result<Unit> writeThroughTempFile(Path parent, Path markerFile, String token) {
+        return FileOps.createDirectoriesDurable(parent)
+                      .flatMap(_ -> renameIntoPlace(parent, markerFile, token))
+                      .flatMap(_ -> forceEntry(parent));
+    }
+
+    private static Result<Unit> renameIntoPlace(Path parent, Path markerFile, String token) {
         return Result.lift(Causes::fromThrowable,
                            () -> {
-                               Files.createDirectories(parent);
                                var temp = Files.createTempFile(parent, ".participation-", ".tmp");
 
                                try {

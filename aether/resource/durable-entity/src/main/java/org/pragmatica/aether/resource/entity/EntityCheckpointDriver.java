@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.resource.entity;
 
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -10,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.IntPredicate;
+import java.util.stream.Collectors;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
@@ -114,7 +116,7 @@ public final class EntityCheckpointDriver {
                                 EntityFold fold,
                                 EntityLogSubstrate substrate,
                                 IntPredicate ownsPartition,
-                                Map<Integer, Long> checkpointedThrough,
+                                Map<Integer, SavedThrough> checkpointedThrough,
                                 Map<Integer, Long> inFlight,
                                 AtomicLong writes,
                                 AtomicLong failures) {
@@ -135,6 +137,23 @@ public final class EntityCheckpointDriver {
         }
     }
 
+    /// The offset a save covered and the [EntityLogSubstrate#cutGeneration] its state was folded under (#1657). Offsets of different
+    /// generations are positions in different logs (created again, or cut), so they are never compared: [#lastWritten] reads the offset only
+    /// for the generation it was saved under. Generations of a held partition only grow within a process, so the higher one is the later log.
+    private record SavedThrough(long generation, long through) {
+        private static final Comparator<SavedThrough> BY_GENERATION_THEN_OFFSET = Comparator.comparingLong(SavedThrough::generation).thenComparingLong(SavedThrough::through);
+
+        static SavedThrough savedThrough(long generation, long through) {
+            return new SavedThrough(generation, through);
+        }
+
+        static SavedThrough latest(SavedThrough held, SavedThrough added) {
+            return BY_GENERATION_THEN_OFFSET.compare(added, held) > 0
+                   ? added
+                   : held;
+        }
+    }
+
     /// What this node has actually checkpointed, per keyspace (#345 I3 observability).
     ///
     /// The point of this surface is that a driver which silently STOPPED is otherwise indistinguishable
@@ -149,7 +168,9 @@ public final class EntityCheckpointDriver {
     /// @param checkpointedThrough last offset durably checkpointed per partition; a partition this node
     ///                            has never folded is ABSENT rather than reported as 0, because "nothing
     ///                            to say about it" and "checkpointed through offset 0" are different
-    ///                            claims and an operator must be able to tell them apart
+    ///                            claims and an operator must be able to tell them apart. After the log is
+    ///                            created again or cut, the offset saved before stays reported until the first
+    ///                            save of the log as it is now replaces it, with a lower one if need be
     /// @param checkpointLag       per partition this node OWNS, the log head minus the COMMITTED
     ///                            checkpoint in consensus KV (#1302, #1330) — how far a recovery would have to
     ///                            replay. Ownership, not folding, decides membership: a replica's fold is a
@@ -175,8 +196,17 @@ public final class EntityCheckpointDriver {
                                        registration.partitionCount(),
                                        registration.writes().get(),
                                        registration.failures().get(),
-                                       Map.copyOf(registration.checkpointedThrough()),
+                                       savedOffsets(registration),
                                        checkpointLag(registration));
+    }
+
+    private static Map<Integer, Long> savedOffsets(Registration registration) {
+        return registration.checkpointedThrough()
+                           .entrySet()
+                           .stream()
+                           .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey,
+                                                                 entry -> entry.getValue()
+                                                                               .through()));
     }
 
     /// This node's largest checkpoint lag over every partition it owns, `0` when it owns none — the
@@ -331,7 +361,7 @@ public final class EntityCheckpointDriver {
     /// is reachable. See [EntityFold#checkpointCandidate].
     ///
     /// A partition whose previous checkpoint is still in flight is skipped, and the fold is asked for a
-    /// candidate only ABOVE the last offset this node wrote, so an idle partition is never copied or encoded
+    /// candidate only ABOVE the last offset this node wrote for the log as it is now, so an idle partition is never copied or encoded
     /// (#1269). Once a partition is marked in flight, EVERY exit clears the mark — no candidate, the save
     /// settling either way, or a throw from the fold or the substrate. A mark left behind would stop that
     /// partition's checkpoints for the life of the node, which is exactly the silent stop this driver
@@ -355,7 +385,7 @@ public final class EntityCheckpointDriver {
     /// checkpoints for the life of the node — the silent stop this driver exists to prevent. Taking over
     /// is safe even if the abandoned save lands later: checkpoint writes are `MonotonicFenced` (#700), so
     /// a late, lower claim is refused by the consensus applier, and [#recordWrite] keeps the local record
-    /// at its maximum. Every clear is conditional on the tick the mark was taken on, so a late settle of
+    /// at its maximum within one generation of the log. Every clear is conditional on the tick the mark was taken on, so a late settle of
     /// the abandoned save cannot clear the mark of the checkpoint that replaced it.
     private static boolean claim(Registration registration, int partition, long tick) {
         var held = registration.inFlight().putIfAbsent(partition, tick);
@@ -385,7 +415,9 @@ public final class EntityCheckpointDriver {
     private static Unit startCheckpoint(Registration registration, int partition, long tick) {
         registration.fold()
                     .checkpointCandidate(partition,
-                                         lastWritten(registration, partition))
+                                         lastWritten(registration,
+                                                     partition,
+                                                     currentGeneration(registration, partition)))
                     .filter(candidate -> isAdvancing(registration, partition, candidate))
                     .onPresent(candidate -> saveCheckpoint(registration, partition, candidate, tick))
                     .onEmpty(() -> settle(registration, partition, tick));
@@ -393,9 +425,19 @@ public final class EntityCheckpointDriver {
         return unit();
     }
 
-    private static long lastWritten(Registration registration, int partition) {
-        return registration.checkpointedThrough()
-                           .getOrDefault(partition, -1L);
+    private static long currentGeneration(Registration registration, int partition) {
+        return registration.substrate()
+                           .cutGeneration(registration.keyspace(),
+                                          partition);
+    }
+
+    /// The offset this node last saved for the log at `generation`, `-1` when what it saved belongs to another one (#1657): an offset of
+    /// an ended or cut log bounds no checkpoint of the log that replaced it.
+    private static long lastWritten(Registration registration, int partition, long generation) {
+        return Option.option(registration.checkpointedThrough().get(partition))
+                     .filter(saved -> saved.generation() == generation)
+                     .map(SavedThrough::through)
+                     .or(-1L);
     }
 
     @Contract
@@ -413,7 +455,8 @@ public final class EntityCheckpointDriver {
         registration.inFlight().remove(partition, tick);
     }
 
-    /// A checkpoint is written only when it ADVANCES the last one this node wrote, and that is a safety
+    /// A checkpoint is written only when it ADVANCES the last one this node wrote under the candidate's own
+    /// generation (the log may change after the floor for the candidate was read), and that is a safety
     /// guard rather than an optimisation.
     ///
     /// `saveCheckpoint` publishes its pointer with a blind put — no compare-and-set, no running max — so a
@@ -438,7 +481,7 @@ public final class EntityCheckpointDriver {
     private static boolean isAdvancing(Registration registration,
                                        int partition,
                                        EntityFold.CheckpointCandidate candidate) {
-        return candidate.throughOffset() > lastWritten(registration, partition);
+        return candidate.throughOffset() > lastWritten(registration, partition, candidate.generation());
     }
 
     @Contract
@@ -451,7 +494,8 @@ public final class EntityCheckpointDriver {
                                     partition,
                                     candidate.throughOffset(),
                                     candidate.snapshot(),
-                                    candidate.lineage())
+                                    candidate.lineage(),
+                                    candidate.generation())
                     .withResult(result -> recordOutcome(registration, partition, candidate, tick, result));
     }
 
@@ -471,7 +515,8 @@ public final class EntityCheckpointDriver {
                                       Result<Unit> result) {
         result.onSuccess(_ -> recordWrite(registration,
                                           partition,
-                                          candidate.throughOffset()))
+                                          SavedThrough.savedThrough(candidate.generation(),
+                                                                    candidate.throughOffset())))
               .onFailure(cause -> recordFailure(registration,
                                                 partition,
                                                 candidate.throughOffset(),
@@ -486,6 +531,8 @@ public final class EntityCheckpointDriver {
     ///
     /// Kept at its MAXIMUM rather than overwritten: once [#claim] can take over a stalled checkpoint, the
     /// abandoned save may settle after its replacement, and its lower offset must not pull the record back.
+    /// The maximum holds within one generation of the log: a save of a later generation replaces the record
+    /// at any offset, and one of an earlier generation never does ([SavedThrough#latest]).
     ///
     /// For the same reason `writes` counts only a save that reached or raised the record. A save that
     /// lands BELOW what this node already recorded is one the checkpoint fence refuses (#700), and a
@@ -497,8 +544,8 @@ public final class EntityCheckpointDriver {
     /// private durable tier, successfully without writing, and it is counted here as a write, because the record it reached holds. The
     /// skip is not reported separately.
     @Contract
-    private static void recordWrite(Registration registration, int partition, long through) {
-        if (registration.checkpointedThrough().merge(partition, through, Math::max) == through) {
+    private static void recordWrite(Registration registration, int partition, SavedThrough saved) {
+        if (registration.checkpointedThrough().merge(partition, saved, SavedThrough::latest).equals(saved)) {
             registration.writes().incrementAndGet();
         }
     }

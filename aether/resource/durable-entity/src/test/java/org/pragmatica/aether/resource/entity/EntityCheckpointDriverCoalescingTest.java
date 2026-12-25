@@ -177,6 +177,88 @@ class EntityCheckpointDriverCoalescingTest {
                          .checkpointedThrough()).containsEntry(PARTITION, 2L * KEYS - 1);
     }
 
+    /// The late save above, with the log created again (or cut) in between: the higher offset belongs to the ended log, so it neither
+    /// replaces the lower one recorded for the log as it is now nor counts as a write.
+    @Test
+    void tick_keepsTheRecordOfTheNewLog_whenASaveOfTheEndedLogLandsLate() {
+        var substrate = new CountingSubstrate(false);
+        var fold = populatedFold(substrate);
+        var driver = EntityCheckpointDriver.entityCheckpointDriver();
+
+        driver.register(KEYSPACE, 1, fold, substrate, OWNS_EVERY_PARTITION);
+        driver.tick();
+        startNewLog(substrate, fold, 3);
+
+        for (var tick = 0; tick < EntityCheckpointDriver.IN_FLIGHT_BOUND_TICKS; tick++) {
+            driver.tick();
+        }
+
+        assertThat(substrate.saves.get()).as("control: the replacement save is of the new log").isEqualTo(2);
+        substrate.succeedSave(1);
+        substrate.succeedSave(0);
+
+        assertThat(writes(driver)).as("only the save of the new log is counted").isEqualTo(1L);
+        assertThat(driver.snapshot()
+                         .keyspaces()
+                         .getFirst()
+                         .checkpointedThrough()).containsEntry(PARTITION, 2L);
+    }
+
+    /// The offset saved for the ended log is higher than anything the new one holds: it is replaced, not kept as a maximum, so the next
+    /// tick finds nothing to save.
+    @Test
+    void tick_recordsALowerOffset_forANewLog() {
+        var substrate = new CountingSubstrate(true);
+        var fold = populatedFold(substrate);
+        var driver = EntityCheckpointDriver.entityCheckpointDriver();
+
+        driver.register(KEYSPACE, 1, fold, substrate, OWNS_EVERY_PARTITION);
+        driver.tick();
+        startNewLog(substrate, fold, 3);
+        driver.tick();
+
+        assertThat(substrate.saves.get()).as("the new log is checkpointed below the old offset").isEqualTo(2);
+        assertThat(driver.snapshot()
+                         .keyspaces()
+                         .getFirst()
+                         .checkpointedThrough()).containsEntry(PARTITION, 2L);
+
+        driver.tick();
+
+        assertThat(substrate.saves.get()).as("an idle new log is not saved again").isEqualTo(2);
+    }
+
+    /// The log is created again (or cut) and nothing reads the entity, so its fold is not rebuilt: a tick finds that out before copying it.
+    @Test
+    void tick_allocatesAlmostNothing_whenTheFoldIsOfAnEndedLog() {
+        var substrate = new CountingSubstrate(true);
+        var fold = populatedFold(substrate);
+        var driver = EntityCheckpointDriver.entityCheckpointDriver();
+
+        driver.register(KEYSPACE, 1, fold, substrate, OWNS_EVERY_PARTITION);
+        driver.tick();
+        substrate.cutGeneration += 2;
+
+        var before = allocatedBytes();
+
+        driver.tick();
+
+        var allocated = allocatedBytes() - before;
+
+        assertThat(substrate.saves.get()).as("the ended log is not saved again").isEqualTo(1);
+        assertThat(allocated).as("bytes a tick allocated for the fold of an ended log").isLessThan(IDLE_TICK_BUDGET);
+    }
+
+    /// The log under the fold is replaced by an empty one, the fold is rebuilt from it and applies `records` new records.
+    private static void startNewLog(CountingSubstrate substrate, EntityFold fold, int records) {
+        substrate.cutGeneration += 2;
+        fold.ready(PARTITION).await().onFailure(cause -> fail(cause.message()));
+
+        for (var i = 0; i < records; i++) {
+            fold.apply(PARTITION, i, EntityLogRecord.upsert("new" + i, new byte[16]));
+        }
+    }
+
     private static long writes(EntityCheckpointDriver driver) {
         return driver.snapshot()
                      .keyspaces()
@@ -249,6 +331,7 @@ class EntityCheckpointDriverCoalescingTest {
         private final boolean savesResolve;
         private final AtomicInteger saves = new AtomicInteger();
         private volatile Option<byte[]> savedLineage = Option.none();
+        private volatile long cutGeneration;
         private final AtomicBoolean throwOnNextSave = new AtomicBoolean();
         private final List<Promise<Unit>> pending = new CopyOnWriteArrayList<>();
 
@@ -272,12 +355,17 @@ class EntityCheckpointDriverCoalescingTest {
         }
 
         @Override
+        public long cutGeneration(String keyspace, int partition) {
+            return cutGeneration;
+        }
+
+        @Override
         public Option<byte[]> lineageAt(String keyspace, int partition, long offset) {
             return Option.some(new byte[]{7});
         }
 
         @Override
-        public Promise<Unit> saveCheckpoint(String keyspace, int partition, long throughOffset, byte[] snapshot, Option<byte[]> lineage) {
+        public Promise<Unit> saveCheckpoint(String keyspace, int partition, long throughOffset, byte[] snapshot, Option<byte[]> lineage, long generation) {
             savedLineage = lineage;
 
             return saveCheckpoint(keyspace, partition, throughOffset, snapshot);
