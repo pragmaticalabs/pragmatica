@@ -2343,8 +2343,7 @@ public final class StreamPartitionManager implements AutoCloseable {
                                                                                            rule);
             case EnsureWrite.Outcome.AlreadyHeld<StreamConfigValue>_ -> appliedLifeOutcome(config, rule);
             case EnsureWrite.Outcome.Superseded<StreamConfigValue> superseded -> rule.apply(superseded.value().config(),
-                                                                                            config)
-                                                                                     .flatMap(_ -> StreamError.General.STREAM_ALREADY_EXISTS.result());
+                                                                                            config).flatMap(_ -> StreamError.General.STREAM_ALREADY_EXISTS.result());
         };
     }
 
