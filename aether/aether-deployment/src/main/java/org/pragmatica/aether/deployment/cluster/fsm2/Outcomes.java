@@ -97,8 +97,8 @@ public sealed interface Outcomes {
     /// sent because the failure was committed by another leader, is derived again on every reconcile, until the apply is gone. A put of the judged
     /// attempt keeps the mark (#4049, `Blueprints.supersededJudgment`). The mark is scoped to
     /// the attempts it judged ([ArtifactJudgmentValue#judgedAttempts]): an apply of any other attempt (a republish) is never rolled back
-    /// by it, whichever of the publish batch and the judgment removal commits first. A rollback in flight or a rolling update (B-055) is
-    /// respected by [#rollback].
+    /// by it, whichever of the publish batch and the judgment removal commits first. A rollback in flight or a rolling update of
+    /// the application's own slices (B-055) is respected by [#rollback].
     private static ClusterModel rollbackMarked(ClusterModel m, Ctx ctx) {
         if (ctx.settings().atomicity() != DeploymentAtomicity.ALL_OR_NOTHING) {
             return m;
@@ -281,7 +281,7 @@ public sealed interface Outcomes {
 
     // -- rollback (R-4.1.6, NT-25, NT-26) ---------------------------------------------------------------------------
     /// A fatal failure of `artifact` under ALL_OR_NOTHING: each open apply that declares it is rolled back in one
-    /// attempt-fenced transaction, unless a slice of the blueprint is in a rolling update ([#rollback]).
+    /// attempt-fenced transaction, unless a slice its application holds is in a rolling update ([#rollback]).
     static ClusterModel rollbackFor(ClusterModel m, Ctx ctx, Artifact artifact, String cause) {
         openApplies(m, artifact).forEach(id -> rollback(m,
                                                         ctx,
@@ -292,8 +292,9 @@ public sealed interface Outcomes {
         return m;
     }
 
-    /// Nothing is rolled back while any slice the blueprint declares is in a rolling update, whatever slice failed and whichever caller
-    /// asks: the rollout needs the blueprint record. The apply stays open, so the tick asks again once the rollout has ended.
+    /// Nothing is rolled back while a slice the blueprint declares is in a rolling update, whatever slice failed and whichever caller asks:
+    /// the rollout needs the blueprint record. The apply stays open, so the tick asks again once the rollout has ended. The rolling update
+    /// of a slice another application holds needs that application's record, and the rollback leaves the slice alone, so it does not wait.
     static ClusterModel rollback(ClusterModel m, Ctx ctx, BlueprintId id, List<String> failing, String cause) {
         var blueprint = Blueprints.committed(m, id);
 
@@ -345,7 +346,7 @@ public sealed interface Outcomes {
                          .stream()
                          .map(slice -> slice.artifact()
                                             .base())
-                         .anyMatch(m.routings::containsKey);
+                         .anyMatch(base -> m.routings.containsKey(base) && !Blueprints.heldAgainst(m, rolledBack, base));
     }
 
     /// #4395: the committed row of the version the rollback of `id` restores, if that version was published again after `restored` was recorded.
