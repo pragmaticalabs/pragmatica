@@ -5,6 +5,11 @@
 # does (`k=v` exact, bare `k` presence), pages its answers (K_PAGE rows, `meta.pagination.next_page`), records
 # every call and removes a resource on DELETE. Nothing here reaches the real API.
 #
+# Fault mode: K_FAULT names how the calls whose "METHOD path" matches K_FAULT_ON fail (every call by default);
+# with K_FAULT_AFTER_DELETE=1 only calls made once a DELETE has been sent. `refused` is curl exit 7 with status
+# 000; `html`, `nokey` and `empty` are a 200 without the listing; `redirect` is the normal answer with status
+# 302; `aborted` is the normal answer and status with curl exit 18.
+#
 # Account "two clusters and leftovers":
 #   server  1  aether-cluster=a, aether-node-id     server 2  aether-cluster=b, aether-node-id
 #   server  3  aether-node-id only (unlabelled)     ssh_key 4 aether-cluster=a
@@ -37,6 +42,24 @@ done
 path="${url#*/v1/}"
 echo "${method} ${path}" >> "$K_LOG"
 res="${path%%\?*}"; res="${res%%/*}"
+fault=""
+if [ -n "${K_FAULT:-}" ] && [[ "${method} ${path}" =~ ${K_FAULT_ON:-.} ]]; then
+    if [ -z "${K_FAULT_AFTER_DELETE:-}" ] || grep -q '^DELETE ' "$K_LOG"; then fault="$K_FAULT"; fi
+fi
+case "$fault" in
+    refused) : > "$out"; printf 000; exit 7 ;;
+    html)    printf '<html>maintenance</html>' > "$out"; printf 200; exit 0 ;;
+    nokey)   printf '{"error":{"code":"unavailable"}}' > "$out"; printf 200; exit 0 ;;
+    empty)   : > "$out"; printf 200; exit 0 ;;
+esac
+# answer <status> — the status and curl exit of a served request, as the fault mode alters them.
+answer() {
+    case "$fault" in
+        redirect) printf 302; exit 0 ;;
+        aborted)  printf '%s' "$1"; exit 18 ;;
+        *)        printf '%s' "$1"; exit 0 ;;
+    esac
+}
 case "${method} ${path}" in
     "GET "*"label_selector="*)
         sel=$(printf '%s' "$path" | sed -E 's/.*label_selector=([^&]*).*/\1/; s/%3D/=/g')
@@ -48,16 +71,20 @@ case "${method} ${path}" in
             | {($r): $all[($p - 1) * $n : $p * $n],
                meta: {pagination: {next_page: (if ($all | length) > $p * $n then $p + 1 else null end)}}}' \
            "$K_WORLD" > "$out" ;;
-    "GET firewalls/"*) printf '{"firewall":{"applied_to":[]}}' > "$out" ;;
-    "GET floating_ips/"*) printf '{"floating_ip":{"server":null}}' > "$out" ;;
+    "GET firewalls/"*)
+        jq --argjson id "${path##*/}" '{firewall: {applied_to: ([ .firewalls[]? | select(.id == $id) | .applied_to[]? ])}}' \
+           "$K_WORLD" > "$out" ;;
+    "GET floating_ips/"*)
+        jq --argjson id "${path##*/}" '{floating_ip: {server: ([ .floating_ips[]? | select(.id == $id) | .server ][0])}}' \
+           "$K_WORLD" > "$out" ;;
     "DELETE "*)
         id="${path##*/}"
         jq --arg r "$res" --argjson id "$id" '.[$r] = [ (.[$r] // [])[] | select(.id != $id) ]' "$K_WORLD" > "$K_WORLD.n" \
             && mv "$K_WORLD.n" "$K_WORLD"
-        : > "$out"; printf 204; exit 0 ;;
+        : > "$out"; answer 204 ;;
     *) printf '{}' > "$out" ;;
 esac
-printf 200
+answer 200
 STUB
 chmod +x "${WORK}/bin/curl"
 
@@ -164,6 +191,99 @@ reap '{"servers":[
 unset K_PAGE
 if is 0 "1,2," && said "$NOTICE"; then ok "R15 every page of a listing is read: nothing is missed past the first"
 else fail "R15 rc=${RC} deleted=${DELETED}; $(shown)"; fi
+
+# A call that failed must never read as "there is nothing there" (#4604).
+# fault <mode> [on] [after-delete] — applies to the next reap only, then `clear_fault`.
+fault()       { export K_FAULT="$1" K_FAULT_ON="${2:-.}" K_FAULT_AFTER_DELETE="${3:-}"; }
+clear_fault() { unset K_FAULT K_FAULT_ON K_FAULT_AFTER_DELETE; }
+claimed_clean() { grep -qE 'is CLEAN|already clean' "${WORK}/out"; }
+LIST='^GET [a-z_]+\?'
+
+for mode in refused html nokey empty redirect aborted; do
+    fault "$mode" "$LIST"
+    reap "$TWO_CLUSTERS" "" --cluster a --destroy --force
+    clear_fault
+    if is 1 "" && ! claimed_clean; then ok "F1 listing '${mode}': exit 1, nothing deleted, never clean"
+    else fail "F1 listing '${mode}': rc=${RC} deleted=${DELETED}; $(shown)"; fi
+done
+
+fault refused "$LIST"
+reap "$TWO_CLUSTERS" "" --cluster a
+clear_fault
+if is 1 "" && ! claimed_clean; then ok "F2 a dry run whose listing fails is not clean either"
+else fail "F2 rc=${RC} deleted=${DELETED}; $(shown)"; fi
+
+export K_PAGE=1
+fault refused 'page=2'
+reap "$TWO_CLUSTERS" "" --destroy --force
+clear_fault
+unset K_PAGE
+if is 1 "" && ! claimed_clean; then ok "F3 a failing second page fails the listing"
+else fail "F3 rc=${RC} deleted=${DELETED}; $(shown)"; fi
+
+for mode in refused html aborted; do
+    fault "$mode" "$LIST" 1
+    reap "$TWO_CLUSTERS" "" --cluster a --destroy --force
+    clear_fault
+    if is 2 "1,4," && ! claimed_clean; then ok "F4 listing '${mode}' after the deletions: exit 2, never clean"
+    else fail "F4 '${mode}': rc=${RC} deleted=${DELETED}; $(shown)"; fi
+done
+
+for mode in refused aborted redirect; do
+    fault "$mode" '^DELETE servers/'
+    reap "$TWO_CLUSTERS" "" --cluster a --destroy --force
+    clear_fault
+    if is 2 "1,4," && said "server 1 delete failed" && ! said "server 1 deleted"; then
+        ok "F5 DELETE '${mode}' is a failed deletion"
+    else fail "F5 '${mode}': rc=${RC} deleted=${DELETED}; $(shown)"; fi
+done
+
+ATTACHED='{
+ "floating_ips":[{"id":8,"name":"a-ip","server":1,"labels":{"aether-cluster":"a"}}],
+ "firewalls":[{"id":9,"name":"a-fw","applied_to":[{"type":"server","server":{"id":1}}],"labels":{"aether-cluster":"a"}}]}'
+
+reap "$ATTACHED" "" --cluster a --destroy --force
+if is 0 "8,9," && grep -q '^POST floating_ips/8/actions/unassign$' "${WORK}/calls" \
+        && grep -q '^POST firewalls/9/actions/remove_from_resources$' "${WORK}/calls"; then
+    ok "F6 an attached floating IP and firewall are released, then deleted"
+else fail "F6 rc=${RC} deleted=${DELETED}; $(shown)"; fi
+
+for mode in refused aborted redirect; do
+    fault "$mode" '^POST floating_ips/'
+    reap "$ATTACHED" "" --cluster a --destroy --force
+    clear_fault
+    if is 2 "9," && said "floating_ip 8 unassign failed"; then ok "F7 unassign '${mode}' is a failure"
+    else fail "F7 '${mode}': rc=${RC} deleted=${DELETED}; $(shown)"; fi
+
+    fault "$mode" '^POST firewalls/'
+    reap "$ATTACHED" "" --cluster a --destroy --force
+    clear_fault
+    if is 2 "8," && said "firewall 9 detach failed"; then ok "F8 detach '${mode}' is a failure"
+    else fail "F8 '${mode}': rc=${RC} deleted=${DELETED}; $(shown)"; fi
+done
+
+# The single-resource reads only decide what to release first; the DELETE and the re-listing judge the result.
+fault html '^GET (floating_ips|firewalls)/'
+reap "$ATTACHED" "" --cluster a --destroy --force
+clear_fault
+if is 0 "8,9,"; then ok "F9 an unreadable single-resource read does not abort the run halfway"
+else fail "F9 rc=${RC} deleted=${DELETED}; $(shown)"; fi
+
+for bad in "--destroy" "." "a-" "_a"; do
+    reap "$TWO_CLUSTERS" "" --cluster "$bad" --destroy --force
+    if is 1 "" && [ ! -s "${WORK}/calls" ]; then ok "R16 --cluster '${bad}' is refused before any API call"
+    else fail "R16 '${bad}': rc=${RC} deleted=${DELETED}; $(shown)"; fi
+done
+
+reap "$TWO_CLUSTERS" "" --cluster a --cluster b --destroy --force
+if is 1 "" && [ ! -s "${WORK}/calls" ] && said "given more than once"; then
+    ok "R17 a second --cluster is refused, not silently preferred"
+else fail "R17 rc=${RC} deleted=${DELETED}; $(shown)"; fi
+
+reap "$TWO_CLUSTERS" "" --destroy --force --exclude-cluster
+if is 1 "" && [ ! -s "${WORK}/calls" ] && said "--exclude-cluster requires a value"; then
+    ok "R18 --exclude-cluster without a value is a usage error"
+else fail "R18 rc=${RC} deleted=${DELETED}; $(shown)"; fi
 
 echo ""
 echo "  ----"

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # cloud-reaper.sh — Hetzner safety-net cleaner for Aether-labeled cloud resources.
 #
-# Lists every Hetzner Cloud resource carrying an `aether-cluster` OR `aether-node-id`
-# label (servers, floating IPs, networks, firewalls, SSH keys) and — with --destroy —
-# deletes them in dependency order.
+# Lists the Hetzner Cloud servers, floating IPs, networks, firewalls and SSH keys (those five kinds only)
+# carrying an `aether-cluster` OR `aether-node-id` label and — with --destroy — deletes them in dependency
+# order. It reports CLEAN only after every listing succeeded and returned no selected resource (#4604).
 #
 # `--cluster X` selects only what is labelled for X. A resource with `aether-node-id` and no
-# cluster label ("unlabelled": leftovers of a failed bootstrap, for one) may belong to any
+# cluster label ("unlabelled": created by an old build, or relabelled by hand) may belong to any
 # cluster, so `--cluster X` only counts those; `--include-unlabelled` adds them (#4604).
 #
 # `aether-chaos-cluster` is the third key: the integration harness's partition-chaos firewalls
@@ -64,8 +64,8 @@ FLAGS
                        label.
     --include-unlabelled
                        Used with --cluster <name>: also select unlabelled resources
-                       (aether-node-id but no cluster label). Leftovers of a failed
-                       bootstrap look like this, but so do those of any other cluster.
+                       (aether-node-id but no cluster label): created by an old build or
+                       relabelled by hand. Nothing says which cluster owns them.
                        With --destroy they are listed and you are asked, unless --force.
     --exclude-cluster <name>
                        Never delete resources labeled aether-cluster=<name>, nor chaos
@@ -89,16 +89,19 @@ ENVIRONMENT
     HCLOUD_TOKEN       Required. Hetzner Cloud API token.
 
 EXAMPLES
-    cloud-reaper.sh                          # dry-run, list every aether-* resource
+    cloud-reaper.sh                          # dry-run, list aether-* resources of every cluster
     cloud-reaper.sh --cluster aether-it      # dry-run, scope to one cluster
     cloud-reaper.sh --cluster aether-it --destroy
-    cloud-reaper.sh --cluster aether-it --include-unlabelled   # plus unlabelled leftovers
+    cloud-reaper.sh --cluster aether-it --include-unlabelled   # plus unlabelled resources
     cloud-reaper.sh --destroy --force        # CI: nuke all aether resources
 
 EXIT CODES
     0  — clean / success
-    1  — usage / setup error, or unlabelled deletion not confirmed (nothing deleted)
-    2  — one or more deletions failed (orphans remain)
+    1  — usage / setup error, unlabelled deletion not confirmed, or a listing failed before any
+         deletion (nothing deleted)
+    2  — one or more deletions failed, or a listing failed after the deletions (orphans may remain)
+
+An API call succeeds only if curl exits 0 and the status is 2xx; a listing also has to contain its array.
 EOF
 }
 
@@ -127,10 +130,12 @@ ALLOW_PROTECTED=false
 
 # set_cluster <name> — refuses anything that is not a label value. An empty name (an unset variable
 # in a caller) would otherwise read as "no --cluster" and select the whole account; a comma would
-# add a second term to the selector.
+# add a second term to the selector. A label value starts and ends alphanumeric, so an option taken
+# as the name (`--cluster --destroy`) is refused too.
 set_cluster() {
+    [ -z "$CLUSTER" ] || { log_err "--cluster given more than once"; exit 1; }
     case "$1" in
-        ''|*[!A-Za-z0-9._-]*) log_err "--cluster: not a cluster name: '$1'"; exit 1 ;;
+        ''|*[!A-Za-z0-9._-]*|[!A-Za-z0-9]*|*[!A-Za-z0-9]) log_err "--cluster: not a cluster name: '$1'"; exit 1 ;;
     esac
     CLUSTER="$1"
 }
@@ -147,7 +152,11 @@ while [ $# -gt 0 ]; do
             shift
             ;;
         --include-unlabelled) INCLUDE_UNLABELLED=true; shift ;;
-        --exclude-cluster) PROTECTED_CLUSTERS+=("$2"); shift 2 ;;
+        --exclude-cluster)
+            [ $# -ge 2 ] || { log_err "--exclude-cluster requires a value"; exit 1; }
+            PROTECTED_CLUSTERS+=("$2")
+            shift 2
+            ;;
         --allow-protected) ALLOW_PROTECTED=true; shift ;;
         --destroy) DESTROY=true; shift ;;
         --force)   FORCE=true;   shift ;;
@@ -211,16 +220,21 @@ trap 'rm -f "$UNLABELLED_FILE"' EXIT
 # ---------------------------------------------------------------------------
 # HTTP wrappers
 # ---------------------------------------------------------------------------
-# hcloud_get <path-with-query>   — GET; prints body, exits non-zero on HTTP >= 400.
-hcloud_get() {
-    local path="$1"
-    local tmp http
+# hcloud_call <method> <path> [json-body]   — the only place that talks to the API. A call succeeds, and
+# its body is printed, only if curl exits 0 AND the status is 2xx. Everything else is a failure: a
+# transport error or a cut-off answer is not an empty account (#4604). Callers check the result
+# explicitly, because errexit is off wherever a function runs under `||` or `if`.
+hcloud_call() {
+    local method="$1" path="$2" payload="${3:-}"
+    local tmp http status=0
+    local -a args=(-sS -w '%{http_code}' -X "$method" -H "Authorization: Bearer ${HCLOUD_TOKEN}")
+    if [ -n "$payload" ]; then
+        args+=(-H "Content-Type: application/json" -d "$payload")
+    fi
     tmp=$(mktemp)
-    http=$(curl -sS -o "$tmp" -w '%{http_code}' \
-            -H "Authorization: Bearer ${HCLOUD_TOKEN}" \
-            "${API}${path}")
-    if [ "$http" -ge 400 ]; then
-        log_err "GET ${path} failed (HTTP ${http}):"
+    http=$(curl "${args[@]}" -o "$tmp" "${API}${path}") || status=$?
+    if [ "$status" -ne 0 ] || [[ "$http" != 2[0-9][0-9] ]]; then
+        log_err "${method} ${path} failed (HTTP ${http:-none}, curl exit ${status}):"
         cat "$tmp" >&2
         rm -f "$tmp"
         return 1
@@ -229,43 +243,10 @@ hcloud_get() {
     rm -f "$tmp"
 }
 
-# hcloud_delete <path>   — DELETE; returns 0 on 2xx/204, non-zero otherwise.
-hcloud_delete() {
-    local path="$1"
-    local tmp http
-    tmp=$(mktemp)
-    http=$(curl -sS -o "$tmp" -w '%{http_code}' -X DELETE \
-            -H "Authorization: Bearer ${HCLOUD_TOKEN}" \
-            "${API}${path}")
-    if [ "$http" -ge 400 ]; then
-        log_err "DELETE ${path} failed (HTTP ${http}):"
-        cat "$tmp" >&2
-        rm -f "$tmp"
-        return 1
-    fi
-    rm -f "$tmp"
-    return 0
-}
-
-# hcloud_post <path>   — POST {} (action endpoint), returns 0 on 2xx.
-hcloud_post() {
-    local path="$1"
-    local tmp http
-    tmp=$(mktemp)
-    http=$(curl -sS -o "$tmp" -w '%{http_code}' -X POST \
-            -H "Authorization: Bearer ${HCLOUD_TOKEN}" \
-            -H "Content-Type: application/json" \
-            -d '{}' \
-            "${API}${path}")
-    if [ "$http" -ge 400 ]; then
-        log_err "POST ${path} failed (HTTP ${http}):"
-        cat "$tmp" >&2
-        rm -f "$tmp"
-        return 1
-    fi
-    rm -f "$tmp"
-    return 0
-}
+hcloud_get()    { hcloud_call GET "$1"; }
+hcloud_delete() { hcloud_call DELETE "$1" >/dev/null; }
+# hcloud_post <path> [json-body]   — action endpoint; the body defaults to {}.
+hcloud_post()   { local empty='{}'; hcloud_call POST "$1" "${2:-$empty}" >/dev/null; }
 
 # ---------------------------------------------------------------------------
 # Listing — returns "id<TAB>name<TAB>cluster_label" lines, one per resource.
@@ -277,7 +258,7 @@ hcloud_post() {
 # plus, with --include-unlabelled, rows owned by no cluster.
 list_resource() {
     local endpoint="$1" key="$2"
-    local body sel enc_selector page raw="" filtered
+    local body sel enc_selector page rows raw="" filtered
     for sel in "${SELECTORS[@]}"; do
         enc_selector=$(printf '%s' "$sel" | sed 's/=/%3D/g')
         page=1
@@ -285,20 +266,27 @@ list_resource() {
             if ! body=$(hcloud_get "/${endpoint}?label_selector=${enc_selector}&per_page=50&page=${page}"); then
                 return 1
             fi
+            # A 2xx answer without the listing is a failed listing, not an empty one. `-s` also rejects an
+            # empty body, which jq 1.6 would otherwise pass.
+            if ! printf '%s' "$body" | jq -es --arg key "$key" \
+                    'length == 1 and (.[0][$key] | type == "array")' >/dev/null 2>&1; then
+                log_err "GET /${endpoint}: the answer has no '${key}' array"
+                return 1
+            fi
             # Column 3 is the OWNING cluster: `aether-cluster`, or — for a partition-chaos firewall,
             # which deliberately carries no `aether-cluster` (#1500) — `aether-chaos-cluster`. Every
             # filter below (orphan scope, protected clusters) reads it, so a chaos firewall is scoped
             # and protected exactly like the cluster it belongs to.
-            raw+=$(printf '%s\n' "$body" | jq -r --arg key "$key" '
-                .[$key][]?
+            rows=$(printf '%s\n' "$body" | jq -r --arg key "$key" '
+                .[$key][]
                 | [ (.id | tostring),
                     (.name // ""),
                     (if ((.labels["aether-cluster"] // "") != "") then .labels["aether-cluster"]
                      else (.labels["aether-chaos-cluster"] // "") end),
                     (.labels["aether-node-id"] // "") ]
-                | @tsv')
-            raw+=$'\n'
-            page=$(printf '%s\n' "$body" | jq -r '.meta.pagination.next_page // empty')
+                | @tsv') || return 1
+            raw+="${rows}"$'\n'
+            page=$(printf '%s\n' "$body" | jq -r '.meta.pagination.next_page // empty') || return 1
         done
     done
 
@@ -421,11 +409,11 @@ inventory() {
     SERVER_LINES="" FIP_LINES="" FW_LINES="" NET_LINES="" KEY_LINES=""
     SERVER_COUNT=0 FIP_COUNT=0 FW_COUNT=0 NET_COUNT=0 KEY_COUNT=0
     : > "$UNLABELLED_FILE"
-    process_servers
-    process_floating_ips
-    process_firewalls
-    process_networks
-    process_ssh_keys
+    process_servers &&
+        process_floating_ips &&
+        process_firewalls &&
+        process_networks &&
+        process_ssh_keys
 }
 
 unlabelled_count() {
@@ -462,7 +450,7 @@ destroy_floating_ip() {
     local id="$1" name="$2"
     local body server_id
     if body=$(hcloud_get "/floating_ips/${id}"); then
-        server_id=$(printf '%s\n' "$body" | jq -r '.floating_ip.server // empty')
+        server_id=$(printf '%s\n' "$body" | jq -r '.floating_ip.server // empty') || server_id=""
     else
         server_id=""
     fi
@@ -488,15 +476,16 @@ destroy_floating_ip() {
 # Firewalls must be detached from all resources before deletion.
 destroy_firewall() {
     local id="$1" name="$2"
-    local body applied tmp http
+    local body applied
     if body=$(hcloud_get "/firewalls/${id}"); then
         applied=$(printf '%s\n' "$body" \
-            | jq -c '[ .firewall.applied_to[]? | {type, server: (.server.id // null), label_selector: (.label_selector.selector // null)} ]')
+            | jq -c '[ .firewall.applied_to[]? | {type, server: (.server.id // null), label_selector: (.label_selector.selector // null)} ]') \
+            || applied="[]"
     else
         applied="[]"
     fi
 
-    if [ "$applied" != "[]" ]; then
+    if [ -n "$applied" ] && [ "$applied" != "[]" ]; then
         log_step "detach firewall ${id} (${name}) from $(printf '%s' "$applied" | jq 'length') resource(s)"
         # Build a remove_from_resources payload mirroring the applied_to array.
         local payload
@@ -506,20 +495,11 @@ destroy_firewall() {
                   else {type:"label_selector", label_selector:{selector: .label_selector}}
                   end
         ]}')
-        tmp=$(mktemp)
-        http=$(curl -sS -o "$tmp" -w '%{http_code}' -X POST \
-                -H "Authorization: Bearer ${HCLOUD_TOKEN}" \
-                -H "Content-Type: application/json" \
-                -d "$payload" \
-                "${API}/firewalls/${id}/actions/remove_from_resources")
-        if [ "$http" -ge 400 ]; then
-            log_err "firewall ${id} detach failed (HTTP ${http}):"
-            cat "$tmp" >&2
-            rm -f "$tmp"
+        if ! hcloud_post "/firewalls/${id}/actions/remove_from_resources" "$payload"; then
+            log_err "firewall ${id} detach failed"
             FAILURES=$((FAILURES + 1))
             return
         fi
-        rm -f "$tmp"
     fi
 
     log_step "delete firewall ${id} (${name})"
@@ -575,7 +555,10 @@ log_info "endpoint: ${API}"
 [ "$DESTROY" = true ] && log_warn "MODE: DESTROY (resources WILL be deleted)" \
                       || log_info "MODE: dry-run (no deletions)"
 
-inventory
+if ! inventory; then
+    log_err "listing failed — nothing deleted, and what exists is unknown"
+    exit 1
+fi
 print_inventory "current state"
 
 SCOPE="account"
@@ -641,7 +624,10 @@ iterate_lines "$KEY_LINES"    destroy_ssh_key
 # ---------- post-destruction verification ----------
 echo
 log_step "post-destruction verification"
-inventory
+if ! inventory; then
+    log_err "incomplete cleanup: listing failed after the deletions (${FAILURES} delete failure(s)); resources may remain"
+    exit 2
+fi
 print_inventory "after destroy"
 
 REMAINING=$((SERVER_COUNT + FIP_COUNT + FW_COUNT + NET_COUNT + KEY_COUNT))
