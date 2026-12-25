@@ -210,6 +210,35 @@ for the mechanism. Every other resource type in this reference has no such fallb
 section is always a hard failure, either at this deploy-time pre-flight or, for pub-sub resources
 specifically, at slice activation.
 
+### Health Check (`health`)
+
+A node checks the resources its slices have open every 10 s. Three failed checks in a row make a resource unhealthy, one good
+answer makes it healthy again. The key `health` in the resource's own section says what an unhealthy resource does:
+
+```toml
+[database.main]
+health = "required"
+```
+
+| `health` | Effect while the resource is unhealthy |
+|---|---|
+| absent or `"warn"` | the warning `resource-unhealthy`, closed by `resource-healthy`; `/health/ready` shows the component `resources` as DEGRADED and still answers 200 |
+| `"required"` | the same warning, and `/health/ready` of this node answers 503 until the resource is healthy again |
+| anything else | the slice fails to load; the error names the key and the value |
+
+**Why `"required"` is not the default.** A database is usually shared, so when it dies it is unhealthy on every node at once.
+With `"required"`, one dead shared database takes every node out of the load balancer at the same time, together with the
+routes that never use it. Choose it only when a node without this resource can serve nothing useful.
+
+- **What is checked:** the SQL and jOOQ database connectors. Other types report `NOT_CHECKED`, and `"required"` on such a type
+  fails the load, because nothing would ever check it.
+- **A shared pool** is checked once per node, and it is required if the section of one of its users says so.
+- **How it is checked:** over a short connection of its own, not through the pool, so a fully leased pool is not reported as a
+  dead database. For the same reason a pool that leaks its connections is not found this way. The JDBC connectors ask the
+  driver (`Connection.isValid`) rather than run a query such as `SELECT 1`.
+- **What it never changes:** the node's cluster state, membership, placement and `/health/live`. No slice is moved or restarted
+  because a resource is unhealthy.
+
 ### Secret Handling
 
 String values containing `${secrets:path/to/secret}` are resolved eagerly at load time by
