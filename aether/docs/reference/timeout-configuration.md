@@ -101,7 +101,7 @@ cluster TOML under `[rollback] cooldown` (see the deploy guide).
 |----------|---------|-------------|
 | `period` | `1s` | SWIM protocol round period |
 | `probe_timeout` | `500ms` | Timeout for direct and indirect SWIM probes |
-| `suspect_timeout` | `10s` | Duration a node stays in SUSPECT state before being declared DEAD |
+| `suspect_timeout` | `10s` | Duration a node stays in SUSPECT state before being declared FAULTY |
 
 ### `[timeouts.observability]`
 
@@ -254,15 +254,17 @@ Every `period`, each node probes one random peer. If the direct probe fails with
 
 #### Time to Dead for a silent node that is still connected
 
-A node can stop answering while its connections stay open (a hung process, a partial network failure). A node is *Dead* for an observer when the observer's membership view no longer counts it, and that time differs from observer to observer. The settings involved are `ping_interval` (`[timeouts.cluster]`, default 1 s) and [`split_timeout`](../architecture/14-consistency-and-partitions.md) (default 15 s). The threshold of three missed pings, the 3 s suspicion window and the 1 s presence sample are fixed.
+A node can stop answering while its connections stay open (a hung process, a partial network failure). A node is *Dead* for an observer when the observer's membership view no longer counts it, and that time differs from observer to observer. The times below hold for default settings only. They move with `ping_interval` (`[timeouts.cluster]`, default 1 s), [`split_timeout`](../architecture/14-consistency-and-partitions.md) (default 15 s), `swim.period`, `swim.probe_timeout` and `swim.suspect_timeout`. Several detectors race to produce the result, so no formula is given for another value of these settings. The threshold of three missed pings, the 3 s suspicion window and the 1 s presence sample are fixed.
 
 **Measured, 5 repetitions per cell, simulated silence.** The values are approximate; they are not a guaranteed bound.
 
-| Before the silence | Observer | Time to Dead | With default settings | Measured |
-|---|---|---|---|---|
-| Node was healthy | Leader | 3 x `ping_interval` + 3 s suspicion + timer granularity | about 9 s or less | 5.2-8.3 s |
-| Node was healthy | Every other node | `split_timeout` after that observer first suspects the node | about 20 s | 16.0-18.9 s |
-| Node was never seen healthy | Every node, leader included | `split_timeout` + one presence sample, counted from the first connection | about 16-17 s | 15.9-16.3 s |
+| Before the silence | Observer | With default settings | Measured |
+|---|---|---|---|
+| Node was healthy | Leader | about 9 s or less | 5.2-8.3 s |
+| Node was healthy | Every other node | about 20 s | 16.0-18.9 s |
+| Node was never seen healthy (measured at cluster start) | Every node, leader included | about 16-17 s, counted from the first connection | 15.9-16.3 s |
+
+For the other survivors, with the default `suspect_timeout`, a node reads Dead about `split_timeout` after that observer first suspects it. A shorter `suspect_timeout` can make it much earlier (about 5.5 s measured at 3 s).
 
 Conditions: 3 and 5 core nodes in one process over loopback, default SWIM and `split_timeout` settings on the observers, `ping_interval` 1 s. The silent node's health probes and application traffic were dropped while its connections and timers kept running. The silent node's own `split_timeout` was raised so that it did not drain itself during the measurement. Other hardware, load or settings give other values.
 

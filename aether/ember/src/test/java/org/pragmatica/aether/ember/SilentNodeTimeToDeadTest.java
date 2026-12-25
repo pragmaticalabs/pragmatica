@@ -43,7 +43,7 @@ import static org.assertj.core.api.Assertions.fail;
 ///   Asserted: the leader at most 12 s, every other survivor at most 22 s.
 /// - Never seen healthy: the victim is a configured core the survivors formed without; it comes up already silent, inside their
 ///   cold-boot window. Its Hello still attaches the channels. Time zero is the first attach on any survivor.
-///   Asserted: every survivor, leader included, at most 18 s.
+///   Asserted: every survivor, leader included, at least 10 s and at most 18 s.
 ///
 /// The victim alone gets a long `splitTimeout`: with the default it drains itself after losing quorum and closes its channels,
 /// which ends the condition under measurement. A hung process does not do that.
@@ -59,6 +59,7 @@ class SilentNodeTimeToDeadTest {
     private static final int CORES = 3;
     private static final long LEADER_DEAD_MAX_MS = 12_000L;
     private static final long FOLLOWER_DEAD_MAX_MS = 22_000L;
+    private static final long NEVER_HEALTHY_DEAD_MIN_MS = 10_000L;
     private static final long NEVER_HEALTHY_DEAD_MAX_MS = 18_000L;
     private static final long BOUND_MS = 120_000L;
     private static final long DEAD_BOUND_MS = 180_000L;
@@ -90,6 +91,9 @@ class SilentNodeTimeToDeadTest {
         await("every survivor has a channel to the victim",
               () -> survivors.stream()
                              .allMatch(node -> connected(node, victimId)));
+        await("every survivor counts the victim alive",
+              () -> survivors.stream()
+                             .allMatch(node -> alive(node, victimId)));
         var silencedAt = System.currentTimeMillis();
 
         built.get(victimId.id()).blackhole(true);
@@ -135,11 +139,12 @@ class SilentNodeTimeToDeadTest {
 
         report("never-healthy", observed, victimId);
         assertThat(observed.everHealthy()).as("no survivor's SWIM ever read the victim healthy").isEmpty();
-        assertThat(observed.deadAt().values()).as("ms until each survivor reads the victim Dead, at most %d: %s",
+        assertThat(observed.deadAt().values()).as("ms until each survivor reads the victim Dead, between %d and %d: %s",
+                                                  NEVER_HEALTHY_DEAD_MIN_MS,
                                                   NEVER_HEALTHY_DEAD_MAX_MS,
                                                   observed.deadAt())
                   .hasSize(CORES - 1)
-                  .allMatch(ms -> ms <= NEVER_HEALTHY_DEAD_MAX_MS);
+                  .allMatch(ms -> ms >= NEVER_HEALTHY_DEAD_MIN_MS && ms <= NEVER_HEALTHY_DEAD_MAX_MS);
     }
 
     /// Re-applies the cut every few milliseconds until it has outlived the start of the victim's SWIM transport, and answers when the
@@ -250,6 +255,7 @@ class SilentNodeTimeToDeadTest {
         built.clear();
         var created = emberCluster(size, base, base + MGMT_OFFSET, base + APP_HTTP_OFFSET, prefix);
 
+        created.withPingIntervalForNewNodes(PRODUCTION_PING);
         created.nodeFactoryForTest((config, exit) -> node(atProductionTransport(config, victimId), exit));
 
         return created;
