@@ -30,6 +30,7 @@ import org.pragmatica.aether.invoke.AdaptiveSampler;
 import org.pragmatica.aether.invoke.InvocationHandler;
 import org.pragmatica.aether.invoke.InvocationTraceStore;
 import org.pragmatica.aether.invoke.ScheduledClaimStore;
+import org.pragmatica.aether.invoke.ScheduledFireObserver;
 import org.pragmatica.aether.invoke.ScheduledTaskManager;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry;
 import org.pragmatica.aether.invoke.ScheduledTaskStateRegistry;
@@ -74,6 +75,7 @@ import org.pragmatica.config.NamedConfigProvider;
 import org.pragmatica.config.ProviderBasedConfigService;
 import org.pragmatica.config.RuntimeSecretKeys;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.leader.LeaderManager;
 import org.pragmatica.dht.DHTClient;
 import org.pragmatica.dht.DistributedDHTClient;
 import org.pragmatica.http.routing.RouteMountMode;
@@ -332,19 +334,16 @@ public sealed interface SliceRuntimeAssembly {
         var lostStateWrites = in.deploymentMeters().counter("aether_scheduled_state_writes_lost_total");
 
         deferredInvoker.setDelegate(sliceInvoker);
-        var scheduledTaskManager = ScheduledTaskManager.scheduledTaskManager(scheduledTaskRegistry,
-                                                                             sliceInvoker,
-                                                                             config.self(),
-                                                                             command -> switchableCluster.apply(List.of(command))
-                                                                                                         .mapToUnit(),
-                                                                             scheduledTaskStateRegistry::stateFor,
-                                                                             clusterNode.leaderManager(),
-                                                                             ScheduledTaskManager.DEFAULT_COMPLETION_BOUND,
-                                                                             ScheduledFireAnnouncer.scheduledFireAnnouncer(config.self(),
-                                                                                                                           delegateRouter::route,
-                                                                                                                           lostStateWrites::increment),
-                                                                             ScheduledClaimStore.scheduledClaimStore(kvStore,
-                                                                                                                     switchableCluster::apply));
+        var scheduledTaskManager = schedulerOver(scheduledTaskRegistry,
+                                                 scheduledTaskStateRegistry,
+                                                 sliceInvoker,
+                                                 config.self(),
+                                                 kvStore,
+                                                 switchableCluster::apply,
+                                                 clusterNode.leaderManager(),
+                                                 ScheduledFireAnnouncer.scheduledFireAnnouncer(config.self(),
+                                                                                               delegateRouter::route,
+                                                                                               lostStateWrites::increment));
         // #273 item 1: resolve the drain hook now the manager exists. `DrainProcedure.initiate` runs this
         // once at the INACTIVE->DRAINING CAS, for every trigger (QUORUM_LOSS, CORE_ABSENCE, COMMANDED).
         scheduledTaskDrainHookRef.set(scheduledTaskManager::onDrainInitiated);
@@ -360,6 +359,27 @@ public sealed interface SliceRuntimeAssembly {
                                                                          jwtSignerSource(config.appHttp())));
 
         return new SliceInvokerOutputs(sliceInvoker, scheduledTaskManager);
+    }
+
+    /// The node's scheduler over its committed state: the store it reads and the command path it writes through.
+    static ScheduledTaskManager schedulerOver(ScheduledTaskRegistry registry,
+                                              ScheduledTaskStateRegistry stateRegistry,
+                                              SliceInvoker invoker,
+                                              NodeId self,
+                                              KVStore<AetherKey, AetherValue> committed,
+                                              Fn1<Promise<List<Object>>, List<KVCommand<AetherKey>>> apply,
+                                              LeaderManager leaderManager,
+                                              ScheduledFireObserver observer) {
+        return ScheduledTaskManager.scheduledTaskManager(registry,
+                                                         invoker,
+                                                         self,
+                                                         command -> apply.apply(List.of(command))
+                                                                         .mapToUnit(),
+                                                         stateRegistry::stateFor,
+                                                         leaderManager,
+                                                         ScheduledTaskManager.DEFAULT_COMPLETION_BOUND,
+                                                         observer,
+                                                         ScheduledClaimStore.scheduledClaimStore(committed, apply));
     }
 
     /// What `appHttpServer` reads from the assembly built so far.
