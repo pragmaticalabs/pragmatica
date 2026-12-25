@@ -164,7 +164,7 @@ final class WriteBehindQueue {
                                                           "Write-behind flush of block {} to tier {} failed: {}; acknowledged writes are not on that tier until a flush succeeds",
                                                           entry.id(),
                                                           entry.tier().level(),
-                                                          c.message());
+                                                          c);
                                      })
               .onSuccess(_ -> recoverIfFailing(entry));
     }

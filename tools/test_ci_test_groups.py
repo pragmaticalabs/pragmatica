@@ -234,7 +234,7 @@ class RepositoryGroupsTest(unittest.TestCase):
         ci = groups.CI.read_text()
         self.assertIn('mvn install -B -DskipTests -pl "${{ steps.plan.outputs.modules }}" -am', ci)
         self.assertIn("needs: [push-dedupe, static-gates, test-group]", ci)
-        self.assertIn("python3 -B tools/ci-test-groups.py verify-reports reports", ci)
+        self.assertIn("python3 -B tools/ci-test-groups.py verify-reports $DOCS_ONLY reports", ci)  # --docs-only, or nothing
 
 
     def _cli(self, *argv):

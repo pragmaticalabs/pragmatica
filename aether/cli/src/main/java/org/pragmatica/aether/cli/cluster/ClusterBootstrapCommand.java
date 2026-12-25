@@ -135,7 +135,7 @@ class ClusterBootstrapCommand implements Callable<Integer> {
 
     private static Result<ParsedConfig> parseFromRaw(String raw, Path source) {
         return ConfigReferenceResolver.resolveAll(raw)
-                                      .flatMap(ClusterBootstrapConfigParser::parse)
+                                      .flatMap(ClusterBootstrapConfigParser::parseSubmitted)
                                       .map(config -> new ParsedConfig(config, raw));
     }
 
