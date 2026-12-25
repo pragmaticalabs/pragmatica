@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+# #4724: routes.toml becomes Java code in the annotation processor, and Maven does not compile again when only that file changes.
+# A second `mvn package` must then refuse the old generated code, never package it with its old route security.
+#
+#   tools/ci/test-changed-processor-inputs.sh        (after `mvn install` of the repository)
+#
+# Builds one small two-module project (an app with a slice, and a slice module it depends on) with the real Maven, once for
+# Terra and once for Aether, and edits its files between builds. MAVEN_REPO_LOCAL names another local repository.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+VERSION="$(sed -n 's:.*<version>\(.*\)</version>.*:\1:p' "$ROOT/pom.xml" | head -1)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+MVN=(mvn -B -ntp)
+if [ -n "${MAVEN_REPO_LOCAL:-}" ]; then MVN+=("-Dmaven.repo.local=$MAVEN_REPO_LOCAL"); fi
+
+dependency() {  # <group> <artifact> <version> <scope>
+    echo "<dependency><groupId>$1</groupId><artifactId>$2</artifactId><version>$3</version><scope>$4</scope></dependency>"
+}
+
+plugin() {  # <artifact> <goal...>
+    local artifact="$1" goal goals=""
+    shift
+    for goal in "$@"; do goals+="<goal>$goal</goal>"; done
+    echo "<plugin><groupId>org.pragmatica-lite</groupId><artifactId>$artifact</artifactId><version>$VERSION</version>"
+    echo "<executions><execution><goals>$goals</goals></execution></executions></plugin>"
+}
+
+module_pom() {  # <module> <dependencies> <plugins>
+    cat <<POM
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>org.example</groupId><artifactId>parent</artifactId><version>1.0.0</version></parent>
+  <artifactId>$1</artifactId>
+  <properties><slice.artifact>$1</slice.artifact></properties>
+  <dependencies>$2</dependencies>
+  <build><plugins>$3</plugins></build>
+</project>
+POM
+}
+
+parent_pom() {  # <dependencies> <compiler argument>
+    cat <<POM
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.example</groupId><artifactId>parent</artifactId><version>1.0.0</version>
+  <packaging>pom</packaging>
+  <modules><module>stock</module><module>shop</module></modules>
+  <properties>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <maven.compiler.release>25</maven.compiler.release>
+  </properties>
+  <dependencies>$1</dependencies>
+  <build><plugins><plugin>
+    <groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.14.0</version>
+    <configuration>
+      <proc>full</proc>
+      <annotationProcessorPaths><path>
+        <groupId>org.pragmatica-lite</groupId><artifactId>slice-processor</artifactId><version>$VERSION</version>
+      </path></annotationProcessorPaths>
+      <compilerArgs>
+        $2
+        <arg>-Aslice.groupId=org.example</arg>
+        <arg>-Aslice.artifactId=\${slice.artifact}</arg>
+        <arg>-Aslice.version=1.0.0</arg>
+      </compilerArgs>
+    </configuration>
+  </plugin></plugins></build>
+</project>
+POM
+}
+
+slice() {  # <project dir> <module> <slice name>
+    local java="$1/$2/src/main/java/org/example/$2" factory
+    factory="$(echo "${3:0:1}" | tr '[:upper:]' '[:lower:]')${3:1}"
+    mkdir -p "$java" "$1/$2/src/main/resources/org/example/$2"
+    cat > "$java/$3.java" <<JAVA
+package org.example.$2;
+
+import org.pragmatica.aether.slice.annotation.Slice;
+import org.pragmatica.lang.Promise;
+
+@Slice
+public interface $3 {
+    record Status(String text) {}
+
+    Promise<Status> status();
+
+    static $3 $factory() {
+        return () -> Promise.success(new Status("up"));
+    }
+}
+JAVA
+    routes "$1" "$2" public
+}
+
+routes() {  # <project dir> <module> <security>
+    printf 'prefix = "/%s"\n\n[security]\ndefault = "%s"\n\n[routes]\nstatus = "GET /status"\n' "$2" "$3" \
+        > "$(routes_file "$1" "$2")"
+}
+
+routes_file() { echo "$1/$2/src/main/resources/org/example/$2/routes.toml"; }
+
+project() {  # <terra|aether>
+    local dir="$WORK/$1" a=org.pragmatica-lite.aether
+    mkdir -p "$dir/shop" "$dir/stock"
+    slice "$dir" shop ShopSlice
+    slice "$dir" stock StockSlice
+    if [ "$1" = terra ]; then
+        parent_pom "$(dependency org.pragmatica-lite terra-launcher "$VERSION" compile
+                      dependency $a slice-annotations "$VERSION" compile)" '<arg>-Aslice.target=terra</arg>' > "$dir/pom.xml"
+        module_pom stock "" "" > "$dir/stock/pom.xml"
+        module_pom shop "$(dependency org.example stock 1.0.0 compile)" "$(plugin terra-maven-plugin assemble)" > "$dir/shop/pom.xml"
+        mkdir -p "$dir/shop/src/main/terra"
+        printf '[http]\nport = 8080\nsecurity_mode = "none"\n' > "$dir/shop/src/main/terra/terra.toml"
+        printf 'id = "org.example:shop:1.0.0"\n\n[[slices]]\nartifact = "%s"\n\n[[slices]]\nartifact = "%s"\n' \
+            org.example:shop-shop-slice:1.0.0 org.example:stock-stock-slice:1.0.0 > "$dir/shop/src/main/terra/blueprint.toml"
+    else
+        parent_pom "$(dependency org.pragmatica-lite core "$VERSION" provided
+                      for artifact in slice-annotations slice-api resource-api http-routing-adapter; do
+                          dependency $a "$artifact" "$VERSION" provided
+                      done)" "" > "$dir/pom.xml"
+        module_pom stock "" "$(plugin jbct-maven-plugin collect-slice-deps package-slices)" > "$dir/stock/pom.xml"
+        module_pom shop "$(dependency org.example stock 1.0.0 provided)" \
+            "$(plugin jbct-maven-plugin collect-slice-deps package-slices generate-blueprint)" > "$dir/shop/pom.xml"
+    fi
+}
+
+# Every check below ends its target's run on the first failure: the later cases build on the state of the earlier ones.
+fail() {  # <target> <case>
+    echo "FAIL $1: $2"
+    grep -E 'ERROR|BUILD' "$WORK/$1.log" | cut -c1-300 | head -12 || true
+    exit 1
+}
+
+accepted() {  # <target> <case> <maven arguments...>
+    local target="$1" name="$2"
+    shift 2
+    "${MVN[@]}" -f "$WORK/$target/pom.xml" "$@" > "$WORK/$target.log" 2>&1 || fail "$target" "$name: the build failed"
+    echo "ok   $target: $name"
+}
+
+refused() {  # <target> <case> <expected finding>
+    if "${MVN[@]}" -o -f "$WORK/$1/pom.xml" package > "$WORK/$1.log" 2>&1; then
+        fail "$1" "$2: packaged; shop has the $(policy "$1" shop) policy, stock the $(policy "$1" stock) policy"
+    fi
+    if ! grep -F "$3" "$WORK/$1.log" | grep -qF 'mvn clean package'; then fail "$1" "$2: failed without naming '$3'"; fi
+    echo "ok   $1: $2"
+}
+
+policy() {  # <target> <module>: the security of the compiled route
+    local classes="$WORK/$1/$2/target/classes/org/example/$2" public=no authenticated=no
+    if grep -qa publicRoute "$classes"/*Routes.class; then public=yes; fi
+    if grep -qa authenticated "$classes"/*Routes.class; then authenticated=yes; fi
+    case "$public$authenticated" in yesno) echo public ;; noyes) echo authenticated ;; *) echo unknown ;; esac
+}
+
+expect_policy() {  # <target> <module> <policy>
+    [ "$(policy "$1" "$2")" = "$3" ] || fail "$1" "the compiled route of $2 is $(policy "$1" "$2"), expected $3"
+}
+
+cases() {  # <target>, after its first build
+    local target="$1" dir="$WORK/$1" shop stock
+    shop="$(routes_file "$dir" shop)"
+    stock="$(routes_file "$dir" stock)"
+
+    touch "$dir/first-build"
+    sleep 1
+    accepted "$target" "unchanged project packaged again" -o package
+    [ -z "$(find "$dir" -name '*.class' -newer "$dir/first-build")" ] || fail "$target" "an unchanged project was compiled again"
+
+    routes "$dir" shop authenticated
+    refused "$target" "public to authenticated" "shop: org/example/shop/routes.toml was changed"
+    accepted "$target" "public to authenticated, clean" -o clean package
+    expect_policy "$target" shop authenticated
+    expect_policy "$target" stock public
+
+    routes "$dir" shop public
+    refused "$target" "authenticated to public" "shop: org/example/shop/routes.toml was changed"
+    routes "$dir" shop authenticated
+
+    echo 'prefix = "/v1"' > "${shop%/*}/routes-base.toml"
+    refused "$target" "file added" "shop: org/example/shop/routes-base.toml was added"
+    rm "${shop%/*}/routes-base.toml"
+
+    mv "$shop" "$dir/routes.saved"
+    refused "$target" "file removed" "shop: org/example/shop/routes.toml was removed"
+    mv "$dir/routes.saved" "$shop"
+
+    routes "$dir" stock authenticated
+    refused "$target" "changed in the slice module" "stock: org/example/stock/routes.toml was changed"
+    routes "$dir" stock public
+
+    cd /
+    accepted "$target" "all files as they were, from another directory" -o package
+    rm "$stock"
+    refused "$target" "removed in the slice module, from another directory" "stock: org/example/stock/routes.toml was removed"
+}
+
+# The first builds may download plugins into the shared local repository, so they do not overlap; the others are offline.
+for target in terra aether; do
+    project "$target"
+    accepted "$target" "first build" clean package
+    expect_policy "$target" shop public
+done
+
+cases terra & terra=$!
+cases aether & aether=$!
+failed=0
+wait "$terra" || failed=1
+wait "$aether" || failed=1
+if [ "$failed" = 0 ]; then echo "PASS"; else echo "FAILED"; fi
+exit "$failed"
