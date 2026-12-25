@@ -422,9 +422,11 @@ public final class DrainProcedure {
     }
 
     /// Whether this node is dissolving because it lost the core (`CORE_ABSENCE`, #590): a self-initiated fence, not a
-    /// catch-up (#2439). False for every other reason, `COMMANDED` and `QUORUM_LOSS` included.
+    /// catch-up (#2439). True also once a core absence arrived during a drain that another reason started (#3374). False for every
+    /// other reason, `COMMANDED` and `QUORUM_LOSS` included, as long as none arrived.
     public boolean isCoreAbsenceDrain() {
-        return state.get() != DrainState.INACTIVE && initiatedReason.get() == DrainReason.CORE_ABSENCE;
+        return state.get() != DrainState.INACTIVE && (initiatedReason.get() == DrainReason.CORE_ABSENCE || coreAbsenceEndNanos.get()
+                                                                                                                              .isPresent());
     }
 
     /// Current observability state. Exposed for `/api/status` projections and tests.

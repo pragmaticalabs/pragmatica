@@ -102,6 +102,21 @@ class DrainProcedureTest {
                 assertThat(procedure.isCoreAbsenceDrain()).as("reason %s", reason).isFalse();
             }
         }
+
+        /// #3374: a core absence that ends a drain already running for another reason makes it a self-fence too. The tracker holds work,
+        /// so the drain is still running when it arrives.
+        @Test
+        void coreAbsenceDuringADrainOfAnotherReason_isCoreAbsence() {
+            var tracker = InFlightRequestTracker.inFlightRequestTracker();
+            var procedure = DrainProcedure.drainProcedure(tracker, () -> {}, () -> {}, timeSpan(5).seconds());
+
+            tracker.enter();
+            procedure.initiate(DrainReason.COMMANDED);
+            assertThat(procedure.isCoreAbsenceDrain()).as("control: commanded only").isFalse();
+            procedure.initiate(DrainReason.CORE_ABSENCE);
+
+            assertThat(procedure.isCoreAbsenceDrain()).isTrue();
+        }
     }
 
     /// #3374: a worker cut off from the core must stop soon even when a request never ends, because the core may already be
