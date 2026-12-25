@@ -131,7 +131,7 @@ class Fsm2SystemTest {
                 var driver = harness.wiring.activationDriver(() -> false);
 
                 driver.run();
-                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(10)).until(() -> !activeNode(harness));
+                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2)).until(() -> !activeNode(harness));
 
                 harness.wiring.activationDriver(() -> true).run();
                 harness.awaitThat(() -> activeNode(harness));
@@ -457,7 +457,7 @@ class Fsm2SystemTest {
                 harness.awaitThat(() -> stepped(harness, "cluster", "ProcessKnown") == 1);
                 harness.system.onPresent(system -> system.seamPoller().poll());
 
-                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(10)).until(() -> stepped(harness, "cluster", "ProcessKnown") == 1);
+                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2)).until(() -> stepped(harness, "cluster", "ProcessKnown") == 1);
             }
         }
     }
