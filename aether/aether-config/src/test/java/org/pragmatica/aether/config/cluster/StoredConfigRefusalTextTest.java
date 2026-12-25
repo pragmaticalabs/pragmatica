@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 import org.pragmatica.config.toml.TomlDocument;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
@@ -94,7 +95,7 @@ class StoredConfigRefusalTextTest {
                          Refused.appended("Community stable", PLANTED,
                                           section("community.stable", "target_size = 3")
                                           + section("community.stable.placement.first", assigned("source", PLANTED))))
-                     .map(refused -> namesTheKeyOnly(refused, ClusterBootstrapConfigParser.parseStored(refused.toml())));
+                     .map(refused -> namesTheKeyOnly(refused, ClusterBootstrapConfigParser::parseStored));
     }
 
     @TestFactory
@@ -104,7 +105,7 @@ class StoredConfigRefusalTextTest {
                          Refused.appended("[rollback] bake_window", "0ms", section("rollback", assigned("bake_window", "0ms"))),
                          Refused.appended("[rollback] max_rollbacks", PLANTED, section("rollback", assigned("max_rollbacks", PLANTED))),
                          Refused.appended("[rollback] max_rollbacks", TOO_SMALL, section("rollback", "max_rollbacks = " + TOO_SMALL)))
-                     .map(refused -> namesTheKeyOnly(refused, RollbackPolicyParser.fromClusterToml(Option.some(refused.toml()))));
+                     .map(refused -> namesTheKeyOnly(refused, toml -> RollbackPolicyParser.fromClusterToml(Option.some(toml))));
     }
 
     @TestFactory
@@ -117,7 +118,7 @@ class StoredConfigRefusalTextTest {
                                           section("replication.cluster_events", "confirmation_factor = " + TOO_SMALL)),
                          Refused.appended("[cache] replication_factor", TOO_SMALL, section("cache", "replication_factor = " + TOO_SMALL)),
                          Refused.appended("[cache] confirmation_factor", TOO_SMALL, section("cache", "confirmation_factor = " + TOO_SMALL)))
-                     .map(refused -> namesTheKeyOnly(refused, ReplicationDefaultsParser.fromClusterToml(Option.some(refused.toml()))));
+                     .map(refused -> namesTheKeyOnly(refused, toml -> ReplicationDefaultsParser.fromClusterToml(Option.some(toml))));
     }
 
     /// The name of an API key section is the key itself, wherever in the document the section sits.
@@ -147,8 +148,10 @@ class StoredConfigRefusalTextTest {
                                                                                                                    .containsExactly(8070));
     }
 
-    private static DynamicTest namesTheKeyOnly(Refused refused, Result<?> result) {
-        return DynamicTest.dynamicTest(refused.name() + " = " + refused.value(), () -> assertNamesTheKeyOnly(refused, refusal(result)));
+    /// The parse runs inside the test, so one that throws fails its own case and not the cases after it.
+    private static DynamicTest namesTheKeyOnly(Refused refused, Fn1<Result<?>, String> parse) {
+        return DynamicTest.dynamicTest(refused.name() + " = " + refused.value(),
+                                       () -> assertNamesTheKeyOnly(refused, refusal(parse.apply(refused.toml()))));
     }
 
     private static void assertNamesTheKeyOnly(Refused refused, Cause cause) {
