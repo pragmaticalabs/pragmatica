@@ -3543,6 +3543,19 @@ public sealed interface AetherValue {
         static final String EXPIRED = "EXPIRED";
         public static final String DEFAULT_ROLE = "VIEWER";
 
+        /// Leaves the key hash out; the component keeps it.
+        @Override
+        public String toString() {
+            return "ApiKeyValue[keyId=" + keyId
+                 + ", createdAt=" + createdAt
+                 + ", expiresAt=" + expiresAt
+                 + ", status=" + status
+                 + ", revokedAt=" + revokedAt
+                 + ", gracePeriodMs=" + gracePeriodMs
+                 + ", authorizationRole=" + authorizationRole
+                 + "]";
+        }
+
         public static ApiKeyValue apiKeyValue(String keyId, String keyHash, long gracePeriodMs) {
             return new ApiKeyValue(keyId,
                                    keyHash,
