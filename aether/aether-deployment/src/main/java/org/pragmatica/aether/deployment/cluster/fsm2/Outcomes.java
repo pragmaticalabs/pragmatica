@@ -27,6 +27,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
 import org.pragmatica.aether.slice.kvstore.SliceOwnership;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -38,9 +39,12 @@ import org.pragmatica.lang.Option;
 /// The verdict is **durable**: SUCCEEDED is written together with the removal of the apply record in one fenced
 /// transaction, on ACTIVE and on every tick (NT-23), so a lost submission is repeated until it lands. A fatal failure
 /// under ALL_OR_NOTHING rolls back each open apply that declares the artifact, unless the artifact is in a rolling
-/// update (B-055); under BEST_EFFORT it merges the failure into the outcome record (B-056).
+/// update (B-055); under BEST_EFFORT it merges the failure into the outcome record (B-056). An abort by the operator rolls the apply
+/// back under both ([#rollbackAborted]).
 public sealed interface Outcomes {
     String MARKED_CAUSE = "A declared slice is marked permanently failed";
+    /// The cause of the outcome of an aborted apply.
+    String ABORTED = "aborted by operator";
 
     // -- the apply ------------------------------------------------------------------------------------------------
     /// An apply is outstanding for `artifact` when every non-registerOnly blueprint that declares it has an open apply of its
@@ -89,7 +93,32 @@ public sealed interface Outcomes {
     static ClusterModel sweep(ClusterModel m, Ctx ctx) {
         Blueprints.openApplies(m).forEach(apply -> succeedIfComplete(m, ctx, apply.blueprintId()));
 
-        return supersededMarks(Deadlines.sweep(rollbackMarked(m, ctx), ctx));
+        return supersededMarks(Deadlines.sweep(rollbackMarked(rollbackAborted(m, ctx), ctx), ctx));
+    }
+
+    /// #4534: an open apply with the operator's committed abort mark is rolled back under both atomicity modes. The mark stays on the record until
+    /// the rollback removes it, so a rollback that was lost, refused, or held back by a rolling update is derived again on every reconcile.
+    private static ClusterModel rollbackAborted(ClusterModel m, Ctx ctx) {
+        Blueprints.openApplies(m)
+                  .stream()
+                  .filter(DeploymentApplyValue::abortRequested)
+                  .forEach(apply -> rollback(m,
+                                             ctx,
+                                             apply.blueprintId(),
+                                             List.of(),
+                                             ABORTED));
+
+        return m;
+    }
+
+    /// The outcome of an apply that ended by the operator's abort.
+    static boolean isAborted(DeploymentOutcomeValue outcome) {
+        return outcome.status() == DeploymentOutcomeStatus.ROLLED_BACK && ABORTED.equals(outcome.cause());
+    }
+
+    private static boolean abortRequested(Option<DeploymentApplyValue> apply) {
+        return apply.filter(DeploymentApplyValue::abortRequested)
+                    .isPresent();
     }
 
     /// CF-8 (G2 P2 `newLeader_rollbackIntent_rollbackCompleted`): under ALL_OR_NOTHING the decision to roll back is the durable permanent-failure
@@ -196,10 +225,12 @@ public sealed interface Outcomes {
                            .or(false);
     }
 
+    /// An apply the operator aborted no longer succeeds, whatever its slices report.
     private static ClusterModel succeedIfComplete(ClusterModel m, Ctx ctx, BlueprintId id) {
         var apply = m.apply(id);
 
-        if (apply.isEmpty() || Blueprints.isRefused(m, id) || !isDeployed(m, id) || succeededInFlight(m, id)) {
+        if (apply.isEmpty() || abortRequested(apply) || Blueprints.isRefused(m, id) || !isDeployed(m, id) || succeededInFlight(m,
+                                                                                                                               id)) {
             return m;
         }
 
@@ -295,6 +326,7 @@ public sealed interface Outcomes {
     /// Nothing is rolled back while a slice the blueprint declares is in a rolling update, whatever slice failed and whichever caller asks:
     /// the rollout needs the blueprint record. The apply stays open, so the tick asks again once the rollout has ended. The rolling update
     /// of a slice another application holds needs that application's record, and the rollback leaves the slice alone, so it does not wait.
+    /// The outcome of an aborted apply names the abort and no failing slice, whichever caller asks first.
     static ClusterModel rollback(ClusterModel m, Ctx ctx, BlueprintId id, List<String> failing, String cause) {
         var blueprint = Blueprints.committed(m, id);
 
@@ -310,8 +342,13 @@ public sealed interface Outcomes {
 
         var committed = m.outcomes.get(id);
         var attempt = apply.map(DeploymentApplyValue::attemptId).or("");
-        var outcome = DeploymentOutcomeValue.rolledBack(failing,
-                                                        cause,
+        var aborted = abortRequested(apply);
+        var outcome = DeploymentOutcomeValue.rolledBack(aborted
+                                                        ? List.of()
+                                                        : failing,
+                                                        aborted
+                                                        ? ABORTED
+                                                        : cause,
                                                         ctx.nowMs(),
                                                         successorVersion(committed),
                                                         attempt);

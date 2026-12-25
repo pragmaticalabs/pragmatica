@@ -30,7 +30,7 @@ import org.pragmatica.lang.Option;
 ///   ended at it (error: at most one tick).
 /// - Terminal: ALL_OR_NOTHING rolls back (`Outcomes.rollbackOnDeadline`), BEST_EFFORT writes FAILED with no rollback
 ///   (`Outcomes.failOnDeadline`); both carry the cause [#EXCEEDED] and the slices that are not ACTIVE. A success already decided or in
-///   flight wins.
+///   flight wins. An apply the operator aborted has no deadline: its rollback may wait for a rolling update (#4534).
 /// - Failure direction: re-drive, never condemn. An apply record the FSM cannot read never enters `applies`, and a non-positive
 ///   `applyDeadline` is an unreadable bound; neither terminates an apply.
 /// - Operator: one `apply-deadline-exceeded` warning per episode (a family of the committed open set, #2834), open while the
@@ -140,7 +140,7 @@ public sealed interface Deadlines {
                                           BlueprintId id,
                                           DeploymentApplyValue apply,
                                           ApplyClock clock) {
-        if (Outcomes.isDeployed(m, id) || Outcomes.succeededInFlight(m, id)) {
+        if (apply.abortRequested() || Outcomes.isDeployed(m, id) || Outcomes.succeededInFlight(m, id)) {
             return m;
         }
 

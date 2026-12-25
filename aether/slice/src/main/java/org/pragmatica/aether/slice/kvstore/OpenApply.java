@@ -22,7 +22,7 @@ import org.pragmatica.lang.Option;
 /// #4395: the one rule for "an apply of this application is open", for every reader of the apply record.
 public sealed interface OpenApply {
     /// Whether `apply` is open, given the blueprint and the outcome record committed under the id it names: the blueprint deploys (it is not only
-    /// registered), it is at the attempt the record names, and no terminal outcome of that attempt is committed. A record that a deleted
+    /// registered), it is at the attempt the record names, and no terminal outcome of that attempt closed it ([#isClosed]). A record that a deleted
     /// version or an ended attempt left behind is not open, so it drives nothing and blocks nothing.
     static boolean isOpen(Option<AppBlueprintValue> blueprint,
                           DeploymentApplyValue apply,
@@ -72,10 +72,12 @@ public sealed interface OpenApply {
                                  store.get(key).map(Object.class::cast));
     }
 
+    /// An apply the operator aborted is closed by no outcome: a failure submitted before the mark commits after it without reading the record, and
+    /// the rollback that ends the apply removes the record in its own transaction (#4534).
     private static boolean isClosed(DeploymentApplyValue apply, Option<DeploymentOutcomeValue> outcome) {
-        return outcome.filter(value -> value.describesAttempt(apply.attemptId()))
-                      .filter(value -> value.status() != DeploymentOutcomeStatus.IN_PROGRESS)
-                      .isPresent();
+        return ! apply.abortRequested() && outcome.filter(value -> value.describesAttempt(apply.attemptId()))
+                                                  .filter(value -> value.status() != DeploymentOutcomeStatus.IN_PROGRESS)
+                                                  .isPresent();
     }
 
     record unused() implements OpenApply {}

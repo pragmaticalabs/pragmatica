@@ -716,6 +716,7 @@ class SecondPublishTest {
         assertThat(statusOf(id)).as("end of the aborted deployment").isEqualTo("ROLLED_BACK");
         assertThat(outcomeOf(id).map(DeploymentOutcomeValue::cause)).as("its cause")
                   .isEqualTo(Option.some("aborted by operator"));
+        assertThat(outcomeOf(id).map(Outcomes::isAborted)).as("recognised as ended by an abort").isEqualTo(Option.some(true));
         assertThat(outcomeOf(id).map(DeploymentOutcomeValue::failingSlices)).as("its failing slices")
                   .isEqualTo(Option.some(List.of()));
     }
