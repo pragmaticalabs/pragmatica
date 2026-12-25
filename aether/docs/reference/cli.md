@@ -1580,10 +1580,10 @@ aether schema retry orders_db
 aether schema baseline orders_db -v 3
 ```
 
-`undo` and `baseline` answer `409` when somebody else (a republish, an operator) changed the schema record while their
-status was being written; the newer record is kept and scripts already run stay applied. A migration record can stay
-`MIGRATING` until the next leader change when its status writes are refused as older (#4334): see the status-code contract
-of the Schema Management routes in the [Management API reference](management-api.md).
+`undo` and `baseline` answer `409` when another write (a republish, an operator) changed the schema record after they read
+it; the stored record is kept and scripts already run stay applied. A migration record can stay `MIGRATING` when its status
+writes are not made (#4334): see the status-code contract of the Schema Management routes in the
+[Management API reference](management-api.md).
 
 ---
 
