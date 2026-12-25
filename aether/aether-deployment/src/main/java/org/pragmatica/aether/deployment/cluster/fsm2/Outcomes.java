@@ -378,10 +378,6 @@ public sealed interface Outcomes {
                                                                            value.blueprint().id())))
                              .or(() -> overtakerWitnesses(m, blueprint, putBack));
 
-        unrestored.onPresent(told -> ctx.warn(NOTHING_RESTORED,
-                                              id.asString(),
-                                              told)
-                                        .emit(ClusterEffect.LogWarning.logWarning(told)));
         Outbox.direct(m,
                       TxDraft.draft(SubmitKind.ROLLBACK, new AppBlueprintKey(id), mutations).withGuards(witnesses));
 
@@ -394,7 +390,43 @@ public sealed interface Outcomes {
              + " was rolled back and nothing was restored: its predecessor " + predecessor.blueprint()
                                                                                           .id()
                                                                                           .asString()
-             + " was rolled back too. Publish an earlier version again.";
+             + " was rolled back too, so there is no earlier version to go back to. Publish an earlier version again.";
+    }
+
+    /// #4534: a rollback whose outcome says that nothing was restored is told to the operator once it was accepted. A refused one changed nothing
+    /// and tells nothing.
+    static ClusterModel accepted(ClusterModel m, Ctx ctx, TxDraft draft) {
+        if (draft.kind() == SubmitKind.ROLLBACK && draft.key() instanceof AppBlueprintKey(var id)) {
+            toldInOutcome(id, draft).onPresent(told -> ctx.warn(NOTHING_RESTORED,
+                                                                id.asString(),
+                                                                told)
+                                                          .emit(ClusterEffect.LogWarning.logWarning(told)));
+        }
+
+        return m;
+    }
+
+    private static Option<String> toldInOutcome(BlueprintId id, TxDraft rollback) {
+        return Option.from(rollback.mutations()
+                                   .stream()
+                                   .filter(mutation -> mutation.key()
+                                                               .equals(new DeploymentApplyKey(id)))
+                                   .findFirst())
+                     .flatMap(KVCommand.Mutation::expected)
+                     .filter(DeploymentApplyValue.class::isInstance)
+                     .map(DeploymentApplyValue.class::cast)
+                     .flatMap(DeploymentApplyValue::previous)
+                     .map(predecessor -> nothingRestored(id, predecessor))
+                     .filter(told -> outcomeSays(rollback, told));
+    }
+
+    private static boolean outcomeSays(TxDraft rollback, String told) {
+        return rollback.mutations()
+                       .stream()
+                       .anyMatch(mutation -> mutation.replacement()
+                                                     .filter(value -> value instanceof DeploymentOutcomeValue outcome && outcome.cause()
+                                                                                                                                .endsWith(told))
+                                                     .isPresent());
     }
 
     /// #4534: the previous record an apply holds only points to a version. If a rollback put another record of that version back since, the
@@ -410,9 +442,10 @@ public sealed interface Outcomes {
                      .orElse(() -> Option.some(recorded).filter(copy -> stored.isPresent() || !rolledBack(m, copy)));
     }
 
-    /// #4534: every other open apply that recorded the version this rollback takes back gets what the rollback leaves in its place, or none, so no
-    /// open apply restores that version. Each put expects the apply as it was read: one that closed or changed meanwhile refuses the rollback, and
-    /// it is decided anew. The apply of a deleted blueprint is left to its removal, which expects the record as the delete saw it.
+    /// #4534: every other open apply that recorded the version this rollback takes back gets what the rollback leaves in its place ([#otherThan]),
+    /// so the transaction leaves none of them naming itself or a version without a row. Each put expects the apply as it was read: one that closed
+    /// or changed meanwhile refuses the rollback, and it is decided anew. The apply of a deleted blueprint is left to its removal, which expects
+    /// the record as the delete saw it.
     private static List<KVCommand.Mutation<AetherKey, AetherValue>> repointedApplies(ClusterModel m,
                                                                                      BlueprintId id,
                                                                                      Option<AppBlueprintValue> standing) {
@@ -429,8 +462,17 @@ public sealed interface Outcomes {
                                                                    .asString()))
                         .map(entry -> repointed(entry.getKey(),
                                                 entry.getValue(),
-                                                standing))
+                                                otherThan(entry.getKey(),
+                                                          standing)))
                         .toList();
+    }
+
+    /// What the open apply of `id` can go back to: a version whose row this transaction leaves in place, other than `id` itself. With none, `id` ends
+    /// like a failed first publish.
+    private static Option<AppBlueprintValue> otherThan(BlueprintId id, Option<AppBlueprintValue> standing) {
+        return standing.filter(left -> !left.blueprint()
+                                            .id()
+                                            .equals(id));
     }
 
     private static boolean names(DeploymentApplyValue apply, BlueprintId id) {
@@ -443,11 +485,11 @@ public sealed interface Outcomes {
 
     private static KVCommand.Mutation<AetherKey, AetherValue> repointed(BlueprintId id,
                                                                         DeploymentApplyValue apply,
-                                                                        Option<AppBlueprintValue> standing) {
+                                                                        Option<AppBlueprintValue> previous) {
         return new KVCommand.Mutation<>(new DeploymentApplyKey(id),
                                         Option.some((AetherValue) apply),
                                         Option.some((AetherValue) new DeploymentApplyValue(apply.attemptId(),
-                                                                                           standing,
+                                                                                           previous,
                                                                                            apply.openedAt())));
     }
 

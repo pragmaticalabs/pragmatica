@@ -1856,8 +1856,8 @@ class RebuildEquivalenceTest {
     @Test
     void rollback_restoresNothingAlthoughItsApplyNamedAPredecessor_warnsAndTheOutcomeSaysWhy() {
         var h = rolledBackAfterItsPredecessorWasRemoved();
-        var told = "org.example:app:1.0.0 was rolled back and nothing was restored: its predecessor org.example:app:0.9.0 was rolled back too."
-                   + " Publish an earlier version again.";
+        var told = "org.example:app:1.0.0 was rolled back and nothing was restored: its predecessor org.example:app:0.9.0 was rolled back too,"
+                   + " so there is no earlier version to go back to. Publish an earlier version again.";
 
         assertThat(h.warns("rollback-restored-nothing")).containsExactly(new ClusterEffect.Warn("rollback-restored-nothing",
                                                                                                "org.example:app:1.0.0",
@@ -2033,33 +2033,30 @@ class RebuildEquivalenceTest {
     private static List<String> everyRollbackWalked(FsmHarness h) {
         var found = new ArrayList<String>();
 
-        h.onCommitted = submit -> {
-            if (submit.kind() == SubmitKind.ROLLBACK) {
-                h.snapshot().entries().forEach(put -> walkApply(h, submit, put, found));
-            }
-        };
+        h.onCommitted = submit -> walkApplies(h, submit, found);
 
         return found;
     }
 
-    private static void walkApply(FsmHarness h, ClusterEffect.Submit rollback, ClusterInput.KvPut put, List<String> found) {
-        if (!(put.key() instanceof DeploymentApplyKey key) || !(put.value() instanceof AetherValue.DeploymentApplyValue apply)) {
-            return;
+    private static void walkApplies(FsmHarness h, ClusterEffect.Submit submit, List<String> found) {
+        if (submit.kind() == SubmitKind.ROLLBACK) {
+            h.snapshot().entries().forEach(put -> walkApply(h, submit, put, found));
         }
+    }
 
-        var written = rollback.transaction().mutations().stream().anyMatch(mutation -> mutation.key().equals(key));
+    private static void walkApply(FsmHarness h, ClusterEffect.Submit rollback, ClusterInput.KvPut put, List<String> found) {
+        if (put.key() instanceof DeploymentApplyKey key && put.value() instanceof AetherValue.DeploymentApplyValue apply) {
+            var written = rollback.transaction().mutations().stream().anyMatch(mutation -> mutation.key().equals(key));
 
-        apply.previous().onPresent(named -> {
-            var id = named.blueprint().id();
-
-            if (id.equals(key.blueprintId()) && (written || named.attemptId().equals(apply.attemptId()))) {
-                found.add(id.asString() + " names itself");
-            }
-
-            if (h.store.get(new AppBlueprintKey(id)).isEmpty()) {
-                found.add(key.blueprintId().asString() + " names " + id.asString() + ", which has no row");
-            }
-        });
+            apply.previous()
+                 .filter(named -> named.blueprint().id().equals(key.blueprintId()))
+                 .filter(named -> written || named.attemptId().equals(apply.attemptId()))
+                 .onPresent(_ -> found.add(key.blueprintId().asString() + " names itself"));
+            apply.previous()
+                 .map(named -> named.blueprint().id())
+                 .filter(named -> h.store.get(new AppBlueprintKey(named)).isEmpty())
+                 .onPresent(named -> found.add(key.blueprintId().asString() + " names " + named.asString() + ", which has no row"));
+        }
     }
 
     private static void settleHeldTargets(FsmHarness h) {

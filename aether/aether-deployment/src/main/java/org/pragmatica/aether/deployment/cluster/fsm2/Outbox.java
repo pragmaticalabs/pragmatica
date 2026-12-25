@@ -702,6 +702,7 @@ public sealed interface Outbox {
     private static ClusterModel accepted(ClusterModel m, Ctx ctx, Submitted submission) {
         for (var draft : submission.drafts()) {
             Warnings.accepted(m, ctx, draft);
+            Outcomes.accepted(m, ctx, draft);
             draft.onAccepted().forEach(ctx::route);
             ctx.metric("aether_deployment_fsm_submissions_total",
                        Map.of("fsm",
