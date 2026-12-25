@@ -55,6 +55,8 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import org.pragmatica.consensus.net.WriteOutcome;
 
+import org.pragmatica.testing.PollUntil;
+import java.time.Duration;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -91,6 +93,12 @@ class RabiaEngineTest {
     @AfterEach
     void tearDown() {
         engine.stop().await();
+    }
+
+    /// A sweep that runs every 50 ms and keeps only the last 2 phases, so it can be observed.
+    private static ProtocolConfig shortSweepConfig() {
+        return ProtocolConfig.protocolConfig(timeSpan(50).millis(), timeSpan(100).millis(), 2, 1000, timeSpan(30).seconds())
+                             .unwrap();
     }
 
     private void activateEngine() throws InterruptedException {
@@ -819,6 +827,8 @@ class RabiaEngineTest {
 
         @Test
         void cleanup_removes_old_phases() throws InterruptedException {
+            engine.stop().await();
+            engine = new RabiaEngine<>(topologyManager, network, stateMachine, shortSweepConfig());
             activateEngine();
 
             // Complete multiple phases to accumulate phase data
@@ -839,14 +849,10 @@ class RabiaEngineTest {
                 awaitDecision(p);
             }
 
-            // Wait for cleanup task to run (cleanup interval is configured in ProtocolConfig.testConfig())
-            // Note: Cleanup is triggered by a scheduled task, so we wait for it to run
-            Thread.sleep(500);
-
-            // Old phases should be cleaned up (cleanup threshold is in config)
-            // This verifies the cleanupOldPhases() method is working
-            // The exact assertion depends on config.removeOlderThanPhases() value
-            // We just verify the engine is still functional after cleanup
+            // #714: the sweep armed at activation drops every phase older than the retained window.
+            PollUntil.pollUntil(() -> engine.phaseDataForTesting(Phase.ZERO).isEmpty(), swept -> swept, Duration.ofSeconds(5))
+                     .assertMet("the oldest phase was swept");
+            assertThat(engine.phaseDataForTesting(new Phase(4)).isPresent()).as("a phase inside the window is kept").isTrue();
             assertThat(engine.isActive()).isTrue();
         }
 

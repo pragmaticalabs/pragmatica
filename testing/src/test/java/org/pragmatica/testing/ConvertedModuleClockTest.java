@@ -33,7 +33,8 @@ class ConvertedModuleClockTest {
                 "aether/aether-invoke/src/main/java/org/pragmatica/aether/invoke/ScheduledTaskRegistry.java",
                 "integrations/dht/src/main/java/org/pragmatica/dht/DHTRebalancer.java",
                 "integrations/dht/src/main/java/org/pragmatica/dht/DeparturePushRun.java",
-                "integrations/dht/src/main/java/org/pragmatica/dht/DepartureWindow.java");
+                "integrations/dht/src/main/java/org/pragmatica/dht/DepartureWindow.java",
+                "aether/resource/interceptors/src/main/java/org/pragmatica/aether/resource/interceptor/CacheMethodInterceptor.java");
 
     private static final Pattern DIRECT = Pattern.compile(String.join("|",
                                                                       "System\\s*(\\.|::)\\s*(nanoTime|currentTimeMillis)",
