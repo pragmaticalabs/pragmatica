@@ -57,7 +57,14 @@ public interface PartitionStorage extends AutoCloseable {
     ///
     /// It destroys records, so only a committed decision may order it: `orderedBy` is the epoch of the committed start the caller acts
     /// on. A node that merely opens its log again may not call it, whatever it finds there.
-    /// TODO: list the ordering decisions.
+    ///
+    /// It may be ordered only when
+    /// 1. the committed start of the owner lies above everything this copy holds;
+    /// 2. committed retention has passed everything this copy holds; or
+    /// 3. a full catch-up replaces the copy, after its removal from the in-sync set has been applied.
+    ///
+    /// In all three the copy is outside the applied in-sync set, answers no probe and stays outside until the catch-up is done; a
+    /// node that merely reopens may never order it.
     ///
     /// The log is marked [LogMark.CatchUpUnfinished] with `orderedBy` from this call on, durably before the first byte goes, and
     /// across a reopen, until [#catchUpFinished]. While [#mark] answers a mark this copy is no ISR member and answers no probe: what
