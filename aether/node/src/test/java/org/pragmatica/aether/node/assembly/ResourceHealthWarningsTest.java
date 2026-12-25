@@ -32,9 +32,9 @@ import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import org.junit.jupiter.api.Test;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.resource.db.DatabaseConnectorConfig.databaseConnectorConfigBuilder;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
+import static org.assertj.core.api.Assertions.assertThat;
 
 
 /// #3943: the warning pair an operator reads. Every opened warning is closed, whether the resource answers again or its
@@ -46,7 +46,6 @@ class ResourceHealthWarningsTest {
     private static final ResourceHealth DEAD = ResourceHealth.Unhealthy.unhealthy(Causes.cause("connection refused"));
 
     private static final ResourceHealth ALIVE = ResourceHealth.Healthy.healthy();
-
     private static final TimeSpan GUARD = timeSpan(30).seconds();
 
     private final BlockingQueue<OperatorWarning> raised = new LinkedBlockingQueue<>();
@@ -143,11 +142,13 @@ class ResourceHealthWarningsTest {
     }
 
     private static DatabaseConnectorConfig config(UnresponsivePostgres server) {
-        return databaseConnectorConfigBuilder().withAsyncUrl("postgresql://" + server.host() + ":" + server.port() + "/payroll")
-                                               .withUsername("alice")
-                                               .withPassword("password")
-                                               .build()
-                                               .unwrap();
+        return databaseConnectorConfigBuilder().withAsyncUrl("postgresql://" + server.host()
+                                                            + ":" + server.port()
+                                                            + "/payroll")
+                                             .withUsername("alice")
+                                             .withPassword("password")
+                                             .build()
+                                             .unwrap();
     }
 
     private void failAll(String... ids) {
