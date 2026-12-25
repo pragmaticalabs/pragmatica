@@ -29,10 +29,12 @@ import org.pragmatica.serialization.SliceCodec;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 
 /// #4004: a slice compiled by the processor loads over the codec a node really supplies, whatever its components reach.
@@ -70,6 +72,107 @@ class ClosureLoadTest {
                         + "record Leaf(String name) {}");
 
         assertRoundTrip(codec);
+    }
+
+    /// #4459: the JDK value types a record may hold cross a node with every component equal to what was sent.
+    @Test
+    void roundTrip_jdkValueTypesInOneRecord_succeeds() {
+        assertRoundTrip(load("""
+                public record Holder(java.util.UUID id, java.net.URI uri, java.math.BigInteger big,
+                                     java.math.BigDecimal decimal, java.time.Instant instant, java.time.LocalDate date,
+                                     java.time.LocalTime time, java.time.LocalDateTime local,
+                                     java.time.OffsetDateTime offset, java.time.ZonedDateTime zoned,
+                                     java.time.ZoneOffset zoneOffset, java.time.ZoneId zone, java.time.Duration duration,
+                                     java.time.Period period, java.util.Locale locale, java.util.Currency currency,
+                                     java.util.List<java.util.UUID> ids) {
+                    public static Object sample() {
+                        var id = new java.util.UUID(1, 2);
+                        var local = java.time.LocalDateTime.of(2026, 10, 25, 2, 30, 0, 1);
+                        var zone = java.time.ZoneId.of("Europe/Warsaw");
+
+                        return new Holder(id, java.net.URI.create("https://host/p?q=1#f"), java.math.BigInteger.TEN,
+                                          java.math.BigDecimal.ONE, java.time.Instant.ofEpochSecond(-1, 1),
+                                          local.toLocalDate(), local.toLocalTime(), local,
+                                          java.time.OffsetDateTime.of(local, java.time.ZoneOffset.ofHours(5)),
+                                          java.time.ZonedDateTime.of(local, zone).withLaterOffsetAtOverlap(),
+                                          java.time.ZoneOffset.ofHoursMinutes(-3, -30), zone,
+                                          java.time.Duration.ofMillis(-1), java.time.Period.of(1, -2, 3),
+                                          java.util.Locale.forLanguageTag("sr-Latn-RS"),
+                                          java.util.Currency.getInstance("EUR"), java.util.List.of(id));
+                    }
+                }
+                """));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"java.util.Date, java.time.Instant", "java.sql.Timestamp, java.time.Instant", "java.util.Optional<String>, org.pragmatica.lang.Option", "java.util.OptionalInt, org.pragmatica.lang.Option<Integer>", "java.net.URL, java.net.URI", "java.net.InetAddress, String"})
+    void compile_typeLeftWithoutCodec_warningNamesTheReplacement(String type, String replacement) throws IOException {
+        var diagnostics = compile(slice("public record Holder(" + type + " v) {}"));
+
+        assertThat(diagnostics).contains("has no codec on a node").contains("Declare " + replacement + " instead.");
+    }
+
+    /// #4474: a subtype of `List`, `Set` or `Map` is written by that interface's codec and read back as the interface's
+    /// value, so the record cannot be built from what was read. The build names each such type.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            java.util.ArrayList<String>             | java.util.ArrayList     | java.util.List | new java.util.ArrayList<>(java.util.List.of("a"))
+            java.util.LinkedList<String>            | java.util.LinkedList    | java.util.List | new java.util.LinkedList<>(java.util.List.of("a"))
+            Items                                   | closureload.Items       | java.util.List | new Items()
+            java.util.HashSet<String>               | java.util.HashSet       | java.util.Set  | new java.util.HashSet<>(java.util.Set.of("a"))
+            java.util.LinkedHashSet<String>         | java.util.LinkedHashSet | java.util.Set  | new java.util.LinkedHashSet<>(java.util.Set.of("a"))
+            java.util.TreeSet<String>               | java.util.TreeSet       | java.util.Set  | new java.util.TreeSet<>(java.util.Set.of("a"))
+            java.util.SortedSet<String>             | java.util.SortedSet     | java.util.Set  | new java.util.TreeSet<>(java.util.Set.of("a"))
+            java.util.HashMap<String, String>       | java.util.HashMap       | java.util.Map  | new java.util.HashMap<>(java.util.Map.of("k", "v"))
+            java.util.LinkedHashMap<String, String> | java.util.LinkedHashMap | java.util.Map  | new java.util.LinkedHashMap<>(java.util.Map.of("k", "v"))
+            java.util.TreeMap<String, String>       | java.util.TreeMap       | java.util.Map  | new java.util.TreeMap<>(java.util.Map.of("k", "v"))
+            java.util.SortedMap<String, String>     | java.util.SortedMap     | java.util.Map  | new java.util.TreeMap<>(java.util.Map.of("k", "v"))
+            """)
+    void roundTrip_subtypeOfARegisteredCollection_failsAndTheBuildNamesIt(String type,
+                                                                          String named,
+                                                                          String readAs,
+                                                                          String sample) throws IOException {
+        var declarations = holding(type, sample);
+        var diagnostics = compile(slice(declarations));
+        var loaded = load(declarations);
+
+        assertThat(diagnostics).contains(named + ", reached via Holder.v, is read back as " + readAs + ", not as this type")
+                               .contains("Declare " + readAs + " instead.");
+        assertThatThrownBy(() -> loaded.codec().decode(loaded.codec().encode(loaded.sample()))).isInstanceOf(ClassCastException.class);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            java.util.List<String>        | java.util.List.of("a")
+            java.util.Set<String>         | java.util.Set.of("a")
+            java.util.Map<String, String> | java.util.Map.of("k", "v")
+            java.util.Collection<String>  | java.util.List.of("a")
+            Iterable<String>              | java.util.List.of("a")
+            """)
+    void roundTrip_typeTheRegisteredCodecReturns_succeedsWithoutThatWarning(String type, String sample) throws IOException {
+        var declarations = holding(type, sample);
+
+        assertThat(compile(slice(declarations))).doesNotContain("is read back as");
+        assertRoundTrip(load(declarations));
+    }
+
+    /// The load check accepts a type a signature names as long as a supertype has a codec, so the warning is the only
+    /// notice there too.
+    @Test
+    void compile_subtypeOfARegisteredCollectionNamedBySignature_warns() throws IOException {
+        var diagnostics = compile(List.of(source("Svc",
+                                                 "import org.pragmatica.aether.slice.annotation.Slice;\n"
+                                                + "import org.pragmatica.lang.Promise;\n"
+                                                + "@Slice public interface Svc {"
+                                                + " Promise<java.util.ArrayList<String>> echo(String request);"
+                                                + " static Svc svc() { return null; } }")));
+
+        assertThat(diagnostics).contains("java.util.ArrayList, reached via method 'echo' return, is read back as java.util.List");
+    }
+
+    private static String holding(String type, String sample) {
+        return "public record Holder(" + type + " v) { public static Object sample() { return new Holder(" + sample
+               + "); } }\n" + "class Items extends java.util.ArrayList<String> {}";
     }
 
     static Stream<String> componentTypes() {
@@ -126,12 +229,7 @@ class ClosureLoadTest {
     /// Compiles `Holder` and a slice taking it, creates the slice through its generated factory and builds its codec.
     private Loaded load(String declarations) {
         try {
-            compile(List.of(source("Holder", declarations),
-                            source("Svc",
-                                   "import org.pragmatica.aether.slice.annotation.Slice;\n"
-                                  + "import org.pragmatica.lang.Promise;\n"
-                                  + "@Slice public interface Svc { Promise<String> echo(Holder request);"
-                                  + " static Svc svc() { return null; } }")));
+            compile(slice(declarations));
             try (var loader = new URLClassLoader(new java.net.URL[]{output.toUri().toURL()},
                                                  ClosureLoadTest.class.getClassLoader())) {
                 var factory = loader.loadClass("closureload.SvcFactory")
@@ -159,7 +257,16 @@ class ClosureLoadTest {
                : null;
     }
 
-    private void compile(List<JavaFileObject> sources) throws IOException {
+    private static List<JavaFileObject> slice(String declarations) {
+        return List.of(source("Holder", declarations),
+                       source("Svc",
+                              "import org.pragmatica.aether.slice.annotation.Slice;\n"
+                             + "import org.pragmatica.lang.Promise;\n"
+                             + "@Slice public interface Svc { Promise<String> echo(Holder request);"
+                             + " static Svc svc() { return null; } }"));
+    }
+
+    private String compile(List<JavaFileObject> sources) throws IOException {
         var classpath = System.getProperty("java.class.path");
         var diagnostics = new DiagnosticCollector<JavaFileObject>();
         var compiler = ToolProvider.getSystemJavaCompiler();
@@ -178,6 +285,9 @@ class ClosureLoadTest {
         assertThat(compiler.getTask(null, null, diagnostics, options, null, sources).call()).as(diagnostics.getDiagnostics()
                                                                                                            .toString())
                   .isTrue();
+
+        return diagnostics.getDiagnostics()
+                          .toString();
     }
 
     private static JavaFileObject source(String name, String body) {

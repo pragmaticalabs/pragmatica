@@ -24,7 +24,7 @@ test_create_stream() {
 }
 
 test_publish_single_event() {
-    local payload='{"key":"test-1","data":"hello-world","timestamp":'$(now_epoch)'}'
+    local payload='{"data":"hello-world"}'
     local result
     result=$(stream_publish "$STREAM_NAME" "$payload")
     assert_ne "$result" "" "Publish single event returned response"
@@ -36,7 +36,7 @@ test_publish_batch() {
     trace=$(mktemp)
     STREAM_PUBLISH_TRACE="$trace"
     for i in $(seq 1 50); do
-        local payload="{\"key\":\"batch-${i}\",\"data\":\"payload-${i}\",\"timestamp\":$(now_epoch)}"
+        local payload="{\"data\":\"payload-${i}\"}"
         # `2>&1` here discarded the `api ... status=NNN: <body>` diagnostic that `_api_call`
         # already emits on stderr — which is why the baseline's "expected '50', got '25'" carried
         # no reason for the 25 that failed.
