@@ -76,7 +76,10 @@ class ResourceHealthWarningsTest {
 
         open = List.of(resource("a", "orders"));
         failAll(ResourceHealth.Unhealthy.unhealthy(cause), "a");
-        assertThat(next().message()).contains("sql", "database.main", "orders", cause.clientMessage())
+        assertThat(next().message()).contains("sql",
+                                              "database.main",
+                                              "orders",
+                                              cause.clientMessage())
                   .doesNotContain("db-internal-7");
     }
 
