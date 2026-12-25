@@ -3,6 +3,7 @@ package org.pragmatica.dht;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
+import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.dht.DHTMessage.Readiness;
 import org.pragmatica.lang.Option;
 
@@ -17,6 +18,8 @@ import java.util.stream.IntStream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTAntiEntropy.dhtAntiEntropy;
 import static org.pragmatica.dht.DHTNode.dhtNode;
+import static org.pragmatica.dht.DHTRebalancer.dhtRebalancer;
+import static org.pragmatica.dht.DHTTopologyListener.dhtTopologyListener;
 import static org.pragmatica.dht.DistributedDHTClient.distributedDHTClient;
 import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine;
 
@@ -1196,6 +1199,33 @@ class DHTReplicationChangeTest {
         assertThat(cluster.nodes.values()).allMatch(node -> node.replicationCaughtUpVersion() == CHANGE);
     }
 
+    /// #4457, the intended limit: a holder that is silent but still counted a member may have acknowledged a write no other
+    /// replica has, so after the factors are raised every read is refused for as long as it stays silent. There is no time bound;
+    /// the way out is its answer or its removal. Once it is declared dead the others serve what they hold.
+    @Test
+    void factorsRaised_silentLiveHolder_readsAreRefused_untilItIsDeclaredDead() {
+        var cluster = new Cluster(5, shortTimeout(3, 2));
+        var replicas = cluster.replicasOf(KEY, 3);
+        var silent = replicas.getFirst();
+        var otherHolder = replicas.get(1);
+        var others = cluster.nodes.keySet().stream().filter(id -> !id.equals(silent)).toList();
+
+        cluster.putReachingOnly(otherHolder, silent, otherHolder);
+        assertThat(cluster.read(otherHolder)).as("control: served before the change").isEqualTo(Option.some("v"));
+
+        cluster.silent = Set.of(silent);
+        cluster.changeAll(shortTimeout(4, 3));
+        cluster.catchUpOnly(others.toArray(NodeId[]::new));
+
+        assertThat(others).as("the silent holder is still a member: refused through every node").allMatch(cluster::refusesRead);
+
+        cluster.declareDead(silent);
+        cluster.catchUpOnly(others.toArray(NodeId[]::new));
+
+        assertThat(others).as("the silent holder is out of the ring: served through every node")
+                          .allMatch(id -> cluster.read(id).equals(Option.some("v")));
+    }
+
     private static DHTConfig factors(int replicationFactor, int confirmationFactor) {
         return DHTConfig.DEFAULT.withFactors(replicationFactor, confirmationFactor).unwrap();
     }
@@ -1225,6 +1255,8 @@ class DHTReplicationChangeTest {
         final Map<NodeId, DistributedDHTClient> clients = new LinkedHashMap<>();
         final AtomicInteger fallbackResolutions = new AtomicInteger();
         volatile Set<NodeId> dropPutsTo = Set.of();
+        /// Members that receive nothing, so they answer nothing; no liveness view reports them dead.
+        volatile Set<NodeId> silent = Set.of();
         volatile boolean holdPuts;
         final List<Map.Entry<NodeId, DHTMessage.PutRequest>> held = new java.util.ArrayList<>();
         volatile boolean holdRemoves;
@@ -1272,6 +1304,17 @@ class DHTReplicationChangeTest {
             assertThat(nodes.keySet().stream().filter(id -> !reached.contains(id)))
                 .as("arming: only the reached replicas hold the value")
                 .noneMatch(this::holds);
+        }
+
+        /// Every other node removes `dead` from its ring through its topology listener, as on a membership removal.
+        void declareDead(NodeId dead) {
+            nodes.remove(dead);
+
+            var decision = MembershipDecision.nodeRemoved(dead, List.copyOf(nodes.keySet()));
+
+            nodes.forEach((id, node) -> dhtTopologyListener(node,
+                                                            dhtRebalancer(node, AcceptingNetwork.accepting(this::route)),
+                                                            antiEntropies.get(id)).onNodeRemoved(decision));
         }
 
         void changeAll(DHTConfig config) {
@@ -1388,6 +1431,10 @@ class DHTReplicationChangeTest {
         }
 
         void route(NodeId target, ProtocolMessage message) {
+            if (silent.contains(target)) {
+                return;
+            }
+
             var node = nodes.get(target);
             var antiEntropy = antiEntropies.get(target);
             var client = clients.get(target);
