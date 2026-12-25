@@ -51,7 +51,7 @@ public class CstCauseFactoryArityRule implements CstLintRule {
         var diagnostics = Stream.<Diagnostic> builder();
 
         for (var call : CauseHierarchies.factoryCalls(source, masked)) {
-            var template = CauseHierarchies.leadingStringLiteral(call.args().getFirst().raw());
+            var template = MapperSafety.leadingStringLiteral(call.args().getFirst().raw());
 
             if (template.isEmpty() || call.args().size() < 2) {
                 continue;

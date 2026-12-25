@@ -1,0 +1,2 @@
+### Changed (2026-12-25 — #4662: document what a plain publish does to a changed slice)
+- **A plain publish does not keep the old version of a changed slice serving while the new one loads.** The deploy guide, the CLI reference and the slice deployment guide now say so, and say when a rollback can load the old version again: it needs a recorded previous version. No product change. `[verified: G2BlueprintScenariosTest#republish_newVersionStillLoading_replacedVersionAlreadyOrderedToUnload]`

@@ -116,18 +116,15 @@ public record LintConfig(Map<String, DiagnosticSeverity> ruleSeverities,
                                                                                 DiagnosticSeverity.WARNING),
     // Logger as parameter
     // Architecture
-                                                                      Map.entry("JBCT-IO-01", DiagnosticSeverity.WARNING),
-                                                                      Map.entry("JBCT-IO-02", DiagnosticSeverity.WARNING),
-                                                                      Map.entry("JBCT-IO-03", DiagnosticSeverity.WARNING),
-                                                                      Map.entry("JBCT-IO-04", DiagnosticSeverity.WARNING),
-                                                                      Map.entry("JBCT-MIX-01", DiagnosticSeverity.ERROR),
+                                                                      Map.entry("JBCT-IO-01", DiagnosticSeverity.ERROR),
+                                                                      Map.entry("JBCT-IO-02", DiagnosticSeverity.ERROR),
+                                                                      Map.entry("JBCT-IO-03", DiagnosticSeverity.ERROR),
+                                                                      Map.entry("JBCT-IO-04", DiagnosticSeverity.ERROR),
     // I/O in domain
     // Architecture / layering (#452). ARCH-01 at design ERROR — corpus clean (2026-07-19);
-    // ARCH-02/03 WARNING by design. ARCH-04 retired by #2526 (TREE-01 replaces it).
+    // ARCH-03 WARNING by design. ARCH-04 retired by #2526 (TREE-01 replaces it).
                                                                       Map.entry("JBCT-ARCH-01", DiagnosticSeverity.ERROR),
     // Dependency direction — imports point up only
-                                                                      Map.entry("JBCT-ARCH-02",
-                                                                                DiagnosticSeverity.WARNING),
     // lift(...) confined to the adapter-boundary zone
                                                                       Map.entry("JBCT-ARCH-03",
                                                                                 DiagnosticSeverity.WARNING),
