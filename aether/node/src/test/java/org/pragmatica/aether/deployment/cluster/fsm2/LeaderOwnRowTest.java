@@ -202,7 +202,7 @@ class LeaderOwnRowTest {
     }
 
     private static void assertStaysDeparted(MbWorld w) {
-        assertThat(w.h.model().membership.isDeparted(CORE_3)).as("precondition: the membership record is known").isTrue();
+        assertThat(w.h.model().membership.committed(CORE_3)).as("precondition: the membership record is known").isEqualTo(Option.some(departedByMembership()));
         assertDeparted(w);
         w.h.advance(BEFORE_SUSPICION_MS);
         assertDeparted(w);
