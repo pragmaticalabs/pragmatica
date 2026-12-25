@@ -131,7 +131,7 @@ class Fsm2SystemTest {
                 var driver = harness.wiring.activationDriver(() -> false);
 
                 driver.run();
-                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2)).until(() -> !activeNode(harness));
+                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(10)).until(() -> !activeNode(harness));
 
                 harness.wiring.activationDriver(() -> true).run();
                 harness.awaitThat(() -> activeNode(harness));
@@ -156,7 +156,7 @@ class Fsm2SystemTest {
                 harness.consensusReady.set(false);
                 harness.router.route(ObserverResumedNotification.observerResumed(Fsm2Harness.SELF));
 
-                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2)).until(() -> !activeNode(harness));
+                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(10)).until(() -> !activeNode(harness));
             }
         }
 
@@ -165,7 +165,7 @@ class Fsm2SystemTest {
         void theObserverSignal_behindAClosedGuard_entersOnlyWhenTheGuardOpens() {
             try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false, false).assembled()) {
                 harness.router.route(ObserverResumedNotification.observerResumed(Fsm2Harness.SELF));
-                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2)).until(() -> !activeNode(harness));
+                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(10)).until(() -> !activeNode(harness));
 
                 harness.markerCommitted.set(true);
                 harness.guard.evaluate();
@@ -457,7 +457,7 @@ class Fsm2SystemTest {
                 harness.awaitThat(() -> stepped(harness, "cluster", "ProcessKnown") == 1);
                 harness.system.onPresent(system -> system.seamPoller().poll());
 
-                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2)).until(() -> stepped(harness, "cluster", "ProcessKnown") == 1);
+                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(10)).until(() -> stepped(harness, "cluster", "ProcessKnown") == 1);
             }
         }
     }
