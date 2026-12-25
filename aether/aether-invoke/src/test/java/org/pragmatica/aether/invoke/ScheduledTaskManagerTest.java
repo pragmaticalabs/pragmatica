@@ -12,6 +12,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 
+import org.pragmatica.testing.ControlledTime;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.invoke.ScheduledTaskManager.ScheduledTaskManagerAdapter;
 import org.pragmatica.aether.slice.ExecutionMode;
@@ -52,10 +54,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
 class ScheduledTaskManagerTest {
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
+
     private ScheduledTaskRegistry registry;
     private StubSliceInvoker stubInvoker;
     private CopyOnWriteArrayList<InvocationRecord> invocations;
@@ -151,7 +157,7 @@ class ScheduledTaskManagerTest {
             putTask("cache", artifact, method, self, "1s", ExecutionMode.ALL);
             establishQuorum();
             assertThat(manager.activeTimerCount()).as("#273: a non-hosting node registers no ALL-mode timer").isZero();
-            settle(2_500);
+            time.never(() -> !invocations.isEmpty() || !stateWrites.isEmpty(), timeSpan(2_500).millis());
             assertThat(invocations).as("no fire from a non-hosting node over ≥2 intervals").isEmpty();
             assertThat(stateWrites).as("no state write from a non-hosting node over ≥2 intervals").isEmpty();
         }
@@ -184,7 +190,7 @@ class ScheduledTaskManagerTest {
             var firesBefore = invocations.size();
             var writesBefore = stateWrites.size();
 
-            settle(2_500);
+            time.never(() -> invocations.size() != firesBefore || stateWrites.size() != writesBefore, timeSpan(2_500).millis());
             assertThat(invocations).as("no fire while draining over >=2 intervals").hasSize(firesBefore);
             assertThat(stateWrites).as("no state write while draining over >=2 intervals").hasSize(writesBefore);
         }
@@ -214,7 +220,7 @@ class ScheduledTaskManagerTest {
 
             var firesBefore = invocations.size();
 
-            settle(2_500);
+            time.never(() -> invocations.size() != firesBefore, timeSpan(2_500).millis());
             assertThat(invocations).as("no fire after re-entry while draining over >=2 intervals").hasSize(firesBefore);
         }
 
@@ -248,7 +254,7 @@ class ScheduledTaskManagerTest {
             var firesBefore = invocations.size();
             var writesBefore = stateWrites.size();
 
-            settle(2_500);
+            time.never(() -> invocations.size() != firesBefore || stateWrites.size() != writesBefore, timeSpan(2_500).millis());
             assertThat(invocations).hasSize(firesBefore);
             assertThat(stateWrites).hasSize(writesBefore);
         }
@@ -947,14 +953,9 @@ class ScheduledTaskManagerTest {
             assertThat(state.totalExecutions()).as("it still executed").isEqualTo(newer.totalExecutions() + 1);
         }
 
-        /// The late outcome is applied on the promise's own thread: wait for the write, bounded. A resolution that never
-        /// comes leaves the state as it was, and the assertions that follow report it.
+        /// The late outcome is applied on the promise's own thread: move time until the write is there, bounded.
         private void awaitLate(ScheduledTaskStateKey key, java.util.function.Predicate<ScheduledTaskStateValue> resolved) {
-            var deadline = System.currentTimeMillis() + 3_000L;
-
-            while (!stateFor(key).map(resolved::test).or(false) && System.currentTimeMillis() < deadline) {
-                settle(20);
-            }
+            time.until(() -> stateFor(key).map(resolved::test).or(false), timeSpan(3).seconds());
         }
 
         /// Fires an ALL-mode task whose every fire times out until at least `fires` are recorded, then stops the timers.
@@ -1203,31 +1204,8 @@ class ScheduledTaskManagerTest {
         registry.onScheduledTaskPut(new ValuePut<>(put, Option.none()));
     }
 
-    /// Lets `millis` of wall time pass so a negative ("nothing fired") covers ≥2 one-second intervals.
-    private static void settle(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
     private void awaitTrue(BooleanSupplier condition, long timeoutMs) {
-        var deadline = System.currentTimeMillis() + timeoutMs;
-
-        while (!condition.getAsBoolean()) {
-            if (System.currentTimeMillis() > deadline) {
-                throw new AssertionError("Condition not satisfied within " + timeoutMs + "ms");
-            }
-
-            try {
-                Thread.sleep(20);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-
-                throw new RuntimeException(e);
-            }
-        }
+        time.until(condition, timeSpan(timeoutMs).millis());
     }
 
     /// Minimal stub implementing only the invoke methods used by ScheduledTaskManager.
