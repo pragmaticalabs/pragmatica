@@ -1,3 +1,3 @@
 ### Fixed
 - `AppendLog` forces the parent directory after a compaction's rename, before an append into the new file is acknowledged; a failed force fail-stops the log. Opening a log forces the file and every directory from its own up to the log root before any offset is reported durable, a new log gets its acknowledged-records marker before those forces, a compaction advances the durable offset, and `close()` closes the tail index even when a commit had already marked the log closed. (#4547)
-- A write of the Rabia participation marker counts only once its directory entry is forced, and a node whose "never participated" marker may still be on disk does not activate until that write succeeds. An existing "participated" marker whose directory cannot be forced is accepted with a warning. (#4547)
+- A new Rabia participation record counts only once its directory entry is forced; for a marker found at start a failed force is a warning. (#4547)

@@ -239,25 +239,45 @@ class FileBackedParticipationMarkerTest {
             assertThat(marker.resolve()).isEqualTo(Participation.NEVER_PARTICIPATED);
         }
 
+        /// The `never` marker is on disk although unforced, so the node must not vote unrecorded: the
+        /// next boot could read `never`. Asked twice: the refusal does not wear off.
         @Test
-        void creationAsserted_resolvesUnknown_whenTheDirectoryForceFails(@TempDir Path dir) {
-            failEveryForce();
-
-            assertThat(ParticipationMarker.fileBacked(dir.resolve(MARKER), true).resolve())
-                .isEqualTo(Participation.UNKNOWN);
-        }
-
-        /// The `never` marker is on disk although unforced, so this UNKNOWN must not let the node vote
-        /// unrecorded: the next boot would read `never`. Asked twice: the refusal does not wear off.
-        @Test
-        void recordParticipation_keepsFailing_whenTheNeverMarkerIsOnDiskUnforced(@TempDir Path dir) {
+        void recordParticipation_keepsFailing_whenEveryDirectoryForceFails(@TempDir Path dir) {
             failEveryForce();
 
             var marker = ParticipationMarker.fileBacked(dir.resolve(MARKER), true);
 
             assertThat(marker.recordParticipation().isFailure()).isTrue();
             assertThat(marker.recordParticipation().isFailure()).isTrue();
+            assertThat(marker.resolve()).isEqualTo(Participation.NEVER_PARTICIPATED);
+        }
+
+        @Test
+        void recordParticipation_succeeds_whenOnlyTheForceOfTheNeverMarkerFailed(@TempDir Path dir) {
+            var file = dir.resolve(MARKER);
+
+            failEveryForce();
+
+            var marker = ParticipationMarker.fileBacked(file, true);
+
+            restoreSeam();
+
+            assertThat(marker.recordParticipation().isSuccess()).isTrue();
+            assertThat(content(file)).isEqualTo("aether-participation-v1:participated");
+        }
+
+        /// A non-empty directory where the marker belongs makes the rename itself fail: nothing on disk
+        /// says `never`, so the node may join.
+        @Test
+        void recordParticipation_doesNotBlock_whenTheRenameOfTheNeverMarkerFailed(@TempDir Path dir) throws IOException {
+            var file = dir.resolve(MARKER);
+
+            Files.createDirectories(file.resolve("occupied"));
+
+            var marker = ParticipationMarker.fileBacked(file, true);
+
             assertThat(marker.resolve()).isEqualTo(Participation.UNKNOWN);
+            assertThat(marker.recordParticipation().isSuccess()).isTrue();
         }
 
         @Test
