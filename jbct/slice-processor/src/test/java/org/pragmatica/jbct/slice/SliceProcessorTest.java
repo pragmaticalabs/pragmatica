@@ -1435,6 +1435,11 @@ class SliceProcessorTest {
                                                            + ", has no codec on a node; a call that crosses nodes fails");
     }
 
+    private void assertUnresolvedWarning(Compilation compilation, String type, String path) {
+        assertCompilation(compilation).succeeded();
+        assertCompilation(compilation).hadWarningContaining(type + ", reached via " + path + ", arrives unresolved");
+    }
+
     /// Compile a slice whose one method is `signature`, with no record around the types it names.
     private Compilation compileSignature(String signature) {
         var slice = JavaFileObjects.forSourceString("test.SignatureService",
@@ -1503,7 +1508,7 @@ class SliceProcessorTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"Object", "Number", "CharSequence", "Comparable<String>", "java.util.Collection<String>",
-                            "Iterable<String>", "java.net.SocketAddress", "java.net.InetSocketAddress",
+                            "Iterable<String>",
                             "org.pragmatica.lang.Cause"})
     void codecClosure_isSilent_whenAValueOfTheComponentTypeCanCross(String component) {
         var compilation = compileClosureSlice("record Holder(" + component + " value) {}");
@@ -1512,9 +1517,22 @@ class SliceProcessorTest {
         assertThat(codecWarnings(compilation)).isEqualTo(0L);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"java.net.InetSocketAddress", "java.net.SocketAddress"})
+    void codecClosure_warns_whenAComponentIsAnAddressThatArrivesUnresolved(String type) {
+        assertUnresolvedWarning(compileClosureSlice("record Holder(" + type + " value) {}"), type, "Holder.value");
+    }
+
+    @Test
+    void codecClosure_warns_whenASignatureNamesAnAddressThatArrivesUnresolved() {
+        assertUnresolvedWarning(compileSignature("Promise<String> take(java.net.InetSocketAddress value)"),
+                                "java.net.InetSocketAddress",
+                                "method 'take' parameter 'value'");
+    }
+
     /// The node supplies these, or refuses the slice when it loads it: documented in `slice-api.md`.
     @ParameterizedTest
-    @ValueSource(strings = {"Open", "java.net.InetSocketAddress", "java.util.Collection<String>",
+    @ValueSource(strings = {"Open", "java.util.Collection<String>",
                             "org.pragmatica.lang.Cause"})
     void codecClosure_isSilent_whenASignatureNamesATypeTheNodeMaySupply(String type) {
         var compilation = compileSignature("Promise<String> take(" + type + " value)");

@@ -65,12 +65,12 @@ final class CodecOverrideGenerator {
     private static final String STEP_SEPARATOR = " -> ";
     private static final String PATCH = "org.pragmatica.lang.Patch";
     private static final String OBJECT = "java.lang.Object";
-
     private static final String OWN_PACKAGES = "org.pragmatica.";
 
-    // JDK types whose codec the node supplies through `@CodecFor` (aether's `NodeCodecs`) and the framework registry, the
-    // one this processor reads, does not hold. A type missing here is warned about although a call would succeed.
-    private static final Set<String> NODE_CODECS = Set.of("java.net.InetSocketAddress");
+    // The node's codec for an `InetSocketAddress` carries the host string and the port and reads an unresolved address,
+    // which is not equal to a resolved one (#4459). `SocketAddress` is here because that is its only implementation with
+    // a codec.
+    private static final Set<String> ARRIVES_UNRESOLVED = Set.of("java.net.InetSocketAddress", "java.net.SocketAddress");
 
     // These JDK types are left without a codec on purpose (#4459), so the warning names what to declare instead.
     private static final Map<String, String> REPLACEMENTS = Map.of("java.util.Date",
@@ -668,22 +668,22 @@ final class CodecOverrideGenerator {
         }
     }
 
-    /// Never warned about: `Object` and the types the node supplies. Nor is an interface or abstract class that a
+    /// Never warned about: `Object`. Nor is an interface or abstract class that a
     /// supported class implements (`Number`, `CharSequence`, `Collection`: the value is written by its own class) or one
     /// from `org.pragmatica` (the node registers the implementations of `Cause`, for one). `slice-api.md` states this list,
     /// and what [#isPlacedForTheNode] adds to it, to users.
     private boolean isLeftUnwarned(TypeElement te) {
         var fqn = te.getQualifiedName().toString();
 
-        return OBJECT.equals(fqn) || NODE_CODECS.contains(fqn) || isAbstract(te) && (hasSupportedSubtype(te) || fqn.startsWith(OWN_PACKAGES));
+        return OBJECT.equals(fqn) || isAbstract(te) && (hasSupportedSubtype(te) || fqn.startsWith(OWN_PACKAGES));
     }
 
     private boolean hasSupportedSubtype(TypeElement te) {
         var open = types.erasure(te.asType());
 
-        return Stream.concat(RuntimeCodecs.registered().stream(),
-                             NODE_CODECS.stream())
-                     .anyMatch(supported -> isSubtype(supported, open));
+        return RuntimeCodecs.registered()
+                            .stream()
+                            .anyMatch(supported -> isSubtype(supported, open));
     }
 
     private boolean isSubtype(String supported, TypeMirror open) {
@@ -789,12 +789,17 @@ final class CodecOverrideGenerator {
         if (!isPlacedForTheNode(reach, name, walk) && walk.warned().add(type)) {
             processingEnv.getMessager()
                          .printMessage(Diagnostic.Kind.WARNING,
-                                       "Slice %s: %s, reached via %s, has no codec on a node; a call that crosses nodes fails.%s".formatted(walk.model()
-                                                                                                                                                .simpleName(),
-                                                                                                                                            type,
-                                                                                                                                            reach.location(),
-                                                                                                                                            replacementHint(type)));
+                                       "Slice %s: %s, reached via %s, %s".formatted(walk.model().simpleName(),
+                                                                                    type,
+                                                                                    reach.location(),
+                                                                                    codecProblem(type)));
         }
+    }
+
+    private static String codecProblem(String type) {
+        return ARRIVES_UNRESOLVED.contains(type)
+               ? "arrives unresolved, so not equal to a resolved address that was sent. Declare the host and the port instead."
+               : "has no codec on a node; a call that crosses nodes fails." + replacementHint(type);
     }
 
     /// A type of the application or of `org.pragmatica` that the collectors of the named types placed has a generated

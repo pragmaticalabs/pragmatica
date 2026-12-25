@@ -121,6 +121,9 @@ These have no codec on purpose. Declare the replacement:
 | `java.net.URL` (its `equals` resolves host names) | `java.net.URI` |
 | `java.net.InetAddress` | `String` |
 
+A `java.net.InetSocketAddress` arrives unresolved, so not equal to a resolved one that was sent: send the host and the
+port instead (the build warns).
+
 The build warns for a type without a codec that a signature names or reaches, and names the type and the path to it.
 It does not warn for:
 
