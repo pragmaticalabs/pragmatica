@@ -205,6 +205,23 @@ class ManagementForwardOwnerGuardWiringTest {
         assertThat(problemStatus(soleResponse())).isEqualTo(404);
     }
 
+    /// The forwarded dispatch binds the forwarded request's id too.
+    @Test
+    @SuppressWarnings("unchecked")
+    void onHttpForwardRequest_emitsAnEventNamingTheRequestId() {
+        var events = new java.util.concurrent.CopyOnWriteArrayList<ClusterEvent>();
+        alertManager = AlertManager.alertManager(mock(org.pragmatica.cluster.node.ClusterNode.class),
+                                                 (org.pragmatica.cluster.state.kvstore.KVStore<org.pragmatica.aether.slice.kvstore.AetherKey, org.pragmatica.aether.slice.kvstore.AetherValue>) mock(org.pragmatica.cluster.state.kvstore.KVStore.class));
+        alertManager.bindEventSink(events::add, org.pragmatica.hlc.HlcClock.hlcClock(SELF));
+        method = "POST";
+        requestBody = "{\"name\":\"drill\",\"severity\":\"INFO\",\"message\":\"fire drill\"}";
+
+        server("/api/v1/alerts/inject", Option.some(OTHER)).onHttpForwardRequest(forwardRequest());
+        org.awaitility.Awaitility.await().until(() -> !events.isEmpty());
+
+        assertThat(events.getFirst().details()).containsEntry("requestId", "req-owner-guard");
+    }
+
     private static int problemStatus(HttpForwardResponse response) {
         return ProblemDetailJson.CODEC.decode(response.payload()).unwrap().status();
     }
@@ -228,6 +245,10 @@ class ManagementForwardOwnerGuardWiringTest {
                                       remainingMillis);
     }
 
+    private AlertManager alertManager = mock(AlertManager.class);
+    private String method = "GET";
+    private String requestBody = "";
+
     private ManagementServerImpl server(String path, Option<NodeId> owner) {
         var node = mock(ManageableNode.class);
         var appHttpServer = mock(AppHttpServer.class);
@@ -249,7 +270,7 @@ class ManagementForwardOwnerGuardWiringTest {
         return new ManagementServerImpl(0,
                                         () -> node,
                                         mock(EntityCheckpointDriver.class),
-                                        mock(AlertManager.class),
+                                        alertManager,
                                         mock(ObservabilityConfigRegistry.class),
                                         mock(InvocationTraceStore.class),
                                         mock(LogLevelRegistry.class),
@@ -269,9 +290,10 @@ class ManagementForwardOwnerGuardWiringTest {
                                         Option.some(network),
                                         Option.some(serializer),
                                         Option.some(new StubDeserializer(HttpRequestContext.httpRequestContext(path,
-                                                                                                                "GET",
+                                                                                                                method,
                                                                                                                 Map.of(),
                                                                                                                 Map.of(),
+                                                                                                                requestBody.getBytes(java.nio.charset.StandardCharsets.UTF_8),
                                                                                                                 "req-owner-guard"))),
                                         NodeLifecycleRoutes.DrainPort.none(),
                 org.pragmatica.aether.api.routes.NodeLifecycleRoutes.SliceFloor.sliceFloor((_, _) -> java.util.List.of(),

@@ -8,18 +8,23 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.netty.buffer.ByteBuf;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Mockito;
 import org.pragmatica.aether.api.AlertManager;
+import org.pragmatica.aether.api.ClusterEvent;
 import org.pragmatica.aether.api.routes.RetentionRoutes.RetentionInvariantWatch;
 import org.pragmatica.aether.api.routes.RetentionRoutes.RetentionInvariantWatch.AlertSink;
 import org.pragmatica.aether.api.routes.RetentionRoutes.RetentionPartitionView;
 import org.pragmatica.aether.api.routes.RetentionRoutes.RetentionResponse;
 import org.pragmatica.aether.api.routes.RetentionRoutes.WalDetail;
 import org.pragmatica.aether.dht.EntityPartitionArc;
+import org.pragmatica.aether.node.assembly.StreamAssembly;
 import org.pragmatica.aether.slice.RetentionPolicy;
 import org.pragmatica.aether.slice.StreamConfig;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
@@ -35,8 +40,11 @@ import org.pragmatica.aether.stream.StreamPartitionManager.WalSnapshot;
 import org.pragmatica.aether.stream.segment.SegmentIndex;
 import org.pragmatica.storage.AppendLog;
 import org.pragmatica.storage.AppendLog.WalStats;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
@@ -498,6 +506,43 @@ class RetentionRoutesTest {
                 assertThat(raised.getFirst()).contains(RetentionRoutes.ALERT_NAME)
                                              .contains(ENTITY_STREAM + ":" + PARTITION)
                                              .contains("no local source holds ANY history");
+            } finally {
+                manager.close();
+            }
+        }
+
+        /// Drives the watch the node builds, not `injectingSink` alone: a node binding any other sink
+        /// would record this alert without the system origin.
+        @Test
+        @SuppressWarnings("unchecked")
+        void nodeRetentionWatch_recordsItsAlertUnderTheSystemOrigin() {
+            var manager = StreamPartitionManager.streamPartitionManager(RING_BUDGET);
+
+            try {
+                manager.createStream(singlePartitionEntityStream())
+                       .onFailure(cause -> fail(cause.message()));
+
+                var alerts = AlertManager.alertManager(Mockito.mock(ClusterNode.class),
+                                                       (KVStore<AetherKey, AetherValue>) Mockito.mock(KVStore.class));
+                var events = new CopyOnWriteArrayList<ClusterEvent>();
+
+                alerts.bindEventSink(events::add,
+                                     HlcClock.hlcClock(NodeId.nodeId("node-1").unwrap()));
+
+                var watch = StreamAssembly.nodeRetentionWatch(new StreamAssembly.RetentionWatchInputs(storeWithCheckpoint(KEYSPACE,
+                                                                                                                          PARTITION,
+                                                                                                                          CHECKPOINT),
+                                                                                                      alerts,
+                                                                                                      new SegmentIndex(),
+                                                                                                      manager,
+                                                                                                      _ -> {}));
+
+                watch.tick();
+                watch.tick();
+                Awaitility.await().until(() -> !events.isEmpty());
+
+                assertThat(events.getFirst().details()).containsEntry("requestedBy", "system:retention-watch");
+                assertThat(events.getFirst().details().get("requestId")).isNotBlank();
             } finally {
                 manager.close();
             }
