@@ -10,6 +10,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.pragmatica.aether.deployment.node.machine.LocalStep;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Generation;
@@ -66,7 +67,7 @@ class LateGoalCommandTest {
         var late = rig.submissionIds.next();
 
         makeTheSliceLive();
-        var steps = rig.localOps.steps().size();
+        var steps = sliceSteps();
         var submissions = rig.cluster.submissions.size();
         var slot = rig.applier.slot();
 
@@ -78,7 +79,7 @@ class LateGoalCommandTest {
                .onFailure(cause -> assertThat(cause).isInstanceOf(StaleSubmission.class));
         assertThat(rig.store.get(GOAL)).as("the goal").isEqualTo(Option.some(desired(SliceGoal.ACTIVE)));
         assertThat(rig.stateOf(ORDERS)).as("the observed row").isEqualTo(Option.some(SliceObservedState.ACTIVE));
-        assertThat(rig.localOps.steps()).as("what the node did to the live slice").hasSize(steps);
+        assertThat(sliceSteps()).as("what the node did to the live slice").isEqualTo(steps);
         assertThat(rig.cluster.submissions).as("what the node wrote").hasSize(submissions);
     }
 
@@ -91,6 +92,14 @@ class LateGoalCommandTest {
         rig.applier.commitAs(rig.submissionIds.next(), LateStep.UNLOAD.commands()).unwrap();
 
         rig.awaitState(ORDERS, SliceObservedState.UNLOADED);
+    }
+
+    /// The local steps without the config notices: every `settle` of the rig delivers one as its barrier.
+    private List<LocalStep> sliceSteps() {
+        return rig.localOps.steps()
+                           .stream()
+                           .filter(step -> step != LocalStep.NOTIFY_CONFIG)
+                           .toList();
     }
 
     private void makeTheSliceLive() {
