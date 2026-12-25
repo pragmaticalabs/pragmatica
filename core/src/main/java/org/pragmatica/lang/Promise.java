@@ -40,6 +40,9 @@ import org.pragmatica.lang.Functions.*;
 import org.pragmatica.lang.Tuple.*;
 import org.pragmatica.lang.io.CoreError;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.HeldAwait;
+import org.pragmatica.lang.utils.TaskCount;
+import org.pragmatica.lang.utils.Time;
 import org.pragmatica.lang.utils.Causes;
 
 import org.slf4j.Logger;
@@ -3311,15 +3314,47 @@ enum AsyncExecutor {
         // #1311: execute, not submit. submit() wrapped the task in a Future nobody read, so a Throwable
         // leaving the task was silently kept there. Continuations now contain their own escapes and
         // rethrow only a VirtualMachineError, which execute() lets reach the thread's uncaught handler.
-        executor.execute(() -> ContextPropagation.INSTANCE.runWith(snapshot, runnable));
+        execute(executor, () -> ContextPropagation.INSTANCE.runWith(snapshot, runnable));
+    }
+    /// Hands `task` to `executor`. A controlling clock counts it from here, so there is no moment between the
+    /// submission and the start of the task in which nothing seems to run.
+    @Contract
+    static void execute(Executor executor, Runnable task) {
+        var control = Time.control();
+
+        if (control == null) {
+            executor.execute(task);
+
+            return;
+        }
+
+        var counted = TaskCount.submitted(task);
+        var accepted = false;
+
+        try {
+            executor.execute(counted);
+            accepted = true;
+        } finally {
+            if (!accepted) {
+                counted.abandon();
+            }
+        }
     }
     @Contract
     ScheduledFuture<?> runAsync(TimeSpan delay, Runnable runnable) {
         var snapshot = ContextPropagation.INSTANCE.capture();
+        Runnable task = () -> ContextPropagation.INSTANCE.runWith(snapshot, runnable);
+        var control = Time.control();
 
-        return timeoutScheduler.schedule(() -> ContextPropagation.INSTANCE.runWith(snapshot, runnable),
-                                         delay.nanos(),
-                                         TimeUnit.NANOSECONDS);
+        if (control == null) {
+            return timeoutScheduler.schedule(task, delay.nanos(), TimeUnit.NANOSECONDS);
+        }
+
+        return control.arm(task,
+                           delay.nanos(),
+                           0L,
+                           timeoutScheduler,
+                           body -> timeoutScheduler.schedule(body, delay.nanos(), TimeUnit.NANOSECONDS));
     }
     // Test-only observability: number of tasks still sitting in the scheduler's delay queue. With
     // setRemoveOnCancelPolicy(true) above, a cancelled task is purged from this count synchronously,
@@ -3428,6 +3463,12 @@ final class PromiseImpl<T> implements Promise<T> {
                       stackTraceElement.getLineNumber());
         }
 
+        var control = Time.control();
+
+        if (control != null) {
+            return awaitOn(HeldAwait.heldAwait(control), Long.MAX_VALUE);
+        }
+
         push(new CompletionJoin<>(thread));
         while (result == null) {
             // #914: park() returns at once, flag intact, on an interrupted thread -- without this
@@ -3467,10 +3508,16 @@ final class PromiseImpl<T> implements Promise<T> {
                       timeout.nanos());
         }
 
+        var control = Time.control();
+
+        if (control != null) {
+            return awaitOn(HeldAwait.heldAwait(control), timeout.nanos());
+        }
+
         push(new CompletionJoin<>(thread));
         var deadline = System.nanoTime() + timeout.nanos();
-
-        while (result == null && System.nanoTime() < deadline) {
+        // By difference: a timeout too large to add wraps the deadline around.
+        while (result == null && System.nanoTime() - deadline < 0) {
             if (thread.isInterrupted()) {
                 return interruptedUnlessResolved();
             }
@@ -3483,6 +3530,20 @@ final class PromiseImpl<T> implements Promise<T> {
         }
 
         return result;
+    }
+
+    /// Both forms of `await` under a controlling clock: the waiter parks, and measures the timeout, on that clock.
+    private Result<T> awaitOn(HeldAwait waiter, long timeoutNanos) {
+        push(new CompletionJoin<>(Thread.currentThread(), waiter));
+        var timeOver = waiter.await(() -> result != null, timeoutNanos);
+
+        if (result != null) {
+            return result;
+        }
+        // As on the system clock: a time already over is a timeout, whether or not the flag is set.
+        return timeoutNanos > 0 && !timeOver && Thread.currentThread().isInterrupted()
+               ? interruptedUnlessResolved()
+               : new CoreError.Timeout("Promise is not resolved within specified timeout").result();
     }
 
     /// #914 policy: interruption ENDS the wait with this failure and PRESERVES the flag (the
@@ -3757,7 +3818,8 @@ final class PromiseImpl<T> implements Promise<T> {
         var snapshot = ContextPropagation.INSTANCE.capture();
 
         try {
-            executor.execute(() -> ContextPropagation.INSTANCE.runWith(snapshot, () -> target.resolve(result)));
+            AsyncExecutor.execute(executor,
+                                  () -> ContextPropagation.INSTANCE.runWith(snapshot, () -> target.resolve(result)));
         } catch (Throwable thrown) {
             target.resolve(CoreError.exception(thrown).result());
             rethrowIfFatal(thrown);
@@ -3886,8 +3948,14 @@ final class PromiseImpl<T> implements Promise<T> {
 
     final static class CompletionJoin<T> extends Completion<T> implements CompletionMarker {
         private final Thread thread;
+        private final HeldAwait waiter;
 
         CompletionJoin(Thread thread) {
+            this(thread, null);
+        }
+
+        CompletionJoin(Thread thread, HeldAwait waiter) {
+            this.waiter = waiter;
             this.thread = thread;
         }
 
@@ -3905,7 +3973,11 @@ final class PromiseImpl<T> implements Promise<T> {
                           stackTraceElement.getLineNumber());
             }
 
-            LockSupport.unpark(thread);
+            if (waiter == null) {
+                LockSupport.unpark(thread);
+            } else {
+                waiter.wake();
+            }
         }
     }
 
