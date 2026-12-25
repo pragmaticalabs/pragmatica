@@ -212,4 +212,22 @@ class PromiseAwaitInterruptionTest {
             Thread.currentThread().interrupt();
         }
     }
+
+    @Test
+    void await_timeoutTooLargeToAdd_stillWaits() throws InterruptedException {
+        var promise = Promise.<Unit>promise();
+        var seen = new AtomicReference<Result<Unit>>();
+        var waiter = Thread.ofVirtual()
+                           .start(() -> seen.set(promise.await(timeSpan(Long.MAX_VALUE).nanos())));
+
+        // Resolved only once the waiter is parked, or has given up.
+        while (waiter.getState() != Thread.State.TIMED_WAITING && waiter.getState() != Thread.State.WAITING && waiter.isAlive()) {
+            Thread.onSpinWait();
+        }
+
+        promise.succeed(Unit.unit());
+        waiter.join();
+
+        assertThat(seen.get().isSuccess()).isTrue();
+    }
 }

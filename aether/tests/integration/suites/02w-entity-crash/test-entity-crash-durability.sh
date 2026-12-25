@@ -217,7 +217,7 @@ create_entity() {
             return 1
         fi
         log_warn "create ${key}: refusal to retry (HTTP ${status:-none}${ft:+, ${ft}}); retrying in ${delay}s" >&2
-        sleep "$delay"
+        sleep "$delay"  # sleep-ok: retry pause, backoff after a refused create, within a deadline
         delay=$(( delay * 2 > 5 ? 5 : delay * 2 ))
     done
 
@@ -353,7 +353,7 @@ read_amount() {
             fi
             break
         fi
-        sleep "$TRANSIENT_READ_BACKOFF_S"
+        sleep "$TRANSIENT_READ_BACKOFF_S"  # sleep-ok: retry pause, transient read answer, within a deadline
     done
 
     if [ -n "$body" ]; then
@@ -547,7 +547,7 @@ test_kill_node_under_concurrent_creates() {
     CREATOR_PID=$!
     proc_track "$CREATOR_PID"
 
-    sleep 2   # let the concurrent creator get into the window before the kill lands
+    sleep 2  # sleep-ok: creates must accumulate in flight before the kill lands (guess)
 
     log_info "SIGKILL (docker kill) of ${NODE_TO_KILL} with creates in flight"
     if ! kill_node "$NODE_TO_KILL"; then

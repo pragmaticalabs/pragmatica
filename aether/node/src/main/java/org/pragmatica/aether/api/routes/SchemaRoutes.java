@@ -16,6 +16,7 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.deployment.cluster.SchemaHold;
 import org.pragmatica.aether.deployment.cluster.fsm2.Schemas;
 import org.pragmatica.aether.deployment.schema.SchemaError;
+import org.pragmatica.aether.deployment.schema.SchemaRecordWrite;
 import org.pragmatica.aether.http.security.AuditLog;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
@@ -26,7 +27,6 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaStatus;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SchemaVersionValue;
-import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.http.routing.QueryParameter;
 import org.pragmatica.http.routing.Route;
@@ -328,8 +328,8 @@ public final class SchemaRoutes implements RouteSource {
     /// [#undoToVersion]: existence check, leader-bind, real orchestrator call, re-read for the
     /// response.
     private Promise<SchemaMigrateResponse> baselineAtVersion(String datasource, int version, boolean force) {
-        return lookupSchemaVersion(datasource).flatMap(current -> guardBaseline(current, datasource, version, force))
-                                  .flatMap(_ -> requireLeader(datasource, "baseline"))
+        return lookupSchemaVersion(datasource).flatMap(current -> requireLeader(datasource, "baseline").map(_ -> current))
+                                  .flatMap(current -> guardBaseline(current, datasource, version, force))
                                   .flatMap(_ -> nodeSupplier.get()
                                                             .schemaOrchestrator()
                                                             .baseline(datasource, version, force))
@@ -343,9 +343,10 @@ public final class SchemaRoutes implements RouteSource {
     /// status is refused too, since this node cannot tell whether a migration is in flight. `?force=true`
     /// overrides, and the override is written to the audit log with the status it overrode.
     ///
-    /// Like [#activeSliceCount] this is a snapshot read with no lock spanning it and the orchestrator
-    /// call: a migration armed in between is not caught. It catches the common case, an operator
-    /// baselining over a migration that is visibly in flight; it is not a linearizable barrier.
+    /// Runs after [#requireLeader], so an override sent to a non-leader is refused without an audit line (#1736).
+    ///
+    /// Like [#activeSliceCount] this is a snapshot read; a migration armed after it is caught by the orchestrator, whose COMPLETED
+    /// write expects the record its own check read.
     private Promise<SchemaVersionValue> guardBaseline(SchemaVersionValue current,
                                                       String datasource,
                                                       int version,
@@ -354,16 +355,8 @@ public final class SchemaRoutes implements RouteSource {
             case PENDING, MIGRATING, UNKNOWN -> true;
             case COMPLETED, FAILED -> false;
         };
-
-        if (!inFlight) {
-            return Promise.success(current);
-        }
-
-        if (force) {
-            AuditLog.schemaBaselineForced(datasource,
-                                          version,
-                                          current.status().name());
-
+        // Under `force` the orchestrator writes the audit line, from the record it admits under its fence.
+        if (!inFlight || force) {
             return Promise.success(current);
         }
 
@@ -443,16 +436,19 @@ public final class SchemaRoutes implements RouteSource {
                                                             0,
                                                             current.reachedBy());
 
-        return applySchemaUpdate(datasource, updated).map(_ -> SchemaMigrateResponse.schemaMigrateResponse(true,
-                                                                                                           "Migration triggered for " + datasource));
+        return replaceSchemaRecord(current, updated).map(_ -> SchemaMigrateResponse.schemaMigrateResponse(true,
+                                                                                                          "Migration triggered for " + datasource));
     }
 
-    private Promise<List<Long>> applySchemaUpdate(String datasource, SchemaVersionValue value) {
-        var key = SchemaVersionKey.schemaVersionKey(datasource);
-        KVCommand<AetherKey> command = new KVCommand.Put<>(key, value);
+    /// #1736: writes only over the record the route read; a record that moved meanwhile stands.
+    private Promise<Unit> replaceSchemaRecord(SchemaVersionValue current, SchemaVersionValue updated) {
+        var node = nodeSupplier.get();
 
-        return nodeSupplier.get()
-                           .apply(List.of(command));
+        return SchemaRecordWrite.replace(node.kvStore(),
+                                         node::apply,
+                                         List.of(current),
+                                         updated,
+                                         "before " + updated.status() + " is written");
     }
 
     private Promise<SchemaMigrateResponse> retryMigration(String datasource) {
@@ -478,7 +474,7 @@ public final class SchemaRoutes implements RouteSource {
                                                             0,
                                                             current.reachedBy());
 
-        return applySchemaUpdate(datasource, updated).map(_ -> SchemaMigrateResponse.schemaMigrateResponse(true,
-                                                                                                           "Retry initiated for " + datasource));
+        return replaceSchemaRecord(current, updated).map(_ -> SchemaMigrateResponse.schemaMigrateResponse(true,
+                                                                                                          "Retry initiated for " + datasource));
     }
 }

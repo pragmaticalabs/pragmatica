@@ -36,7 +36,7 @@ graph TB
 ```
 
 **Key points:**
-- Every node runs the same components; **leader** additionally activates ClusterDeploymentManager, MetricsAggregator, and ControlLoop
+- Every node runs the same components; **leader** additionally activates ClusterFsm, MetricsAggregator, and ControlLoop
 - Consensus (Rabia) replicates KV-Store state across all nodes
 - Metrics flow via gossip (push-based, 1s interval) -- zero consensus I/O
 - Any node can receive HTTP traffic; requests are routed or forwarded to the node hosting the target slice
@@ -75,8 +75,8 @@ graph TB
     end
 
     subgraph Deploy["Deployment"]
-        CDM["ClusterDeploymentManager<br/>LEADER ONLY<br/>Blueprint allocation,<br/>auto-healing"]
-        NDM["NodeDeploymentManager<br/>Local lifecycle execution"]
+        CDM["ClusterFsm<br/>LEADER ONLY<br/>Blueprint allocation,<br/>auto-healing"]
+        NDM["NodeFsm<br/>Local lifecycle execution"]
         RUM["RollingUpdateManager<br/>Rollout state,<br/>recorded routing value"]
         RBM["RollbackManager<br/>Auto-rollback on failure"]
     end
@@ -182,7 +182,7 @@ graph TB
 
 | Category | Leader-only | Every node |
 |----------|------------|------------|
-| **Deployment** | ClusterDeploymentManager | NodeDeploymentManager, RollingUpdateManager, RollbackManager |
+| **Deployment** | ClusterFsm | NodeFsm, RollingUpdateManager, RollbackManager |
 | **Metrics** | MetricsAggregator | MetricsCollector, AlertManager, ClusterEventAggregator |
 | **Scaling** | ControlLoop (executes) | ControlLoop (evaluates), DecisionTreeController |
 | **State** | -- | KV-Store (Rabia), LeaderManager, KVNotificationRouter |
@@ -245,29 +245,29 @@ sequenceDiagram
     participant Op as Operator/AI
     participant API as Management API
     participant KV as Consensus KV-Store
-    participant CDM as ClusterDeploymentManager<br/>(Leader)
-    participant NDM as NodeDeploymentManager<br/>(Each Node)
+    participant CDM as ClusterFsm<br/>(Leader)
+    participant NDM as NodeFsm<br/>(Each Node)
     participant SS as SliceStore
 
     Op->>API: Deploy blueprint<br/>{slice: "order-service", instances: 3}
     API->>KV: Write blueprint<br/>blueprints/production
     KV-->>CDM: Blueprint change event
 
-    CDM->>CDM: Allocation decision<br/>(round-robin across nodes)
+    CDM->>CDM: Place instances<br/>(least-loaded first)
 
-    loop For each allocated node
-        CDM->>KV: Write slice state<br/>slices/node-2/order-service → LOAD
-        KV-->>NDM: Slice state change
+    loop For each placed instance
+        CDM->>KV: Write goal LOADED<br/>slice-desired/node-2/order-service
+        KV-->>NDM: Goal change
         NDM->>SS: Load slice artifact
         SS-->>NDM: Loaded
-        NDM->>KV: Update state → LOADED
+        NDM->>KV: Write slice-observed → LOADED
 
-        NDM->>KV: Request ACTIVATE
-        KV-->>NDM: State change
+        KV-->>CDM: Observed state
+        CDM->>KV: Write goal ACTIVE
+        KV-->>NDM: Goal change
         NDM->>SS: Activate slice
         SS-->>NDM: Active
-        NDM->>KV: Update state → ACTIVE
-        NDM->>KV: Register endpoints
+        NDM->>KV: One batch:<br/>slice-observed → ACTIVE + endpoints
     end
 
     CDM->>API: Deployment complete
@@ -282,7 +282,7 @@ sequenceDiagram
     participant MA as MetricsAggregator<br/>(Leader)
     participant CC as Cluster Controller<br/>(Leader)
     participant KV as Consensus KV-Store
-    participant CDM as ClusterDeploymentManager
+    participant CDM as ClusterFsm
 
     loop Every 1 second
         MA->>MC: MetricsPing
@@ -302,8 +302,8 @@ sequenceDiagram
 
 **Key Points:**
 - **Blueprint** is the desired state, **KV-Store** is the source of truth
-- **ClusterDeploymentManager** (leader) allocates instances to nodes
-- **NodeDeploymentManager** (each node) executes local slice lifecycle
+- **ClusterFsm** (leader) allocates instances to nodes
+- **NodeFsm** (each node) executes local slice lifecycle
 - **Metrics flow continuously** without touching consensus
 - **Controller evaluates** and can modify blueprints automatically
 

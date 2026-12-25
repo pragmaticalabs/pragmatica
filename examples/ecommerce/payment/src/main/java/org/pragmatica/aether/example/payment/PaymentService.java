@@ -47,8 +47,8 @@ public interface PaymentService {
     record PaymentResult(String transactionId,
                          OrderId orderId,
                          Money amount,
-                         String cardType,
-                         String maskedCard,
+                         Option<String> cardType,
+                         Option<String> maskedCard,
                          Instant processedAt,
                          PaymentStatus status) {
         public enum PaymentStatus {
@@ -61,8 +61,8 @@ public interface PaymentService {
             return new PaymentResult(IdGenerator.generate("TXN"),
                                      orderId,
                                      amount,
-                                     method.cardType(),
-                                     method.maskedNumber(),
+                                     Option.some(method.cardType()),
+                                     Option.some(method.maskedNumber()),
                                      Instant.now(),
                                      PaymentStatus.AUTHORIZED);
         }
@@ -260,8 +260,8 @@ public interface PaymentService {
                                   row.getString("order_id"),
                                   row.getInt("amount_cents"),
                                   row.getString("currency"),
-                                  row.getString("card_type"),
-                                  row.getString("masked_card"),
+                                  row.getOptional("card_type", String.class),
+                                  row.getOptional("masked_card", String.class),
                                   row.getString("status"))
                              .flatMap(paymentService::buildPaymentResult);
             }
@@ -270,8 +270,8 @@ public interface PaymentService {
                                                                     String orderId,
                                                                     int amountCents,
                                                                     String currency,
-                                                                    String cardType,
-                                                                    String maskedCard,
+                                                                    Option<String> cardType,
+                                                                    Option<String> maskedCard,
                                                                     String status) {
                 return Result.all(OrderId.orderId(orderId),
                                   Money.money(BigDecimal.valueOf(amountCents, 2),
@@ -359,8 +359,8 @@ public interface PaymentService {
                                  "",
                                  amountCents,
                                  result.amount().currency().getCurrencyCode(),
-                                 result.cardType(),
-                                 result.maskedCard(),
+                                 result.cardType().or(""),
+                                 result.maskedCard().or(""),
                                  result.status().name())
                          .map(_ -> result);
             }

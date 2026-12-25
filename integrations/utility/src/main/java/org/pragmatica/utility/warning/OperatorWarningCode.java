@@ -1378,6 +1378,12 @@ public enum OperatorWarningCode {
     /// last one answered a check, or was released by the slices that used it; the message says which. INFO, published only after a
     /// published warning for the subject.
     RESOURCE_HEALTHY("resource-healthy", "resource", WarningLevel.INFO, RESOURCE_UNHEALTHY),
+    /// A blueprint rollback puts the SliceTarget of a slice no blueprint owns back to the restored version (#4049). A past event with no
+    /// recovery, raised as the rollback is decided. Subject is the slice; the message names the version replaced and the version set.
+    ROLLBACK_OWNERLESS_TARGET("rollback-ownerless-target", "deployment", WarningLevel.INFO),
+    /// A blueprint rollback left a slice of the restored version as it is, because another blueprint holds it now (#4049). A past event
+    /// with no recovery, raised as the rollback is decided. Subject is the slice; the message names both blueprints.
+    ROLLBACK_SLICE_TAKEN("rollback-slice-taken", "deployment", WarningLevel.INFO),
     /// The recovery of [#ROUTE_UNPUBLISH_AWAIT_EXPIRED], same subject: the removal that outlived the bound has settled (success or failure).
     /// Published by the node that raised the warning, only after its published warning.
     ROUTE_UNPUBLISH_AWAIT_SETTLED("route-unpublish-await-settled",

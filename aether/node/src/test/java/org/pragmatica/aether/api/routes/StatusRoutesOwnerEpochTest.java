@@ -20,8 +20,13 @@ import org.pragmatica.aether.node.lifecycle.NodeState;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.api.ManagementApiResponses.ReadinessResponse;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.BackupRestoreKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterIncarnationKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DhtPartitionOwnershipKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreOutcome;
+import org.pragmatica.aether.slice.kvstore.AetherValue.BackupRestoreValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterIncarnationValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DhtPartitionOwnershipValue;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
@@ -110,6 +115,55 @@ class StatusRoutesOwnerEpochTest {
         assertThat(componentStatus(after, "owner-epoch")).isEqualTo("UP");
     }
 
+    /// #4585: a record minted before the incarnation committed (incarnation 0) is superseded as soon as it has. While that
+    /// rewrite has not been applied here, a put stamped from the provisional record is refused by the replicas that applied
+    /// the rewrite, so the node is not ready. The rewrite is held back by the store, which only ever answers the old record.
+    @Test
+    void buildReadinessResponse_provisionalRecordUnderCommittedIncarnation_isDownUntilRewritten() {
+        var held = readiness(ownershipStore(Option.some(Epoch.epoch(0, 1, 1)), 1L));
+
+        assertThat(componentStatus(held, "owner-epoch")).isEqualTo("DOWN");
+        assertThat(held.ready()).isFalse();
+
+        var rewritten = readiness(ownershipStore(Option.some(Epoch.epoch(1, 1, 2)), 1L));
+
+        assertThat(componentStatus(rewritten, "owner-epoch")).isEqualTo("UP");
+        assertThat(rewritten.ready()).isTrue();
+    }
+
+    /// #4585, before the incarnation commit: once the restore decision is terminal the incarnation is due, so the rewrite is
+    /// coming although nothing is committed yet. This is the state of a normal boot between the decision and the mint.
+    @Test
+    void buildReadinessResponse_provisionalRecordAfterTerminalRestoreDecision_isDown() {
+        var readiness = readiness(ownershipStore(Option.some(Epoch.epoch(0, 1, 1)),
+                                                 ClusterIncarnationValue.GENESIS - 1,
+                                                 Option.some(BackupRestoreOutcome.FRESH)));
+
+        assertThat(componentStatus(readiness, "owner-epoch")).isEqualTo("DOWN");
+        assertThat(readiness.ready()).isFalse();
+    }
+
+    /// A restore still in progress is not a terminal decision: the provisional record stands and the node is ready.
+    @Test
+    void buildReadinessResponse_provisionalRecordWhileRestoreInProgress_isUp() {
+        var readiness = readiness(ownershipStore(Option.some(Epoch.epoch(0, 1, 1)),
+                                                 ClusterIncarnationValue.GENESIS - 1,
+                                                 Option.some(BackupRestoreOutcome.IN_PROGRESS)));
+
+        assertThat(componentStatus(readiness, "owner-epoch")).isEqualTo("UP");
+        assertThat(readiness.ready()).isTrue();
+    }
+
+    /// The other side of #4585: while no incarnation is committed and no restore decision is (a blocked restore) nothing
+    /// supersedes the provisional record, puts stamped from it are accepted, and readiness does not wait for a rewrite.
+    @Test
+    void buildReadinessResponse_provisionalRecordWithoutCommittedIncarnation_isUp() {
+        var readiness = readiness(ownershipStore(Option.some(Epoch.epoch(0, 1, 1)), ClusterIncarnationValue.GENESIS - 1));
+
+        assertThat(componentStatus(readiness, "owner-epoch")).isEqualTo("UP");
+        assertThat(readiness.ready()).isTrue();
+    }
+
     private static ReadinessResponse readiness(KVStore<AetherKey, AetherValue> kv) {
         var lifecycle = NodeLifecycle.nodeLifecycle();
 
@@ -131,15 +185,42 @@ class StatusRoutesOwnerEpochTest {
     }
 
     private static KVStore<AetherKey, AetherValue> ownershipStore(Option<Epoch> applied) {
+        return ownershipStore(applied, ClusterIncarnationValue.GENESIS);
+    }
+
+    private static KVStore<AetherKey, AetherValue> ownershipStore(Option<Epoch> applied, long incarnation) {
+        return ownershipStore(applied, incarnation, Option.none());
+    }
+
+    /// `incarnation` 0 stands for a cluster whose incarnation is not committed: the store holds no incarnation record.
+    private static KVStore<AetherKey, AetherValue> ownershipStore(Option<Epoch> applied,
+                                                                  long incarnation,
+                                                                  Option<BackupRestoreOutcome> restore) {
         return new KVStore<>(MessageRouter.mutable(), noopSerializer(), noopDeserializer()) {
             @SuppressWarnings("unchecked")
             @Override
             public synchronized <VV> Option<VV> getTyped(StructuredKey key, Class<VV> valueClass) {
-                return key instanceof DhtPartitionOwnershipKey
-                       ? (Option<VV>) applied.map(StatusRoutesOwnerEpochTest::ownershipValue)
+                if (key instanceof DhtPartitionOwnershipKey) {
+                    return (Option<VV>) applied.map(StatusRoutesOwnerEpochTest::ownershipValue);
+                }
+
+                if (key instanceof BackupRestoreKey) {
+                    return (Option<VV>) restore.map(StatusRoutesOwnerEpochTest::restoreValue);
+                }
+
+                return key instanceof ClusterIncarnationKey && incarnation > 0
+                       ? (Option<VV>) Option.some(incarnationValue(incarnation))
                        : Option.none();
             }
         };
+    }
+
+    private static ClusterIncarnationValue incarnationValue(long incarnation) {
+        return ClusterIncarnationValue.clusterIncarnationValue("lineage", incarnation, "incarnation-id");
+    }
+
+    private static BackupRestoreValue restoreValue(BackupRestoreOutcome outcome) {
+        return BackupRestoreValue.backupRestoreValue(outcome, "lineage", 0L, 0L, "commit", Option.none(), false, 0L);
     }
 
     private static DhtPartitionOwnershipValue ownershipValue(Epoch epoch) {

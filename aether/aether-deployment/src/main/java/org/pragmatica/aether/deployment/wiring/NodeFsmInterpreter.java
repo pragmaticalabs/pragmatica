@@ -25,6 +25,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.utility.warning.OperatorWarningCode;
+import org.pragmatica.utility.warning.OperatorWarnings;
 
 
 /// The interpreter of the node FSM (phase-3 design 2, 3, 4): it steps inputs from one mailbox on one consumer thread and dispatches the
@@ -165,7 +166,7 @@ public final class NodeFsmInterpreter extends FsmRuntime<NodeFsmInput, TimerId, 
              .accept(new NodeFsmEffect.Warn(OperatorWarningCode.DEPLOYMENT_FSM_STEP_FAILED.code(),
                                             FSM,
                                             "the " + input
-                                           + " input failed and was lost, the model is re-derived from the committed store: " + cause.message()));
+                                           + " input failed and was lost, the model is re-derived from the committed store: " + OperatorWarnings.recordedText(cause)));
 
         return Unit.unit();
     }
@@ -221,7 +222,12 @@ public final class NodeFsmInterpreter extends FsmRuntime<NodeFsmInput, TimerId, 
 
     /// One `apply` per Submit, in the order the FSM emitted them, each under its own submission id (#4333): a retry repeats one Submit alone, and
     /// it is the same submission only if the first attempt left alone too. A Submit always carries its observed Put (R-3.4.9 (4)); an empty step never reaches the engine.
+    /// Nothing leaves once a close was requested: an input queued ahead of the `Close` marker is still stepped, and its writes are dropped.
     private void submit(List<NodeFsmEffect.Submit> submits) {
+        if (closeRequested()) {
+            return;
+        }
+
         submits.stream().filter(this::reachesConsensus).forEach(this::submitOne);
     }
 

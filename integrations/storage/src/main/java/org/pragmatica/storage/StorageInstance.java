@@ -1220,9 +1220,15 @@ final class DefaultStorageInstance implements StorageInstance {
     @Override
     public Result<AppendLog> openLog(String logName, long processPromise) {
         return logRoot.toResult(StorageError.LogsUnsupported.logsUnsupported(name))
-                      .flatMap(root -> logFileUnlessReserved(root, logName))
-                      .flatMap(file -> writerGate.openLog(file,
-                                                          () -> AppendLog.open(file, tornTailSink, processPromise)));
+                      .flatMap(root -> openLogUnder(root, logName, processPromise));
+    }
+
+    private Result<AppendLog> openLogUnder(Path root, String logName, long processPromise) {
+        return logFileUnlessReserved(root, logName).flatMap(file -> writerGate.openLog(file,
+                                                                                       () -> AppendLog.openUnder(root,
+                                                                                                                 file,
+                                                                                                                 tornTailSink,
+                                                                                                                 processPromise)));
     }
 
     @Override
@@ -1372,7 +1378,7 @@ final class DefaultStorageInstance implements StorageInstance {
 
     private Unit reportAnchorCorrupt(String part, Cause cause) {
         if (cause instanceof AnchorError.AnchorCorrupt || cause instanceof AnchorError.AnchorDiverged || cause instanceof AnchorError.AnchorKeyMalformed) {
-            degrade.get().degradedFor(OperatorWarningCode.STORAGE_ANCHOR_CORRUPT, part, "{}", cause.message());
+            degrade.get().degradedFor(OperatorWarningCode.STORAGE_ANCHOR_CORRUPT, part, "{}", cause);
         }
 
         return unit();
