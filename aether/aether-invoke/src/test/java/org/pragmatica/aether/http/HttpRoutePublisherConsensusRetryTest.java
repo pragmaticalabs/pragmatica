@@ -16,6 +16,7 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.TopologyManager;
+import org.pragmatica.http.routing.RouteMountMode;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -33,7 +34,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// Covers FIX 2b (#325): the route-publish consensus apply is wrapped in
-/// [`HttpRoutePublisherImpl#applyWithRetry`] with a 30s `timeout(...)` and a bounded retry. The
+/// [`HttpRoutePublisherImpl#applyWithRetry`] with a per-attempt `timeout(...)` (30 s as shipped) and a bounded retry. The
 /// regression being guarded is a `cluster.apply(...)` Promise that NEVER resolves — pre-fix it
 /// wedged a node in ROUTING and the publish Promise hung forever. Post-fix the publish Promise
 /// always resolves: success when consensus succeeds, failure once retries are exhausted.
@@ -44,9 +45,12 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 class HttpRoutePublisherConsensusRetryTest {
     private static final NodeId SELF = NodeId.nodeId("self").unwrap();
     private static final Artifact ARTIFACT = Artifact.artifact("org.example:stub:1.0.0").unwrap();
-    // Bound the never-resolving-apply assertion safely above the worst case: the 30s timeout fires
-    // for the initial attempt plus CONSENSUS_MAX_RETRIES (2) retries == 3 * 30s == 90s wall clock.
+    /// The bound on a publish that resolves without waiting out any attempt.
     private static final TimeSpan AWAIT_BUDGET = timeSpan(120).seconds();
+    /// The bound on one submission attempt for the never-resolving apply: three attempts, so about three times this.
+    private static final TimeSpan SHORT_ATTEMPT_TIMEOUT = timeSpan(1).seconds();
+    /// Above the three short attempts and below ONE shipped 30 s attempt, so that a publisher ignoring the supplied bound has not resolved by then.
+    private static final TimeSpan SHORT_AWAIT_BUDGET = timeSpan(20).seconds();
 
     private StubCluster cluster;
     private HttpRoutePublisher publisher;
@@ -55,6 +59,16 @@ class HttpRoutePublisherConsensusRetryTest {
     void setUp() {
         cluster = new StubCluster();
         publisher = HttpRoutePublisher.httpRoutePublisher(SELF, cluster);
+    }
+
+    /// Built through the factory production calls (the one that takes the mount mode).
+    @Test
+    void shippedAttemptTimeout_isThirtySeconds() {
+        var shipped = (HttpRoutePublisherImpl) HttpRoutePublisher.httpRoutePublisher(SELF, cluster, RouteMountMode.pathMode());
+
+        assertThat(shipped.consensusOperationTimeout())
+                .as("a publisher built as a node builds it bounds one submission attempt at 30 s")
+                .isEqualTo(timeSpan(30).seconds());
     }
 
     @Nested
@@ -74,15 +88,14 @@ class HttpRoutePublisherConsensusRetryTest {
 
     @Nested
     class NeverResolvingApply {
-        /// The #325 repro: this is intentionally slow (~90s) because the only retry/timeout seam is
-        /// the production-fixed `private static final` 30s timeout x 3 attempts; there is no
-        /// injectable scheduler. The point is the publish Promise RESOLVES (with failure) instead of
-        /// hanging forever, which is exactly what the fix guarantees.
+        /// The #325 repro, with a short attempt bound in place of the shipped one. The point is the publish Promise
+        /// RESOLVES (with failure) instead of hanging forever, which is exactly what the fix guarantees.
         @Test
         void publishRoutes_applyNeverResolves_resolvesFailureAfterRetriesExhausted() {
             cluster.respondWith(_ -> Promise.promise());
+            publisher = HttpRoutePublisher.httpRoutePublisher(SELF, cluster, RouteMountMode.pathMode(), SHORT_ATTEMPT_TIMEOUT);
 
-            var result = publish().await(AWAIT_BUDGET);
+            var result = publish().await(SHORT_AWAIT_BUDGET);
 
             assertThat(result.isFailure())
                     .as("a never-resolving consensus apply must surface as a failed publish, not a hang")
