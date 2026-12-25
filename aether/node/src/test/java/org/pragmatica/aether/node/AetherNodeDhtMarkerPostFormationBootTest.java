@@ -28,6 +28,7 @@ import org.pragmatica.aether.config.HttpProtocol;
 import org.pragmatica.aether.config.SliceConfig;
 import org.pragmatica.aether.config.StorageConfig;
 import org.pragmatica.aether.config.StorageEncryptionConfig;
+import org.pragmatica.aether.config.StreamingConfig;
 import org.pragmatica.aether.environment.EnvironmentIntegration;
 import org.pragmatica.aether.environment.SecretsProvider;
 import org.pragmatica.aether.node.backup.GitBackupRepository;
@@ -46,6 +47,7 @@ import org.pragmatica.aether.slice.kvstore.BackupEntryCodec.BackupHeader;
 import org.pragmatica.config.ConfigService;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.rabia.ProtocolConfig;
 import org.pragmatica.dht.DHTConfig;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
@@ -680,6 +682,11 @@ class AetherNodeDhtMarkerPostFormationBootTest {
                                 .certificateProvider(Option.none()).configProvider(Option.none()).environment(environment)
                                 .managementHttpProtocol(HttpProtocol.H1)
                                 .storageConfig(Map.of("artifacts", artifactsConfig))
-                                .backupConfig(backup).build().withStorageEncryption(storageEncryption);
+                                .backupConfig(backup)
+                                .membership(Option.none())
+                                .streaming(StreamingConfig.streamingConfig())
+                                // A node without partners activates only on its first sync retry (default 5 s).
+                                .protocol(ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(100).millis()))
+                                .build().withStorageEncryption(storageEncryption);
     }
 }
