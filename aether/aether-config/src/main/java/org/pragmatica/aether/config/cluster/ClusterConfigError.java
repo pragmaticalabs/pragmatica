@@ -4,11 +4,13 @@
 package org.pragmatica.aether.config.cluster;
 
 import java.util.List;
+import java.util.stream.Collectors;
 
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.utils.Causes;
 
 
 public sealed interface ClusterConfigError extends Cause, HttpStatusAware, TypedRefusal {
@@ -131,7 +133,8 @@ public sealed interface ClusterConfigError extends Cause, HttpStatusAware, Typed
 
     /// `detail` is the log text, `clientDetail` the client-safe text of the same sentence (#2108): a detail framed around
     /// another cause is built with [#framing], which derives `clientDetail` from that cause's `clientMessage()`, never its
-    /// `message()`. The one-argument form is for fixed text, which has nothing hidden.
+    /// `message()`. The one-argument form is for text that repeats no value of the configuration; a refusal that does repeat one
+    /// is built with [#quoting] or the two-argument form, so `clientDetail` names the key and the expectation, never the value.
     record ParseFailed(String detail, String clientDetail) implements ClusterConfigError {
         public ParseFailed(String detail) {
             this(detail, detail);
@@ -141,7 +144,34 @@ public sealed interface ClusterConfigError extends Cause, HttpStatusAware, Typed
         /// `clientMessage()` for the client.
         public static ParseFailed framing(Cause cause, Fn1<String, String> frame) {
             return new ParseFailed(frame.apply(cause.message()),
-                                   frame.apply(cause.clientMessage()));
+                                   frame.apply(clientText(cause)));
+        }
+
+        /// The refusal of the value `raw`: `expectation` names the key and what is accepted there, and only the log text adds the value.
+        public static ParseFailed quoting(String expectation, String raw) {
+            return new ParseFailed(expectation + " (was '" + raw + "')", expectation);
+        }
+
+        /// The refusal of a value that is not a duration. The duration parser's text repeats the value, so the client text states
+        /// the expectation itself.
+        public static ParseFailed duration(String key, Cause cause, String raw) {
+            return new ParseFailed(key + ": " + cause.message() + " (was '" + raw + "')",
+                                   key + " must be a duration, e.g. \"10m\"");
+        }
+
+        /// The refusal of a text the server holds: the log gets the client text too, because the parser's own message quotes the line
+        /// or the value and either may hold a secret. The line number or the key stays.
+        public static ParseFailed withoutQuote(Cause cause) {
+            return new ParseFailed(clientText(cause));
+        }
+
+        /// The client text of `cause` without the prefix this type adds itself, so a refusal framed twice carries it once.
+        private static String clientText(Cause cause) {
+            return switch (cause) {
+                case ParseFailed refused -> refused.clientDetail();
+                case Causes.CompositeCause several -> several.stream().map(ParseFailed::clientText).collect(Collectors.joining("; "));
+                default -> cause.clientMessage();
+            };
         }
 
         @Override

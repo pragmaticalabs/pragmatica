@@ -66,7 +66,7 @@ class CliSharedRunTest {
         System.setErr(savedErr);
     }
 
-    private static final List<String> BOTH_MODULES_FINDINGS = List.of("JBCT-ARCH-02@biz", "JBCT-RET-03@biz", "JBCT-NAM-07@biz", "JBCT-RET-03@infra");
+    private static final List<String> BOTH_MODULES_FINDINGS = List.of("JBCT-ARCH-02@biz", "JBCT-IO-02@biz", "JBCT-RET-03@biz", "JBCT-NAM-07@biz", "JBCT-RET-03@infra");
 
     /// A business module `biz` and an infrastructure module `infra` below one repository root.
     private void bothModules() throws Exception {
@@ -195,7 +195,7 @@ class CliSharedRunTest {
 
         run(new LintCommand(), "--format", "json", biz.toString(), biz.resolve("org").toString(), biz.resolve("./org").toString());
 
-        assertThat(findings()).containsExactlyInAnyOrder(ARCH_02 + "@biz", RET_03 + "@biz", NAM_07 + "@biz");
+        assertThat(findings()).containsExactlyInAnyOrder(ARCH_02 + "@biz", "JBCT-IO-02@biz", RET_03 + "@biz", NAM_07 + "@biz");
         assertThat(count(runText(), "root=" + root(biz))).isEqualTo(1);
         assertThat(captured.result().examined()).isOne();
     }

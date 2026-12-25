@@ -25,6 +25,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.BootTokens;
 import org.pragmatica.consensus.net.NodeInfo;
@@ -32,6 +33,8 @@ import org.pragmatica.consensus.topology.TransportObservation.PeerObservedFaulty
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.net.tcp.NodeAddress;
+import org.pragmatica.lang.utils.Time;
+import org.pragmatica.testing.ControlledTime;
 import org.pragmatica.swim.SwimMember.MemberState;
 import org.pragmatica.swim.SwimMessage.Ack;
 import org.pragmatica.swim.SwimMessage.Announce;
@@ -42,7 +45,6 @@ import org.pragmatica.swim.SwimProtocolPhaseAwareSuppressionTest.RecordingObserv
 import org.pragmatica.swim.SwimProtocolTest.RecordingTransport;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.swim.SwimConfig.swimConfig;
 
@@ -57,6 +59,9 @@ import static org.pragmatica.swim.SwimConfig.swimConfig;
 /// across refusals, sweep and re-seed; the formed-cluster shape past the co-confirmation gate; the transport veto; and
 /// the swept-deferral edge cases (a stale deferral, a descoped peer).
 class SwimRetiredIdentityDeathTest {
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
+
     private static final NodeId SELF_ID = new NodeId("node-self");
     private static final NodeId NODE_A = new NodeId("node-a");
     private static final NodeId PHANTOM = new NodeId("node-phantom");
@@ -248,7 +253,7 @@ class SwimRetiredIdentityDeathTest {
     /// admissions of either token, hearsay FAULTY gossip, the residency sweep (which clears the edge marker), and a seed
     /// re-add attempt.
     @Test
-    void retirement_departsExactlyOnce_acrossRefusalsGossipSweepAndReseed() throws InterruptedException {
+    void retirement_departsExactlyOnce_acrossRefusalsGossipSweepAndReseed() {
         var booting = new AtomicBoolean(false);
         var observations = new RecordingObservationSink();
         var tokens = BootTokens.bootTokens(0x5E1FL);
@@ -265,11 +270,14 @@ class SwimRetiredIdentityDeathTest {
             assertThat(tokens.admit(NODE_A, TOKEN)).isEqualTo(BootTokens.Admission.RETIRED);
             protocol.onMessage(GOSSIPER_ADDR,
                                new Ping(GOSSIPER, 1L, List.of(MembershipUpdate.membershipUpdate(NODE_A, MemberState.FAULTY, 3, ADDR_A))));
-            Thread.sleep(PAST_RESIDENCY.toMillis());
+            time.advance(timeSpan(PAST_RESIDENCY.toMillis()).millis());
             assertThat(protocol.members()).as("positive control: the residency sweep ran").doesNotContainKey(NODE_A);
 
             protocol.addSeedMember(NODE_A, ADDR_A);
-            Thread.sleep(200);
+            time.never(() -> protocol.members().containsKey(NODE_A)
+                             || departures(observations, NODE_A).size() != 1
+                             || faulties(observations, NODE_A).size() != 1,
+                       timeSpan(200).millis());
 
             assertThat(protocol.members()).as("a retired identity is never re-seeded").doesNotContainKey(NODE_A);
             assertThat(departures(observations, NODE_A)).as("exactly one DEPARTED for the retired identity").hasSize(1);
@@ -283,7 +291,7 @@ class SwimRetiredIdentityDeathTest {
     /// member is swept then (a slow seed stays re-addable, see `SwimProtocolTombstoneTest`), and its deferral used to be
     /// cleared with its death memory, so the verdict was lost when the gate closed. It is now kept and replayed.
     @Test
-    void deferredDeath_survivesTheResidencySweep_andIsEmittedWhenTheGateCloses() throws InterruptedException {
+    void deferredDeath_survivesTheResidencySweep_andIsEmittedWhenTheGateCloses() {
         var booting = new AtomicBoolean(true);
         var observations = new RecordingObservationSink();
         var protocol = protocol(booting, observations, BootTokens.bootTokens(0x5E1FL));
@@ -291,15 +299,15 @@ class SwimRetiredIdentityDeathTest {
         protocol.addSeedMember(PHANTOM, PHANTOM_ADDR);
         protocol.start();
         try {
-            await().atMost(Duration.ofSeconds(10)).until(() -> hasUnknown(observations, PHANTOM));
-            Thread.sleep(PAST_RESIDENCY.toMillis());
+            time.until(() -> hasUnknown(observations, PHANTOM), timeSpan(10).seconds());
+            time.advance(timeSpan(PAST_RESIDENCY.toMillis()).millis());
 
             assertThat(departures(observations, PHANTOM)).as("gate still shut: nothing departs").isEmpty();
             assertThat(protocol.members()).as("positive control: the residency sweep removed the member").doesNotContainKey(PHANTOM);
 
             booting.set(false);
 
-            await().atMost(Duration.ofSeconds(10)).until(() -> !departures(observations, PHANTOM).isEmpty());
+            time.until(() -> !departures(observations, PHANTOM).isEmpty(), timeSpan(10).seconds());
             assertThat(faulties(observations, PHANTOM)).hasSize(1);
             assertThat(protocol.tombstonedForTest(PHANTOM)).as("the replayed edge sets the FAULTY-edge tombstone, as for a resident member").isTrue();
         } finally {
@@ -310,7 +318,7 @@ class SwimRetiredIdentityDeathTest {
     /// The replay carries the incarnation of the swept member's deferred edge: a phantom that went FAULTY at a non-zero
     /// incarnation is departed at that incarnation, not at 0 or one past it.
     @Test
-    void deferredDeath_replayedAfterTheSweep_carriesTheSweptMembersIncarnation() throws InterruptedException {
+    void deferredDeath_replayedAfterTheSweep_carriesTheSweptMembersIncarnation() {
         var booting = new AtomicBoolean(true);
         var observations = new RecordingObservationSink();
         var protocol = protocol(booting, observations, BootTokens.bootTokens(0x5E1FL));
@@ -324,12 +332,12 @@ class SwimRetiredIdentityDeathTest {
             assertThat(hasUnknown(observations, PHANTOM)).as("precondition: the cold-boot rule deferred the FAULTY edge").isTrue();
             assertThat(protocol.members().get(PHANTOM).incarnation()).as("precondition: FAULTY at a non-zero incarnation")
                                                                       .isEqualTo(DEFERRED_INCARNATION);
-            Thread.sleep(PAST_RESIDENCY.toMillis());
+            time.advance(timeSpan(PAST_RESIDENCY.toMillis()).millis());
             assertThat(protocol.members()).as("positive control: the residency sweep removed the member").doesNotContainKey(PHANTOM);
 
             booting.set(false);
 
-            await().atMost(Duration.ofSeconds(10)).until(() -> !departures(observations, PHANTOM).isEmpty());
+            time.until(() -> !departures(observations, PHANTOM).isEmpty(), timeSpan(10).seconds());
             assertThat(departures(observations, PHANTOM)).extracting(SwimObservation.DepartedObserved::incarnation)
                                                          .as("the replayed DEPARTED carries the swept member's incarnation")
                                                          .containsExactly(DEFERRED_INCARNATION);
@@ -343,7 +351,7 @@ class SwimRetiredIdentityDeathTest {
     /// The author's declared limit: a retirement for an id whose member was already swept emits nothing at once; the kept
     /// deferral departs it when the gate closes, exactly once.
     @Test
-    void retirementOfASweptDeferredPeer_departsOnceWhenTheGateCloses() throws InterruptedException {
+    void retirementOfASweptDeferredPeer_departsOnceWhenTheGateCloses() {
         var booting = new AtomicBoolean(true);
         var observations = new RecordingObservationSink();
         var tokens = BootTokens.bootTokens(0x5E1FL);
@@ -352,8 +360,8 @@ class SwimRetiredIdentityDeathTest {
         protocol.addSeedMember(PHANTOM, PHANTOM_ADDR);
         protocol.start();
         try {
-            await().atMost(Duration.ofSeconds(10)).until(() -> hasUnknown(observations, PHANTOM));
-            Thread.sleep(PAST_RESIDENCY.toMillis());
+            time.until(() -> hasUnknown(observations, PHANTOM), timeSpan(10).seconds());
+            time.advance(timeSpan(PAST_RESIDENCY.toMillis()).millis());
             assertThat(protocol.members()).as("positive control: swept").doesNotContainKey(PHANTOM);
 
             tokens.admit(PHANTOM, TOKEN);
@@ -362,8 +370,9 @@ class SwimRetiredIdentityDeathTest {
             assertThat(departures(observations, PHANTOM)).as("no member: the retirement itself emits nothing").isEmpty();
 
             booting.set(false);
-            await().atMost(Duration.ofSeconds(10)).until(() -> !departures(observations, PHANTOM).isEmpty());
-            Thread.sleep(300);
+            time.until(() -> !departures(observations, PHANTOM).isEmpty(), timeSpan(10).seconds());
+            time.never(() -> departures(observations, PHANTOM).size() > 1 || faulties(observations, PHANTOM).size() > 1,
+                       timeSpan(300).millis());
 
             assertThat(departures(observations, PHANTOM)).hasSize(1);
             assertThat(faulties(observations, PHANTOM)).hasSize(1);
@@ -375,7 +384,7 @@ class SwimRetiredIdentityDeathTest {
     /// An identity refutation lifts the cold-boot suppression at once (`SwimProtocolIdentityRefutationTest`); that must hold
     /// for a deferral whose member was already swept.
     @Test
-    void sweptDeferral_isReplayedOnAnIdentityRefutation_beforeTheGateCloses() throws InterruptedException {
+    void sweptDeferral_isReplayedOnAnIdentityRefutation_beforeTheGateCloses() {
         var booting = new AtomicBoolean(true);
         var observations = new RecordingObservationSink();
         var protocol = protocol(booting, observations, BootTokens.bootTokens(0x5E1FL));
@@ -383,8 +392,8 @@ class SwimRetiredIdentityDeathTest {
         protocol.addSeedMember(PHANTOM, PHANTOM_ADDR);
         protocol.start();
         try {
-            await().atMost(Duration.ofSeconds(10)).until(() -> hasUnknown(observations, PHANTOM));
-            Thread.sleep(PAST_RESIDENCY.toMillis());
+            time.until(() -> hasUnknown(observations, PHANTOM), timeSpan(10).seconds());
+            time.advance(timeSpan(PAST_RESIDENCY.toMillis()).millis());
             assertThat(protocol.members()).as("positive control: swept").doesNotContainKey(PHANTOM);
             assertThat(departures(observations, PHANTOM)).isEmpty();
 
@@ -400,7 +409,7 @@ class SwimRetiredIdentityDeathTest {
     /// returned peer answers every probe, so it never earns a FAULTY edge of its own: any FAULTY, UNKNOWN or DEPARTED after
     /// the gate closes can only be the replay.
     @Test
-    void sweptDeferral_isNotReplayed_whenThePeerCameBack() throws InterruptedException {
+    void sweptDeferral_isNotReplayed_whenThePeerCameBack() {
         var booting = new AtomicBoolean(true);
         var observations = new RecordingObservationSink();
         var transport = new AutoAckTransport();
@@ -410,17 +419,20 @@ class SwimRetiredIdentityDeathTest {
         protocol.addSeedMember(PHANTOM, PHANTOM_ADDR);
         protocol.start();
         try {
-            await().atMost(Duration.ofSeconds(10)).until(() -> hasUnknown(observations, PHANTOM));
-            Thread.sleep(PAST_RESIDENCY.toMillis());
+            time.until(() -> hasUnknown(observations, PHANTOM), timeSpan(10).seconds());
+            time.advance(timeSpan(PAST_RESIDENCY.toMillis()).millis());
             assertThat(protocol.members()).as("positive control: swept").doesNotContainKey(PHANTOM);
 
             transport.answering = true;
             protocol.putMemberForTest(PHANTOM, PHANTOM_ADDR, MemberState.ALIVE);
-            await().atMost(Duration.ofSeconds(10)).until(() -> protocol.everSeenHealthyForTest(PHANTOM));
+            time.until(() -> protocol.everSeenHealthyForTest(PHANTOM), timeSpan(10).seconds());
             var unknownsBeforeGateClose = unknowns(observations, PHANTOM).size();
 
             booting.set(false);
-            Thread.sleep(AFTER_GATE_CLOSE.toMillis());
+            time.never(() -> !departures(observations, PHANTOM).isEmpty()
+                             || !faulties(observations, PHANTOM).isEmpty()
+                             || unknowns(observations, PHANTOM).size() != unknownsBeforeGateClose,
+                       timeSpan(AFTER_GATE_CLOSE.toMillis()).millis());
 
             assertThat(departures(observations, PHANTOM)).as("the returned peer is not departed").isEmpty();
             assertThat(faulties(observations, PHANTOM)).as("the returned peer is not declared FAULTY").isEmpty();
@@ -435,7 +447,7 @@ class SwimRetiredIdentityDeathTest {
     /// again, all before the cold-boot gate closes. The stale deferral must not be replayed as a second DEPARTED at the old
     /// incarnation when the gate closes.
     @Test
-    void sweptDeferral_ofAPeerThatCameBackAndDiedAgain_isNotReplayedAsASecondDeparture() throws InterruptedException {
+    void sweptDeferral_ofAPeerThatCameBackAndDiedAgain_isNotReplayedAsASecondDeparture() {
         var booting = new AtomicBoolean(true);
         var observations = new RecordingObservationSink();
         var transport = new AutoAckTransport();
@@ -445,21 +457,22 @@ class SwimRetiredIdentityDeathTest {
         protocol.addSeedMember(PHANTOM, PHANTOM_ADDR);
         protocol.start();
         try {
-            await().atMost(Duration.ofSeconds(10)).until(() -> hasUnknown(observations, PHANTOM));
-            Thread.sleep(PAST_RESIDENCY.toMillis());
+            time.until(() -> hasUnknown(observations, PHANTOM), timeSpan(10).seconds());
+            time.advance(timeSpan(PAST_RESIDENCY.toMillis()).millis());
             assertThat(protocol.members()).as("positive control: first sweep, deferral kept").doesNotContainKey(PHANTOM);
 
             // The peer comes back and proves itself HEALTHY by answering probes (acked at once, inside the probe timeout).
             transport.answering = true;
             protocol.announceFromPinnedSourceForTest(PHANTOM_ADDR, Announce.announce(PHANTOM_INFO, "", 1, 0L));
-            await().atMost(Duration.ofSeconds(10)).until(() -> protocol.everSeenHealthyForTest(PHANTOM));
+            time.until(() -> protocol.everSeenHealthyForTest(PHANTOM), timeSpan(10).seconds());
             transport.answering = false;
             assertThat(healthies(observations, PHANTOM)).as("positive control: the returned peer is HEALTHY").isNotEmpty();
 
             dieAndAwaitTheSweep(protocol, observations);
 
             booting.set(false);
-            Thread.sleep(AFTER_GATE_CLOSE.toMillis());
+            time.never(() -> departures(observations, PHANTOM).size() > 1,
+                       timeSpan(AFTER_GATE_CLOSE.toMillis()).millis());
 
             assertThat(departures(observations, PHANTOM)).as("the stale deferral must not depart the peer a second time").hasSize(1);
         } finally {
@@ -471,7 +484,7 @@ class SwimRetiredIdentityDeathTest {
     /// proves HEALTHY, dies (its pair is emitted) and is swept, all before the cold-boot gate closes. The deferral it carried
     /// from before it proved HEALTHY must not be kept by that sweep and replayed as a second DEPARTED.
     @Test
-    void deferredEdge_ofAPeerThatProvedHealthyBeforeTheSweep_isNotReplayedAsASecondDeparture() throws InterruptedException {
+    void deferredEdge_ofAPeerThatProvedHealthyBeforeTheSweep_isNotReplayedAsASecondDeparture() {
         var booting = new AtomicBoolean(true);
         var observations = new RecordingObservationSink();
         var transport = new AutoAckTransport();
@@ -481,18 +494,19 @@ class SwimRetiredIdentityDeathTest {
         protocol.addSeedMember(PHANTOM, PHANTOM_ADDR);
         protocol.start();
         try {
-            await().atMost(Duration.ofSeconds(10)).until(() -> hasUnknown(observations, PHANTOM));
+            time.until(() -> hasUnknown(observations, PHANTOM), timeSpan(10).seconds());
 
             transport.answering = true;
             protocol.putMemberForTest(PHANTOM, PHANTOM_ADDR, MemberState.ALIVE);
-            await().atMost(Duration.ofSeconds(10)).until(() -> protocol.everSeenHealthyForTest(PHANTOM));
+            time.until(() -> protocol.everSeenHealthyForTest(PHANTOM), timeSpan(10).seconds());
             transport.answering = false;
             assertThat(protocol.members()).as("positive control: refuted before the sweep, never swept").containsKey(PHANTOM);
 
             dieAndAwaitTheSweep(protocol, observations);
 
             booting.set(false);
-            Thread.sleep(AFTER_GATE_CLOSE.toMillis());
+            time.never(() -> departures(observations, PHANTOM).size() > 1,
+                       timeSpan(AFTER_GATE_CLOSE.toMillis()).millis());
 
             assertThat(departures(observations, PHANTOM)).as("the pre-HEALTHY deferral must not depart the peer a second time").hasSize(1);
         } finally {
@@ -503,7 +517,7 @@ class SwimRetiredIdentityDeathTest {
     /// Scope removal is not a death verdict: a kept deferral for a peer that leaves the membership scope before the gate closes
     /// must never be replayed as a FAULTY/DEPARTED pair.
     @Test
-    void sweptDeferral_ofAPeerLeavingTheMembershipScope_isNeverReplayedAsADeath() throws InterruptedException {
+    void sweptDeferral_ofAPeerLeavingTheMembershipScope_isNeverReplayedAsADeath() {
         var booting = new AtomicBoolean(true);
         var observations = new RecordingObservationSink();
         var protocol = protocol(booting, observations, BootTokens.bootTokens(0x5E1FL));
@@ -511,13 +525,14 @@ class SwimRetiredIdentityDeathTest {
         protocol.addSeedMember(PHANTOM, PHANTOM_ADDR);
         protocol.start();
         try {
-            await().atMost(Duration.ofSeconds(10)).until(() -> hasUnknown(observations, PHANTOM));
-            Thread.sleep(PAST_RESIDENCY.toMillis());
+            time.until(() -> hasUnknown(observations, PHANTOM), timeSpan(10).seconds());
+            time.advance(timeSpan(PAST_RESIDENCY.toMillis()).millis());
             assertThat(protocol.members()).as("positive control: swept, deferral kept").doesNotContainKey(PHANTOM);
 
             protocol.setMembershipEligibility(peer -> !peer.equals(PHANTOM));
             booting.set(false);
-            Thread.sleep(AFTER_GATE_CLOSE.toMillis());
+            time.never(() -> !departures(observations, PHANTOM).isEmpty(),
+                       timeSpan(AFTER_GATE_CLOSE.toMillis()).millis());
 
             assertThat(departures(observations, PHANTOM)).as("a descoped peer's kept deferral is dropped, not replayed").isEmpty();
         } finally {
@@ -527,11 +542,11 @@ class SwimRetiredIdentityDeathTest {
 
     /// The HEALTHY phantom dies: a second-hand FAULTY verdict is authoritative for an ever-HEALTHY peer, so its pair is
     /// emitted at once; the residency sweep then removes the member.
-    private static void dieAndAwaitTheSweep(SwimProtocol protocol, RecordingObservationSink observations) {
+    private void dieAndAwaitTheSweep(SwimProtocol protocol, RecordingObservationSink observations) {
         protocol.onMessage(GOSSIPER_ADDR,
                            new Ping(GOSSIPER, 1L, List.of(MembershipUpdate.membershipUpdate(PHANTOM, MemberState.FAULTY, 1, PHANTOM_ADDR))));
-        await().atMost(Duration.ofSeconds(10)).until(() -> !departures(observations, PHANTOM).isEmpty());
-        await().atMost(Duration.ofSeconds(10)).until(() -> !protocol.members().containsKey(PHANTOM));
+        time.until(() -> !departures(observations, PHANTOM).isEmpty(), timeSpan(10).seconds());
+        time.until(() -> !protocol.members().containsKey(PHANTOM), timeSpan(10).seconds());
         assertThat(departures(observations, PHANTOM)).as("positive control: the real death departed once").hasSize(1);
     }
 
@@ -565,11 +580,11 @@ class SwimRetiredIdentityDeathTest {
             var sent = super.send(target, message);
 
             if (answering && target.equals(PHANTOM_ADDR) && message instanceof Ping ping) {
-                Thread.ofVirtual()
-                      .start(() -> protocol.onMessage(PHANTOM_ADDR,
-                                                      Ack.ack(PHANTOM,
-                                                              ping.sequence(),
-                                                              List.of(MembershipUpdate.membershipUpdate(PHANTOM, MemberState.ALIVE, 1, PHANTOM_ADDR)))));
+                Time.start("swim-test-auto-ack",
+                           () -> protocol.onMessage(PHANTOM_ADDR,
+                                                    Ack.ack(PHANTOM,
+                                                            ping.sequence(),
+                                                            List.of(MembershipUpdate.membershipUpdate(PHANTOM, MemberState.ALIVE, 1, PHANTOM_ADDR)))));
             }
 
             return sent;
