@@ -201,8 +201,9 @@ record PartitionMetaPlan(List<Step> steps, Map<PartitionMetaKey, Reason> blocked
     }
 
     private static Decision restartBump(PartitionMetaValue row, long term) {
-        return term == row.epoch()
-                          .term()
+        var committedTerm = row.epoch().term();
+
+        return term == committedTerm
                ? Decision.Settled.SETTLED
                : appoint(row, row.owner(), term);
     }
