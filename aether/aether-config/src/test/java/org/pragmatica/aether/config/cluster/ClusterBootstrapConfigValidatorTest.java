@@ -735,6 +735,17 @@ class ClusterBootstrapConfigValidatorTest {
             }
         }
 
+        /// The name of an `app-http.api-keys.<key>` section is the key itself, so PF-35 names the section without it.
+        @Test
+        void validate_wrongTypedApiKeyEntry_namesTheSectionWithoutTheKey() {
+            validate(cloudConfigWithOverlaySections(Map.<String, Map<String, Object>>of("app-http.api-keys.planted-secret-key",
+                                                                                         Map.<String, Object>of("roles", "planted-role"))))
+                .onSuccess(v -> Assertions.fail("Expected PF-35"))
+                .onFailure(cause -> assertThat(cause.message()).contains("PF-35")
+                                                               .contains("app-http.api-keys.<redacted>.roles: expected")
+                                                               .doesNotContain("planted-"));
+        }
+
         /// PF-35 runs the node's full load path, not only its parse: values the node refuses at its VALIDATION step are refused too.
         @Test
         void validate_nodeConfigTheNodeRefusesAtValidation_returnsPf35() {

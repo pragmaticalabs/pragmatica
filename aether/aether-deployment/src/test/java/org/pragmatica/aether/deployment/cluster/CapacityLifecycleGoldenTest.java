@@ -41,11 +41,13 @@ import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import java.lang.reflect.Modifier;
+import java.lang.reflect.RecordComponent;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -60,6 +62,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -1041,7 +1044,7 @@ class CapacityLifecycleGoldenTest {
         /// and the pinned digests cover the text.
         private static String rendered(List<KVCommand<AetherKey>> commands) {
             var text = configurations(commands).distinct()
-                                               .reduce(commands.toString(),
+                                               .reduce(commandText(commands),
                                                        (batch, value) -> batch.replace(value.toString(), withDocument(value)),
                                                        (_, last) -> last);
 
@@ -1086,6 +1089,31 @@ class CapacityLifecycleGoldenTest {
                 afterCommit.run();
             }
             return Promise.success(results);
+        }
+
+        /// The submitted commands as records print themselves by default, values included. `KVCommand` names no value in its own
+        /// `toString` (logs print whole commands), so the pinned digests need this rendering. It reads the record components, so a new
+        /// component changes the digests.
+        private static String commandText(Object part) {
+            return switch (part) {
+                case List<?> list -> list.stream().map(Rig::commandText).collect(Collectors.joining(", ", "[", "]"));
+                case Record data when data.getClass().getEnclosingClass() == KVCommand.class -> recordText(data);
+                default -> String.valueOf(part);
+            };
+        }
+
+        private static String recordText(Record data) {
+            return Arrays.stream(data.getClass().getRecordComponents())
+                         .map(component -> component.getName() + "=" + commandText(componentValue(data, component)))
+                         .collect(Collectors.joining(", ", data.getClass().getSimpleName() + "[", "]"));
+        }
+
+        private static Object componentValue(Record data, RecordComponent component) {
+            try {
+                return component.getAccessor().invoke(data);
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
         }
 
         String commandLine() {

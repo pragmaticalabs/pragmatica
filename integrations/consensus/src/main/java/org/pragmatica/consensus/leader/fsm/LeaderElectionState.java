@@ -36,6 +36,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.OwnerLifetime;
+import org.pragmatica.lang.utils.Time;
 import org.pragmatica.statemachine.FsmState;
 import org.pragmatica.statemachine.TransitionRequest;
 
@@ -286,7 +287,7 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
                           AtomicReference<ScheduledFuture<?>> graceTimeoutFuture,
                           long enteredAtNanos) implements LeaderElectionState {
         public static AwaitingKvSync fresh(LeaderElectionContext ctx) {
-            return new AwaitingKvSync(ctx, new AtomicReference<>(), System.nanoTime());
+            return new AwaitingKvSync(ctx, new AtomicReference<>(), Time.nanos());
         }
 
         @Override
@@ -415,8 +416,8 @@ sealed interface LeaderElectionState extends FsmState<LeaderElectionState, Clust
     }
 
     private static boolean waitedLessThanMax(LeaderElectionContext ctx, AwaitingKvSync waiting) {
-        return System.nanoTime() - waiting.enteredAtNanos() < ctx.kvSyncMaxWait()
-                                                                 .nanos();
+        return Time.nanos() - waiting.enteredAtNanos() < ctx.kvSyncMaxWait()
+                                                            .nanos();
     }
 
     private static void rearmGrace(LeaderElectionContext ctx, EpisodeHandle episode, AwaitingKvSync waiting) {

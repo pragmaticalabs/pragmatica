@@ -97,6 +97,11 @@ public record TomlDocument(Map<String, Map<String, Object>> sections,
         private String printedPath() {
             return PrintedKey.printedKey(UnreadNames.path(section, key));
         }
+
+        /// The key the reader asked for and the type it expects, without the section and the value of the file.
+        public String describeExpectation() {
+            return key + ": expected " + expected;
+        }
     }
 
     /// One name an accessor asked for: a key of a section ([#SECTION] as the index), a key of the `index`th table
