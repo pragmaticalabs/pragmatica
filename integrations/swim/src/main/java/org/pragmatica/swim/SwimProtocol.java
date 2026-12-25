@@ -927,8 +927,7 @@ public final class SwimProtocol implements SwimMessageHandler {
             return;
         }
 
-        option(members.get(peer)).filter(member -> member.state() == MemberState.FAULTY)
-              .onPresent(this::sendFaultyPing);
+        option(members.get(peer)).filter(member -> member.state() == MemberState.FAULTY).onPresent(this::sendFaultyPing);
     }
 
     /// Apply a transport `IdentityRefuted` observation (#1830): a dial to `peer`'s address was answered
@@ -2196,10 +2195,21 @@ public final class SwimProtocol implements SwimMessageHandler {
         }
 
         var answeredCandidate = confirmAddressCandidate(sender, ack);
+        var claimedIncarnation = selfIncarnation.get();
 
         processPiggyback(gossipOf(ack, answeredCandidate), ack.from(), answeredProbeFrom(ack));
         processAckProbe(ack);
         forwardRelay(ack);
+        showRefutationTo(ack.from(), claimedIncarnation);
+    }
+
+    /// #4713: an Ack whose death notice this node just refuted comes from a peer that still holds it dead. If this node
+    /// holds that peer FAULTY too, no probe round would carry the new incarnation there, so the peer is pinged once more.
+    /// Bounded: only an answer that raised the own incarnation leads here, and the raised one outranks the peer's record.
+    private void showRefutationTo(NodeId peer, long claimedIncarnation) {
+        if (selfIncarnation.get() > claimedIncarnation) {
+            probeFaultyPeer(peer);
+        }
     }
 
     /// The gossip an Ack contributes. An Ack that only answered an unconfirmed ANNOUNCE source proves who answered; it
