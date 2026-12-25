@@ -106,6 +106,9 @@ class SealedHistoryRecoveryTest {
             substrate = substrate(partitionManager, sealer);
             substrate.ensureLog(KEYSPACE, 1, new org.pragmatica.aether.slice.ReplicationFactors(3, 1)).unwrap();
             appendRecords(substrate);
+            // The tail run is ready at once instead of after its 5 s age. Age-driven sealing with nobody flushing is
+            // SegmentRunFormingTest.theOldestEntryReachingSealRunAge_sealsTheRun.
+            sealer.flushAll();
             awaitAllSealed(sealer);
         }
 
@@ -293,6 +296,7 @@ class SealedHistoryRecoveryTest {
 
             substrate.ensureLog(KEYSPACE, 1, new org.pragmatica.aether.slice.ReplicationFactors(3, 1)).unwrap();
             appendRecords(substrate);
+            sealer.flushAll();
             awaitAllSealed(sealer);
             var fold = EntityFold.entityFold(KEYSPACE, withCheckpoint(substrate, reclaimPrefix()));
 
