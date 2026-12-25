@@ -6,6 +6,7 @@ package org.pragmatica.aether.node.stream;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.HashMap;
@@ -23,16 +24,19 @@ import org.pragmatica.aether.slice.StreamConfig;
 import org.pragmatica.aether.slice.StreamDeclaration;
 import org.pragmatica.aether.slice.TruncationDeclaration;
 import org.pragmatica.aether.slice.TruncationPolicy;
+import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.DeclaredLossKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamDefKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamNameIndexKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.DeclaredLossValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.StreamConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamDefValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamLifecycleState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.Streams.StreamNameIndexValue;
 import org.pragmatica.aether.slice.kvstore.StreamCatalog;
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -668,6 +672,30 @@ class StreamCatalogWriterTest {
         assertThat(names).allSatisfy(name -> assertThat(uidOf(name)).isNotNull());
     }
 
+    /// Also a record that commits after the end of its stream goes, in the next pass.
+    @Test
+    void deletedStream_losesItsRecordsOfDeclaredLosses_andNoOtherStreamDoes() {
+        var writer = writer();
+
+        lead(writer);
+        create(writer, ORDERS, FIRST);
+        create(writer, ALIAS, SECOND);
+        var ended = uidOf(ORDERS);
+        var kept = uidOf(ALIAS);
+
+        commitLossRecords(lossRecord(ended, 0, 1L), lossRecord(ended, 0, 2L), lossRecord(ended, 1, 1L), lossRecord(kept, 0, 1L));
+        writer.onStreamConfigChange();
+        assertThat(lossRecords()).as("nothing is deleted yet").hasSize(4);
+        delete(writer, ORDERS);
+        assertThat(lossRecords()).containsExactly(lossRecord(kept, 0, 1L));
+        assertThat(transactions().getLast().guards()).as("the removal expects the ended definition")
+                  .isEqualTo(List.of(new KVCommand.ReadWitness<>(StreamDefKey.streamDefKey(ended), Option.some(definition(ended)))));
+        commitLossRecords(lossRecord(ended, 1, 3L));
+        writer.onStreamConfigChange();
+        assertThat(lossRecords()).containsExactly(lossRecord(kept, 0, 1L));
+        assertThat(scheduled).as("nothing is left to retry").isEmpty();
+    }
+
     /// Every other row, the configuration included, is only read.
     @Test
     void transactions_writeDefinitionAndNameRowsOnly() {
@@ -893,6 +921,22 @@ class StreamCatalogWriterTest {
     }
 
     /// The rows of a stream as an earlier leader wrote them, not counted as submitted by the node under test.
+    private static DeclaredLossKey lossRecord(StreamUid uid, int partition, long seq) {
+        return DeclaredLossKey.declaredLossKey(uid, partition, OwnerEpoch.ownerEpoch(1L, seq).unwrap()).unwrap();
+    }
+
+    private void commitLossRecords(DeclaredLossKey... records) {
+        for (var lossKey : records) {
+            commit(new KVCommand.Mutation<>(lossKey, Option.none(), Option.some(DeclaredLossValue.declaredLossValue(0L, Set.of()))));
+        }
+    }
+
+    private Set<AetherKey> lossRecords() {
+        return kvStore.snapshotWithRevision(DeclaredLossKey.class::isInstance)
+                      .entries()
+                      .keySet();
+    }
+
     private void commitDefinition(String name, long incarnation) {
         commit(new KVCommand.Mutation<>(StreamDefKey.streamDefKey(EARLIER_UID),
                                         Option.none(),

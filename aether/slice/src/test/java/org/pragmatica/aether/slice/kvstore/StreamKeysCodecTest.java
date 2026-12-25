@@ -11,6 +11,7 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.ConsumerGroupKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.CursorKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.EntityCheckpointKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.DeclaredLossKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.LandingMarkKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.PartitionMetaKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamDefKey;
@@ -19,6 +20,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.Streams.StreamNameIndexKey;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
 import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.aether.slice.stream.StreamCodecsSlice;
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.serialization.FrameworkCodecs;
@@ -45,6 +47,7 @@ class StreamKeysCodecTest {
         assertThat(SystemTags.tagFor(PREFIX + "EntityCheckpointKey")).isEqualTo(3197);
         assertThat(SystemTags.tagFor(PREFIX + "StreamHolderKey")).isEqualTo(3198);
         assertThat(SystemTags.tagFor(PREFIX + "LandingMarkKey")).isEqualTo(3216);
+        assertThat(SystemTags.tagFor(PREFIX + "DeclaredLossKey")).isEqualTo(3224);
     }
 
     @Test
@@ -59,6 +62,7 @@ class StreamKeysCodecTest {
                                       StreamDefKey.streamDefKey(uid),
                                       PartitionMetaKey.partitionMetaKey(uid, 3).unwrap(),
                                       LandingMarkKey.landingMarkKey(uid, 3).unwrap(),
+                                      DeclaredLossKey.declaredLossKey(uid, 3, OwnerEpoch.ownerEpoch(5L << 32, 7L).unwrap()).unwrap(),
                                       CursorKey.cursorKey(uid, group, 3).unwrap(),
                                       ConsumerGroupKey.consumerGroupKey(uid, group),
                                       EntityCheckpointKey.entityCheckpointKey(uid, 3).unwrap(),
