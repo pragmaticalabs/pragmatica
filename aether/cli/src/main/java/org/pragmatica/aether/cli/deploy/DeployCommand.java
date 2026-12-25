@@ -242,10 +242,10 @@ public class DeployCommand implements Callable<Integer> {
 
         @Override
         public Integer call() {
-            var body = trafficPercent != null
-                       ? "{\"trafficPercent\":" + trafficPercent + "}"
-                       : "{}";
-            var response = deployParent.parent.post(DEPLOY_PROMOTE, List.of(deploymentId), body);
+            // The route reads no body, and the node refuses a member it does not declare (#4578), so none is sent.
+            option(trafficPercent).onPresent(_ -> System.err.println("Warning: --traffic is ignored; promote follows the stages set at start."));
+
+            var response = deployParent.parent.post(DEPLOY_PROMOTE, List.of(deploymentId), "{}");
 
             return OutputFormatter.printAction(response,
                                                deployParent.parent.outputOptions(),

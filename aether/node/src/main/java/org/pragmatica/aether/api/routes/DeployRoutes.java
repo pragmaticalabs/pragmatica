@@ -7,7 +7,6 @@ package org.pragmatica.aether.api.routes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -64,11 +63,23 @@ public final class DeployRoutes implements RouteSource {
     record DeployRequest(String blueprint,
                          String strategy,
                          Integer instances,
-                         Map<String, Object> thresholds,
+                         ThresholdsBody thresholds,
                          String cleanupPolicy,
-                         Map<String, Object> canary,
-                         Map<String, Object> blueGreen,
-                         Map<String, Object> rolling) {}
+                         CanaryBody canary,
+                         BlueGreenBody blueGreen,
+                         RollingBody rolling) {}
+
+    // #4578: the nested blocks are records, not maps, so the strict body codec refuses a member they do not declare. An
+    // absent member arrives as null and takes the default at parse time.
+    record ThresholdsBody(Double maxErrorRate, Long maxLatencyMs) {}
+
+    record CanaryBody(List<CanaryStageBody> stages) {}
+
+    record CanaryStageBody(Integer trafficPercent, Integer observationMinutes) {}
+
+    record BlueGreenBody(Long drainTimeoutMs) {}
+
+    record RollingBody(Boolean requireManualApproval) {}
 
     record DeploymentResponse(String deploymentId,
                               String blueprintId,
@@ -212,19 +223,16 @@ public final class DeployRoutes implements RouteSource {
         };
     }
 
-    // RET-06: `raw` is a deserialized request body (nullable JSON map); the null/empty coalesce is
-    // parse-don't-validate handling of wire input.
-    @SuppressWarnings("JBCT-RET-06")
-    private static Result<HealthThresholds> parseThresholds(Map<String, Object> raw) {
-        if (raw == null || raw.isEmpty()) {
-            return Result.success(HealthThresholds.DEFAULT);
-        }
+    private static Result<HealthThresholds> parseThresholds(ThresholdsBody raw) {
+        return option(raw).map(DeployRoutes::toHealthThresholds)
+                     .or(() -> Result.success(HealthThresholds.DEFAULT));
+    }
 
-        var maxErrorRate = toDouble(raw.get("maxErrorRate"), HealthThresholds.DEFAULT.maxErrorRate());
-        var maxLatencyMs = toLong(raw.get("maxLatencyMs"),
-                                  HealthThresholds.DEFAULT.maxLatency().millis());
-
-        return HealthThresholds.healthThresholds(maxErrorRate, maxLatencyMs, false);
+    private static Result<HealthThresholds> toHealthThresholds(ThresholdsBody body) {
+        return HealthThresholds.healthThresholds(option(body.maxErrorRate()).or(HealthThresholds.DEFAULT.maxErrorRate()),
+                                                 option(body.maxLatencyMs()).or(HealthThresholds.DEFAULT.maxLatency()
+                                                                                                        .millis()),
+                                                 false);
     }
 
     // RET-06: `raw` is a nullable request field; the null/empty coalesce is parse-don't-validate of wire input.
@@ -260,22 +268,13 @@ public final class DeployRoutes implements RouteSource {
         };
     }
 
-    // RET-06: `raw` is a deserialized request body (nullable JSON map); parse-don't-validate of wire input.
-    @SuppressWarnings({"unchecked", "JBCT-RET-06"})
-    private static Result<StrategyConfig> parseCanaryConfig(Map<String, Object> raw) {
-        if (raw == null) {
-            return MISSING_CANARY_STAGES.result();
-        }
-
-        var rawStages = (List<Map<String, Object>>) raw.get("stages");
-
-        if (rawStages == null || rawStages.isEmpty()) {
-            return MISSING_CANARY_STAGES.result();
-        }
-
-        return parseCanaryStages(rawStages).flatMap(stages -> CanaryConfig.canaryConfig(stages,
-                                                                                        CanaryAnalysisConfig.DEFAULT))
-                                .map(StrategyConfig.class::cast);
+    private static Result<StrategyConfig> parseCanaryConfig(CanaryBody raw) {
+        return option(raw).flatMap(body -> option(body.stages()))
+                     .filter(stages -> !stages.isEmpty())
+                     .toResult(MISSING_CANARY_STAGES)
+                     .flatMap(DeployRoutes::parseCanaryStages)
+                     .flatMap(stages -> CanaryConfig.canaryConfig(stages, CanaryAnalysisConfig.DEFAULT))
+                     .map(StrategyConfig.class::cast);
     }
 
     /// First-failure-wins, deliberately NOT `Result.allOf` (#569). `allOf` accumulates every stage's
@@ -285,11 +284,11 @@ public final class DeployRoutes implements RouteSource {
     ///
     /// `flatMap` is what preserves the cause: on a failure it forwards the original instance untouched,
     /// so the mixin survives the hop to the response funnel.
-    private static Result<List<CanaryStage>> parseCanaryStages(List<Map<String, Object>> rawStages) {
+    private static Result<List<CanaryStage>> parseCanaryStages(List<CanaryStageBody> rawStages) {
         return parseCanaryStagesFrom(rawStages, 0, List.of());
     }
 
-    private static Result<List<CanaryStage>> parseCanaryStagesFrom(List<Map<String, Object>> rawStages,
+    private static Result<List<CanaryStage>> parseCanaryStagesFrom(List<CanaryStageBody> rawStages,
                                                                    int index,
                                                                    List<CanaryStage> accumulated) {
         if (index >= rawStages.size()) {
@@ -309,27 +308,22 @@ public final class DeployRoutes implements RouteSource {
         return List.copyOf(next);
     }
 
-    private static Result<CanaryStage> parseCanaryStage(Map<String, Object> raw) {
-        var trafficPercent = toInt(raw.get("trafficPercent"), 5);
-        var observationMinutes = toInt(raw.get("observationMinutes"), 10);
-
-        return CanaryStage.canaryStage(trafficPercent, observationMinutes);
+    private static Result<CanaryStage> parseCanaryStage(CanaryStageBody raw) {
+        return option(raw).toResult(MISSING_CANARY_STAGES)
+                     .flatMap(stage -> CanaryStage.canaryStage(option(stage.trafficPercent()).or(5),
+                                                               option(stage.observationMinutes()).or(10)));
     }
 
-    // RET-06: `raw` is a deserialized request body (nullable JSON map); parse-don't-validate of wire input.
-    @SuppressWarnings("JBCT-RET-06")
-    private static Result<StrategyConfig> parseBlueGreenConfig(Map<String, Object> raw) {
-        var drainTimeoutMs = raw != null
-                             ? toLong(raw.get("drainTimeoutMs"), 30_000L)
-                             : 30_000L;
+    private static Result<StrategyConfig> parseBlueGreenConfig(BlueGreenBody raw) {
+        var drainTimeoutMs = option(raw).flatMap(body -> option(body.drainTimeoutMs()))
+                                   .or(30_000L);
 
         return Result.success(new BlueGreenConfig(timeSpan(drainTimeoutMs).millis()));
     }
 
-    // RET-06: `raw` is a deserialized request body (nullable JSON map); parse-don't-validate of wire input.
-    @SuppressWarnings("JBCT-RET-06")
-    private static Result<StrategyConfig> parseRollingConfig(Map<String, Object> raw) {
-        var requireManualApproval = raw != null && Boolean.TRUE.equals(raw.get("requireManualApproval"));
+    private static Result<StrategyConfig> parseRollingConfig(RollingBody raw) {
+        var requireManualApproval = option(raw).flatMap(body -> option(body.requireManualApproval()))
+                                          .or(false);
 
         return Result.success(new RollingConfig(requireManualApproval));
     }
@@ -364,30 +358,6 @@ public final class DeployRoutes implements RouteSource {
                                       d.routing().oldWeight(),
                                       d.createdAt(),
                                       d.updatedAt());
-    }
-
-    private static double toDouble(Object value, double defaultValue) {
-        if (value instanceof Number n) {
-            return n.doubleValue();
-        }
-
-        return defaultValue;
-    }
-
-    private static long toLong(Object value, long defaultValue) {
-        if (value instanceof Number n) {
-            return n.longValue();
-        }
-
-        return defaultValue;
-    }
-
-    private static int toInt(Object value, int defaultValue) {
-        if (value instanceof Number n) {
-            return n.intValue();
-        }
-
-        return defaultValue;
     }
 
     private DeploymentManager deploymentManager() {

@@ -16,6 +16,8 @@
  */
 package org.pragmatica.json;
 
+import java.util.stream.Collectors;
+
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.utils.Causes;
@@ -26,6 +28,7 @@ import tools.jackson.core.exc.StreamWriteException;
 import tools.jackson.databind.DatabindException;
 import tools.jackson.databind.exc.InvalidDefinitionException;
 import tools.jackson.databind.exc.MismatchedInputException;
+import tools.jackson.databind.exc.UnrecognizedPropertyException;
 
 
 /// Typed error causes for JSON serialization/deserialization operations.
@@ -149,6 +152,20 @@ public sealed interface JsonError extends Cause {
         }
     }
 
+    /// An object member no component of the target type declares, refused by a mapper that fails on unknown properties.
+    /// `path` is the member's place in the request, such as `canary.stages[1].observeMinutes`; it is the client's own
+    /// text, so the client reads it.
+    record UnknownField(String path) implements JsonError {
+        public static UnknownField unknownField(String path) {
+            return new UnknownField(path);
+        }
+
+        @Override
+        public String message() {
+            return "Unknown field '" + path + "'";
+        }
+    }
+
     /// Path not found during field extraction.
     record PathNotFound(String path) implements JsonError {
         public static PathNotFound pathNotFound(String path) {
@@ -183,6 +200,8 @@ public sealed interface JsonError extends Cause {
         return switch (throwable) {
             // Serialization failures (write-side)
             case StreamWriteException e -> SerializationFailed.serializationFailed(e.getMessage(), e);
+            // An undeclared member; checked before its MismatchedInputException supertype
+            case UnrecognizedPropertyException e -> UnknownField.unknownField(fieldPath(e));
             // Type mismatches during deserialization
             case MismatchedInputException e -> TypeMismatch.typeMismatch(Option.option(e.getTargetType()).map(Class::getSimpleName).or("unknown"),
                                                                          extractValue(e),
@@ -199,6 +218,23 @@ public sealed interface JsonError extends Cause {
             // Non-Jackson exceptions - use generic wrapper
             default -> Causes.fromThrowable(throwable);
         };
+    }
+
+    private static String fieldPath(JacksonException failure) {
+        var path = failure.getPath()
+                          .stream()
+                          .map(JsonError::pathSegment)
+                          .collect(Collectors.joining());
+
+        return path.startsWith(".")
+               ? path.substring(1)
+               : path;
+    }
+
+    private static String pathSegment(JacksonException.Reference reference) {
+        return Option.option(reference.getPropertyName())
+                     .map(name -> "." + name)
+                     .or(() -> "[" + reference.getIndex() + "]");
     }
 
     private static String extractValue(MismatchedInputException e) {

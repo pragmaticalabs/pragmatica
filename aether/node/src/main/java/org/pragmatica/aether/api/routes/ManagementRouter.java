@@ -73,7 +73,7 @@ public final class ManagementRouter {
     private static ManagementRouter assemble(RouteSource[] sources, List<Registration> registrations) {
         var byName = registrations.stream().collect(Collectors.toMap(Registration::name, Registration::route));
 
-        return new ManagementRouter(RequestRouter.with(sources), JsonCodecAdapter.defaultCodec(), Map.copyOf(byName));
+        return new ManagementRouter(RequestRouter.with(sources), JsonCodecAdapter.strictCodec(), Map.copyOf(byName));
     }
 
     private static Stream<Registration> registrationsOf(RouteSource source) {
