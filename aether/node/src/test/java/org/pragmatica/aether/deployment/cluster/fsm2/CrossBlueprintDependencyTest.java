@@ -1534,13 +1534,16 @@ class CrossBlueprintDependencyTest {
         assertThat(outcomeOf(SHOP_V2)).isEqualTo(Option.none());
     }
 
-    /// The version was deployed and its apply ended. Red when: the outcome of that deployment is shown for the registration, or is replaced by one
+    /// The version was deployed, its apply ended, and the next version took its slice. Red when: the outcome of that deployment is shown for the registration, or is replaced by one
     /// that nothing ends.
     @Test
     void registerOnlyPublish_overAnEndedDeployment_removesItsOutcome() {
         nodesFollowTheirGoals();
 
         assertThat(outcomeOf(SHOP).map(DeploymentOutcomeValue::status)).as("control: the apply ended").isEqualTo(Option.some(DeploymentOutcomeStatus.SUCCEEDED));
+        publish(SHOP_V2, ORDERS_V2);
+        assertThat(ownerOf(ORDERS)).as("control: 1.0.0 owns no target").isEqualTo(Option.some(blueprintId(SHOP_V2)));
+        assertThat(outcomeOf(SHOP).isPresent()).as("control: its outcome is stored").isTrue();
         publishArtifact(SHOP, true).onFailure(cause -> Assertions.fail(cause.message()));
 
         assertThat(outcomeOf(SHOP)).isEqualTo(Option.none());
@@ -1695,17 +1698,17 @@ class CrossBlueprintDependencyTest {
     @Test
     void applyOpened_betweenTheReadAndTheWriteOfARegisterOnlyPublish_thePublishIsRefused() {
         nodesFollowTheirGoals();
-        assertThat(applyOf(SHOP)).as("control: no apply is open before").isEqualTo(Option.none());
+        assertThat(applyOf(SHOP_V2)).as("control: no apply is open before").isEqualTo(Option.none());
         var opened = new ArrayList<Option<AetherValue>>();
 
         beforeTheNextWrite = () -> {
-            publishWithoutDraining(SHOP, ORDERS);
-            opened.addAll(recordsOf(SHOP));
+            publishWithoutDraining(SHOP_V2, ORDERS_V2);
+            opened.addAll(recordsOf(SHOP_V2));
         };
-        var published = publishArtifact(SHOP, true);
+        var published = publishArtifact(SHOP_V2, true);
 
         assertThat(opened).as("control: the apply opened").hasSize(3).doesNotContain(Option.none());
-        assertRefusedAndUnchanged(published, SHOP, opened);
+        assertRefusedAndUnchanged(published, SHOP_V2, opened);
     }
 
     /// Another blueprint takes a slice the publish declares and writes no target for, after the publish read it. Red when: the publish is
@@ -1731,6 +1734,8 @@ class CrossBlueprintDependencyTest {
         var ended = outcomeOf(SHOP).unwrap();
 
         assertThat(ended.status()).as("control: the apply ended").isEqualTo(DeploymentOutcomeStatus.SUCCEEDED);
+        publish(SHOP_V2, ORDERS_V2);
+        assertThat(ownerOf(ORDERS)).as("control: 1.0.0 owns no target").isEqualTo(Option.some(blueprintId(SHOP_V2)));
         h.seed(new DeploymentApplyKey(blueprintId(SHOP)), new DeploymentApplyValue(ended.attemptId(), Option.none(), h.wallMs));
         publishArtifact(SHOP, true).onFailure(cause -> Assertions.fail(cause.message()));
 

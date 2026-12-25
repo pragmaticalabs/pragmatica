@@ -42,6 +42,7 @@ import org.pragmatica.aether.slice.repository.Location;
 import org.pragmatica.aether.slice.repository.Repository;
 import org.pragmatica.aether.update.CleanupPolicy;
 import org.pragmatica.aether.update.Deployment;
+import org.pragmatica.aether.update.DeploymentError.BlueprintRegistrationWhileRunning;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.aether.update.DeploymentStrategy;
 import org.pragmatica.aether.update.HealthThresholds;
@@ -50,6 +51,7 @@ import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.TopologyManager;
+import org.pragmatica.http.HttpStatus;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -87,12 +89,11 @@ class RegisteredVersionRolloutTest {
     @BeforeEach
     void setUp() throws IOException {
         emptyCluster(LcSupport.active());
-        publish(SHOP, ORDERS);
+        publishArtifact(SHOP, false).onFailure(cause -> Assertions.fail(cause.message()));
+        h.drain();
         assertThat(targetOf(ORDERS)).as("control: the shop runs").isEqualTo(Option.some(ORDERS.version()));
         nodesFollowTheirGoals();
     }
-
-    private static final String LOCK = "\n[security.overrides]\n\"GET /orders\" = \"role:admin\"\n";
 
     @AfterEach
     void noTargetOwnerIsOnlyRegistered() {
@@ -136,14 +137,41 @@ class RegisteredVersionRolloutTest {
     }
 
     @Test
-    void runningVersionRegisteredAgain_startsNothing() {
-        var before = target(ORDERS);
+    void runningVersionRegisteredAgain_sameContent_writesNothing() {
+        var before = Map.copyOf(h.store.snapshot());
 
-        register(SHOP);
+        publishArtifact(SHOP, true).onFailure(cause -> Assertions.fail(cause.message()));
 
-        assertThat(target(ORDERS)).isEqualTo(before);
+        assertThat(h.store.snapshot()).isEqualTo(before);
         assertThat(isRegisterOnly(SHOP)).isFalse();
-        assertThat(h.store.get(new DeploymentApplyKey(blueprintId(SHOP))).isPresent()).isFalse();
+    }
+
+    @Test
+    void runningVersionRegisteredAgain_otherContent_isRefusedAndWritesNothing() {
+        publishText(dsl(SHOP, ORDERS) + security("strengthen_only", "role:admin"));
+
+        var before = Map.copyOf(h.store.snapshot());
+        var registered = publishArtifact(SHOP, true);
+
+        assertThat(registered.isFailure()).as("refused").isTrue();
+        registered.onFailure(cause -> assertThat(cause).isInstanceOfSatisfying(BlueprintRegistrationWhileRunning.class, refusal -> {
+            assertThat(refusal.httpStatus()).isEqualTo(HttpStatus.CONFLICT);
+            assertThat(refusal.message()).contains(SHOP).contains("Publish it");
+        }));
+        assertThat(h.store.snapshot()).isEqualTo(before);
+    }
+
+    /// The stored row says only registered although it owns a target. The publish writes the row itself, so what it publishes is stored.
+    @Test
+    void publishOverATargetOwnerThatIsOnlyRegistered_storesThePublishedContent() {
+        var key = new AppBlueprintKey(blueprintId(SHOP));
+        var row = h.store.getTyped(key, AppBlueprintValue.class).unwrap();
+
+        h.seedQuietly(key, new AppBlueprintValue(row.blueprint(), true, row.attemptId(), row.declaredRoutes(), row.publishedAt()));
+        publishText(dsl(SHOP, ORDERS) + security("strengthen_only", "role:admin"));
+
+        assertThat(isRegisterOnly(SHOP)).isFalse();
+        assertThat(securityOfTheRoute()).isEqualTo(Option.some("role:admin"));
     }
 
     @Test
@@ -195,8 +223,7 @@ class RegisteredVersionRolloutTest {
     /// 2.0.0 the first one back.
     @Test
     void publishDuringTheRollout_failsAfterTheCompletion_theRolledOutVersionKeepsBothSlices() throws IOException {
-        service.publish(dsl(SHOP, ORDERS, STOCK)).await().onFailure(cause -> Assertions.fail(cause.message()));
-        h.drain();
+        publishText(dsl(SHOP, ORDERS, STOCK));
         blueprintJar(SHOP_V2, ORDERS_V2, STOCK_V2);
         nodesFollowTheirGoals();
         register(SHOP_V2);
@@ -212,21 +239,37 @@ class RegisteredVersionRolloutTest {
         assertThat(targetOf(ORDERS)).as(state()).isEqualTo(Option.some(ORDERS_V2.version()));
     }
 
-    /// Both versions lock the route; the replaced one is deleted, so only the rolled-out one can still lock it.
+    /// The replaced version is deleted, so only the setting of the rolled-out one can apply.
     @Test
-    void registeredThenRolledOut_theSecurityOverrideOfTheRunningVersionApplies() throws IOException {
-        service.publish(dsl(SHOP, ORDERS) + LOCK).await().onFailure(cause -> Assertions.fail(cause.message()));
-        h.drain();
-        nodesFollowTheirGoals();
-        assertThat(locks()).as("control: 1.0.0 locks the route").contains("GET /orders");
-        lockedJarOfV2();
+    void registeredThenRolledOut_aStricterSecuritySettingOfTheVersionApplies() throws IOException {
+        rollOutV2With(security("strengthen_only", "role:admin"));
+
+        assertThat(securityOfTheRoute()).as(state()).isEqualTo(Option.some("role:admin"));
+    }
+
+    @Test
+    void registeredThenRolledOut_aLooserSecuritySettingOfTheVersionApplies() throws IOException {
+        rollOutV2With(security("full", "public"));
+
+        assertThat(securityOfTheRoute()).as(state()).isEqualTo(Option.some("public"));
+    }
+
+    private void rollOutV2With(String security) throws IOException {
+        blueprintJar(SHOP_V2, dsl(SHOP_V2, ORDERS_V2) + security);
         registerAndRollOut(SHOP_V2);
         service.delete(blueprintId(SHOP)).await().onFailure(cause -> Assertions.fail(cause.message()));
         h.drain();
         nodesFollowTheirGoals();
 
         assertThat(running(ORDERS_V2)).as("control: 2.0.0 runs").isNotEmpty();
-        assertThat(locks()).as(state()).contains("GET /orders");
+    }
+
+    private static String security(String policy, String level) {
+        return "\n[security]\noverride_policy = \"" + policy + "\"\n\n[security.overrides]\n\"GET /orders\" = \"" + level + "\"\n";
+    }
+
+    private Option<String> securityOfTheRoute() {
+        return SecurityOverrideSynchronizer.deriveOverrides(h.store).findMatch("GET", "/orders");
     }
 
     private void registerAndRollOut(String id) {
@@ -259,20 +302,8 @@ class RegisteredVersionRolloutTest {
         assertThat(running(ORDERS_V2)).as(state()).isNotEmpty();
     }
 
-    private void lockedJarOfV2() throws IOException {
-        try (var out = new JarOutputStream(Files.newOutputStream(tempDir.resolve("blueprint-shop-" + artifact(SHOP_V2).version() + ".jar")))) {
-            out.putNextEntry(new ZipEntry("META-INF/blueprint.toml"));
-            out.write((dsl(SHOP_V2, ORDERS_V2) + LOCK).getBytes(StandardCharsets.UTF_8));
-            out.closeEntry();
-        }
-    }
-
     private boolean isRegisterOnly(String id) {
         return h.store.getTyped(new AppBlueprintKey(blueprintId(id)), AppBlueprintValue.class).map(AppBlueprintValue::registerOnly).or(false);
-    }
-
-    private String locks() {
-        return SecurityOverrideSynchronizer.deriveOverrides(h.store).entries().toString();
     }
 
     private String state() {
@@ -323,12 +354,12 @@ class RegisteredVersionRolloutTest {
     }
 
     private void publish(String id, Artifact slice) {
-        publishWithoutDraining(id, slice);
-        h.drain();
+        publishText(dsl(id, slice));
     }
 
-    private void publishWithoutDraining(String id, Artifact slice) {
-        service.publish(dsl(id, slice)).await().onFailure(cause -> Assertions.fail(cause.message()));
+    private void publishText(String text) {
+        service.publish(text).await().onFailure(cause -> Assertions.fail(cause.message()));
+        h.drain();
     }
 
     private static String dsl(String id, Artifact... slices) {
@@ -449,11 +480,15 @@ class RegisteredVersionRolloutTest {
     }
 
     private Path blueprintJar(String id, Artifact... slices) throws IOException {
+        return blueprintJar(id, dsl(id, slices));
+    }
+
+    private Path blueprintJar(String id, String text) throws IOException {
         var target = tempDir.resolve("blueprint-" + artifact(id).artifactId().id() + "-" + artifact(id).version() + ".jar");
 
         try (var out = new JarOutputStream(Files.newOutputStream(target))) {
             out.putNextEntry(new ZipEntry("META-INF/blueprint.toml"));
-            out.write(dsl(id, slices).getBytes(StandardCharsets.UTF_8));
+            out.write(text.getBytes(StandardCharsets.UTF_8));
             out.closeEntry();
         }
 
