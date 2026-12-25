@@ -170,7 +170,7 @@ public final class InputCheck {
 
         private boolean hasSource(String path) {
             return resources.stream()
-                            .anyMatch(resource -> hasSource(resource, path));
+                            .anyMatch(resource -> holdsSource(resource, path));
         }
 
         private Result<List<String>> readLines(String path) {
@@ -202,7 +202,7 @@ public final class InputCheck {
                        .toList();
     }
 
-    private static boolean hasSource(Resource resource, String path) {
+    private static boolean holdsSource(Resource resource, String path) {
         var target = Option.option(resource.getTargetPath()).map(Path::of).or(Path.of("")).normalize();
         var file = Path.of(path);
 
