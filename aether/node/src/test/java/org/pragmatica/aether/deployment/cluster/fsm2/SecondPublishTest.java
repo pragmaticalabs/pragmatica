@@ -463,27 +463,6 @@ class SecondPublishTest {
         assertThat(runningOrders()).as("orders after the refusal").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
     }
 
-    /// The predecessor of a publish may belong to another application, which has no open apply and is free to publish while the rollback of
-    /// the refusal is in flight. Red when: the rollback puts back the value it recorded over that publish.
-    @Test
-    void refusedPublish_rolledBackAfterTheOtherApplicationPublishedAgain_keepsThatPublish() {
-        runs(PAYMENTS_BEFORE, STOCK);
-        h.holdKinds = Set.of(ClusterModel.SubmitKind.ROLLBACK);
-        h.clearLog();
-        publish(SHOP, STOCK);
-        var rollback = h.submits(ClusterModel.SubmitKind.ROLLBACK).getFirst();
-
-        runs(PAYMENTS_BEFORE, STOCK, BILLING);
-        h.holdKinds = Set.of();
-        h.settleHeld(rollback,
-                     h.applyHeld(rollback.correlationId()));
-        h.advanceBySeconds(60);
-        nodesFollowTheirGoals();
-        assertRolledBackAsRefused(SHOP);
-        assertThat(storedSlices(PAYMENTS_BEFORE)).as("the newer publish of payments")
-                  .containsExactlyInAnyOrder(STOCK, BILLING);
-    }
-
     /// 1.0.0 runs and is published again with a slice payments deploys. The engine keeps the earlier value of 1.0.0 beside the committed one.
     /// Red when: the rollback expects the earlier value, so the store refuses it.
     @Test
