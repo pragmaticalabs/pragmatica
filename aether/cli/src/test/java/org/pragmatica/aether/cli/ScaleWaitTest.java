@@ -3,8 +3,26 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.cli;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.pragmatica.http.JdkHttpOperations;
+import org.pragmatica.portbind.HeldPort;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import picocli.CommandLine;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -47,6 +65,96 @@ class ScaleWaitTest {
                         "version":"2.0.0",
                         "instances":[{"nodeId":"core-1","state":"ACTIVE","failureReason":""},
                                      {"nodeId":"core-4","state":"ACTIVE","failureReason":""}]}]}""";
+
+    /// #4577: `aether scale --wait` exits 0 only when the node reports the requested number of ACTIVE instances. Each
+    /// test runs the real command against a listener that accepts the scale request and then reports the given ACTIVE
+    /// counts in order, the last one for ever.
+    @Nested
+    class Waiting {
+        private final List<String> requests = new CopyOnWriteArrayList<>();
+        private final Queue<String> readings = new ArrayDeque<>();
+        private HttpServer node;
+
+        @BeforeEach
+        void listener() throws IOException {
+            node = HeldPort.httpServer();
+            node.createContext("/", this::answer);
+            node.start();
+        }
+
+        @AfterEach
+        void stopListener() {
+            node.stop(0);
+        }
+
+        @Test
+        void scaleWait_scaleDownStillAboveTarget_exitsTimeout() throws Exception {
+            report(5);
+
+            assertEquals(ExitCode.TIMEOUT, scaleToThree("1"));
+        }
+
+        @Test
+        void scaleWait_scaleDownReachingTarget_exitsZeroOnlyThen() throws Exception {
+            report(5, 3);
+
+            assertEquals(ExitCode.SUCCESS, scaleToThree("30"));
+            assertEquals(3, requests.size(), "the scale request and two status reads");
+        }
+
+        @Test
+        void scaleWait_scaleUpReachingTarget_exitsZeroOnlyThen() throws Exception {
+            report(1, 3);
+
+            assertEquals(ExitCode.SUCCESS, scaleToThree("30"));
+            assertEquals(3, requests.size(), "the scale request and two status reads");
+        }
+
+        private void report(int... activeCounts) {
+            IntStream.of(activeCounts).mapToObj(ScaleWaitTest::slicesWithActive).forEach(readings::add);
+        }
+
+        private int scaleToThree(String timeoutSeconds) throws Exception {
+            var cli = new AetherCli();
+            var httpOps = AetherCli.class.getDeclaredField("httpOps");
+
+            httpOps.setAccessible(true);
+            httpOps.set(cli, JdkHttpOperations.jdkHttpOperations());
+
+            var endpoint = "127.0.0.1:" + node.getAddress().getPort();
+            var line = Stream.of("--connect", endpoint, "scale", ARTIFACT, "-n", "3", "--wait", "--timeout", timeoutSeconds)
+                             .toArray(String[]::new);
+
+            return new CommandLine(cli).execute(line);
+        }
+
+        private void answer(HttpExchange exchange) throws IOException {
+            var method = exchange.getRequestMethod();
+
+            requests.add(method + " " + exchange.getRequestURI().getPath());
+            var body = ("POST".equals(method)
+                        ? "{\"status\":\"scaled\"}"
+                        : nextReading()).getBytes(StandardCharsets.UTF_8);
+
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        }
+
+        private String nextReading() {
+            return readings.size() > 1
+                   ? readings.poll()
+                   : readings.peek();
+        }
+    }
+
+    private static String slicesWithActive(int count) {
+        var instances = IntStream.range(0, count)
+                                 .mapToObj(index -> "{\"nodeId\":\"core-" + index + "\",\"state\":\"ACTIVE\"}")
+                                 .collect(Collectors.joining(","));
+
+        return "{\"slices\":[{\"artifact\":\"" + ARTIFACT + "\",\"instances\":[" + instances + "]}]}";
+    }
 
     @Nested
     class Counting {
@@ -98,8 +206,8 @@ class ScaleWaitTest {
 
         @Test
         void activeInstances_unreadableResponse_neverSatisfiesAnyTarget() {
-            // The wait loop's completion test is `current >= target`; UNREADABLE must fall below
-            // every legal target (>= 1) so an unreadable cluster keeps waiting and then fails.
+            // The wait loop's completion test is `current == target`; UNREADABLE must equal no legal
+            // target (>= 1) so an unreadable cluster keeps waiting and then fails.
             var current = ScaleWait.activeInstances("connection refused", ARTIFACT);
 
             assertTrue(current < 1, "unreadable must not satisfy the smallest legal target");

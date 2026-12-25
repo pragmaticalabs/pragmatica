@@ -1476,8 +1476,8 @@ public class AetherCli implements Runnable {
 
             while (System.currentTimeMillis() < deadline) {
                 var currentInstances = queryCurrentInstances();
-
-                if (currentInstances >= instances) {
+                // #4577: exit 0 only on the requested count itself; `>=` passes a scale-down that has not happened
+                if (currentInstances == instances) {
                     System.out.printf("Scaling complete: %s now has %d instances.%n", artifact, currentInstances);
 
                     return ExitCode.SUCCESS;
@@ -2472,6 +2472,10 @@ public class AetherCli implements Runnable {
             @Override
             @SuppressWarnings("JBCT-UTIL-02")
             public Integer call() {
+                if (timeoutSeconds <= 0) {
+                    return refuseTimeout();
+                }
+
                 blueprintParent.parent.announceEndpoint();
                 var fullCoords = coords.split(":").length == 3
                                  ? coords + ":blueprint"
@@ -2497,23 +2501,27 @@ public class AetherCli implements Runnable {
                                      .or(DeployArtifactCommand::reportUnknownBlueprintId);
             }
 
+            private static int refuseTimeout() {
+                System.err.println("Error: --timeout must be a positive number of seconds");
+
+                return ExitCode.USAGE;
+            }
+
+            /// Exit 1 from the wait is returned as is: the recorded failure is already printed.
             private int pollUntilDeployed(String blueprintId) {
                 System.out.printf("Waiting for %s deployment to complete (timeout: %ds)...%n",
                                   blueprintId,
                                   timeoutSeconds);
-                var exitCode = DeploymentWait.awaitCompletion(() -> queryOverallStatus(blueprintId),
-                                                              System.currentTimeMillis() + (long) timeoutSeconds * 1000,
-                                                              POLL_INTERVAL_MS);
+                var exitCode = DeploymentWait.awaitOutcome(() -> blueprintParent.parent.fetch(BLUEPRINT_STATUS,
+                                                                                              List.of(blueprintId)),
+                                                           System.currentTimeMillis() + (long) timeoutSeconds * 1000,
+                                                           POLL_INTERVAL_MS);
 
-                return exitCode == ExitCode.SUCCESS
-                       ? reportComplete(blueprintId)
-                       : reportTimeout(blueprintId);
-            }
-
-            /// Reads the blueprint deployment status the node derives from its replicated
-            /// `DeploymentMap` — the same state `aether slices status` reports.
-            private String queryOverallStatus(String blueprintId) {
-                return DeploymentWait.overallStatus(blueprintParent.parent.fetch(BLUEPRINT_STATUS, List.of(blueprintId)));
+                return switch (exitCode) {
+                    case ExitCode.SUCCESS -> reportComplete(blueprintId);
+                    case ExitCode.TIMEOUT -> reportTimeout(blueprintId);
+                    default -> exitCode;
+                };
             }
 
             private static int reportComplete(String blueprintId) {
