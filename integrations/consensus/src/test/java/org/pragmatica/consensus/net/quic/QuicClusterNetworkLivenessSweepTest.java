@@ -16,6 +16,7 @@
 
 package org.pragmatica.consensus.net.quic;
 
+import java.util.stream.Stream;
 import org.pragmatica.net.tcp.TlsConfig;
 import io.netty.channel.DefaultChannelPromise;
 import io.netty.handler.codec.quic.QuicChannel;
@@ -72,6 +73,15 @@ import static org.mockito.Mockito.when;
 /// #807: the class timeout must exceed [#CONNECT_BOUND], or it re-imposes the fixed wall-clock bound the waits removed.
 @Timeout(60)
 class QuicClusterNetworkLivenessSweepTest {
+    /// The peers this file talks to, listed in the stub topology so that they are core members, as in a formed cluster:
+    /// a node outside `topology()` is not core, and broadcast, absent-peer dispatch and inbound readmission skip it.
+    private static final List<NodeId> PEERS = Stream.of("zombie-peer", "healthy-peer", "silent-zombie", "healthy-recent-inbound", "blackholed-zombie",
+                                                        "fresh-attach", "reattached-silent", "healthy-periodic", "silent-zombie-emits", "zzz-keepalive",
+                                                        "aaa-keepalive", "zzz-silent", "closing-peer", "superseded-peer", "zzz-peer", "verdict-victim",
+                                                        "organic-drop")
+            .map(NodeId::new)
+            .toList();
+
     private static final TimeSpan AWAIT_TIMEOUT = TimeSpan.timeSpan(5).seconds();
     private static final TimeSpan PING_INTERVAL = TimeSpan.timeSpan(1).seconds();
     private static final TimeSpan HELLO_TIMEOUT = TimeSpan.timeSpan(5).seconds();
@@ -570,7 +580,7 @@ class QuicClusterNetworkLivenessSweepTest {
             @Override public TimeSpan helloTimeout() {return helloTimeout;}
             @Override public Option<TlsConfig> tls() {return Option.empty();}
             @Override public Option<NodeState> getState(NodeId id) {return Option.empty();}
-            @Override public List<NodeId> topology() {return List.of(self.id());}
+            @Override public List<NodeId> topology() {return Stream.concat(Stream.of(self.id()), PEERS.stream()).distinct().toList();}
             @Override public void reconcile(NetworkServiceMessage.ConnectedNodesList connectedNodesList) {}
             @Override public void handleDiscoverNodes(NetworkMessage.DiscoverNodes discoverNodes) {}
             @Override public void handleDiscoveredNodes(NetworkMessage.DiscoveredNodes discoveredNodes) {}

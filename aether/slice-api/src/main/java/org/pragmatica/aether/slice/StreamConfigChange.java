@@ -33,14 +33,27 @@ public record StreamConfigChange(String key, String committed, String requested)
     /// The part of [#refusedChange] that holds within a life even before its config is committed: the rings and WALs of the life are built under
     /// these keys. The factors shape neither, so a life not committed yet may still be proposed with others.
     public static Option<StreamConfigChange> immutableKeyChange(StreamConfig committed, StreamConfig incoming) {
-        return change("max_event_size",
-                      committed.maxEventSizeBytes(),
-                      incoming.maxEventSizeBytes()).orElse(() -> change("encryption_key_id",
-                                                                        committed.encryptionKeyId(),
-                                                                        incoming.encryptionKeyId()))
+        return immutableKeyChange(committed.maxEventSizeBytes(),
+                                  incoming.maxEventSizeBytes(),
+                                  committed.encryptionKeyId(),
+                                  incoming.encryptionKeyId(),
+                                  committed.declaration(),
+                                  incoming.declaration());
+    }
+
+    /// The same rule over the settings themselves, for a committed record that holds them without a whole [StreamConfig].
+    public static Option<StreamConfigChange> immutableKeyChange(long committedMaxEventSize,
+                                                                long requestedMaxEventSize,
+                                                                Option<String> committedKeyId,
+                                                                Option<String> requestedKeyId,
+                                                                Option<StreamDeclaration> committedDeclaration,
+                                                                Option<StreamDeclaration> requestedDeclaration) {
+        return change("max_event_size", committedMaxEventSize, requestedMaxEventSize).orElse(() -> change("encryption_key_id",
+                                                                                                          committedKeyId,
+                                                                                                          requestedKeyId))
                      .orElse(() -> change("[truncation]",
-                                          truncationOf(committed),
-                                          truncationOf(incoming)));
+                                          truncationOf(committedDeclaration),
+                                          truncationOf(requestedDeclaration)));
     }
 
     private static <T> Option<StreamConfigChange> change(String key, T committed, T requested) {
@@ -49,8 +62,7 @@ public record StreamConfigChange(String key, String committed, String requested)
                : Option.some(new StreamConfigChange(key, String.valueOf(committed), String.valueOf(requested)));
     }
 
-    private static Option<TruncationDeclaration> truncationOf(StreamConfig config) {
-        return config.declaration()
-                     .flatMap(StreamDeclaration::truncation);
+    private static Option<TruncationDeclaration> truncationOf(Option<StreamDeclaration> declaration) {
+        return declaration.flatMap(StreamDeclaration::truncation);
     }
 }

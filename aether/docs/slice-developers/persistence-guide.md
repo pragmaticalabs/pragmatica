@@ -183,7 +183,7 @@ record has an invariant (joined with `flatMap`, so a rejected row is the method'
 build with a message naming the expected signature.
 
 **Transactions.** `PgSqlConnector.transactional(c -> ...)` hands the callback a `PgSqlConnector` bound to the
-transaction, so generated adapters compose with it directly: `UserPersistenceFactory.userPersistence(c)` inside the callback.
+transaction, so generated adapters compose with it directly: `UserPersistenceFactory.userPersistence(c)` inside the callback. Only calls made over `c` take part: an adapter built over the pool connector commits on its own, even when it is called from inside the callback. There is no ambient transaction or propagation setting.
 
 ### Query Narrowing
 

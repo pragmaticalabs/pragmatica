@@ -147,23 +147,25 @@ public sealed interface ClusterHttpClient {
     /// did not name. A typo'd or hostile `--connect` used to receive the active cluster's key.
     AtomicReference<Boolean> ENDPOINT_FROM_CONTEXT = new AtomicReference<>(false);
 
-    /// What decides where a request goes, where that address came from, which key travels and which server
-    /// certificate is trusted, taken and put back as ONE value. A new static of that kind belongs here: left out,
-    /// a REPL line leaves it behind for the next line, which can send one cluster's key to
-    /// another (#2745). [#REQUEST_TIMEOUT] decides none of these.
+    /// What decides where a request goes, where that address came from, which key travels, which server
+    /// certificate is trusted and how long an answer is waited for, taken and put back as ONE value. A new static of
+    /// that kind belongs here: left out, a REPL line leaves it behind for the next line, which can send one
+    /// cluster's key to another (#2745).
     record ConnectionState(HttpOperations transport,
                            boolean tlsSkipVerify,
                            String endpoint,
                            boolean endpointFromContext,
                            String apiKey,
-                           Option<String> explicitApiKey) {
+                           Option<String> explicitApiKey,
+                           Duration requestTimeout) {
         static ConnectionState connectionState() {
             return new ConnectionState(HTTP_OPS_REF.get(),
                                        TLS_SKIP_VERIFY.get(),
                                        ENDPOINT_OVERRIDE.get(),
                                        ENDPOINT_FROM_CONTEXT.get(),
                                        API_KEY_OVERRIDE.get(),
-                                       EXPLICIT_API_KEY.get());
+                                       EXPLICIT_API_KEY.get(),
+                                       REQUEST_TIMEOUT.get());
         }
 
         @Contract
@@ -174,6 +176,7 @@ public sealed interface ClusterHttpClient {
             ENDPOINT_FROM_CONTEXT.set(endpointFromContext);
             API_KEY_OVERRIDE.set(apiKey);
             EXPLICIT_API_KEY.set(explicitApiKey);
+            REQUEST_TIMEOUT.set(requestTimeout);
         }
     }
 

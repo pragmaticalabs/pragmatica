@@ -29,6 +29,7 @@ import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.RepeatedTest;
@@ -63,6 +64,10 @@ import static org.pragmatica.consensus.net.quic.TransportTripwireFixtures.ownDia
 /// forward timeouts to show for it.
 @Timeout(60)
 class QuicSimultaneousDialLaneTest {
+    /// Both ends of the pair under test, listed in the stub topology so that each is a core member to the other: a node
+    /// outside `topology()` is not core, and broadcast, absent-peer dispatch and inbound readmission skip it.
+    private final List<NodeId> pair = new CopyOnWriteArrayList<>();
+
     private static final TimeSpan AWAIT = TimeSpan.timeSpan(15).seconds();
     /// Stretched so the keepalive scheduler and the liveness sweep stay out of the window under test.
     private static final TimeSpan PING_INTERVAL = TimeSpan.timeSpan(30).seconds();
@@ -81,6 +86,10 @@ class QuicSimultaneousDialLaneTest {
         var round = repetition.getCurrentRepetition();
         var low = new NodeId("sd-a-" + round);
         var high = new NodeId("sd-b-" + round);
+
+        pair.add(low);
+        pair.add(high);
+
         var toLow = new CopyOnWriteArrayList<LaneProbe>();
         var toHigh = new CopyOnWriteArrayList<LaneProbe>();
         var lowNet = liveNetwork(low, toLow);
@@ -225,7 +234,7 @@ class QuicSimultaneousDialLaneTest {
         fail("Timed out waiting for: " + what.get());
     }
 
-    private static TopologyObserver stubTopology(NodeInfo self) {
+    private TopologyObserver stubTopology(NodeInfo self) {
         return new TopologyObserver() {
             @Override public Unit setConsensusMembership(Predicate<NodeId> membership) {return Unit.unit();}
             @Override public NodeInfo self() {return self;}
@@ -238,7 +247,7 @@ class QuicSimultaneousDialLaneTest {
             @Override public TimeSpan helloTimeout() {return TimeSpan.timeSpan(5).seconds();}
             @Override public Option<TlsConfig> tls() {return Option.empty();}
             @Override public Option<NodeState> getState(NodeId id) {return Option.empty();}
-            @Override public List<NodeId> topology() {return List.of(self.id());}
+            @Override public List<NodeId> topology() {return Stream.concat(Stream.of(self.id()), pair.stream()).distinct().toList();}
             @Override public void reconcile(NetworkServiceMessage.ConnectedNodesList connectedNodesList) {}
             @Override public void handleDiscoverNodes(NetworkMessage.DiscoverNodes discoverNodes) {}
             @Override public void handleDiscoveredNodes(NetworkMessage.DiscoveredNodes discoveredNodes) {}

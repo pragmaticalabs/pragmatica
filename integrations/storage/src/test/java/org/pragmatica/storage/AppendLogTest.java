@@ -447,7 +447,8 @@ class AppendLogTest {
     }
 
     /// #1567: the group-commit `force(false)` covers a log's bytes, never the directory entry that
-    /// names the file, so `open` forces the directory when it CREATES the file.
+    /// names the file, so `open` forces the directory -- also for a file that exists (#4547): the process that renamed
+    /// or created it may have died before its own directory force.
     @Nested
     class CreationDurability {
 
@@ -465,7 +466,7 @@ class AppendLogTest {
         }
 
         @Test
-        void open_doesNotForceTheDirectory_whenTheLogFileExists() {
+        void open_forcesTheDirectory_whenTheLogFileExists() {
             var logDir = dir.resolve("existing");
             var existing = logDir.resolve("p.wal");
             AppendLog.open(existing).onSuccess(AppendLog::close);
@@ -473,7 +474,9 @@ class AppendLogTest {
             var forced = FileForceRecording.forcedFilesDuring(() -> AppendLog.open(existing).onSuccess(AppendLog::close)
                                                                                            .onFailure(c -> fail(c.message())));
 
-            assertThat(forced.stream().map(FileForceRecording.ForcedFile::path).toList()).doesNotContain(logDir.toAbsolutePath());
+            assertThat(forced.stream().map(FileForceRecording.ForcedFile::path).toList())
+                .as("the directory entry of an existing log is forced before the log is handed out")
+                .contains(logDir.toAbsolutePath());
         }
     }
 

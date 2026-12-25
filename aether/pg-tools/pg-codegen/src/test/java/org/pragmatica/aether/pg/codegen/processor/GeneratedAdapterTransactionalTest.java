@@ -5,10 +5,16 @@ package org.pragmatica.aether.pg.codegen.processor;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.pragmatica.aether.resource.db.DatabaseConnectorConfig;
+import org.pragmatica.aether.resource.db.DatabaseType;
 import org.pragmatica.aether.resource.db.PgSqlConnector;
 import org.pragmatica.aether.resource.db.SqlConnector;
+import org.pragmatica.aether.resource.db.async.PgSqlConnectorFactory;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.testing.DockerRequirement;
+import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -20,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /// #3014 acceptance: a generated `@PgSql` adapter built over the connector a `PgSqlConnector.transactional` callback
 /// receives runs its statements on the transaction connector, and the transaction commits or rolls back with the callback.
@@ -36,6 +43,9 @@ class GeneratedAdapterTransactionalTest {
         public interface TxRepo {
             @Query("UPDATE orders SET status = :status WHERE id = :id")
             Promise<Unit> rename(long id, String status);
+
+            @Query("INSERT INTO orders (id, status) VALUES (:id, :status)")
+            Promise<Unit> add(long id, String status);
         }
         """;
 
@@ -63,14 +73,74 @@ class GeneratedAdapterTransactionalTest {
         assertThat(events).containsExactly("tx-update", "rollback");
     }
 
-    /// `tx` is statically a `PgSqlConnector`, and the generated factory method only accepts one.
-    private static Promise<Object> rename(Class<?> factory, PgSqlConnector tx) {
-        try {
-            var repo = factory.getMethod("txRepo", PgSqlConnector.class).invoke(null, tx);
-            var rename = repo.getClass().getMethod("rename", long.class, String.class);
-            rename.setAccessible(true);
+    /// Against a real server: the two queries made over `tx` roll back together, while the same generated adapter built
+    /// over the pool connector commits on its own, before the transaction and from inside its callback alike.
+    @Test
+    void generatedAdapter_twoQueriesInOneTransaction_rollBackTogether() throws Exception {
+        assumeTrue(DockerRequirement.dockerAvailable(), "Docker not available -- skipping the real-PostgreSQL rollback test");
 
-            return ((Promise<?>) rename.invoke(repo, 1L, "SHIPPED")).map(unit -> (Object) unit);
+        var factory = adapterFactory();
+
+        try (var postgres = new PostgreSQLContainer<>("postgres:16")) {
+            postgres.start();
+
+            var connector = connect(postgres);
+
+            connector.update("CREATE TABLE orders (id BIGINT PRIMARY KEY, status TEXT NOT NULL)").await().unwrap();
+            call(factory, connector, "add", 1L, "NEW").await().unwrap();
+
+            var outcome = connector.transactional(tx -> changeThenFail(factory, connector, tx))
+                                   .await()
+                                   .fold(Cause::message, Object::toString);
+            var orders = connector.queryOne("SELECT string_agg(id || ':' || status, ',' ORDER BY id) AS state FROM orders",
+                                            row -> row.getString("state"))
+                                  .await()
+                                  .unwrap();
+
+            assertThat(outcome).isEqualTo("boom");
+            assertThat(orders).isEqualTo("1:NEW,3:NEW");
+
+            connector.stop().await().unwrap();
+        }
+    }
+
+    /// Reaching the final failure proves that all three queries before it succeeded.
+    private static Promise<Object> changeThenFail(Class<?> factory, PgSqlConnector pool, PgSqlConnector tx) {
+        return call(factory, tx, "add", 2L, "NEW").flatMap(_ -> rename(factory, tx))
+                                                  .flatMap(_ -> call(factory, pool, "add", 3L, "NEW"))
+                                                  .flatMap(_ -> Causes.cause("boom").<Object>promise());
+    }
+
+    private static PgSqlConnector connect(PostgreSQLContainer<?> postgres) {
+        var host = postgres.getHost();
+        var port = postgres.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT);
+        var config = DatabaseConnectorConfig.databaseConnectorConfigBuilder()
+                                            .withName("tx-rollback")
+                                            .withType(DatabaseType.POSTGRESQL)
+                                            .withHost(host)
+                                            .withPort(port)
+                                            .withDatabase(postgres.getDatabaseName())
+                                            .withUsername(postgres.getUsername())
+                                            .withPassword(postgres.getPassword())
+                                            .withAsyncUrl("postgresql://" + host + ":" + port + "/" + postgres.getDatabaseName())
+                                            .build()
+                                            .unwrap();
+
+        return new PgSqlConnectorFactory().provision(config).await().unwrap();
+    }
+
+    private static Promise<Object> rename(Class<?> factory, PgSqlConnector tx) {
+        return call(factory, tx, "rename", 1L, "SHIPPED");
+    }
+
+    /// The generated factory method only accepts a `PgSqlConnector`, which is what `tx` is statically.
+    private static Promise<Object> call(Class<?> factory, PgSqlConnector connector, String query, long id, String status) {
+        try {
+            var repo = factory.getMethod("txRepo", PgSqlConnector.class).invoke(null, connector);
+            var method = repo.getClass().getMethod(query, long.class, String.class);
+            method.setAccessible(true);
+
+            return ((Promise<?>) method.invoke(repo, id, status)).map(unit -> (Object) unit);
         } catch (ReflectiveOperationException e) {
             throw new AssertionError(e);
         }
