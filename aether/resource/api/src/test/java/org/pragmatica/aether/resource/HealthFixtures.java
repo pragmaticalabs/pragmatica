@@ -20,6 +20,7 @@ import org.pragmatica.lang.utils.Causes;
 
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
+
 /// Resource types with a health answer the test chooses, provisioned from a slice composite like in production.
 final class HealthFixtures {
     static final TimeSpan TIMEOUT = timeSpan(5).seconds();
@@ -33,7 +34,7 @@ final class HealthFixtures {
     static class StoreFactory implements ResourceFactory<Store, StoreConfig> {
         final List<Store> opened = new CopyOnWriteArrayList<>();
         final AtomicInteger checks = new AtomicInteger();
-        volatile Fn0<Promise<ResourceHealth>> answer = () -> Promise.success(ResourceHealth.Healthy.healthy());
+        volatile Fn0<Promise<ResourceHealth>> answer = HealthFixtures::healthy;
 
         @Override
         public Class<Store> resourceType() {
@@ -92,6 +93,10 @@ final class HealthFixtures {
         }
     }
 
+    static Promise<ResourceHealth> healthy() {
+        return Promise.success(ResourceHealth.Healthy.healthy());
+    }
+
     static Promise<ResourceHealth> dead(String reason) {
         return Promise.success(ResourceHealth.Unhealthy.unhealthy(Causes.cause(reason)));
     }
@@ -111,7 +116,8 @@ final class HealthFixtures {
                                          .withExtension(String.class, slice)
                                          .withExtension(ConfigurationProvider.class, composite);
 
-        return provider.provide(Store.class, section, context).await(TIMEOUT);
+        return provider.provide(Store.class, section, context)
+                       .await(TIMEOUT);
     }
 
     static Result<Store> provide(SpiResourceProvider provider, String slice, String section) {

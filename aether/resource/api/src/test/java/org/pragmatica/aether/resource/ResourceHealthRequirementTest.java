@@ -6,27 +6,31 @@ package org.pragmatica.aether.resource;
 import java.util.List;
 import java.util.Map;
 
-import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.resource.HealthFixtures.SharedStoreFactory;
 import org.pragmatica.aether.resource.HealthFixtures.StoreFactory;
 import org.pragmatica.aether.slice.ProvisioningContext;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.lang.Promise;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+
 import static org.pragmatica.aether.resource.HealthFixtures.TIMEOUT;
 import static org.pragmatica.aether.resource.HealthFixtures.provide;
 import static org.pragmatica.aether.resource.HealthFixtures.providerOf;
 import static org.pragmatica.aether.resource.HealthRequirement.REQUIRED;
 import static org.pragmatica.aether.resource.HealthRequirement.WARN;
+import static org.assertj.core.api.Assertions.assertThat;
+
 
 /// #3943: the key `health` in the resource's own section, and the list of open resources it ends up in.
 class ResourceHealthRequirementTest {
     private static List<ResourceHolder> onlyHolders(SpiResourceProvider provider) {
         assertThat(provider.provisionedResources()).hasSize(1);
 
-        return provider.provisionedResources().getFirst().holders();
+        return provider.provisionedResources()
+                       .getFirst()
+                       .holders();
     }
 
     @Test
@@ -43,11 +47,14 @@ class ResourceHealthRequirementTest {
 
         assertThat(provide(provider, "a", "store", "required").isSuccess()).isTrue();
         assertThat(provide(provider, "b", "store", "warn").isSuccess()).isTrue();
-
         assertThat(provider.provisionedResources()).hasSize(2);
-        assertThat(provider.provisionedResources().stream().flatMap(resource -> resource.holders().stream()))
-            .containsExactlyInAnyOrder(ResourceHolder.resourceHolder("a", "store", REQUIRED),
-                                       ResourceHolder.resourceHolder("b", "store", WARN));
+        assertThat(provider.provisionedResources().stream().flatMap(resource -> resource.holders()
+                                                                                        .stream())).containsExactlyInAnyOrder(ResourceHolder.resourceHolder("a",
+                                                                                                                                                            "store",
+                                                                                                                                                            REQUIRED),
+                                                                                                                              ResourceHolder.resourceHolder("b",
+                                                                                                                                                            "store",
+                                                                                                                                                            WARN));
     }
 
     @Test
@@ -60,8 +67,8 @@ class ResourceHealthRequirementTest {
             var provider = providerOf(factory);
 
             provide(provider, "a", "store", value).onSuccess(_ -> Assertions.fail("accepted"))
-                                                  .onFailure(cause -> assertThat(cause.message()).contains("store.health")
-                                                                                                 .contains("\"" + value + "\""));
+                   .onFailure(cause -> assertThat(cause.message()).contains("store.health")
+                                                 .contains("\"" + value + "\""));
             assertThat(factory.opened).isEmpty();
             assertThat(provider.provisionedResources()).isEmpty();
         }
@@ -74,9 +81,9 @@ class ResourceHealthRequirementTest {
 
         factory.answer = HealthFixtures::notChecked;
         provide(provider, "a", "store", "required").onSuccess(_ -> Assertions.fail("accepted"))
-                                                   .onFailure(cause -> assertThat(cause.message()).contains("store.health")
-                                                                                                  .contains("required")
-                                                                                                  .contains("Store"));
+               .onFailure(cause -> assertThat(cause.message()).contains("store.health")
+                                             .contains("required")
+                                             .contains("Store"));
         assertThat(factory.opened).hasSize(1);
         assertThat(factory.opened.getFirst().closes()).hasValue(1);
         assertThat(provider.provisionedResources()).isEmpty();
@@ -92,7 +99,6 @@ class ResourceHealthRequirementTest {
         assertThat(provide(provider, "b", "store", "required").isFailure()).isTrue();
         assertThat(factory.opened.getFirst().closes()).hasValue(0);
         assertThat(onlyHolders(provider)).containsExactly(ResourceHolder.resourceHolder("a", "store", WARN));
-
         // The unwind of the failed load releases the scope; then the other slice's release is the last one.
         provider.releaseAll("b").await(TIMEOUT);
         assertThat(factory.opened.getFirst().closes()).hasValue(0);
@@ -119,7 +125,6 @@ class ResourceHealthRequirementTest {
         assertThat(onlyHolders(provider)).containsExactly(ResourceHolder.resourceHolder("a", "store", WARN),
                                                           ResourceHolder.resourceHolder("b", "other", REQUIRED));
         assertThat(provider.provisionedResources().getFirst().required()).isTrue();
-
         provider.releaseAll("b").await(TIMEOUT);
         assertThat(onlyHolders(provider)).containsExactly(ResourceHolder.resourceHolder("a", "store", WARN));
         assertThat(provider.provisionedResources().getFirst().required()).isFalse();
@@ -142,7 +147,6 @@ class ResourceHealthRequirementTest {
         node.includeOverlay(overlay);
         assertThat(provide(overlay, "a", "store").isSuccess()).isTrue();
         assertThat(onlyHolders(node)).containsExactly(ResourceHolder.resourceHolder("a", "store", WARN));
-
         overlay.releaseAll("a").await(TIMEOUT);
         assertThat(node.provisionedResources()).isEmpty();
     }
@@ -159,8 +163,8 @@ class ResourceHealthRequirementTest {
                                          .withExtension(ConfigurationProvider.class, composite);
 
         providerOf(factory).provide(StringBuilder.class, "events", context)
-                           .await(TIMEOUT)
-                           .onFailure(cause -> Assertions.fail(cause.message()));
+                  .await(TIMEOUT)
+                  .onFailure(cause -> Assertions.fail(cause.message()));
     }
 
     static final class StrictFactory implements ResourceFactory<StringBuilder, TopicConfig> {
