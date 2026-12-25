@@ -310,6 +310,49 @@ class SecondPublishTest {
         assertThat(runningOrders()).as("orders after the refusal").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
     }
 
+    /// 1.0.0 runs and is published again with a slice payments deploys. The engine keeps the earlier value of 1.0.0 beside the committed one.
+    /// Red when: the rollback expects the earlier value, so the store refuses it.
+    @Test
+    void runningVersionPublishedAgain_refusedByTheEngine_isRolledBackAtTheFirstAttempt() {
+        runs(SHOP, ORDERS);
+        publishRefusedByTheEngine(SHOP, STOCK, ORDERS, STOCK);
+        nodesFollowTheirGoals();
+        assertRolledBackAsRefused(SHOP);
+        assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK)).as("rollbacks sent").hasSize(1);
+        assertThat(storedSlices(SHOP)).as("slices of the blueprint that ran").containsExactly(ORDERS);
+        assertThat(runningOrders()).as("orders after the refusal").isEqualTo("1.0.0 of " + SHOP + " on 3 nodes");
+        assertThat(ownerOf(STOCK)).as("the slice of payments").isEqualTo(Option.some(blueprintId(PAYMENTS_BEFORE)));
+    }
+
+    /// The registered 1.0.0 declares the slice payments took meanwhile. Red when: the engine takes the row its rollback puts back for one more
+    /// publish and refuses it, so it goes on with a value that is not the committed one.
+    @Test
+    void registeredVersion_publishRefusedByTheEngine_theEngineAcceptsTheRowPutBack() {
+        registeredVersionRefusedByTheEngine();
+        assertThat(h.warns("blueprint-rejected")).as("refusals").hasSize(1);
+        assertThat(h.model().blueprints.get(blueprintId(SHOP))).as("1.0.0 in the engine")
+                  .isEqualTo(storedBlueprint(SHOP));
+    }
+
+    /// Payments is deleted after the refused publish of the registered 1.0.0 was rolled back. Red when: a new leader reads the cause of that
+    /// rollback as a refusal of the row it put back.
+    @Test
+    void registeredVersion_publishRefusedByTheEngine_aNewLeaderDoesNotRefuseTheRowPutBack() {
+        registeredVersionRefusedByTheEngine();
+        h.seedRemove(new AppBlueprintKey(blueprintId(PAYMENTS_BEFORE)));
+        h.advanceBySeconds(30);
+        nodesFollowTheirGoals();
+        assertThat(targetOf(ORDERS)).as("control: nobody holds the slice").isEqualTo(Option.none());
+        h.deliver(new ClusterInput.Deactivate());
+        h.commitLeader(FsmHarness.SELF, 2L);
+        h.drain();
+        h.activate();
+        h.advanceBySeconds(10);
+        assertThat(h.model().blueprints.get(blueprintId(SHOP))).as("control: the new leader read 1.0.0")
+                  .isEqualTo(storedBlueprint(SHOP));
+        assertThat(Blueprints.isRefused(h.model(), blueprintId(SHOP))).as("1.0.0 is refused").isFalse();
+    }
+
     /// Payments 0.9.0 runs STOCK. The start of payments 1.0.0 adds BILLING, and 2.0.0 of the shop, which declares BILLING too, is published
     /// between the read and the write of that start: neither refuses the other. Red when: the shop waits for the rollout of payments before it
     /// goes back to 1.0.0, or its rollback changes a record of that rollout.
@@ -359,6 +402,36 @@ class SecondPublishTest {
     private void publish(String id, Artifact... slices) {
         accepted(service.publish(dsl(id, slices)).await());
         h.drain();
+    }
+
+    /// Payments deploys `taken` while its target is not committed yet, so the publish is accepted and only the engine refuses it.
+    private void publishRefusedByTheEngine(String id, Artifact taken, Artifact... slices) {
+        h.holdKinds = Set.of(ClusterModel.SubmitKind.TARGETS);
+        h.clearLog();
+        publish(PAYMENTS_BEFORE, taken);
+        var put = h.submits(ClusterModel.SubmitKind.TARGETS).getFirst();
+
+        publish(id, slices);
+        h.holdKinds = Set.of();
+        h.settleHeld(put,
+                     h.applyHeld(put.correlationId()));
+        assertThat(h.warns("blueprint-rejected")).as("control: refused by the engine").isNotEmpty();
+    }
+
+    private void registeredVersionRefusedByTheEngine() {
+        accepted(service.publishFromArtifact(SHOP, true).await());
+        h.drain();
+        publishRefusedByTheEngine(SHOP, ORDERS, ORDERS);
+        nodesFollowTheirGoals();
+        assertRolledBackAsRefused(SHOP);
+        assertThat(storedBlueprint(SHOP).map(AppBlueprintValue::registerOnly)).as("1.0.0 is only registered again")
+                  .isEqualTo(Option.some(true));
+    }
+
+    private void assertRolledBackAsRefused(String id) {
+        assertThat(statusOf(id)).as("end of the refused publish").isEqualTo("ROLLED_BACK");
+        assertThat(outcomeOf(id).map(DeploymentOutcomeValue::cause)).as("its cause")
+                  .isEqualTo(Option.some("blueprint-rejected"));
     }
 
     private Result<?> publishAny(String id, Artifact slice, boolean fromArtifact) {
@@ -509,15 +582,17 @@ class SecondPublishTest {
                       .map(SliceObservedValue::state);
     }
 
+    private Option<AppBlueprintValue> storedBlueprint(String blueprint) {
+        return h.store.getTyped(new AppBlueprintKey(blueprintId(blueprint)), AppBlueprintValue.class);
+    }
+
     private List<Artifact> storedSlices(String blueprint) {
-        return h.store.getTyped(new AppBlueprintKey(blueprintId(blueprint)),
-                                AppBlueprintValue.class)
-                      .map(value -> value.blueprint()
-                                         .loadOrder()
-                                         .stream()
-                                         .map(ResolvedSlice::artifact)
-                                         .toList())
-                      .or(List.of());
+        return storedBlueprint(blueprint).map(value -> value.blueprint()
+                                                            .loadOrder()
+                                                            .stream()
+                                                            .map(ResolvedSlice::artifact)
+                                                            .toList())
+                              .or(List.of());
     }
 
     private Option<SliceTargetValue> target(Artifact artifact) {
