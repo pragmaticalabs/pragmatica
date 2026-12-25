@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2025 Pragmatica Labs - Sergiy Yevtushenko
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.resource.db.jooq.async.internal.postgres;
 
 import java.time.LocalDate;
@@ -21,7 +24,7 @@ class PgAsyncRowValueTextTest {
 
     @Test
     void get_byIndex_unparsableInteger_doesNotQuoteTheValue() {
-        var row = row("amount", Oid.TEXT, STORED);
+        var row = row("amount", Oid.INT4, STORED);
 
         assertThatThrownBy(() -> row.get(0, Integer.class)).isInstanceOf(R2dbcException.class)
                           .hasMessageContaining("'amount'")
