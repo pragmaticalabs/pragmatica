@@ -136,13 +136,16 @@
 /// \*               exit re-read does not add its key (`closelate`, red). A close that did not wait would look the same here
 /// \*   nackrefuses - a "draining" nack is a refusal; without it (with `close`), it counts as an ack of a page and as a passed
 /// \*               probe (`nackasack`, red)
+/// \*   probefirst - the exit attempt waits for the pages of the first part only (#4457: claimExit); without it, it waits for the
+/// \*               former replicas' pages too, so a silent one keeps a refusing holder unnoticed (`probewaits`, red)
 /// \* A known-bad models the code its defect lived in, so a fix named after it stays off there: every fail row that drops a
 /// \* fix, and `waves`, omits replan, exit and revoke (#3580: with exit on, emptyset, nocodrain and waves find no violation
 /// \* in 900 s, measured when the exit re-read could still add a key; with replan or revoke alone on, each still fails).
 /// CONSTANTS N, RF, MaxDrain, MaxStale, Waves, Deadline, HaltFair, Flap, Fixed
 ///
 /// AllFixes == {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
-///              "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "nackrefuses"}
+///              "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "nackrefuses",
+///              "probefirst"}
 /// ASSUME Fixed \subseteq AllFixes /\ Flap \in {"none", "peer", "self", "settle"}
 /// Fix(f) == f \in Fixed
 ///
@@ -239,15 +242,21 @@
 /// \* ... and Safe at a close: such a holder passes a probe sent after its ack (safe(key, target, true), probeTargets,
 /// \* uncoveredHolders); a halted node answers nothing, and a closed one refuses the probe.
 /// SafeAt(d, R, excl) == \E t \in SafeBy(d, R, excl) : phase[t] # "halted" /\ ~Refuses(t)
-/// \* DeparturePushRun.claimExit: no live page of d, and the key of its inventory Safe in the last observation (owed(false), no
-/// \* probe). Only then does the exit re-read the inventory and re-plan (afterReread).
+/// \* The first part of the last observation (drainTargets' `first`): the gaining members and the candidates. Every other target is
+/// \* a former replica, the second part.
+/// FirstPart(d) == GainingTargets(view[d], d, leaving[d], rfAt[d]) \cup Candidates(view[d], d, leaving[d], rfAt[d])
+/// \* No live page of d to a target of the first part (partLive(GAINING)).
+/// FirstPartEnded(d) == \A p \in pages : p.from = d => p.to \notin FirstPart(d)
+/// \* DeparturePushRun.claimExit: no live page of the first part, and the key of its inventory Safe in the last observation
+/// \* (owed(false), no probe). Only then does the exit re-read the inventory and re-plan (afterReread). A page to a former replica
+/// \* does not hold it (#4457); without `probefirst` every page of d does.
 /// Claim(d) ==
-///     /\ \A p \in pages : p.from # d
+///     /\ IF Fix("probefirst") THEN FirstPartEnded(d) ELSE \A p \in pages : p.from # d
 ///     /\ inv[d] => SafeBy(d, view[d], leaving[d]) # {}
 /// \* The leaving set an exit observes: re-read by its re-plan (observeView), or the frozen one without `replan`.
 /// ExitL(d) == IF Fix("replan") THEN Excl(d) ELSE leaving[d]
 /// \* The exit closes (probeTargets, probe, closeIfClean) when the key, re-read from the store, is Safe through a probe in the
-/// \* observation its re-plan takes; pages that re-plan registers are dropped by the close.
+/// \* observation its re-plan takes, and the second part has ended (Halt).
 /// \* DeparturePushRun.afterReread: the re-read keeps a key of the first inventory that the store still holds. It adds none: a
 /// \* key that reached the store after that inventory is not seen (the code relies on the close to admit no such key).
 /// Reread(d) == inv[d] /\ store[d]
@@ -364,6 +373,15 @@
 ///
 /// \* Reach probe, red on purpose (`closereach`): some page met a closed receiver.
 /// NeverRefused == \A d \in Nodes : lost[d] = {}
+///
+/// \* #4457: a holder d relies on refuses the probe, and no page of the first part is live: the exit attempt that finds it out is
+/// \* enabled, whatever the former replicas' pages do. It says enabled, not in time (the model has no clock). NoLastCopyLoss and
+/// \* ReportTruthful do not see a probe that waits: the run only halts later. DrainCompletes does not either: there every page is
+/// \* delivered in the end, so the wait ends.
+/// RefusedHolder(d) ==
+///     /\ phase[d] = "pushing" /\ FirstPartEnded(d) /\ ~ExitSafe(d)
+///     /\ \E t \in SafeBy(d, view[d], leaving[d]) : Refuses(t)
+/// ProbeNotHeld == \A d \in Nodes : RefusedHolder(d) => ENABLED Replan(d)
 ///
 /// AllHalted == \A d \in drainers : phase[d] = "halted"
 ///
@@ -715,6 +733,7 @@
 ///           Flap = "peer"
 ///           Fixed <- AllFixes
 /// INVARIANT NoLastCopyLoss
+/// INVARIANT ProbeNotHeld
 /// PROPERTY DrainCompletes
 /// ```
 ///
@@ -724,7 +743,7 @@
 ///           HaltFair = TRUE
 ///           Flap = "peer"
 ///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
-///                    "replan", "exit", "revoke", "close", "closefirst", "nackrefuses"}
+///                    "replan", "exit", "revoke", "close", "closefirst", "nackrefuses", "probefirst"}
 /// INVARIANT NoLastCopyLoss
 /// ```
 ///
@@ -734,7 +753,7 @@
 ///           HaltFair = TRUE
 ///           Flap = "peer"
 ///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
-///                    "replan", "exit", "revoke", "close", "lostleaves", "nackrefuses"}
+///                    "replan", "exit", "revoke", "close", "lostleaves", "nackrefuses", "probefirst"}
 /// INVARIANT NoLastCopyLoss
 /// ```
 ///
@@ -744,7 +763,7 @@
 ///           HaltFair = TRUE
 ///           Flap = "peer"
 ///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
-///                    "replan", "exit", "revoke", "lostleaves", "closefirst", "nackrefuses"}
+///                    "replan", "exit", "revoke", "lostleaves", "closefirst", "nackrefuses", "probefirst"}
 /// INVARIANT NoLastCopyLoss
 /// ```
 ///
@@ -754,7 +773,17 @@
 ///           HaltFair = TRUE
 ///           Flap = "peer"
 ///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
-///                    "replan", "exit", "revoke", "close", "lostleaves", "closefirst"}
+///                    "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "probefirst"}
 /// INVARIANT NoLastCopyLoss
+/// ```
+///
+/// ```tlacfg DHTDepartureDrain:probewaits
+/// CONSTANTS Waves = TRUE
+///           Deadline = FALSE
+///           HaltFair = TRUE
+///           Flap = "peer"
+///           Fixed = {"drainset", "codrain", "exhaust", "selfcheck", "pruned", "view", "accept", "primary", "deliverer", "namedself",
+///                    "replan", "exit", "revoke", "close", "lostleaves", "closefirst", "nackrefuses"}
+/// INVARIANT ProbeNotHeld
 /// ```
 package org.pragmatica.dht;

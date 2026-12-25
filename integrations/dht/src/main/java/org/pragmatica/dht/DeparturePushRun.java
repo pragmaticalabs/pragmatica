@@ -107,8 +107,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// page read no longer finds is ABSENT: it does not block the exit attempt, whose re-read drops it (a removed key is never reported
 /// delivered).
 ///
-/// **Exit.** When no chain of the first part is live and nothing sendable is owed: re-read the inventory, reconcile, and if `Owed` is empty send an EMPTY page to every
-/// distinct holder Safe relies on. The exit passes iff each answers (ack or plain nack) within `resendAfter`, in its tenure, with
+/// **Exit.** When no chain of the first part is live and nothing sendable is owed: re-read the inventory, reconcile, and if `Owed` is
+/// empty send an EMPTY page to every distinct holder Safe relies on. The exit passes iff each answers (ack or plain nack) within `resendAfter`, in its tenure, with
 /// its recorded token, and every key is still covered then; a failure clears that holder and the run re-plans, so the next node is
 /// paged and probed while the second part is still sending. After a clean probe the run closes once the second part has ended, with no
 /// second probe: a holder lost after its probe is noticed only by a view change or a refusal, or else not at all, and a key the close
@@ -594,8 +594,9 @@ final class DeparturePushRun {
     /// \* decision until the next re-plan comes from them. A holder outside V counts no more (Held). The key goes to every
     /// \* target that is not a holder (pushTargets): a live page to such a target stays, any other page of d is cancelled
     /// \* (keepOrCancel; a cancelled page's late ack is not modelled: it only adds a holder whose copy is real), and an owed target
-    /// \* without a page gets one. The former replicas are paged too (#4457); that their chains start after the others is not
-    /// \* modelled, the model allows either order. rf is fixed when the run is built (DHTRebalancer.pushOnDeparture).
+    /// \* without a page gets one. The former replicas are paged too (#4457), and their pages do not hold an exit attempt (Claim);
+    /// \* that their chains start after the others is not modelled, the model allows either order. rf is fixed when the run is
+    /// \* built (DHTRebalancer.pushOnDeparture).
     /// Replanned(d, start, exit, refused) ==
     ///     LET R    == Ring(d)
     ///         excl == Excl(d)
@@ -1554,9 +1555,13 @@ final class DeparturePushRun {
     /// ```tla DHTDepartureDrain:Halt
     /// \* d closes and halts with its in-memory store; the report (`delivered`) is Safe at the close (SafeAt: a holder among the
     /// \* key's deliverers that passes a probe sent after its ack) and outlives d. Three closes:
-    /// \* - the exit (clean): Claim (claimExit: no live page, the key Safe in the last observation), then afterReread re-reads the
-    /// \*   inventory and re-plans with V and L observed afresh, and the key is Safe through a probe there (probeTargets, probe,
-    /// \*   closeIfClean). A page that re-plan registered does not hold the close (closeUnder drops it);
+    /// \* - the exit (clean): Claim (claimExit: no live page of the first part, the key Safe in the last observation), then afterReread
+    /// \*   re-reads the inventory and re-plans with V and L observed afresh, and the key is Safe through a probe there (probeTargets,
+    /// \*   probe), and the second part has ended (closeIfClean, closeAfterSecondPart): no page of d is left. A first-part page that
+    /// \*   re-plan registered does not hold the close (closeUnder drops it). The model takes the probe and the close in one step; in
+    /// \*   the code the second part may lie between them, and a holder that closes its store in that time is not seen unless it
+    /// \*   refuses a page or the drain set names it. That equals a close right after the probe, with the holder closing next: it
+    /// \*   stored the copy before its close, so its own push carries the key;
     /// \* - the deadline with nothing it could still send (`stuck`, closeUnder from onDeadline): no live page, the observation
     /// \*   current, no refusal still to re-plan, and no deliverer in it but refused ones, so the key stays owed until the attempts
     /// \*   deadline closes the run with it owed;
@@ -1566,7 +1571,7 @@ final class DeparturePushRun {
     /// \* (Deliver, Retargeted, the start's no-target report).
     /// Halt(d) ==
     ///     /\ phase[d] = "pushing"
-    ///     /\ LET clean == Claim(d) /\ ExitSafe(d)
+    ///     /\ LET clean == Claim(d) /\ ExitSafe(d) /\ \A p \in pages : p.from # d
     ///            stuck == /\ \A p \in pages : p.from # d
     ///                     /\ view[d] = Ring(d) /\ ~Relearn(d)
     ///                     /\ inv[d] /\ SafeBy(d, view[d], leaving[d]) = {}
