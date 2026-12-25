@@ -103,7 +103,7 @@ class ClusterConfigRoutesUpgradeTomlTest {
         assertThat(tomlVersion(committed(store))).isEqualTo("1.1.0");
     }
 
-    /// The revert-on-apply half of the defect. `storeUpdatedConfig` stamps the stored version from the applied TOML's
+    /// The revert-on-apply half of the defect. `intendedConfig` stamps the stored version from the applied TOML's
     /// `[cluster] version`, so an apply that reaches the store (here a worker scale, through the real applier) put the
     /// committed TOML's OLD version back over the upgrade.
     @Test

@@ -22,6 +22,7 @@ import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
 import org.pragmatica.dht.DHTRebalancerTest.TimedSend;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Time;
 
 import java.util.Arrays;
 import java.util.List;
@@ -83,7 +84,7 @@ final class DepartureDirectRuns {
                          BooleanSupplier halted,
                          ConcurrentHashMap<String, DeparturePushRun.Page> registry) {
         var tuning = new DeparturePushTuning(ms(resendMs), ms(4 * resendMs), DeparturePushTuning.DEFAULT.reportAfter(), ms(200));
-        var t0 = System.nanoTime();
+        var t0 = Time.nanos();
         var window = DepartureWindow.departureWindow(t0 + ms(windowMs).nanos() + tuning.eventDeliveryWait().nanos(), halted);
         var run = DeparturePushRun.departurePushRun(node, network, registry, 1, drainSet, t0, window, tuning, new EventRecorder(() -> {}));
         handle.set(run);

@@ -123,11 +123,6 @@ final class HistoryOperations {
         public DatabaseConnectorConfig config() {
             return config;
         }
-
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.success(true);
-        }
     }
 
     /// The history table's original primary key, so the key change is recorded.

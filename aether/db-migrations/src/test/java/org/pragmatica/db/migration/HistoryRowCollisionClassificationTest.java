@@ -187,10 +187,5 @@ class HistoryRowCollisionClassificationTest {
                                                none(),
                                                none());
         }
-
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.success(true);
-        }
     }
 }

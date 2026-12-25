@@ -223,6 +223,7 @@ public record AetherKeyWriteRule(List<Class<? extends AetherValue>> valueTypes,
             case AetherKey.Streams.StreamDefKey _ -> fenced(key, AetherValue.Streams.StreamDefValue.class);
             case AetherKey.Streams.PartitionMetaKey _ -> fenced(key, AetherValue.Streams.PartitionMetaValue.class);
             case AetherKey.Streams.LandingMarkKey _ -> fenced(key, AetherValue.Streams.LandingMarkValue.class);
+            case AetherKey.Streams.DeclaredLossKey _ -> fenced(key, AetherValue.Streams.DeclaredLossValue.class);
             case AetherKey.Streams.CursorKey _ -> fenced(key, AetherValue.Streams.CursorValue.class);
             case AetherKey.Streams.ConsumerGroupKey _ -> fenced(key, AetherValue.Streams.ConsumerGroupValue.class);
             case AetherKey.Streams.EntityCheckpointKey _ -> fenced(key, AetherValue.Streams.EntityCheckpointValue.class);

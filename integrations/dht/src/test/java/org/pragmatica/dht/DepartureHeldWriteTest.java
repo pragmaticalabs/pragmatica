@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Timeout;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.dht.storage.HoldingEpochGate;
+import org.pragmatica.lang.utils.Time;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -52,7 +53,7 @@ class DepartureHeldWriteTest {
     }
 
     private static void depart(DHTRebalancer rebalancer) {
-        rebalancer.pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + timeSpan(8).seconds().nanos()),
+        rebalancer.pushOnDeparture(DepartureWindow.departureWindow(Time.nanos() + timeSpan(8).seconds().nanos()),
                                    DeparturePushes.tuningFor(timeSpan(500).millis()),
                                    () -> Set.of(LEAVING),
                                    (_, _) -> {});

@@ -515,13 +515,14 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// canonical management-plane ProblemDetail (status from `HttpError.status()`), matching the
     /// `HttpError.httpError(...)` style the drain/budget guards in this file already use.
     private Cause readinessUnavailableError() {
+        return unavailableWithLeaderHint("readiness view not available on this node");
+    }
+
+    private Cause unavailableWithLeaderHint(String reason) {
         var leader = nodeSupplier.get().leader();
         var leaderId = leader.map(NodeId::id).or("none");
         var leaderAddress = leader.flatMap(this::resolveLeaderAddress).or("");
-        var detail = "readiness view not available on this node"
-                   + " (leaderId=" + leaderId
-                   + ", leaderAddress=" + leaderAddress
-                   + ")";
+        var detail = reason + " (leaderId=" + leaderId + ", leaderAddress=" + leaderAddress + ")";
 
         return HttpError.httpError(HttpStatus.SERVICE_UNAVAILABLE, Causes.cause(detail));
     }
@@ -567,23 +568,24 @@ public final class NodeLifecycleRoutes implements RouteSource {
                                                                                           state.name(),
                                                                                           0L,
                                                                                           advertisedVersion(nodeId))))
-                                 .or(() -> absentFromReadinessView(nodeId));
+                                 .or(() -> absentFromReadinessView(nodeId).promise());
     }
 
-    private Promise<LifecycleEntry> absentFromReadinessView(NodeId nodeId) {
+    /// The verdict for a node absent from the soft readiness view, shared by the lifecycle GET (#1868) and the drain
+    /// POST (#2054): 404 only for a departed or unknown node, 503 "readiness unknown" for a tracked member.
+    private Cause absentFromReadinessView(NodeId nodeId) {
         var memberState = Option.option(nodeSupplier.get().membershipFsm().memberStates().get(nodeId));
         var departedOrUnknownId = memberState.filter(state -> !MEMBERSHIP_DEAD.equals(state)).isEmpty();
 
         return departedOrUnknownId
-               ? LIFECYCLE_NOT_FOUND.promise()
-               : readinessUnknownError(nodeId).promise();
+               ? LIFECYCLE_NOT_FOUND
+               : readinessUnknownError(nodeId);
     }
 
     /// Tracked and not departed, yet absent from the soft readiness view: a transient gap, not a verdict.
-    private static Cause readinessUnknownError(NodeId nodeId) {
-        return HttpError.httpError(HttpStatus.SERVICE_UNAVAILABLE,
-                                   Causes.cause("readiness of " + nodeId.id()
-                                               + " is unknown: it is a member that has not departed"));
+    private Cause readinessUnknownError(NodeId nodeId) {
+        return unavailableWithLeaderHint("readiness of " + nodeId.id()
+                                        + " is unknown: it is a member that has not departed");
     }
 
     /// Membership v2 (B5b) — operator drain. After the disruption-budget guard and the presence
@@ -1015,8 +1017,8 @@ public final class NodeLifecycleRoutes implements RouteSource {
 
     private Result<org.pragmatica.lang.Unit> checkDrainReadiness(NodeId node, boolean requireReady) {
         return requireReady
-               ? readLifecycleState(node).toResult(LIFECYCLE_NOT_FOUND)
-                                   .flatMap(state -> requireReadyState(node, state))
+               ? readLifecycleState(node).fold(() -> absentFromReadinessView(node).result(),
+                                               state -> requireReadyState(node, state))
                : Result.success(org.pragmatica.lang.Unit.unit());
     }
 
