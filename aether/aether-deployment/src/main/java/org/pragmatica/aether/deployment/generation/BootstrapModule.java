@@ -44,8 +44,9 @@ import org.slf4j.LoggerFactory;
 public interface BootstrapModule {
     String CORE_PARTITION_ID = "core";
     String CORE_COMMUNITY_ID = "core";
-    /// How many provisional core-partition mints may succeed before the incarnation commits: one that is not yet seen in the KV snapshot
-    /// is planned again on the next event. A failed write does not count, it is retried without limit.
+    /// How many provisional core-partition mints may be unanswered or successful before the incarnation commits: one that is not yet
+    /// seen in the KV snapshot is planned again on the next event. A failed mint does not count, and a write under a committed
+    /// incarnation is not capped: both are retried without limit.
     int BOOTSTRAP_MAX_ATTEMPTS = 3;
 
     /// Static cluster-config baseline carried from the node's `ClusterConfig`/`TopologyConfig`.
@@ -69,7 +70,7 @@ public interface BootstrapModule {
     void retryIfNeeded();
 
     /// #2654 (H2): the life's cluster incarnation committed. The provisional core record must now be rewritten under the committed
-    /// incarnation, even when the provisional mints have reached their cap ([#BOOTSTRAP_MAX_ATTEMPTS]). This clears their
+    /// incarnation; the cap of the provisional mints ([#BOOTSTRAP_MAX_ATTEMPTS]) does not apply to that rewrite. This clears their
     /// count, then re-drives as [#retryIfNeeded] does, in the same one reaction.
     @Contract
     void onIncarnationCommitted();
@@ -143,7 +144,7 @@ public interface BootstrapModule {
                                          configBaselineSupplier,
                                          Option.some(cluster),
                                          new AtomicLong(BootstrapModuleRecord.NO_TERM),
-                                         new AtomicInteger(),
+                                         new AtomicReference<>(new AtomicInteger()),
                                          new AtomicReference<>(ReactExecutor.inline("BootstrapModule")),
                                          BootstrapRetryTimer.bootstrapRetryTimer(retryScheduler),
                                          BootstrapFailureLog.bootstrapFailureLog(clock));
@@ -160,7 +161,7 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
                              Supplier<BootstrapModule.ClusterConfigBaseline> configBaselineSupplier,
                              Option<ClusterNode<KVCommand<AetherKey>>> cluster,
                              AtomicLong completedTerm,
-                             AtomicInteger provisionalMints,
+                             AtomicReference<AtomicInteger> provisionalMints,
                              AtomicReference<ReactExecutor> react,
                              BootstrapRetryTimer retryTimer,
                              BootstrapFailureLog failureLog) implements BootstrapModule {
@@ -175,7 +176,7 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
         log.info("BootstrapModule becoming leader — reading core members from membership FSM, then planning bootstrap");
         var term = retryTimer.nextTerm();
 
-        provisionalMints.set(0);
+        clearProvisionalMints();
         failureLog.reset();
         performLeaderChangeBootstrap(coreMembersSupplier.get(), term);
     }
@@ -185,7 +186,7 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
     public void onLeaderLost() {
         log.info("BootstrapModule stepping down — resetting bootstrap state");
         retryTimer.nextTerm();
-        provisionalMints.set(0);
+        clearProvisionalMints();
         failureLog.reset();
     }
 
@@ -209,8 +210,15 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
 
     @Contract
     private void clearProvisionalMintsAndRetry() {
-        provisionalMints.set(0);
+        clearProvisionalMints();
         retryBootstrapIfNeeded();
+    }
+
+    /// Starts a new count and leaves the old one to the mints it counted, so a mint that fails after the clear takes nothing from the
+    /// new count.
+    @Contract
+    private void clearProvisionalMints() {
+        provisionalMints.set(new AtomicInteger());
     }
 
     @Override
@@ -265,10 +273,11 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
         corePlan.onPresent(this::logCoreBootstrap);
         var hasCore = corePlan.isPresent();
         var provisional = corePlan.filter(CoreBootstrapPlan::provisional).isPresent();
+        var countedIn = countProvisionalMint(provisional);
         var commandCount = batch.size();
 
         clusterNode.apply(List.copyOf(batch))
-                   .withFailure(cause -> onCoreWriteFailed(term, cause))
+                   .withFailure(cause -> onCoreWriteFailed(term, countedIn, cause))
                    .withSuccess(_ -> onLeaderChangeBootstrapCommitted(term, hasCore, provisional, commandCount));
     }
 
@@ -309,7 +318,8 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
     private void applyCoreBootstrapRetry(ClusterNode<KVCommand<AetherKey>> clusterNode,
                                          Set<NodeId> coreMembers,
                                          long term) {
-        planCoreBootstrap(coreMembers, term).onPresent(plan -> writeCoreBootstrap(clusterNode, plan, term));
+        planCoreBootstrap(coreMembers, term).filter(this::withinProvisionalCap)
+                         .onPresent(plan -> writeCoreBootstrap(clusterNode, plan, term));
     }
 
     private Option<CoreBootstrapPlan> planCoreBootstrap(Set<NodeId> coreMembers, long term) {
@@ -403,13 +413,17 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
 
     @Contract
     private void logCoreBootstrap(CoreBootstrapPlan plan) {
+        var level = failureLog.attemptLevel();
+
         plan.existing()
-            .onPresent(owner -> log.info("Rewriting DhtPartitionOwnershipKey(\"core\"): previous owner {} is not a live core member — {} takes over (ownershipTerm {})",
-                                         owner.ownerNodeId(),
-                                         plan.self(),
-                                         owner.ownershipTerm() + 1L))
-            .onEmpty(() -> log.info("Bootstrapping DhtPartitionOwnershipKey(\"core\") with owner {} (ownershipTerm 1)",
-                                    plan.self()));
+            .onPresent(owner -> log.atLevel(level)
+                                   .log("Rewriting DhtPartitionOwnershipKey(\"core\"): previous owner {} is not a live core member — {} takes over (ownershipTerm {})",
+                                        owner.ownerNodeId(),
+                                        plan.self(),
+                                        owner.ownershipTerm() + 1L))
+            .onEmpty(() -> log.atLevel(level)
+                              .log("Bootstrapping DhtPartitionOwnershipKey(\"core\") with owner {} (ownershipTerm 1)",
+                                   plan.self()));
     }
 
     @Contract
@@ -424,19 +438,30 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
 
     @Contract
     private void retryCoreIfNeeded(long term) {
-        if (!bootstrapComplete(term) && !provisionalMintsCapped()) {
+        if (!bootstrapComplete(term)) {
             attemptBootstrap(coreMembersSupplier.get(), term);
         }
     }
 
-    private boolean provisionalMintsCapped() {
-        return provisionalMints.get() >= BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS;
+    /// Only a provisional plan is held to the cap: a write under a committed incarnation never reads the count.
+    private boolean withinProvisionalCap(CoreBootstrapPlan plan) {
+        return ! plan.provisional() || provisionalMints.get()
+                                                       .get() < BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS;
+    }
+
+    /// Counts a provisional mint as it is submitted, so an unanswered one holds its place under the cap. Returns the count it is in,
+    /// from which its failure takes it back; none for a write under a committed incarnation.
+    private Option<AtomicInteger> countProvisionalMint(boolean provisional) {
+        return provisional
+               ? Option.some(provisionalMints.get()).onPresent(AtomicInteger::incrementAndGet)
+               : Option.none();
     }
 
     /// FER (#4585): a core write that failed, for whatever cause, or was skipped, is planned again on a timer, because a quiet cluster
     /// delivers no event that would re-drive it. There is no attempt limit: the retries end with the leadership, with the
-    /// module's stop, or when the plan, which reads the committed record again before each write, finds nothing to write. The
-    /// retry runs on the react executor, whose gate drops it after an engine stop.
+    /// module's stop, or when the plan, which reads the committed record again before each write, finds nothing to write. A
+    /// provisional plan at its cap also ends them: a mint that is unanswered schedules its own retry if it fails, and the incarnation
+    /// commit re-drives the plan. The retry runs on the react executor, whose gate drops it after an engine stop.
     @Contract
     private void scheduleCoreRetry(long term) {
         retryTimer.schedule(term,
@@ -454,7 +479,8 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
     }
 
     @Contract
-    private void onCoreWriteFailed(long term, Cause cause) {
+    private void onCoreWriteFailed(long term, Option<AtomicInteger> countedIn, Cause cause) {
+        countedIn.onPresent(AtomicInteger::decrementAndGet);
         if (!retryTimer.isCurrent(term)) {
             return;
         }
@@ -604,8 +630,10 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
         }
 
         logCoreBootstrap(plan);
+        var countedIn = countProvisionalMint(plan.provisional());
+
         clusterNode.apply(List.of(plan.command()))
-                   .withFailure(cause -> onCoreWriteFailed(term, cause))
+                   .withFailure(cause -> onCoreWriteFailed(term, countedIn, cause))
                    .withSuccess(_ -> onCoreBootstrapCommitted(term,
                                                               plan.provisional()));
     }
@@ -622,7 +650,6 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
         failureLog.succeeded();
         retryTimer.restartBackoff(term);
         if (provisional) {
-            provisionalMints.incrementAndGet();
             log.info("Core DhtPartitionOwnership minted PROVISIONALLY (incarnation not committed); the incarnation commit rewrites it");
 
             return;

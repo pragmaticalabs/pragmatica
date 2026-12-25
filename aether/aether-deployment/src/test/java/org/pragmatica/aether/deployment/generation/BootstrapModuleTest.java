@@ -352,8 +352,8 @@ class BootstrapModuleTest {
         }
 
         /// H2 (v2691): the provisional mints reached their cap before the KV snapshot showed one of them. The incarnation commit must
-        /// still rewrite the record, so it clears the count. Red if the commit only re-drives (`retryIfNeeded` with the cap
-        /// reached): the record stays at incarnation 0.
+        /// still rewrite the record: the cap applies to provisional mints only. Red if the cap also holds back a write under the
+        /// committed incarnation and the commit does not clear the count: the record stays at incarnation 0.
         @Test
         void incarnationCommit_afterTheProvisionalMintsReachedTheirCap_stillRewritesTheRecord() {
             var fixture = newFixture(/* initialCoreSize */ 1);
