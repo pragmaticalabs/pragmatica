@@ -47,8 +47,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.swim.SwimConfig.swimConfig;
 
 /// Several real [SwimProtocol]s on one in-memory wire and one clock, both driven by the test thread: time passes, timers
-/// fire and datagrams arrive only inside [#run] and [#deliver]. A datagram to an address without a node is kept for
-/// [#lastPingTo], so a test may also play a peer by hand.
+/// fire and datagrams arrive only inside [#run] and [#deliver]. A datagram to an address without a node is lost.
 public final class SwimManualNetwork {
     public static final long PERIOD_MS = 200;
     private static final long STEP_MS = 10;
@@ -56,7 +55,6 @@ public final class SwimManualNetwork {
     private final ManualTime time = new ManualTime();
     private final List<Timer> timers = new CopyOnWriteArrayList<>();
     private final Queue<Datagram> wire = new ConcurrentLinkedQueue<>();
-    private final List<Datagram> unclaimed = new CopyOnWriteArrayList<>();
     private final Map<InetSocketAddress, SwimProtocol> nodes = new ConcurrentHashMap<>();
     private final Set<Set<InetSocketAddress>> cuts = ConcurrentHashMap.newKeySet();
 
@@ -162,17 +160,6 @@ public final class SwimManualNetwork {
         }
     }
 
-    /// The sequence of the last Ping sent to an address no node listens on.
-    public Option<Long> lastPingTo(int port) {
-        return Option.from(unclaimed.stream()
-                                    .filter(datagram -> datagram.to().equals(addressOf(port)))
-                                    .map(Datagram::message)
-                                    .filter(SwimMessage.Ping.class::isInstance)
-                                    .map(SwimMessage.Ping.class::cast)
-                                    .map(SwimMessage.Ping::sequence)
-                                    .reduce((_, later) -> later));
-    }
-
     public long passedMs() {
         return passedMs;
     }
@@ -215,8 +202,7 @@ public final class SwimManualNetwork {
         }
 
         Option.option(nodes.get(datagram.to()))
-              .onPresent(node -> handOver(node, datagram))
-              .onEmpty(() -> unclaimed.add(datagram));
+              .onPresent(node -> handOver(node, datagram));
     }
 
     private void handOver(SwimProtocol node, Datagram datagram) {

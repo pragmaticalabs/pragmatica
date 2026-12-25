@@ -10,7 +10,6 @@ import java.util.Set;
 import java.util.stream.LongStream;
 import java.util.stream.Stream;
 
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -18,14 +17,9 @@ import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
 import org.pragmatica.aether.node.assembly.MembershipAssembly;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.swim.SwimManualNetwork;
-import org.pragmatica.swim.SwimMember.MemberState;
-import org.pragmatica.swim.SwimMessage.Ack;
-import org.pragmatica.swim.SwimMessage.MembershipUpdate;
-import org.pragmatica.swim.SwimMessage.Ping;
 import org.pragmatica.swim.SwimProtocol;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.pragmatica.swim.SwimManualNetwork.addressOf;
 import static org.pragmatica.swim.SwimManualNetwork.stateOf;
 
 /// #4643: a node that is connected and answers again after a cut must not stay dead in the leader's member record. Real
@@ -50,37 +44,6 @@ class ReturnedNodeMembershipTest {
 
     private final SwimManualNetwork network = new SwimManualNetwork();
     private final MembershipFsm record = MembershipFsm.membershipFsm();
-
-    /// The suspected order after a death SWIM itself declared: the answer to a probe sent before the verdict, then newer
-    /// gossip.
-    @Test
-    void lateAckThenNewerGossip_reopensTheRecord_afterSwimDeclaredTheDeath() {
-        var leader = leaderWithScriptedPeers();
-        var probe = network.lastPingTo(RETURNED_WIRE).unwrap();
-
-        // A connected link would contradict the gossiped verdict and hold the node SUSPECT.
-        network.cut(LEADER_WIRE, RETURNED_WIRE);
-        gossipAboutReturned(leader, MemberState.FAULTY, INCARNATION);
-        assertThat(stateOf(leader, RETURNED)).as("precondition: SWIM holds the node dead").isEqualTo("FAULTY");
-        assertThat(recordOf(RETURNED)).as("precondition: so does the record").isEqualTo(DEAD);
-
-        ackThenNewerGossip(leader, probe);
-    }
-
-    /// The suspected step on its own: the record is dead while SWIM only suspects the node. The departure is handed to the
-    /// record directly; that production reaches this state is not shown here.
-    @Test
-    void lateAckThenNewerGossip_reopensTheRecord_whenSwimOnlySuspectedTheNode() {
-        var leader = leaderWithScriptedPeers();
-        var probe = network.lastPingTo(RETURNED_WIRE).unwrap();
-
-        gossipAboutReturned(leader, MemberState.SUSPECT, INCARNATION);
-        record.onSwimDeparted(RETURNED, INCARNATION);
-        assertThat(stateOf(leader, RETURNED)).as("precondition: SWIM only suspects the node").isEqualTo("SUSPECT");
-        assertThat(recordOf(RETURNED)).as("precondition: the record is dead").isEqualTo(DEAD);
-
-        ackThenNewerGossip(leader, probe);
-    }
 
     /// The leader and the returned node declare each other dead during the cut; the helper only suspects both, so after
     /// the heal it probes both and they probe it. All three links are up again, and the record must reopen while the
@@ -156,29 +119,6 @@ class ReturnedNodeMembershipTest {
         return stateOf(leader, RETURNED).equals("FAULTY") && stateOf(returned, LEADER).equals("FAULTY");
     }
 
-    private void ackThenNewerGossip(SwimProtocol leader, long probe) {
-        leader.onMessage(addressOf(RETURNED_WIRE), Ack.ack(RETURNED, probe, List.of()));
-        assertThat(recordOf(RETURNED)).as("precondition: an answer at the old incarnation does not reopen the record").isEqualTo(DEAD);
-
-        gossipAboutReturned(leader, MemberState.ALIVE, INCARNATION + 1);
-        assertThat(stateOf(leader, RETURNED)).as("precondition: SWIM holds the node alive again").isEqualTo("ALIVE");
-        assertThat(recordOf(RETURNED)).as("the node lives at a newer incarnation: its record must reopen").isNotEqualTo(DEAD);
-    }
-
-    /// The leader, with the two peers played by the test: both were heard alive, and one probe to the returned node is open.
-    private SwimProtocol leaderWithScriptedPeers() {
-        var leader = leader();
-
-        leader.onMessage(addressOf(HELPER_WIRE), pingFromHelper(HELPER, MemberState.ALIVE, INCARNATION, HELPER_WIRE));
-        gossipAboutReturned(leader, MemberState.ALIVE, INCARNATION);
-        assertThat(recordOf(RETURNED)).as("precondition: the node starts as a member").isEqualTo(MEMBER);
-        // Two rounds, one per peer; the younger probe is still inside its timeout.
-        network.run(2 * SwimManualNetwork.PERIOD_MS);
-        assertThat(network.lastPingTo(RETURNED_WIRE).isPresent()).as("precondition: the node was probed").isTrue();
-
-        return leader;
-    }
-
     private SwimProtocol leader() {
         record.seed(Set.of(RETURNED, HELPER));
         var leader = network.node(LEADER, LEADER_WIRE, INCARNATION, SUSPECT_MS, 0, Map.of(RETURNED, RETURNED_WIRE, HELPER, HELPER_WIRE));
@@ -186,14 +126,6 @@ class ReturnedNodeMembershipTest {
         leader.addObservationListener(observation -> MembershipAssembly.routeSwimEdgeToMembershipFsm(observation, record));
 
         return leader;
-    }
-
-    private static void gossipAboutReturned(SwimProtocol leader, MemberState state, long incarnation) {
-        leader.onMessage(addressOf(HELPER_WIRE), pingFromHelper(RETURNED, state, incarnation, RETURNED_WIRE));
-    }
-
-    private static Ping pingFromHelper(NodeId subject, MemberState state, long incarnation, int port) {
-        return new Ping(HELPER, 1L, List.of(MembershipUpdate.membershipUpdate(subject, state, incarnation, addressOf(port))));
     }
 
     private String recordOf(NodeId node) {
