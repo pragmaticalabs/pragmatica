@@ -326,8 +326,7 @@ class ClusterTopologyManagerWorkerReconcileTest {
         ctm.reconcileWorkerTopology();
 
         assertThat(lifecycleManager.provisionedNodeIds()).as("released: the deficit is filled").hasSize(2);
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 2);
-        assertThat(warnings).containsExactly("auto-heal-scaling-held", "auto-heal-scaling-resumed");
+        assertWarningsStay("auto-heal-scaling-held", "auto-heal-scaling-resumed");
     }
 
     /// #3358: the hold of a worker surplus closes when the surplus is gone by the exit the warning names, an explicit drain of the node,
@@ -338,14 +337,12 @@ class ClusterTopologyManagerWorkerReconcileTest {
         lifecycleManager.preExisting(workerInstance("primary", "primary-worker-0"), workerInstance("primary", "primary-worker-1"));
         disableAutoHealAtConfigVersion(1L);
         ctm.activate();
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 1);
-        assertThat(warnings).as("control: the surplus is held").containsExactly("auto-heal-scaling-held");
+        assertWarningsStay("auto-heal-scaling-held");
 
         lifecycleManager.terminateNode(nodeId("primary-worker-1").unwrap()).await();
         ctm.reconcileWorkerTopology();
 
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 2);
-        assertThat(warnings).as("no surplus left, auto-heal still disabled: the hold closes").containsExactly("auto-heal-scaling-held", "auto-heal-scaling-resumed");
+        assertWarningsStay("auto-heal-scaling-held", "auto-heal-scaling-resumed");
         assertThat(lifecycleManager.terminatedNodeIds()).as("only the operator's drain terminated anything").containsExactly("primary-worker-1");
     }
 
@@ -357,14 +354,12 @@ class ClusterTopologyManagerWorkerReconcileTest {
         disableAutoHealAtConfigVersion(1L);
         ctm.activate();
         ctm.reconcileWorkerTopology();
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 1);
-        assertThat(warnings).as("control: the deficit is held").containsExactly("auto-heal-scaling-held");
+        assertWarningsStay("auto-heal-scaling-held");
 
         seedConfig(communityToml(1), entry("primary", "core", 3), entry("primary", "worker", 2));
         ctm.reconcileWorkerTopology();
 
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 2);
-        assertThat(warnings).containsExactly("auto-heal-scaling-held", "auto-heal-scaling-resumed");
+        assertWarningsStay("auto-heal-scaling-held", "auto-heal-scaling-resumed");
         assertThat(lifecycleManager.provisionedNodeIds()).as("the community path owns the role: nothing provisioned here").isEmpty();
     }
 
@@ -375,18 +370,16 @@ class ClusterTopologyManagerWorkerReconcileTest {
         seedTopology(entry("primary", "core", 3), entry("primary", "worker", 1));
         disableAutoHealAtConfigVersion(1L);
         ctm.activate();
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 1);
+        assertWarningsStay("auto-heal-scaling-held");
 
         lifecycleManager.preExisting(workerInstance("primary", "primary-worker-0"));
         ctm.reconcileWorkerTopology();
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 2);
-        assertThat(warnings).containsExactly("auto-heal-scaling-held", "auto-heal-scaling-resumed");
+        assertWarningsStay("auto-heal-scaling-held", "auto-heal-scaling-resumed");
 
         lifecycleManager.terminateNode(nodeId("primary-worker-0").unwrap()).await();
         ctm.reconcileWorkerTopology();
 
-        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).until(() -> warnings.size() == 3);
-        assertThat(warnings).containsExactly("auto-heal-scaling-held", "auto-heal-scaling-resumed", "auto-heal-scaling-held");
+        assertWarningsStay("auto-heal-scaling-held", "auto-heal-scaling-resumed", "auto-heal-scaling-held");
         assertThat(lifecycleManager.provisionedNodeIds()).as("held throughout: nothing was provisioned").isEmpty();
     }
 

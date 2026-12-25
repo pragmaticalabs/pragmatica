@@ -11,8 +11,10 @@ import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.testing.ControlledTime;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.lang.Option.option;
@@ -25,6 +27,9 @@ import static org.junit.jupiter.api.Assertions.fail;
 /// call is now bounded; these tests use a backend that stays silent on one operation at a time. The wait
 /// below is deliberately longer than the bound, so it fails only when the call is not bounded.
 class CacheBackendBoundTest {
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
+
     private static final Fn1<Object, ?> IDENTITY = Fn1.id();
 
     private enum Refused implements Cause {
@@ -102,7 +107,11 @@ class CacheBackendBoundTest {
         var backend = new ScriptedBackend();
 
         backend.silentGet = true;
-        assertThat(callOnce(backend, CacheStrategy.CACHE_ASIDE)).isEqualTo("result-k");
+        var call = intercepted(backend, CacheStrategy.CACHE_ASIDE).apply("k");
+        // The documented bound, written out: the constant itself must not move unnoticed.
+        time.never(call::isResolved, timeSpan(4_999).millis());
+        time.until(call::isResolved, timeSpan(1).millis());
+        assertThat(answered(call)).isEqualTo("result-k");
     }
 
     @Test
@@ -173,9 +182,11 @@ class CacheBackendBoundTest {
     }
 
     private static String callOnce(CacheBackend backend, CacheStrategy strategy) {
-        var intercepted = new CacheMethodInterceptor(backend, strategy, IDENTITY).intercept((String request) -> Promise.success("result-" + request));
+        return answered(intercepted(backend, strategy).apply("k"));
+    }
 
-        return answered(intercepted.apply("k"));
+    private static Fn1<Promise<String>, String> intercepted(CacheBackend backend, CacheStrategy strategy) {
+        return new CacheMethodInterceptor(backend, strategy, IDENTITY).intercept((String request) -> Promise.success("result-" + request));
     }
 
     private static String answered(Promise<String> call) {

@@ -23,7 +23,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// line asserted. The Maven goals have their own copy of this test in the plugin module.
 class JbctModeFixtureTest {
     private static final String USER_HOME_PROPERTY = "user.home";
-    private static final String ARCH_02 = "JBCT-ARCH-02";
+    private static final String IO_02 = "[JBCT-IO-02]";
     private static final String RET_03 = "JBCT-RET-03";
     /// A rule ID anywhere but in a structure-rule coverage line (`JBCT-TREE-01: judged 0 of 2 file(s)`, `JBCT-ANC-05: ...`): the
     /// coverage line is printed for every registered structure rule on every run, a skipped root's `0 of N`
@@ -150,10 +150,10 @@ class JbctModeFixtureTest {
         var root = module("biz", JbctMode.BUSINESS);
 
         assertThat(run(new LintCommand(), root.toString())).isEqualTo(1);
-        assertThat(text()).contains(ARCH_02, RET_03).contains("mode=business (from ", ") root=" + root(root), "; test-root rule: ");
+        assertThat(text()).contains(IO_02, RET_03).contains("mode=business (from ", ") root=" + root(root), "; test-root rule: ");
         assertThat(run(new CheckCommand(), root.toString())).isEqualTo(1);
         assertPrintedTheReceivedReport();
-        assertThat(text()).contains(ARCH_02, RET_03, price(root, "biz").toString())
+        assertThat(text()).contains(IO_02, RET_03, price(root, "biz").toString())
                           .contains("mode=business (from ", ") root=" + root(root), "; test-root rule: ");
     }
 
@@ -178,11 +178,11 @@ class JbctModeFixtureTest {
         var root = module("infra", JbctMode.INFRASTRUCTURE);
 
         assertThat(run(new LintCommand(), root.toString())).isEqualTo(1);
-        assertThat(text()).contains(RET_03).doesNotContain(ARCH_02)
+        assertThat(text()).contains(RET_03).doesNotContain(IO_02)
                           .contains("mode=infrastructure (from ", ") root=" + root(root), "; test-root rule: ").contains("structure checks off");
         assertThat(run(new CheckCommand(), root.toString())).isEqualTo(1);
         assertPrintedTheReceivedReport();
-        assertThat(text()).contains(RET_03, price(root, "infra").toString()).doesNotContain(ARCH_02)
+        assertThat(text()).contains(RET_03, price(root, "infra").toString()).doesNotContain(IO_02)
                           .contains("mode=infrastructure (from ", ") root=" + root(root), "; test-root rule: ").contains("structure checks off");
     }
 

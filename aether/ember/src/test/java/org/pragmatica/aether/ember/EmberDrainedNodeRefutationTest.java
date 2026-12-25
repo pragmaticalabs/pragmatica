@@ -51,6 +51,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// **How the refutation is produced.** One request is held in flight, so the drain lasts its whole grace period. A leaving core is cut from
 /// both others until both suspect it, then healed towards the follower alone. A gone core is suspected by the leader without help, because the
 /// leader drops its connection, so only the link between the two is cut. Either way, what the leader learns comes through the follower.
+///
+/// **What these tests do not show.** Both also pass without the relay line. No run reached the state where the line changes the
+/// outcome, the leader's SWIM holding the core FAULTY: the leader saw only SUSPECT or ALIVE. That case is not covered by a cluster
+/// test; the simulated SWIM rows of `ReturnedNodeMembershipTest` cover it.
 @PortBudget
 class EmberDrainedNodeRefutationTest {
     private static final int CORES = 3;
