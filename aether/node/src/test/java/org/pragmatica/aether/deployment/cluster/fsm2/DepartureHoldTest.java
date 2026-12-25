@@ -11,17 +11,24 @@ import java.util.stream.Stream;
 
 import org.pragmatica.aether.deployment.cluster.TerminationRetirement;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
+import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DirectiveReceiptKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.NodeDepartureKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.TopicPublisherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.TopicSubscriptionKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
+import org.pragmatica.aether.slice.kvstore.AetherValue.TopicPublisherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.TopicSubscriptionValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.TopicTier;
+import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
@@ -44,6 +51,10 @@ class DepartureHoldTest {
     private static final long PAST_THE_BOUND_MS = 6_000L;
     private static final long A_PASS_MS = 1_500L;
     private static final String COMMUNITY = "c1";
+
+    private static final ResourceAddress ORDERS_TOPIC = ResourceAddress.resourceAddress("org.example", "orders", "1.0.0").unwrap();
+
+    private static final MethodName ON_ORDER = MethodName.methodName("onOrder").unwrap();
 
     private static final Retry ONE_ATTEMPT = Retry.retry()
                                                   .attempts(1)
@@ -481,5 +492,51 @@ class DepartureHoldTest {
         // A change of the alive view requests no pass: the next one is the 30 s tick's.
         w.h.advanceBySeconds(30L);
         assertThat(w.present(observed)).as("swept once the worker is gone").isFalse();
+    }
+
+    // Red when: the sweep takes the topic rows of a live worker that has no directive and no record (its subscribers then get no message), or
+    // leaves a topic or slice row behind once the worker is out of the alive view.
+    @Test
+    void topicAndSliceRowsOfALiveWorkerWithoutADirective_stay_andBothGoOnceItIsNoLongerAlive() {
+        var worker = node("worker-9");
+        var gone = node("worker-8");
+        var observed = new SliceObservedKey(worker, ORDERS);
+        var w = MbWorld.worldWithSeedCores(Set.of(CORE_1),
+                                           CORE_1)
+                       .seams(seams -> seams.withCoreView(Option.some(Set.of(CORE_1)))
+                                            .withLocalAlive(Option.some(Set.of(CORE_1, worker))))
+                       .activate();
+
+        w.h.seed(observed, row(SliceObservedState.ACTIVE, 1L, gen(1L), process(9L)));
+        seedTopicRows(w, worker);
+        seedTopicRows(w, gone);
+        w.h.advanceBySeconds(6L);
+        assertThat(topicRowsPresent(w, gone)).as("control: the sweep ran").containsExactly(false, false);
+        assertThat(topicRowsPresent(w, worker)).as("the live worker's subscription and publisher rows stay")
+                  .containsExactly(true, true);
+        assertThat(w.present(observed)).as("and its slice row").isTrue();
+        w.refreshSeams(seams -> seams.withLocalAlive(Option.some(Set.of(CORE_1))));
+        // No leader change and no pass requested: the 30 s tick's pass removes them.
+        w.h.advanceBySeconds(30L);
+        assertThat(topicRowsPresent(w, worker)).as("the topic rows go once the worker is gone")
+                  .containsExactly(false, false);
+        assertThat(w.present(observed)).as("and the slice row").isFalse();
+    }
+
+    private static void seedTopicRows(MbWorld w, NodeId node) {
+        w.h.seed(subscriptionOf(node), TopicSubscriptionValue.topicSubscriptionValue(node, TopicTier.ANY));
+        w.h.seed(publisherOf(node), TopicPublisherValue.topicPublisherValue(node, TopicTier.EPHEMERAL));
+    }
+
+    private static List<Boolean> topicRowsPresent(MbWorld w, NodeId node) {
+        return List.of(w.present(subscriptionOf(node)), w.present(publisherOf(node)));
+    }
+
+    private static TopicSubscriptionKey subscriptionOf(NodeId node) {
+        return TopicSubscriptionKey.topicSubscriptionKey(ORDERS_TOPIC, ORDERS, ON_ORDER, node);
+    }
+
+    private static TopicPublisherKey publisherOf(NodeId node) {
+        return TopicPublisherKey.topicPublisherKey(ORDERS_TOPIC, ORDERS, node);
     }
 }
