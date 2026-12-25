@@ -162,7 +162,6 @@ public final class QuorumCollector<T> {
     @Contract
     public void onSuccess(T value, String source) {
         keep(value, source);
-
         var answered = successCount.incrementAndGet();
 
         if (answered >= quorum) {

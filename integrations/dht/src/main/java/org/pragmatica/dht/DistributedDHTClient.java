@@ -1316,7 +1316,8 @@ public final class DistributedDHTClient implements DHTClient {
     }
 
     private static Option<DHTMessage.KeyValue> keptEntry(QuorumCollector<Option<DHTMessage.KeyValue>> collector) {
-        return collector.kept().flatMap(entry -> entry);
+        return collector.kept()
+                        .flatMap(entry -> entry);
     }
 
     private static String hex(byte[] key) {
