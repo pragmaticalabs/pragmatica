@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-import org.pragmatica.json.JsonMapper;
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
@@ -30,7 +30,6 @@ import tools.jackson.databind.JsonNode;
 /// (the endpoint failed before its first answer) there is nothing to fail over to and the failure is returned as before.
 @SuppressWarnings({"JBCT-RET-01", "JBCT-RET-03", "JBCT-RET-04", "JBCT-UTIL-01", "JBCT-UTIL-02", "JBCT-SEQ-01"})
 final class UpgradeStatusPoll implements Supplier<Result<String>> {
-    private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
     private static final String CONNECTED = "CONNECTED";
 
     private final Supplier<Result<String>> status;
@@ -113,9 +112,10 @@ final class UpgradeStatusPoll implements Supplier<Result<String>> {
     /// The endpoints of the members with a live link, under `endpoint`'s scheme and port; the endpoint itself is left out. Package-private
     /// so a test drives the parse on a real topology body.
     static List<String> liveMemberEndpoints(String endpoint, String topologyJson) {
-        return MAPPER.readTree(topologyJson)
-                     .map(root -> membersOf(endpoint, root))
-                     .or(List.of());
+        return CliJson.mapper()
+                      .readTree(topologyJson)
+                      .map(root -> membersOf(endpoint, root))
+                      .or(List.of());
     }
 
     private static List<String> membersOf(String endpoint, JsonNode root) {
