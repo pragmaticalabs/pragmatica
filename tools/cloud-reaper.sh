@@ -101,7 +101,8 @@ EXIT CODES
          deletion (nothing deleted)
     2  — one or more deletions failed, or a listing failed after the deletions (orphans may remain)
 
-An API call succeeds only if curl exits 0 and the status is 2xx; a listing also has to contain its array.
+An API call succeeds only if curl exits 0 and the status is 2xx; a listing also has to contain its array
+and meta.pagination.
 EOF
 }
 
@@ -128,15 +129,20 @@ INCLUDE_UNLABELLED=false
 PROTECTED_CLUSTERS=("test-pg")
 ALLOW_PROTECTED=false
 
-# set_cluster <name> — refuses anything that is not a label value. An empty name (an unset variable
-# in a caller) would otherwise read as "no --cluster" and select the whole account; a comma would
-# add a second term to the selector. A label value starts and ends alphanumeric, so an option taken
-# as the name (`--cluster --destroy`) is refused too.
+# require_cluster_name <option> <name> — refuses anything that is not a label value. An empty name (an
+# unset variable in a caller) would otherwise read as "no --cluster" and select the whole account; a
+# comma would add a second term to the selector; a newline breaks the list of excluded names handed to
+# awk. A label value starts and ends alphanumeric, so an option taken as the name
+# (`--cluster --destroy`) is refused too.
+require_cluster_name() {
+    case "$2" in
+        ''|*[!A-Za-z0-9._-]*|[!A-Za-z0-9]*|*[!A-Za-z0-9]) log_err "$1: not a cluster name: '$2'"; exit 1 ;;
+    esac
+}
+
 set_cluster() {
     [ -z "$CLUSTER" ] || { log_err "--cluster given more than once"; exit 1; }
-    case "$1" in
-        ''|*[!A-Za-z0-9._-]*|[!A-Za-z0-9]*|*[!A-Za-z0-9]) log_err "--cluster: not a cluster name: '$1'"; exit 1 ;;
-    esac
+    require_cluster_name --cluster "$1"
     CLUSTER="$1"
 }
 
@@ -154,6 +160,7 @@ while [ $# -gt 0 ]; do
         --include-unlabelled) INCLUDE_UNLABELLED=true; shift ;;
         --exclude-cluster)
             [ $# -ge 2 ] || { log_err "--exclude-cluster requires a value"; exit 1; }
+            require_cluster_name --exclude-cluster "$2"
             PROTECTED_CLUSTERS+=("$2")
             shift 2
             ;;
@@ -260,17 +267,19 @@ list_resource() {
     local endpoint="$1" key="$2"
     local body sel enc_selector page rows raw="" filtered
     for sel in "${SELECTORS[@]}"; do
-        enc_selector=$(printf '%s' "$sel" | sed 's/=/%3D/g')
+        enc_selector=$(printf '%s' "$sel" | sed 's/=/%3D/g') || return 1
         page=1
         while [ -n "$page" ]; do
             if ! body=$(hcloud_get "/${endpoint}?label_selector=${enc_selector}&per_page=50&page=${page}"); then
                 return 1
             fi
-            # A 2xx answer without the listing is a failed listing, not an empty one. `-s` also rejects an
-            # empty body, which jq 1.6 would otherwise pass.
+            # A 2xx answer without the listing is a failed listing, not an empty one, and one without
+            # `meta.pagination` does not say whether it is the last page. `-s` also rejects an empty body,
+            # which jq 1.6 would otherwise pass.
             if ! printf '%s' "$body" | jq -es --arg key "$key" \
-                    'length == 1 and (.[0][$key] | type == "array")' >/dev/null 2>&1; then
-                log_err "GET /${endpoint}: the answer has no '${key}' array"
+                    'length == 1 and (.[0][$key] | type == "array") and (.[0].meta.pagination | type == "object")' \
+                    >/dev/null 2>&1; then
+                log_err "GET /${endpoint}: the answer is not one '${key}' array with meta.pagination"
                 return 1
             fi
             # Column 3 is the OWNING cluster: `aether-cluster`, or — for a partition-chaos firewall,
@@ -295,9 +304,9 @@ list_resource() {
     if [ -n "$CLUSTER" ]; then
         printf '%s' "$raw" | awk -F'\t' -v kind="$endpoint" '
             $1 != "" && $3 == "" && !seen[$1]++ { printf "%s\t%s\t%s\n", kind, $1, $2 }' \
-            >> "$UNLABELLED_FILE"
+            >> "$UNLABELLED_FILE" || return 1
         filtered=$(printf '%s' "$raw" | awk -F'\t' -v c="$CLUSTER" -v unlabelled="$INCLUDE_UNLABELLED" '
-            $1 != "" && ($3 "" == c "" || ($3 == "" && unlabelled == "true"))')
+            $1 != "" && ($3 "" == c "" || ($3 == "" && unlabelled == "true"))') || return 1
     else
         filtered="$raw"
     fi
@@ -314,7 +323,7 @@ list_resource() {
                     if ($3 == p[i]) { next }
                 }
                 print
-            }')
+            }') || return 1
     fi
 
     # Dedupe by id (col 1), strip trailing tab columns we no longer need.

@@ -7,8 +7,9 @@
 #
 # Fault mode: K_FAULT names how the calls whose "METHOD path" matches K_FAULT_ON fail (every call by default);
 # with K_FAULT_AFTER_DELETE=1 only calls made once a DELETE has been sent. `refused` is curl exit 7 with status
-# 000; `html`, `nokey` and `empty` are a 200 without the listing; `redirect` is the normal answer with status
-# 302; `aborted` is the normal answer and status with curl exit 18.
+# 000; `html`, `nokey` and `empty` are a 200 without the listing; `nopage` is an empty listing without
+# `meta.pagination`, `twodocs` two listings in one body, `badrow` a row that is no object; `redirect` is the
+# normal answer with status 302; `aborted` is the normal answer and status with curl exit 18.
 #
 # Account "two clusters and leftovers":
 #   server  1  aether-cluster=a, aether-node-id     server 2  aether-cluster=b, aether-node-id
@@ -51,6 +52,10 @@ case "$fault" in
     html)    printf '<html>maintenance</html>' > "$out"; printf 200; exit 0 ;;
     nokey)   printf '{"error":{"code":"unavailable"}}' > "$out"; printf 200; exit 0 ;;
     empty)   : > "$out"; printf 200; exit 0 ;;
+    nopage)  printf '{"%s":[]}' "$res" > "$out"; printf 200; exit 0 ;;
+    twodocs) for _ in 1 2; do printf '{"%s":[],"meta":{"pagination":{"next_page":null}}}' "$res"; done > "$out"
+             printf 200; exit 0 ;;
+    badrow)  printf '{"%s":[5],"meta":{"pagination":{"next_page":null}}}' "$res" > "$out"; printf 200; exit 0 ;;
 esac
 # answer <status> — the status and curl exit of a served request, as the fault mode alters them.
 answer() {
@@ -199,7 +204,7 @@ clear_fault() { unset K_FAULT K_FAULT_ON K_FAULT_AFTER_DELETE; }
 claimed_clean() { grep -qE 'is CLEAN|already clean' "${WORK}/out"; }
 LIST='^GET [a-z_]+\?'
 
-for mode in refused html nokey empty redirect aborted; do
+for mode in refused html nokey empty nopage twodocs badrow redirect aborted; do
     fault "$mode" "$LIST"
     reap "$TWO_CLUSTERS" "" --cluster a --destroy --force
     clear_fault
@@ -284,6 +289,39 @@ reap "$TWO_CLUSTERS" "" --destroy --force --exclude-cluster
 if is 1 "" && [ ! -s "${WORK}/calls" ] && said "--exclude-cluster requires a value"; then
     ok "R18 --exclude-cluster without a value is a usage error"
 else fail "R18 rc=${RC} deleted=${DELETED}; $(shown)"; fi
+
+# An excluded name obeys the --cluster rule: an option taken as the name, or a newline in it, is refused.
+for bad in "--destroy" $'x\ny' "" "a,b"; do
+    reap "$TWO_CLUSTERS" "" --cluster a --exclude-cluster "$bad" --destroy --force
+    if is 1 "" && [ ! -s "${WORK}/calls" ] && said "--exclude-cluster: not a cluster name"; then
+        ok "R19 --exclude-cluster '${bad//$'\n'/ }' is refused before any API call"
+    else fail "R19 '${bad//$'\n'/ }': rc=${RC} deleted=${DELETED}; $(shown)"; fi
+done
+
+# A filter that fails leaves an empty listing behind, which must not read as an empty account.
+# break_tool <tool> <text> — until mend_tool, calls of <tool> with <text> among the arguments exit 2.
+break_tool() {
+    export K_BROKEN="$2"
+    printf '#!/bin/bash\n[[ "$*" == *"$K_BROKEN"* ]] && exit 2\nexec %q "$@"\n' "$(command -v "$1")" > "${WORK}/bin/$1"
+    chmod +x "${WORK}/bin/$1"
+}
+mend_tool() { rm -f "${WORK}/bin/$1"; unset K_BROKEN; }
+
+while IFS='|' read -r tool text step; do
+    break_tool "$tool" "$text"
+    reap "$TWO_CLUSTERS" "" --cluster a --destroy --force
+    mend_tool "$tool"
+    if is 1 "" && ! claimed_clean; then ok "F10 a failing ${step}: exit 1, nothing deleted, never clean"
+    else fail "F10 ${step}: rc=${RC} deleted=${DELETED}; $(shown)"; fi
+done <<'STEPS'
+sed|s/=/%3D/g|selector encoding
+jq|@tsv|row extraction
+jq|next_page // empty|next-page read
+awk|kind=|unlabelled count
+awk|unlabelled=|ownership filter
+awk|prot=|protected filter
+awk|$2, $3|dedupe
+STEPS
 
 echo ""
 echo "  ----"
