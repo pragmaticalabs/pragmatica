@@ -604,7 +604,7 @@ public final class ProviderBasedConfigService implements ConfigService {
             case "fixed" -> fixedBackoffStrategy(fullKey);
             case "exponential" -> exponentialBackoffStrategy(fullKey);
             case "linear" -> linearBackoffStrategy(fullKey);
-            default -> ConfigError.typeMismatch(fullKey + ".type", "fixed|exponential|linear", kind).result();
+            default -> ConfigError.malformedText(fullKey + ".type", "fixed|exponential|linear", kind).result();
         };
     }
 
@@ -829,7 +829,7 @@ public final class ProviderBasedConfigService implements ConfigService {
     }
 
     private static ConfigError toTypeMismatch(String fullKey, Class<?> type, String value) {
-        return ConfigError.typeMismatch(fullKey, type.getSimpleName(), value);
+        return ConfigError.malformedText(fullKey, type.getSimpleName(), value);
     }
 
     static String toSnakeCase(String camelCase) {

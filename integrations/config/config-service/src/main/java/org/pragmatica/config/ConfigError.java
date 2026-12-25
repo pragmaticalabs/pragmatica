@@ -64,11 +64,11 @@ public sealed interface ConfigError extends Cause {
         }
 
         public static Result<ParseFailed> parseFailed(String section, String reason) {
-            return success(new ParseFailed(section, reason, none()));
+            return success(new ParseFailed(printedKey(section), reason, none()));
         }
 
         public static Result<ParseFailed> parseFailed(String section, Throwable cause) {
-            return success(new ParseFailed(section, cause.getMessage(), option(cause)));
+            return success(new ParseFailed(printedKey(section), cause.getMessage(), option(cause)));
         }
 
         @Override
@@ -104,6 +104,11 @@ public sealed interface ConfigError extends Cause {
 
     static TypeMismatch typeMismatch(String section, String expected, String actual) {
         return TypeMismatch.typeMismatch(section, expected, actual).unwrap();
+    }
+
+    /// A text that does not read as the expected type; the refusal gives its length, never the text.
+    static TypeMismatch malformedText(String section, String expected, String text) {
+        return typeMismatch(section, expected, "a text of " + text.length() + " characters");
     }
 
     /// Configuration file not found.
@@ -188,7 +193,9 @@ public sealed interface ConfigError extends Cause {
         public static Result<UnknownKey> unknownKey(String section,
                                                     List<String> keys,
                                                     Map<String, String> suggestions) {
-            return success(new UnknownKey(printedKey(section), keys, suggestions));
+            return success(new UnknownKey(printedKey(section),
+                                          keys.stream().map(key -> printedKey(section, key)).toList(),
+                                          suggestions));
         }
 
         @Override
