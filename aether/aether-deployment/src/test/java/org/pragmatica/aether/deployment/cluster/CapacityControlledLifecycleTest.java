@@ -1670,9 +1670,21 @@ class CapacityControlledLifecycleTest {
             assertThat(store.get(new AetherKey.CapacityReservationKey(new NodeId("ext" + binding))).isEmpty()).as("released, binding '%s'", binding).isTrue();
         }
 
-        assertThat(ledger().allocated()).isZero();
+        assertThat(ledger().allocated()).as("only the counted reservation returns a slot").isEqualTo(1);
         assertThat(lookups).hasValue(0);
         assertThat(byIdReads).isEmpty();
+    }
+
+    /// No ledger could count an [CapacityControlledLifecycle#UNCOUNTED_BINDING] reservation, so its release gives no slot back.
+    @Test
+    void operatorClear_ofAnUncountedExternalNode_leavesTheAllocatedCountUnchanged() {
+        initialize(1);
+        externalReservation("ext", CapacityControlledLifecycle.UNCOUNTED_BINDING);
+
+        lifecycle.releaseAfterOperatorClear(new NodeId("ext"), EAST).await().unwrap();
+
+        assertThat(store.get(new AetherKey.CapacityReservationKey(new NodeId("ext"))).isEmpty()).isTrue();
+        assertThat(ledger().allocated()).isEqualTo(1);
     }
 
     /// #2146 is about OBSERVED reservations: with any other one, or none, the clear has nothing to release and asks the provider nothing, so a provider that is
