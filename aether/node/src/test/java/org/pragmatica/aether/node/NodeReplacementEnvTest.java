@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -67,6 +68,7 @@ class NodeReplacementEnvTest {
     private static final org.pragmatica.aether.environment.SourceName DOCK = org.pragmatica.aether.environment.SourceName.sourceNameOrDefault("dock");
     private final ClusterTopologyManager ctm = mock(ClusterTopologyManager.class);
     private final AtomicBoolean oldDraining = new AtomicBoolean(false);
+    private final AtomicBoolean oldDrainSettled = new AtomicBoolean(true);
     private volatile long now = 1_000L;
     private volatile NodeReplacementWiring.DrainOutcome drainAnswer = NodeReplacementWiring.DrainOutcome.admitted();
     private NodeReplacementWiring.Wiring wiring;
@@ -121,6 +123,7 @@ class NodeReplacementEnvTest {
                                                 ctm,
                                                 node -> Promise.success(drainAnswer),
                                                 node -> oldDraining.get(),
+                                                node -> oldDrainSettled.get(),
                                                 Option::none,
                                                 node -> false,
                                                 Set::of,
@@ -146,6 +149,91 @@ class NodeReplacementEnvTest {
 
     private void record(NodeReplacementPhase phase, long deadline) {
         index.put(new AetherKey.NodeReplacementKey(OLD), new NodeReplacementValue(NEW, "core", phase, deadline, "dock", "", NodeReplacementValue.MODE_CTM, 0, "", 0L));
+    }
+
+    // ---- #4715: the old machine outlives its drain --------------------------------------------------------------------
+
+    /// A node whose drain was accepted reads Departing, so it is not alive, while the drain still runs.
+    private void acceptedDrainStillRunning(String role) {
+        oldDrainSettled.set(false);
+        index.put(new AetherKey.NodeReplacementKey(OLD), new NodeReplacementValue(NEW, role, NodeReplacementPhase.DRAINING_OLD, 999_999L, "dock", "", NodeReplacementValue.MODE_CTM, 0, "", 0L));
+        wiring.reconciler().reconcile().await();
+        states.put(OLD, "Departing");
+        oldDraining.set(true);
+        passes(3);
+    }
+
+    private void passes(int count) {
+        IntStream.range(0, count).forEach(_ -> wiring.reconciler().reconcile().await());
+    }
+
+    private void verifyNotDeleted() {
+        verify(ctm, never()).reapRetired(eq(OLD), any(), anyBoolean());
+    }
+
+    private void verifyDeleted() {
+        verify(ctm, atLeastOnce()).reapRetired(eq(OLD), any(), anyBoolean());
+    }
+
+    @Test
+    void aDrainingOldNode_isNotDeleted_beforeTheDrainBound() {
+        acceptedDrainStillRunning("core");
+        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        passes(2);
+
+        verifyNotDeleted();
+
+        now += 1;
+        passes(2);
+
+        verifyDeleted();
+    }
+
+    @Test
+    void aDrainingOldWorker_followsTheSameRule() {
+        acceptedDrainStillRunning("worker");
+        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        passes(2);
+
+        verifyNotDeleted();
+
+        now += 1;
+        passes(2);
+
+        verifyDeleted();
+    }
+
+    @Test
+    void anOldNodeThatReportedTheEndOfItsDrain_isDeletedAtOnce_alsoWhenTheReportIsGoneAfterwards() {
+        acceptedDrainStillRunning("core");
+        verifyNotDeleted();
+
+        oldDrainSettled.set(true);
+        passes(1);
+        oldDrainSettled.set(false);
+        passes(2);
+
+        verifyDeleted();
+    }
+
+    /// The bound is a leader's own memory: a new leader has not seen the acceptance, so it waits the whole bound again.
+    @Test
+    void aNewLeader_waitsTheWholeDrainBoundAgain() {
+        acceptedDrainStillRunning("core");
+        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        passes(1);
+
+        wiring = NodeReplacementWiring.wire(inputs(NodeReplacementPlanner.Timings.parse("60000,60000,60000,60000,0,60000,60000")));
+        passes(2);
+        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        passes(2);
+
+        verifyNotDeleted();
+
+        now += 1;
+        passes(2);
+
+        verifyDeleted();
     }
 
     // ---- N1: a drain under way is not a drain nobody asked for --------------------------------------------------------

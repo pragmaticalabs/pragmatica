@@ -34,6 +34,7 @@ import org.pragmatica.aether.deployment.cluster.NodeReplacementService;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementService.Refusal;
 import org.pragmatica.aether.deployment.cluster.ProvisionDisposition;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
+import org.pragmatica.aether.deployment.membership.ntt.DrainProcedure;
 import org.pragmatica.aether.config.cluster.NodeRole;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.ProvisionContext;
@@ -135,6 +136,7 @@ public final class NodeReplacementWiring {
                          ClusterTopologyManager ctm,
                          Function<NodeId, Promise<DrainOutcome>> drain,
                          Predicate<NodeId> draining,
+                         Predicate<NodeId> drainSettled,
                          Supplier<Option<ClusterName>> clusterName,
                          Predicate<NodeId> dhtHolds,
                          Supplier<Set<NodeId>> genesisVoters,
@@ -380,9 +382,19 @@ public final class NodeReplacementWiring {
                : SourceName.sourceName(record.source());
     }
 
+    /// How long after RETIRING_OLD the old node's drain counts as over without its report: the drain's own limit plus a margin
+    /// for the delivery of the DRAIN and the halt. [taste, marked: the 10 s margin is chosen, not measured]
+    static final long DRAIN_BOUND_MS = DrainProcedure.DEFAULT_DRAIN_TIMEOUT.millis() + 10_000;
+
+    private record Retirement(NodeId original, NodeId replacement) {}
+
     private static final class Env implements NodeReplacementReconciler.Environment {
         private final Inputs in;
         private final Set<NodeId> drainRequested = ConcurrentHashMap.newKeySet();
+        /// #4715: retirements whose old node reported the end of its drain, and when this leader first saw each RETIRING_OLD record.
+        /// Both are this leader's own: a new leader learns the report again or waits the full bound.
+        private final Set<Retirement> drainSettled = ConcurrentHashMap.newKeySet();
+        private final Map<Retirement, Long> retiringSince = new ConcurrentHashMap<>();
         private final Map<NodeId, String> drainBlocked = new ConcurrentHashMap<>();
         private final Map<NodeId, String> drainRefused = new ConcurrentHashMap<>();
         // Nodes whose provider instance a listing after the terminate showed gone, why the last attempt on a node did not, and
@@ -466,7 +478,26 @@ public final class NodeReplacementWiring {
                                    reaped.contains(original),
                                    reapFailure.getOrDefault(original,
                                                             reapFailure.getOrDefault(record.replacement(), "")),
-                                   inventoryBlocker(in.kvStore()).or(provisionWait.getOrDefault(record.replacement(), "")));
+                                   inventoryBlocker(in.kvStore()).or(provisionWait.getOrDefault(record.replacement(), "")),
+                                   drainEnded(new Retirement(original, record.replacement()), record.phase()));
+        }
+
+        /// #4715: the old machine may be deleted once its drain is over. Proof is the node's own `SETTLED` report; without it,
+        /// the drain's time limit plus a margin since RETIRING_OLD was first seen, which is after the drain was accepted.
+        /// A `Departing` or `Dead` member is no proof: the departure timeout is shorter than the drain.
+        private boolean drainEnded(Retirement retirement, NodeReplacementPhase phase) {
+            if (in.drainSettled().test(retirement.original())) {
+                drainSettled.add(retirement);
+            }
+
+            if (phase != NodeReplacementPhase.RETIRING_OLD) {
+                return false;
+            }
+
+            var now = in.clock().getAsLong();
+            var since = retiringSince.computeIfAbsent(retirement, _ -> now);
+
+            return drainSettled.contains(retirement) || now - since >= DRAIN_BOUND_MS;
         }
 
         /// A node that is up under an id whose reap was confirmed is a new incarnation of the id (ruling e9959fa6d(2)): the confirmation described the

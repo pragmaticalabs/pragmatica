@@ -60,6 +60,7 @@ class NodeReplacementReconcilerTest {
         boolean decommissioned;
         boolean handoffSettled = true;
         boolean oldInstanceGone;
+        boolean drainEnded = true;
         String reapFailure = "";
         EffectResult retireResult = new EffectResult.Done();
         EffectResult terminateResult = new EffectResult.Done();
@@ -135,7 +136,8 @@ class NodeReplacementReconcilerTest {
                                    drainRefusal,
                                    oldInstanceGone,
                                    reapFailure,
-                                   "");
+                                   "",
+                                   drainEnded);
         }
 
         @Override
@@ -486,6 +488,46 @@ class NodeReplacementReconcilerTest {
 
         assertThat(model.records.get(OLD).phase()).isEqualTo(NodeReplacementPhase.DONE);
         assertThat(model.announcements).anyMatch(text -> text.equals("DRAINING_OLD"));
+    }
+
+    /// #4715: an accepted drain makes the old node read not alive while it still runs; the machine stays until the drain ended.
+    @Test
+    void oldMachineIsNotRetired_whileItsDrainHasNotEnded() {
+        var model = new Model();
+
+        model.begin(NodeReplacementPhase.RETIRING_OLD);
+        model.newKnown = true;
+        model.newAlive = true;
+        model.newVoter = true;
+        model.oldVoter = false;
+        model.oldAlive = false;
+        model.drain = DrainState.IN_PROGRESS;
+        model.drainEnded = false;
+        driver(model).reconcile().await();
+        driver(model).reconcile().await();
+
+        assertThat(model.effects).doesNotContain("RETIRE_OLD");
+
+        model.drainEnded = true;
+        runToTerminal(model, driver(model));
+
+        assertThat(model.effects).contains("RETIRE_OLD");
+    }
+
+    /// #4715: a leader that sees the old node up with no drain under way asks for the drain again instead of retiring it.
+    @Test
+    void anUndrainedOldNodeThatIsStillUp_isAskedToDrain_notRetired() {
+        var model = new Model();
+
+        model.begin(NodeReplacementPhase.RETIRING_OLD);
+        model.newKnown = true;
+        model.newAlive = true;
+        model.newVoter = true;
+        model.oldVoter = false;
+        model.drainEnded = false;
+        driver(model).reconcile().await();
+
+        assertThat(model.effects).contains("DRAIN_OLD").doesNotContain("RETIRE_OLD");
     }
 
     /// Addition 1: a dead old node is never drained. At EVERY phase the old node may be dead; whatever the phase, the

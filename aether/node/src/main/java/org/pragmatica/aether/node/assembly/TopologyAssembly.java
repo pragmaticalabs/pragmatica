@@ -53,6 +53,7 @@ import org.pragmatica.aether.environment.ProvisionContext;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
 import org.pragmatica.aether.metrics.ClusterSyncScheduler;
+import org.pragmatica.aether.metrics.NodeReportedState;
 import org.pragmatica.aether.node.AdvertisedVersion;
 import org.pragmatica.aether.node.AetherNode.VoterBootstrapError;
 import org.pragmatica.aether.node.AetherNodeConfig;
@@ -698,6 +699,9 @@ public sealed interface TopologyAssembly {
                                                                                             id -> managementServerRef.get()
                                                                                                                      .map(server -> server.replacementDrainUnderWay(id))
                                                                                                                      .or(false),
+                                                                                            id -> in.metricsCollector()
+                                                                                                    .reportedStates()
+                                                                                                    .get(id) == NodeReportedState.SETTLED,
                                                                                             in.clusterNameSupplier(),
                                                                                             id -> dhtNode.ring()
                                                                                                          .nodes()

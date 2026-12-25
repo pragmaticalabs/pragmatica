@@ -69,7 +69,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 ///     halt regardless.
 public final class DrainProcedure {
     private static final Logger log = LoggerFactory.getLogger(DrainProcedure.class);
-    private static final TimeSpan DEFAULT_DRAIN_TIMEOUT = timeSpan(30).seconds();
+    /// The longest a production drain runs before it forces the exit.
+    public static final TimeSpan DEFAULT_DRAIN_TIMEOUT = timeSpan(30).seconds();
     /// One instance, because [#coreAbsenceEndNanos] is compared and set by reference.
     private static final Option<Long> NO_CORE_ABSENCE = Option.none();
     /// The default hold answer: today's quiesced exit, until a source is bound.

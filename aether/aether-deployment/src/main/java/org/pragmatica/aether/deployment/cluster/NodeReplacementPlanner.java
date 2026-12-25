@@ -75,7 +75,8 @@ public final class NodeReplacementPlanner {
                               String drainRefusal,
                               boolean oldInstanceGone,
                               String reapFailure,
-                              String provisionBlocker) {}
+                              String provisionBlocker,
+                              boolean oldDrainEnded) {}
 
     /// Phase budgets. Every phase is bounded, so every replacement ends in a terminal phase.
     public record Timings(long provisioningMs,
@@ -437,6 +438,13 @@ public final class NodeReplacementPlanner {
                                             o.now(),
                                             "old node retired but its instance is not confirmed terminated at the provider (" + unconfirmed(o)
                                            + "); terminate it, then settle keep-new"));
+        }
+
+        if (!o.oldDrainEnded()) {
+            // #4715: the old node may still be draining. A leader that does not see the drain under way asks for it again.
+            return o.oldAlive() && o.oldDrain() == DrainState.NOT_REQUESTED
+                   ? Plan.act(Effect.DRAIN_OLD)
+                   : Plan.hold();
         }
 
         return Plan.act(Effect.RETIRE_OLD);

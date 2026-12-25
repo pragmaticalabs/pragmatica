@@ -127,7 +127,7 @@ class ReconcilerSingleFlightGateProbeTest {
     }
 
     private static Observation notYetJoined() {
-        return new Observation(1_000, true, false, false, false, true, false, true, true, "2.0.0", DrainState.NOT_REQUESTED, "", false, true, "", false, "", "");
+        return new Observation(1_000, true, false, false, false, true, false, true, true, "2.0.0", DrainState.NOT_REQUESTED, "", false, true, "", false, "", "", true);
     }
 
     private static final NodeId CORE_1 = new NodeId("core-1");
