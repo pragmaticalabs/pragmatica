@@ -362,6 +362,22 @@ impl.interface=org.example.order.OrderService
 | `dependency.N.version` | Version |
 | `dependency.N.external` | `true` if external dependency |
 
+### Message Properties
+
+Written for each binding `P`: `publish.topic.N`, `stream.publisher.N`, `stream.access.N`, and `reactive.N` of a topic
+subscriber or stream consumer.
+
+| Property | Description |
+|----------|-------------|
+| `P.config` | Config section of the topic or stream |
+| `P.messageType` | Message type of a topic, if the binding names one |
+| `P.eventType` | Event type of a stream, if the binding names one |
+| `P.format.fingerprint` | Hash of the written format of the message type and of every type reachable from it |
+| `P.format.lines` | The named lines the fingerprint is made from, separated by line breaks |
+
+A component whose content the build cannot see is a build warning that names the topic or stream, the path and the reason:
+a change in it does not change the fingerprint.
+
 ## Blueprint Format
 
 `blueprint.toml` format for Aether deployment:
