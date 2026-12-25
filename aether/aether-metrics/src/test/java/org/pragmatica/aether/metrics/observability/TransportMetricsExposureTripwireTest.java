@@ -7,7 +7,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.net.quic.QuicTransportMetrics;
 
@@ -16,12 +15,8 @@ import io.micrometer.core.instrument.Meter;
 import static org.assertj.core.api.Assertions.assertThat;
 
 
-/// Tripwire pair for D-05 (cluster T assessment, rc4 `7c786db0d3`): `QuicTransportMetrics.snapshot()` produces 24 keys
-/// and `QuicClusterNetwork.transportMetrics()` adds `boot_token_refusals_total`, but
-/// `ObservabilityRegistry.registerTransportMetrics` registers 11 of them on the Prometheus surface. The other 14 (among
-/// them `quic_unknown_type_tag_drops_total`, the version-skew signal, and `quic_drop_to_unknown_peer_total`, which the
-/// code comments say hid defects for months) are reachable only through the JSON endpoint, so a Prometheus alert cannot
-/// see them.
+/// D-05: every counter of `QuicTransportMetrics.snapshot()`, and the `boot_token_refusals_total` that
+/// `QuicClusterNetwork.transportMetrics()` adds, is registered on the Prometheus surface, so an alert can see it.
 ///
 /// Level: the registry class itself. The produced key set is read from the real `QuicTransportMetrics`, so a counter
 /// added later without a registration turns the real assertion red rather than going unnoticed.
@@ -29,9 +24,11 @@ class TransportMetricsExposureTripwireTest {
     /// Added by `QuicClusterNetwork.transportMetrics()` on top of the snapshot (terminal-removal admissions refused).
     private static final String BOOT_TOKEN_REFUSALS = "boot_token_refusals_total";
 
+    /// One name per counter family: the lane and site suffix of a #3154 key is a tag on the Prometheus side.
     private static Set<String> producedKeys() {
-        var keys = new TreeSet<>(QuicTransportMetrics.quicTransportMetrics().snapshot().keySet());
+        var keys = new TreeSet<String>();
 
+        QuicTransportMetrics.quicTransportMetrics().snapshot().keySet().forEach(key -> keys.add(key.split("\\.")[0]));
         keys.add(BOOT_TOKEN_REFUSALS);
 
         return keys;
@@ -64,29 +61,22 @@ class TransportMetricsExposureTripwireTest {
     }
 
     @Test
-    void registerTransportMetrics_exposesOnlyElevenOfTheProducedCounters() {
-        assertThat(producedKeys()).as("control: the transport produces 29 snapshot keys (24 plus the three #1535 inbound-refusal counters plus the two #2030 loser-drain counters) plus the boot-token refusals counter").hasSize(30);
-        assertThat(exposedKeys()).as("TRIPWIRE D-05: exactly these 11 transport counters reach Prometheus; a counter was "
-                                     + "registered or removed. Delete this tripwire and enable "
-                                     + "registerTransportMetrics_exposesEveryProducedCounter.")
-                                 .containsExactlyInAnyOrder("quic_active_connections",
-                                                            "quic_handshake_total",
-                                                            "quic_handshake_failures_total",
-                                                            "quic_dial_failures_total",
-                                                            "quic_dial_abandoned_total",
-                                                            "quic_messages_sent_total",
-                                                            "quic_messages_received_total",
-                                                            "quic_bytes_sent_total",
-                                                            "quic_bytes_received_total",
-                                                            "quic_write_failures_total",
-                                                            "quic_backpressure_drops_total");
-        assertThat(unexposedKeys()).as("the 19 counters missing from Prometheus (14 plus the three #1535 inbound-refusal counters plus the two #2030 loser-drain counters)").hasSize(19);
+    void registerTransportMetrics_exposesEveryProducedCounter() {
+        assertThat(producedKeys()).as("control: the transport produces counters").contains("quic_messages_sent_total", BOOT_TOKEN_REFUSALS);
+        assertThat(unexposedKeys()).as("transport counters not registered on the Prometheus surface").isEmpty();
     }
 
-    @Disabled("D-05: enable when every transport counter (QuicTransportMetrics.snapshot() plus boot_token_refusals_total) is "
-              + "registered on the Prometheus surface. Today red: 14 of 25 are not.")
+    /// #2030: the two ends of a dual-dial loser's drain, each under its own name.
     @Test
-    void registerTransportMetrics_exposesEveryProducedCounter() {
-        assertThat(unexposedKeys()).as("transport counters not registered on the Prometheus surface").isEmpty();
+    void scrape_carriesBothLoserDrainEnds_underTheirOwnNames() {
+        var metrics = QuicTransportMetrics.quicTransportMetrics();
+        var registry = ObservabilityRegistry.prometheus();
+
+        registry.registerTransportMetrics(metrics::snapshot);
+        metrics.onLoserDrainEnded(true);
+        metrics.onLoserDrainEnded(false);
+        metrics.onLoserDrainEnded(false);
+
+        assertThat(registry.scrape().lines()).contains("quic_loser_drains_flushed 1.0", "quic_loser_drains_bound_hit 2.0");
     }
 }

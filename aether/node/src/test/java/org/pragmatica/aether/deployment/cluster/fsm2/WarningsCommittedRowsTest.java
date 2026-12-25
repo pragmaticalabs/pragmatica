@@ -233,6 +233,21 @@ class WarningsCommittedRowsTest {
         assertThat(m.openText.get(KEY).isEmpty()).as("an ignored row sets no open text").isTrue();
     }
 
+    /// #4049: the closed evidence of a removed subject stays (`fresh`): an earlier self's late open row is ignored, and the subject coming back
+    /// opens its warning as before. Red when the evidence goes with the subject.
+    @Test
+    void raise_afterAnIgnoredLateRow_opensTheKeyAgain() {
+        var m = model();
+
+        opener(m, "first");
+        recovery(m, "removed");
+        Warnings.onPut(m, ctx(), KEY, earlierSelfs(true, "late"));
+        assertThat(held(m)).as("the late row is ignored").isFalse();
+        opener(m, "again");
+        assertThat(held(m)).as("published again").isTrue();
+        assertThat(m.openText.get(KEY)).isEqualTo(Option.some("again"));
+    }
+
     // -- item 1 table, row 4: no evidence, any row: the row's state ---------------------------------------------------------------------------
     /// Row 4: with no evidence each row sets the state, a later row replacing an earlier one, both writers. Red when a closed row does
     /// not close a key an earlier row opened.
