@@ -2286,7 +2286,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                  workerReservations(entry, source),
                                                  liveness.countedMembers().get(),
                                                  liveness.trackedMembers().get(),
-                                                 this::hasActivationDirective,
+                                                 WorkerJoinWatch.joinedBefore(hierarchyWriter.get().read()),
                                                  ownedElsewhere);
     }
 
@@ -2314,14 +2314,6 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                        .apply(node)
                        .filter(role::equalsIgnoreCase)
                        .isPresent();
-    }
-
-    /// Only a node that joined is ever given a directive, and it outlives a leader change, so a joined worker is never taken for one that never did.
-    private boolean hasActivationDirective(NodeId node) {
-        return hierarchyWriter.get()
-                              .read()
-                              .apply(new AetherKey.ActivationDirectiveKey(node))
-                              .isPresent();
     }
 
     private Option<SourceProfile> sourceProfile(SourceName source) {

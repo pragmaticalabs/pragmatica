@@ -10,8 +10,12 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
+import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.CapacityReservationPhase;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Contract;
@@ -179,6 +183,13 @@ final class WorkerJoinWatch {
 
     static WorkerJoinWatch workerJoinWatch() {
         return new WorkerJoinWatch();
+    }
+
+    /// Only a node that joined is ever given a directive, and it outlives a leader change, so a joined worker is never taken for one that never did.
+    /// `read` is the reader of the committed state.
+    static Predicate<NodeId> joinedBefore(Function<AetherKey, Option<AetherValue>> read) {
+        return node -> read.apply(new ActivationDirectiveKey(node))
+                           .isPresent();
     }
 
     synchronized Unit reset() {
