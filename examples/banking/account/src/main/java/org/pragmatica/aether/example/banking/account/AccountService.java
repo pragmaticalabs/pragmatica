@@ -15,6 +15,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.parse.Text;
 
 
 /// Account management service.
@@ -226,7 +227,7 @@ public interface AccountService {
         }
 
         private static Result<AccountStatus> accountStatus(String raw) {
-            return Result.lift(_ -> new AccountError.UnknownAccountStatus(raw), () -> AccountStatus.valueOf(raw));
+            return Text.parseEnum(AccountStatus.class, raw).mapError(_ -> new AccountError.UnknownAccountStatus(raw));
         }
     }
 }

@@ -1,4 +1,4 @@
-package conduit.adapter.password;
+package conduit.io.password;
 
 import java.security.SecureRandom;
 
