@@ -7,7 +7,6 @@ import java.util.stream.Stream;
 
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
-import org.pragmatica.aether.resource.db.RowDecodeError;
 import org.pragmatica.lang.Cause;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -41,8 +40,7 @@ class CauseClientMessageDerivationTest {
         var inner = Hiding.hiding();
 
         return stream(Stream.of(named("CreationFailed", ResourceProvisioningError.CreationFailed.creationFailed(String.class, "section", inner)),
-                                named("ConfigLoadFailed", ResourceProvisioningError.ConfigLoadFailed.configLoadFailed("section", inner)),
-                                named("RowDecode", new RowDecodeError.RowDecode("column", inner))),
+                                named("ConfigLoadFailed", ResourceProvisioningError.ConfigLoadFailed.configLoadFailed("section", inner))),
                       CauseClientMessageDerivationTest::assertHidesMarker);
     }
 

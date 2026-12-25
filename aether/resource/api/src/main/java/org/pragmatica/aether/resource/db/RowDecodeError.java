@@ -5,11 +5,13 @@ package org.pragmatica.aether.resource.db;
 
 import java.util.List;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.utils.Causes.CompositeCause;
 
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Result.success;
@@ -27,18 +29,27 @@ import static org.pragmatica.lang.Result.success;
 /// A composite value object is read from one column per part and only ever built by its `lift`, from all its parts.
 /// A strict composite is wrapped with [#guard(String, Result)] under the name of its field; an `Option` composite is
 /// read with [#optionalComposite(String, List, Supplier)], where a partly NULL composite is a [PartialComposite].
+///
+/// A row which cannot be decoded is the server's fault: a client is always answered with a fixed text. The underlying
+/// cause may quote the stored value, so `message()` names it by type only. It stays available as [RowDecode#cause()].
 public sealed interface RowDecodeError extends Cause {
+    @Override
+    default String clientMessage() {
+        return "Database query failed";
+    }
+
     /// A row value in `column` failed to decode; `cause` is the underlying validation or
     /// row-access failure.
     record RowDecode(String column, Cause cause) implements RowDecodeError {
         @Override
         public String message() {
-            return "Failed to decode column '" + column + "': " + cause.message();
+            return "Failed to decode column '" + column + "': " + withoutText(cause);
         }
 
+        /// The generated record form would print `cause`, text and all.
         @Override
-        public String clientMessage() {
-            return "Failed to decode column '" + column + "': " + cause.clientMessage();
+        public String toString() {
+            return message();
         }
     }
 
@@ -53,11 +64,6 @@ public sealed interface RowDecodeError extends Cause {
         public String message() {
             return "Composite '" + field + "' is partly NULL: no value in column(s) " + String.join(", ", columns);
         }
-
-        @Override
-        public String clientMessage() {
-            return message();
-        }
     }
 
     /// Whether one column of an `Option` composite holds a value. A `required` column belongs to a part which is not
@@ -70,6 +76,15 @@ public sealed interface RowDecodeError extends Cause {
         private boolean missing() {
             return required && !present;
         }
+    }
+
+    /// Names a decode cause by type, never by its text. A decode failure inside it keeps its column name.
+    private static String withoutText(Cause cause) {
+        return switch (cause) {
+            case RowDecodeError decode -> decode.message();
+            case CompositeCause composite -> composite.stream().map(RowDecodeError::withoutText).collect(Collectors.joining("; "));
+            default -> cause.getClass().getSimpleName();
+        };
     }
 
     /// Wraps a decode so any failure carries the name of the column, or of the composite field, as a typed cause.
