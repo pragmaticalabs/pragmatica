@@ -1314,6 +1314,19 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
     }
 
     @Override
+    public Option<RecordedInstance> recordedInstance(NodeId node) {
+        return records().reservation(node)
+                      .filter(value -> value.phase() == CapacityReservationPhase.OBSERVED)
+                      .flatMap(CapacityControlledLifecycle::recordedIn);
+    }
+
+    private static Option<RecordedInstance> recordedIn(CapacityReservationValue reservation) {
+        return reservation.instanceId()
+                          .map(id -> RecordedInstance.recordedInstance(id,
+                                                                       reservation.sourceBinding()));
+    }
+
+    @Override
     public Promise<Unit> releaseAfterOperatorClear(NodeId node, SourceName source) {
         return leader().isEmpty()
                ? Promise.unitPromise()
