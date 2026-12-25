@@ -29,6 +29,7 @@ import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
 
+import static org.mockito.Mockito.mock;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// Membership Wave 1, lane L2, through the real `KVStore` applier.
@@ -138,7 +139,7 @@ class NodeRecordKeyFenceTest {
         var observed = SliceObservedKey.sliceObservedKey(NODE, ARTIFACT);
 
         apply(new KVCommand.Put<>(lease, NodeLeaseValue.nodeLeaseValue(1)));
-        apply(new KVCommand.Put<>(observed, "observed (a value that is not HolderBound)"));
+        apply(new KVCommand.Put<>(observed, mock(AetherValue.SliceObservedValue.class)));
 
         assertThat(stored(NodeRecordKey.nodeRecordKey(NODE))).as("precondition: no node record is committed").isFalse();
         assertThat(stored(lease)).as("INERT: the lease put is applied").isTrue();
