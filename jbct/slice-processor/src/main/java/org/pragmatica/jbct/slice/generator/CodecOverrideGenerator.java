@@ -400,10 +400,14 @@ final class CodecOverrideGenerator {
     private void collectClosure(SliceModel model, Map<String, List<ProxyMethodInfo>> proxyMethodsCache, Walk walk) {
         model.methods().forEach(method -> followMethod(method, walk));
         model.streamSubscriptionMethods().forEach(method -> followStreamEvent(method, walk));
+        for (var resource : model.factoryResources()) {
+            if (!resource.isConfigurationSection()) {
+                followResourceArguments(resource, walk);
+            }
+        }
+
         for (var dep : model.dependencies()) {
-            if (dep.isResource() && !dep.isConfigurationSection()) {
-                followResourceArguments(dep, walk);
-            } else if (proxyMethodsCache.containsKey(dep.interfaceQualifiedName())) {
+            if (!dep.isResource() && proxyMethodsCache.containsKey(dep.interfaceQualifiedName())) {
                 followProxiedMethods(dep,
                                      proxyMethodsCache.get(dep.interfaceQualifiedName()),
                                      walk);
@@ -751,8 +755,8 @@ final class CodecOverrideGenerator {
                                                          Set<TypeRef> seen,
                                                          List<CodecTypeEntry> entries,
                                                          List<TypeRef> requiredTypes) {
-        for (var dep : model.dependencies()) {
-            if (dep.isResource() && !dep.isConfigurationSection()) {
+        for (var dep : model.factoryResources()) {
+            if (!dep.isConfigurationSection()) {
                 collectTypeArguments(dep.interfaceType(), seen, entries, requiredTypes);
             }
         }
@@ -870,7 +874,7 @@ final class CodecOverrideGenerator {
                                                      Set<TypeRef> seen,
                                                      List<CodecTypeEntry> entries,
                                                      List<TypeRef> requiredTypes) {
-        for (var dep : model.dependencies()) {
+        for (var dep : model.factoryResources()) {
             if (dep.isPublisher()) {
                 dep.publisherMessageType()
                    .onPresent(msgType -> addCodecEntryByName(TypeRef.of(msgType),
@@ -886,7 +890,7 @@ final class CodecOverrideGenerator {
                                                 List<CodecTypeEntry> entries,
                                                 List<TypeRef> requiredTypes) {
         // From StreamPublisher<T> and StreamAccess<T> dependencies
-        for (var dep : model.dependencies()) {
+        for (var dep : model.factoryResources()) {
             if (dep.isStreamResource()) {
                 dep.streamEventType()
                    .onPresent(eventType -> addCodecEntryByName(TypeRef.of(eventType),

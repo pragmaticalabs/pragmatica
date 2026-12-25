@@ -28,6 +28,18 @@ class ManifestProvisionedResourceTest {
     private static final JavaFileObject LEDGER_SQL = qualifier("LedgerSql", "Db.class", "database.ledger");
 
     private static final JavaFileObject STORE = step("Store", "@Sql Db db");
+    private static final JavaFileObject PLACED = source("sample.Placed", "public record Placed(String id) {}");
+    private static final JavaFileObject TICKED = source("sample.Ticked", "public record Ticked(String id) {}");
+    private static final JavaFileObject EVENTS = qualifier("Events", "org.pragmatica.aether.slice.Publisher.class", "events");
+    private static final JavaFileObject TICKS = qualifier("Ticks", "org.pragmatica.aether.slice.StreamAccess.class", "ticks");
+    private static final JavaFileObject FEED = qualifier("Feed", "org.pragmatica.aether.slice.StreamPublisher.class", "feed");
+    private static final JavaFileObject TOPICS = source("sample.Topics",
+                                                        """
+        import org.pragmatica.aether.slice.topic.Topic;
+        public interface Topics {
+            Topic<Placed> ORDER_EVENTS = Topic.topic("order-events", Placed.class);
+        }
+        """);
 
     @Test
     void manifest_listsResource_declaredOnlyOnStepFactory() throws IOException {
@@ -62,11 +74,11 @@ class ManifestProvisionedResourceTest {
     void manifest_listsPublisherAndStream_declaredOnStepFactory() throws IOException {
         var manifest = manifest(slice("Promise<String> place(String orderId);",
                                       "static Orders orders(Store store) { return store::find; }"),
-                                source("sample.Placed", "public record Placed(String id) {}"),
-                                source("sample.Ticked", "public record Ticked(String id) {}"),
-                                qualifier("Events", "org.pragmatica.aether.slice.Publisher.class", "events"),
-                                qualifier("Ticks", "org.pragmatica.aether.slice.StreamAccess.class", "ticks"),
-                                qualifier("Feed", "org.pragmatica.aether.slice.StreamPublisher.class", "feed"),
+                                PLACED,
+                                TICKED,
+                                EVENTS,
+                                TICKS,
+                                FEED,
                                 step("Store",
                                      "@Events org.pragmatica.aether.slice.Publisher<Placed> events, "
                                     + "@Ticks org.pragmatica.aether.slice.StreamAccess<Ticked> ticks, "
@@ -101,13 +113,151 @@ class ManifestProvisionedResourceTest {
         assertThat(manifest.getProperty("resource.0.config")).isEqualTo("retry.orders");
     }
 
+    @Test
+    void manifest_listsEveryResourceKind_declaredOnSliceFactory() throws IOException {
+        var manifest = manifest(slice("Promise<String> place(String orderId);",
+                                      "static Orders orders(@Sql Db db, "
+                                     + "@Events org.pragmatica.aether.slice.Publisher<Placed> events, "
+                                     + "@Ticks org.pragmatica.aether.slice.StreamAccess<Ticked> ticks, "
+                                     + "@Feed org.pragmatica.aether.slice.StreamPublisher<Ticked> feed) { return null; }"),
+                                DB,
+                                SQL,
+                                PLACED,
+                                TICKED,
+                                EVENTS,
+                                TICKS,
+                                FEED);
+
+        assertThat(manifest.getProperty("resource.0.config")).isEqualTo("database");
+        assertThat(manifest.getProperty("publish.topic.0.config")).isEqualTo("events");
+        assertThat(manifest.getProperty("stream.access.0.config")).isEqualTo("ticks");
+        assertThat(manifest.getProperty("stream.publisher.0.config")).isEqualTo("feed");
+    }
+
+    @Test
+    void manifest_listsBothResourceTypes_sharingOneSection() throws IOException {
+        var manifest = manifest(slice("Promise<String> place(String orderId);",
+                                      "static Orders orders(@Sql Db db, @Cached Cache cache) { return null; }"),
+                                DB,
+                                SQL,
+                                source("sample.Cache", "public interface Cache {}"),
+                                qualifier("Cached", "Cache.class", "database"));
+
+        assertThat(manifest.getProperty("resources.count")).isEqualTo("2");
+        assertThat(List.of(manifest.getProperty("resource.0.type"), manifest.getProperty("resource.1.type")))
+            .containsExactly("Db", "Cache");
+    }
+
+    @Test
+    void stepFactoryPublisher_onTopicConstant_isProvisionedAndListedByTopicName() throws IOException {
+        var compilation = compile(slice("Promise<String> place(String orderId);",
+                                        "static Orders orders(Store store) { return store::find; }"),
+                                  PLACED,
+                                  TOPICS,
+                                  qualifier("OrderEvents", "org.pragmatica.aether.slice.Publisher.class", "ORDER_EVENTS"),
+                                  step("Store", "@OrderEvents org.pragmatica.aether.slice.Publisher<Placed> events"));
+
+        CompilationSubject.assertThat(compilation).succeeded();
+        var manifest = manifest(compilation);
+
+        assertThat(manifest.getProperty("publish.topics.count")).isEqualTo("1");
+        assertThat(manifest.getProperty("publish.topic.0.config")).isEqualTo("order-events");
+        assertThat(manifest.getProperty("publish.topic.0.topicName")).isEqualTo("order-events");
+        assertThat(factory(compilation)).contains("provide(Publisher.class, \"order-events\", ProvisioningContext")
+                                        .contains("TypedPublisher.typedPublisher(Topics.ORDER_EVENTS, pub)")
+                                        .doesNotContain("\"ORDER_EVENTS\"");
+    }
+
+    @Test
+    void stepFactoryPublisher_onUnknownTopicConstant_failsCompilation() throws IOException {
+        var compilation = compile(slice("Promise<String> place(String orderId);",
+                                        "static Orders orders(Store store) { return store::find; }"),
+                                  PLACED,
+                                  qualifier("Missing", "org.pragmatica.aether.slice.Publisher.class", "MISSING_TOPIC"),
+                                  step("Store", "@Missing org.pragmatica.aether.slice.Publisher<Placed> events"));
+
+        CompilationSubject.assertThat(compilation).hadErrorContaining("MISSING_TOPIC");
+    }
+
+    /// The slice adapter builds its own instance of a step that has reactive methods, provisioning its resources again.
+    @Test
+    void transitiveStep_provisionsUnderTheSameNames_asTheFactory() throws IOException {
+        var scheduled = source("sample.Nightly",
+                               """
+            import java.lang.annotation.*;
+            import org.pragmatica.aether.slice.annotation.ResourceQualifier;
+            @ResourceQualifier(type = org.pragmatica.aether.slice.Scheduled.class, config = "nightly")
+            @Retention(RetentionPolicy.RUNTIME) @Target(ElementType.METHOD)
+            public @interface Nightly {}
+            """);
+        var store = source("sample.Store",
+                           """
+            import org.pragmatica.lang.Promise;
+            import org.pragmatica.lang.Unit;
+            public interface Store {
+                Promise<String> find(String id);
+                @Nightly Promise<Unit> sweep();
+                static Store store(@Sql Db db, @OrderEvents org.pragmatica.aether.slice.Publisher<Placed> events) { return null; }
+            }
+            """);
+        var compilation = compile(slice("Promise<String> place(String orderId);",
+                                        "static Orders orders(Store store) { return store::find; }"),
+                                  DB,
+                                  SQL,
+                                  PLACED,
+                                  TOPICS,
+                                  scheduled,
+                                  qualifier("OrderEvents", "org.pragmatica.aether.slice.Publisher.class", "ORDER_EVENTS"),
+                                  store);
+
+        CompilationSubject.assertThat(compilation).succeeded();
+        var factory = factory(compilation);
+
+        assertThat(factory).containsOnlyOnce("record ordersSlice")
+                           .doesNotContain("\"ORDER_EVENTS\"");
+        assertThat(factory.split("provide\\(Publisher.class, \"order-events\"", -1)).hasSize(3);
+        assertThat(factory.split("provide\\(Db.class, \"database\"", -1)).hasSize(3);
+    }
+
+    @Test
+    void stepFactoryStreamPublisher_carriesThePartitionKey() throws IOException {
+        var keyed = source("sample.Keyed",
+                           "public record Keyed(@org.pragmatica.aether.slice.annotation.PartitionKey String id) {}");
+        var compilation = compile(slice("Promise<String> place(String orderId);",
+                                        "static Orders orders(Store store) { return store::find; }"),
+                                  keyed,
+                                  FEED,
+                                  step("Store", "@Feed org.pragmatica.aether.slice.StreamPublisher<Keyed> feed"));
+
+        CompilationSubject.assertThat(compilation).succeeded();
+        assertThat(factory(compilation)).contains("withKeyExtractor((Fn1<String, Keyed>) Keyed::id)")
+                                        .contains("new SliceCodec.TypeCodec<sample.Keyed>(");
+    }
+
     private static Properties manifest(JavaFileObject slice, JavaFileObject... extra) throws IOException {
+        var compilation = compile(slice, extra);
+
+        CompilationSubject.assertThat(compilation).succeeded();
+
+        return manifest(compilation);
+    }
+
+    private static Compilation compile(JavaFileObject slice, JavaFileObject... extra) {
         var sources = new ArrayList<>(List.of(extra));
 
         sources.add(slice);
-        Compilation compilation = javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
 
-        CompilationSubject.assertThat(compilation).succeeded();
+        return javac().withProcessors(new CapturingSliceProcessor()).compile(sources);
+    }
+
+    private static String factory(Compilation compilation) throws IOException {
+        return compilation.generatedSourceFile("sample.OrdersFactory")
+                          .orElseThrow()
+                          .getCharContent(false)
+                          .toString();
+    }
+
+    private static Properties manifest(Compilation compilation) throws IOException {
         var file = compilation.generatedFile(StandardLocation.CLASS_OUTPUT, "", "META-INF/slice/Orders.manifest");
         var properties = new Properties();
 

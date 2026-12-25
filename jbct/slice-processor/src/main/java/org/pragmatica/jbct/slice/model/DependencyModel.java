@@ -49,8 +49,7 @@ public record DependencyModel(String parameterName,
              Option.none());
     }
 
-    /// A resource the generated factory provisions that is not a slice factory parameter: a step factory parameter
-    /// or a method interceptor. Only the slice manifest reads it, so it carries no more than the manifest needs.
+    /// A resource the generated factory provisions that no factory parameter declares: a method interceptor. Only the slice manifest reads it, so it carries no more than the manifest needs.
     public static DependencyModel provisionedResource(String name,
                                                       TypeMirror declaredType,
                                                       ResourceQualifierModel qualifier) {
@@ -254,6 +253,20 @@ public record DependencyModel(String parameterName,
         }
 
         return interfaceQualifiedName;
+    }
+
+    public DependencyModel renamed(String name) {
+        return new DependencyModel(name,
+                                   interfaceType,
+                                   interfaceQualifiedName,
+                                   interfaceSimpleName,
+                                   interfacePackage,
+                                   sliceArtifact,
+                                   version,
+                                   resourceQualifier,
+                                   sliceAnnotated,
+                                   hasFactoryMethod,
+                                   partitionKey);
     }
 
     public DependencyModel withResolved(String sliceArtifact, String version) {
