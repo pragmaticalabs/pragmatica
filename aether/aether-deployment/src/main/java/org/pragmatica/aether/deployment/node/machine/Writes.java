@@ -313,7 +313,13 @@ sealed interface Writes {
                                                            .id()
                                              + " could not record FAILED for " + artifact
                                              + " after " + timings.failedCycles()
-                                             + " cycles; the row stays in its last committed state"));
+                                             + " cycles; the row stays in its last committed state: " + describeRow(t.instance(artifact))));
+    }
+
+    private static String describeRow(InstanceRecord rec) {
+        return Rows.stateOf(rec.observed())
+                   .map(SliceObservedState::name)
+                   .or("absent");
     }
 
     /// The in-flight write is confirmed: its version is the committed one. A chain step goes on with the chain; anything
