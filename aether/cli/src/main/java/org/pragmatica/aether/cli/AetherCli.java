@@ -131,6 +131,18 @@ public class AetherCli implements Runnable {
 
     @Contract
     public static void main(String[] args) {
+        var process = CliEnvironment.processEnvironment();
+
+        System.exit(run(args, process.variables(), process.home()));
+    }
+
+    /// One CLI run in this JVM: these arguments, environment variables and home directory, and the exit code. No
+    /// connection setting of this run is left for the next one. Standard streams are the JVM's, so runs must not overlap.
+    public static int run(String[] args, Map<String, String> variables, Path home) {
+        return CliEnvironment.cliEnvironment(variables, home).during(() -> ClusterHttpClient.fromPristineConnection(() -> execute(args)));
+    }
+
+    private static int execute(String[] args) {
         var cli = new AetherCli();
         var cmd = new CommandLine(cli);
 
@@ -138,8 +150,8 @@ public class AetherCli implements Runnable {
         // Before picocli executes: a usage error is printed by `execute` too.
         cmd.setColorScheme(colorScheme(withoutColor(args, false)));
         // Arguments picocli refuses name no connection: `execute` prints why and nothing is sent.
-        parseArguments(args).onSuccess(arguments -> cli.start(cmd, args, arguments))
-                      .onFailure(_ -> System.exit(cmd.execute(args)));
+        return parseArguments(args).map(arguments -> cli.start(cmd, args, arguments))
+                             .or(() -> cmd.execute(args));
     }
 
     /// #2745 — what one argument vector says, read by picocli's own option model, so every spelling it accepts
@@ -181,8 +193,7 @@ public class AetherCli implements Runnable {
     }
 
     /// Endpoint, its source and the session's key all come from `arguments`, the one parse of the process arguments.
-    @Contract
-    private void start(CommandLine cmd, String[] args, CommandLine.ParseResult arguments) {
+    private int start(CommandLine cmd, String[] args, CommandLine.ParseResult arguments) {
         Option<String> processKey = given(arguments, "--api-key");
 
         lookupConnection(arguments);
@@ -195,7 +206,7 @@ public class AetherCli implements Runnable {
         installSessionEndpoint();
         // The session's key: what every REPL line without its own is sent with.
         processKey.onPresent(key -> apiKey = key);
-        processKey.orElse(() -> option(System.getenv("AETHER_API_KEY")).filter(k -> !k.isBlank()))
+        processKey.orElse(() -> CliEnvironment.variable("AETHER_API_KEY").filter(k -> !k.isBlank()))
                   .onPresent(ClusterHttpClient::setExplicitApiKey);
         ClusterHttpClient.setRequestTimeout(requestTimeout(arguments.matchedOptionValue("--request-timeout",
                                                                                         DEFAULT_REQUEST_TIMEOUT_SECONDS)));
@@ -203,9 +214,11 @@ public class AetherCli implements Runnable {
         sessionWithoutColor = withoutColor(args, false);
         if (isReplMode(arguments)) {
             runRepl(cmd);
-        } else {
-            System.exit(cmd.execute(args));
+
+            return 0;
         }
+
+        return cmd.execute(args);
     }
 
     private String resolveEndpointUrl() {
@@ -520,8 +533,9 @@ public class AetherCli implements Runnable {
 
     /// `AETHER_ENDPOINT` when set, whether or not a source above it won. A blank value counts as unset.
     public static Option<String> endpointVariable() {
-        return option(System.getenv(ENDPOINT_VARIABLE)).filter(Verify.Is::present)
-                     .map(String::trim);
+        return CliEnvironment.variable(ENDPOINT_VARIABLE)
+                             .filter(Verify.Is::present)
+                             .map(String::trim);
     }
 
     /// #3936 — a deploy changes a cluster, so it says which one it is about to change and why that one. On stderr, so
@@ -760,7 +774,7 @@ public class AetherCli implements Runnable {
     /// credential the registry recorded for that cluster rather than dialling it unauthenticated).
     private Result<Option<String>> resolveApiKey() {
         return option(apiKey).filter(k -> !k.isBlank())
-                     .orElse(() -> option(System.getenv("AETHER_API_KEY")).filter(k -> !k.isBlank()))
+                     .orElse(() -> CliEnvironment.variable("AETHER_API_KEY").filter(k -> !k.isBlank()))
                      .fold(this::contextApiKey,
                            key -> Result.success(some(key)));
     }

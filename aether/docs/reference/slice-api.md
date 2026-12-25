@@ -109,8 +109,9 @@ A slice signature and the records it reaches travel between nodes, so each type 
 | Containers | `java.util.List`, `Set`, `Map`, `org.pragmatica.lang.Option`, `Result`, `Unit` |
 
 The sending node refuses a `Locale` that its language tag cannot carry, and a `URI` whose string does not read back
-equal (such as a relativized `b:c`). A `String` with an unpaired surrogate arrives with `?` in its place; every other
-`String` arrives equal.
+equal (such as a relativized `b:c`). The receiving node refuses a `Set` or `Map` that holds fewer elements or keys on
+arrival than were sent, which happens when two of them arrive equal. A `String` with an unpaired surrogate arrives with
+`?` in its place, and a `java.net.InetSocketAddress` arrives unresolved (below); every other `String` arrives equal.
 
 These have no codec on purpose. Declare the replacement:
 
