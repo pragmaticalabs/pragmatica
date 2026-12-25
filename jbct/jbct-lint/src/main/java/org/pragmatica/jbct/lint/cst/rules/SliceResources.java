@@ -5,6 +5,7 @@ import java.util.Set;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import org.pragmatica.jbct.lint.cst.anchor.Anchor;
 import org.pragmatica.jbct.lint.cst.anchor.Anchor.Kind;
 import org.pragmatica.jbct.lint.cst.anchor.AnchorDetector;
 import org.pragmatica.jbct.lint.cst.filetype.FileTypeClassifier;
@@ -27,6 +28,7 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
                                                        "org.pragmatica.aether.resource.http.Http",
                                                        "org.pragmatica.aether.resource.token.Jwt",
                                                        "org.pragmatica.aether.resource.notification.Notify");
+
     private static final String PG_SQL = "org.pragmatica.aether.resource.db.PgSql";
     private static final String RESOURCE_PACKAGE = "org.pragmatica.aether.resource.";
     private static final Set<String> BEFORE_A_VALUE = Set.of("return", "yield", "else", "throw");
@@ -75,7 +77,8 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
     }
 
     boolean declares(int offset) {
-        return declarations.stream().anyMatch(span -> span.covers(offset));
+        return declarations.stream()
+                           .anyMatch(span -> span.covers(offset));
     }
 
     /// The resources of the file rooted at `root`; `declared` are the qualifiers the run's own sources declare.
@@ -83,7 +86,7 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
         var slices = AnchorDetector.anchorsOf(root, source)
                                    .stream()
                                    .filter(anchor -> anchor.kind() == Kind.SLICE)
-                                   .map(anchor -> anchor.typeName())
+                                   .map(Anchor::typeName)
                                    .toList();
         var imported = ImportedNames.importedNames(root);
         var code = NameHeads.Code.code(root);
@@ -103,17 +106,26 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
 
     private static Stream<Span> metadata(Cursor root, ImportedNames imported) {
         return Stream.concat(marked(root, RuleKind.INTERFACE_DECL, PG_SQL, imported),
-                             marked(root, RuleKind.ANNOTATION_DECL, ResourceQualifiers.QUALIFIED_MARKER, imported))
-                     .map(found -> Span.span(found.annotation().spanStart(),
-                                             found.annotation().spanEnd()));
+                             marked(root, RuleKind.ANNOTATION_DECL, ResourceQualifiers.QUALIFIED_MARKER, imported)).map(found -> Span.span(found.annotation()
+                                                                                                                                                .spanStart(),
+                                                                                                                                           found.annotation()
+                                                                                                                                                .spanEnd()));
     }
 
     /// The annotations naming `annotation` on the type declarations of `kind`.
     static Stream<Marked> marked(Cursor root, RuleKind kind, String annotation, ImportedNames imported) {
         return findAll(root, RuleKind.TYPE_KIND).stream()
                       .filter(type -> !childrenByRule(type, kind).isEmpty())
-                      .flatMap(type -> annotationsOn(root, type).map(written -> Marked.marked(type, written)))
-                      .filter(found -> names(root, found.annotation(), imported).anyMatch(annotation::equals));
+                      .flatMap(type -> writtenOn(root, type))
+                      .filter(found -> isNamed(root, found, annotation, imported));
+    }
+
+    private static Stream<Marked> writtenOn(Cursor root, Cursor type) {
+        return annotationsOn(root, type).map(written -> Marked.marked(type, written));
+    }
+
+    private static boolean isNamed(Cursor root, Marked found, String annotation, ImportedNames imported) {
+        return names(root, found.annotation(), imported).anyMatch(annotation::equals);
     }
 
     /// The annotations of a type are children of the node that holds its `TypeKind`, siblings of it.
@@ -127,7 +139,9 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
     /// The qualified names `annotation` may stand for.
     private static Stream<String> names(Cursor root, Cursor annotation, ImportedNames imported) {
         return findFirst(annotation, RuleKind.QUALIFIED_NAME).stream()
-                        .flatMap(name -> candidates(root, tokenText(name), imported));
+                        .flatMap(name -> candidates(root,
+                                                    tokenText(name),
+                                                    imported));
     }
 
     private static Stream<Factory> factoriesOf(Cursor root, Cursor type, List<String> slices) {
@@ -148,10 +162,10 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
                                                 Factory factory,
                                                 ImportedNames imported,
                                                 Set<String> declared) {
-        var bodyStart = methodBody(factory.method()).map(Cursor::spanStart)
-                                  .or(factory.method().spanEnd());
+        var bodyStart = methodBody(factory.method()).map(Cursor::spanStart).or(factory.method().spanEnd());
 
-        return findAll(factory.method(), SliceResources::isParameter).stream()
+        return findAll(factory.method(),
+                       SliceResources::isParameter).stream()
                       .filter(parameter -> parameter.spanStart() < bodyStart)
                       .filter(parameter -> isQualified(root, parameter, imported, declared))
                       .map(parameter -> Resource.resource(factory, parameter));
@@ -181,9 +195,12 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
         var onDemand = findAll(root, RuleKind.IMPORT_DECL).stream()
                               .map(declaration -> ArchSupport.importBody(text(declaration)))
                               .filter(body -> body.endsWith(ON_DEMAND))
-                              .map(body -> body.substring(0, body.length() - ON_DEMAND.length()));
+                              .map(body -> body.substring(0,
+                                                          body.length() - ON_DEMAND.length()));
 
-        return Stream.concat(Stream.of(packageName(root)), onDemand).map(owner -> owner + "." + written);
+        return Stream.concat(Stream.of(packageName(root)),
+                             onDemand)
+                     .map(owner -> owner + "." + written);
     }
 
     private static Span spanOf(Resource resource) {
@@ -196,51 +213,65 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
     private static boolean isIoTyped(Resource resource, ImportedNames imported, NameHeads.Code code) {
         var span = spanOf(resource);
 
-        return IntStream.range(0, code.size())
+        return IntStream.range(0,
+                               code.size())
                         .filter(index -> span.covers(code.offset(index)))
                         .filter(index -> code.isHead(index) && !code.is(index - 1, "@"))
-                        .mapToObj(index -> imported.bindingFor(code.text(index), false)
-                                                   .map(binding -> binding.qualifiedName())
-                                                   .or(code.dotted(index)))
+                        .mapToObj(index -> boundName(index, imported, code))
                         .anyMatch(name -> name.startsWith(RESOURCE_PACKAGE));
+    }
+
+    /// The name at `index` as its import binds it, else as written.
+    private static String boundName(int index, ImportedNames imported, NameHeads.Code code) {
+        return imported.bindingFor(code.text(index),
+                                   false)
+                       .map(ImportedNames.Binding::qualifiedName)
+                       .or(code.dotted(index));
     }
 
     private static Stream<Misuse> misusesOf(Resource resource, NameHeads.Code code) {
         var span = spanOf(resource);
-        var name = IntStream.range(0, code.size())
+        var name = IntStream.range(0,
+                                   code.size())
                             .filter(index -> span.covers(code.offset(index)))
                             .mapToObj(code::text)
-                            .reduce("", (_, last) -> last);
+                            .reduce("",
+                                    (_, last) -> last);
 
         return methodBody(resource.factory().method()).stream()
-                         .flatMap(body -> IntStream.range(0, code.size())
-                                                   .filter(index -> body.spanStart() <= code.offset(index))
-                                                   .filter(index -> code.offset(index) < body.spanEnd())
-                                                   .filter(index -> code.isHead(index) && code.is(index, name))
-                                                   .filter(index -> !isDeclaration(code, index))
-                                                   .filter(index -> !isHandedOn(code, index, resource.factory()))
-                                                   .mapToObj(index -> Misuse.misuse(name, code.offset(index))));
+                         .flatMap(body -> misusesIn(body,
+                                                    name,
+                                                    resource.factory(),
+                                                    code));
+    }
+
+    private static Stream<Misuse> misusesIn(Cursor body, String name, Factory factory, NameHeads.Code code) {
+        return IntStream.range(0,
+                               code.size())
+                        .filter(index -> body.spanStart() <= code.offset(index) && code.offset(index) < body.spanEnd())
+                        .filter(index -> code.isHead(index) && code.is(index, name))
+                        .filter(index -> !isDeclaration(code, index) && !isHandedOn(code, index, factory))
+                        .mapToObj(index -> Misuse.misuse(name,
+                                                         code.offset(index)));
     }
 
     /// A name that follows a type declares a variable or a component of that name; it uses nothing.
     private static boolean isDeclaration(NameHeads.Code code, int index) {
         var previous = code.text(index - 1);
 
-        return previous.equals(">")
-               || previous.equals("]")
-               || Character.isJavaIdentifierStart(previous.charAt(0)) && !BEFORE_A_VALUE.contains(previous);
+        return previous.equals(">") || previous.equals("]") || Character.isJavaIdentifierStart(previous.charAt(0)) && !BEFORE_A_VALUE.contains(previous);
     }
 
     private static boolean isHandedOn(NameHeads.Code code, int index, Factory factory) {
-        var bare = (code.is(index - 1, "(") || code.is(index - 1, ","))
-                   && (code.is(index + 1, ",") || code.is(index + 1, ")"));
+        var bare = (code.is(index - 1, "(") || code.is(index - 1, ",")) && (code.is(index + 1, ",") || code.is(index + 1,
+                                                                                                               ")"));
 
         return bare && isFactoryCall(code, openingOf(code, index - 1, 0), factory);
     }
 
     /// The `(` of the argument list `index` is in, searching backwards past nested lists.
     private static int openingOf(NameHeads.Code code, int index, int depth) {
-        if (index <= 0) {
+        if (index == 0) {
             return 0;
         }
 
@@ -250,11 +281,11 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
     }
 
     private static int nesting(NameHeads.Code code, int index) {
-        return code.is(index, ")")
-               ? 1
-               : code.is(index, "(")
-                 ? -1
-                 : 0;
+        return (code.is(index, ")")
+                ? 1
+                : 0) - (code.is(index, "(")
+                        ? 1
+                        : 0);
     }
 
     private static boolean isFactoryCall(NameHeads.Code code, int opening, Factory factory) {

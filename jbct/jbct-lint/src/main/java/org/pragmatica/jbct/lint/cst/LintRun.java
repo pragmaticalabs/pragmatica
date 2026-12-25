@@ -137,8 +137,7 @@ public final class LintRun {
 
         return new LintRun(ordered(plan.roots()
                                        .stream()
-                                       .map(root -> root.withContext(root.context()
-                                                                         .withResourceQualifiers(qualifiers)))
+                                       .map(root -> root.withContext(root.context().withResourceQualifiers(qualifiers)))
                                        .map(root -> Group.group(root,
                                                                 Detail.detail(root, plan),
                                                                 extraRules))),
@@ -158,8 +157,10 @@ public final class LintRun {
                     .filter(root -> !root.testRoot() && root.mode() == JbctMode.BUSINESS)
                     .flatMap(root -> TreeRoot.mainFiles(root).stream())
                     .flatMap(file -> SourceFile.sourceFile(file).stream())
-                    .filter(file -> file.content().contains(ResourceQualifiers.MARKER))
-                    .flatMap(file -> parser.parse(file.content()).stream())
+                    .filter(file -> file.content()
+                                        .contains(ResourceQualifiers.MARKER))
+                    .flatMap(file -> parser.parse(file.content())
+                                           .stream())
                     .flatMap(ResourceQualifiers::declaredIn)
                     .collect(Collectors.toUnmodifiableSet());
     }

@@ -100,8 +100,7 @@ public class CstIoReferenceRule implements CstLintRule {
 
         return Stream.of(wildcardDiagnostics(root, source, ctx),
                          useDiagnostics(root, source, code, resources, ctx),
-                         resourceUseDiagnostics(source, code, resources, ctx))
-                     .flatMap(found -> found);
+                         resourceUseDiagnostics(source, code, resources, ctx)).flatMap(found -> found);
     }
 
     private static Stream<Diagnostic> useDiagnostics(Cursor root,
@@ -135,7 +134,8 @@ public class CstIoReferenceRule implements CstLintRule {
                                      ctx.fileName(),
                                      lines.lineAt(misuse.offset()),
                                      lines.columnAt(misuse.offset()),
-                                     "I/O in business code: resource parameter '" + misuse.name() + "' is used in the slice",
+                                     "I/O in business code: resource parameter '" + misuse.name()
+                                    + "' is used in the slice",
                                      "Hand the resource to the static factory of a step interface and call the step instead.");
     }
 

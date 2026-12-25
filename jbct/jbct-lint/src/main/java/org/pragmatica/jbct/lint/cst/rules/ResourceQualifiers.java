@@ -21,7 +21,7 @@ public sealed interface ResourceQualifiers permits ResourceQualifiers.unused {
     static Stream<String> declaredIn(Cursor root) {
         var imported = ImportedNames.importedNames(root);
 
-        return SliceResources.marked(root, RuleKind.ANNOTATION_DECL, QUALIFIED_MARKER, imported)
-                             .map(found -> packageName(root) + "." + FileTypeClassifier.declaredName(found.type()));
+        return SliceResources.marked(root, RuleKind.ANNOTATION_DECL, QUALIFIED_MARKER, imported).map(found -> packageName(root)
+                                                                                                             + "." + FileTypeClassifier.declaredName(found.type()));
     }
 }
