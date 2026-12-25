@@ -20,13 +20,16 @@ import static org.pragmatica.jbct.parser.CstNodes.*;
 /// (`lift(..).map(..).mapError(..)`) and with the parsing of its own raw result (`lift(..).flatMap(this::parse)`).
 ///
 /// A step is a `lift` or a call on an injected dependency (a record component, an instance field, a parameter of a
-/// step factory); it is composed by a `flatMap`, `andThen` or `flatMapWith` after the first one, or by a fork-join
+/// step factory) whose declared type is not data: a primitive, an array, a JDK value type or a container ([ValueTypes]) is
+/// never one; it is composed by a `flatMap`, `andThen` or `flatMapWith` after the first one, or by a fork-join
 /// (`Promise.all/allOrCancel/any`; `Result` and `Option` joins only when two operands are steps).
 ///
 /// What syntax cannot tell is not flagged: a step behind `this::helper`, an unqualified or static call, a call on the
 /// value flowing through the chain or on a local; a zero-argument call in a later step (it reads like an accessor of a
 /// held value); a composition that is not on the returned chain (a local or a field initializer, the lambda of a
-/// transform, a ternary or switch branch); a stream pipeline. The other way round, a held codec or mapper is a
+/// transform, a ternary or switch branch); only the last statement of the method is read, so a composition returned from an early
+/// `if` or a `switch` arm is not flagged; a stream pipeline. A record component of a project type is read as a
+/// dependency even when it only holds data. The other way round, a held codec or mapper is a
 /// dependency like any other, so a later step calling it counts.
 ///
 /// Business mode only, and only for a judged file ([IoCode]): test roots are not judged. Severity ships at WARNING (it rises to ERROR once the examples are clean).

@@ -42,7 +42,10 @@ public class CstIoFactoryCallRule implements CstLintRule {
     private static final String TYPE_NAME = "(?<![\\w$.])((?:[a-z_$][\\w$]*\\s*\\.\\s*)*(?:[A-Z][\\w$]*\\s*\\.\\s*)*[A-Z][\\w$]*)";
 
     private static final Pattern STATIC_CALL = Pattern.compile(TYPE_NAME + "\\s*\\.\\s*[a-z_$][\\w$]*\\s*\\(");
-    private static final Pattern CONSTRUCTION = Pattern.compile("\\bnew\\s+([A-Za-z_$][\\w$.]*)");
+
+    /// `new T(..)`; `new T[..]` creates an array, no object of the type.
+    private static final Pattern CONSTRUCTION = Pattern.compile("\\bnew\\s+([A-Za-z_$][\\w$.]*+)(?!\\s*(?:<[^<>()]*>\\s*)?\\[)");
+
     private static final Pattern METHOD_REFERENCE = Pattern.compile(TYPE_NAME + "\\s*::\\s*([a-z_$][\\w$]*)");
     private static final Pattern CONSTANT = Pattern.compile(".*\\.[A-Z][A-Z0-9_]+");
     private static final Pattern STATIC_IMPORT = Pattern.compile("^import\\s+static\\s+([\\w$.]+)\\.([\\w$]+)\\s*;");

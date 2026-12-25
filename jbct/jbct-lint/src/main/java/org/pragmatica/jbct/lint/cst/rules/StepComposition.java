@@ -6,6 +6,7 @@ import java.util.Set;
 import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.pragmatica.jbct.lint.cst.filetype.FileTypeClassifier;
@@ -88,18 +89,20 @@ final class StepComposition {
                : 0;
     }
 
-    /// Record components and instance fields of the enclosing types, and the parameters of a step factory.
+    /// Record components and instance fields of the enclosing types, and the parameters of a step factory, those typed
+    /// as data ([ValueTypes]) left out.
     private static Set<String> injected(Cursor root, Cursor method, ReturnedChain chain) {
+        var values = ValueTypes.valueTypes(root);
         var enclosing = findAncestorPath(root, method).or(List.of());
         var components = enclosing.stream()
                                   .filter(FileTypeClassifier::isRecord)
-                                  .flatMap(record -> CauseHierarchies.recordComponentNames(record).stream());
+                                  .flatMap(record -> dependencyComponents(record, values));
         var fields = enclosing.stream()
                               .filter(node -> node.kindIs(RuleKind.TYPE_KIND))
                               .filter(type -> !FileTypeClassifier.isInterface(type))
-                              .flatMap(type -> instanceFieldNames(root, type));
+                              .flatMap(type -> instanceFieldNames(root, type, values));
         var parameters = chain.factory() && FileTypeClassifier.isStatic(root, method)
-                         ? MethodShapeClassifier.paramNames(method).stream()
+                         ? dependencyParameters(method, values)
                          : Stream.<String> empty();
 
         return Stream.of(components, fields, parameters)
@@ -107,10 +110,55 @@ final class StepComposition {
                      .collect(Collectors.toSet());
     }
 
-    private static Stream<String> instanceFieldNames(Cursor root, Cursor type) {
+    private static Stream<String> dependencyComponents(Cursor record, ValueTypes values) {
+        var data = childrenByRule(record, RuleKind.RECORD_DECL).stream()
+                                 .flatMap(declaration -> childrenByRule(declaration, RuleKind.RECORD_COMPONENTS).stream())
+                                 .flatMap(components -> childrenByRule(components, RuleKind.RECORD_COMP).stream())
+                                 .filter(values::isDeclaredValue)
+                                 .map(StepComposition::trailingName)
+                                 .collect(Collectors.toSet());
+
+        return CauseHierarchies.recordComponentNames(record)
+                               .stream()
+                               .filter(name -> !data.contains(name));
+    }
+
+    private static Stream<String> dependencyParameters(Cursor method, ValueTypes values) {
+        var data = Stream.concat(findAll(method, RuleKind.PLAIN_PARAM).stream(),
+                                 findAll(method, RuleKind.LAST_PARAM).stream())
+                         .filter(values::isDeclaredValue)
+                         .map(StepComposition::trailingName)
+                         .collect(Collectors.toSet());
+
+        return MethodShapeClassifier.paramNames(method)
+                                    .stream()
+                                    .filter(name -> !data.contains(name));
+    }
+
+    private static String trailingName(Cursor declaration) {
+        var tokens = tokenTexts(declaration);
+
+        return tokens.isEmpty()
+               ? ""
+               : tokens.getLast();
+    }
+
+    private static List<String> tokenTexts(Cursor node) {
+        var tokens = node.cst().tokens();
+
+        return IntStream.rangeClosed(node.firstTokenIdx(),
+                                     node.lastTokenIdx())
+                        .filter(index -> !tokens.isTrivia(index))
+                        .mapToObj(index -> tokens.textAt(index)
+                                                 .toString())
+                        .toList();
+    }
+
+    private static Stream<String> instanceFieldNames(Cursor root, Cursor type, ValueTypes values) {
         return findAll(type, CstNodes::isFieldDecl).stream()
                       .filter(field -> FileTypeClassifier.directlyEncloses(root, type, field))
                       .filter(field -> !FileTypeClassifier.isStatic(root, field))
+                      .filter(field -> !values.isDeclaredValue(field))
                       .flatMap(member -> findAll(member, RuleKind.VAR_DECL).stream())
                       .flatMap(declarator -> DECLARED_NAME.matcher(text(declarator))
                                                           .results()

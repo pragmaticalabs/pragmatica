@@ -2,6 +2,7 @@ package org.pragmatica.jbct.lint.cst.rules;
 
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import org.pragmatica.jbct.config.JbctMode;
@@ -9,7 +10,8 @@ import org.pragmatica.jbct.lint.Diagnostic;
 import org.pragmatica.jbct.lint.LintContext;
 import org.pragmatica.jbct.lint.cst.CstLintRule;
 import org.pragmatica.jbct.lint.cst.LintRule;
-import org.pragmatica.jbct.lint.cst.TypeReference;
+import org.pragmatica.jbct.lint.cst.SuppressionExtractor;
+import org.pragmatica.jbct.lint.cst.rules.NameHeads.NameHead;
 import org.pragmatica.jbct.lint.tree.PackageTree;
 import org.pragmatica.jbct.parser.Cursor;
 import org.pragmatica.jbct.parser.RuleKind;
@@ -17,6 +19,7 @@ import org.pragmatica.lang.Option;
 
 import static org.pragmatica.jbct.parser.CstNodes.*;
 import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Option.some;
 
 
 /// JBCT-IO-01: I/O references only in I/O code (#2527). It covers what JBCT-MIX-01's domain-package import check covers, by place; MIX-01 stays until this rule is at ERROR.
@@ -30,19 +33,22 @@ import static org.pragmatica.lang.Option.none;
 /// core and Micrometer, and `org.pragmatica.aether.resource`; a prefix matches on a package segment boundary, so
 /// `org.pragmatica.lang.io` and `java.util.concurrent` are not in it.
 ///
-/// A reference is a use, not an import: an import of a catalog package is not itself one. It is (a) a simple name an
-/// import of the catalog binds, used in code, (b) a fully-qualified name in code (`java.net.URI.create(...)`), or (c) a
-/// call qualifier of such a name (`Files.readString(path)`), all as read by [TypeReferences]; and (d) an on-demand
-/// import of a catalog package, judged at its own line since the names it binds are unknown (a static on-demand import
-/// of a catalog class is the same). False negatives, syntax only: a name an on-demand import binds is not read as a
-/// use, a static single-member import used unqualified (`readString(path)`) is not read, a call with explicit type
-/// arguments is not read.
+/// A reference is a use, not an import: an import of a catalog package is not itself one. It is (a) a name a single
+/// import of the catalog binds, a type or a static member, or (b) a fully-qualified name (`java.net.URI.create(...)`),
+/// in any position the grammar allows: the names are read from the code tokens ([NameHeads]), not from node kinds. And
+/// it is (c) an on-demand import of a catalog package, judged at its own line since the names it binds are unknown (a
+/// static on-demand import of a catalog class is the same); a `@SuppressWarnings` of this rule on every top-level type
+/// silences that one.
+///
+/// Not a reference: comments, literals, the package and import declarations, a member name after `.` or `::`, and a
+/// name the file declares itself ([ImportedNames]).
 ///
 /// Business mode only, and only for a judged file ([IoCode]): test roots are not judged. Severity ships at WARNING (it rises to ERROR once the examples are clean).
 public class CstIoReferenceRule implements CstLintRule {
     private static final String RULE_ID = "JBCT-IO-01";
     private static final String ON_DEMAND = ".*";
     private static final String CHARSET = "java.nio.charset";
+    private static final Pattern QUALIFIED_TYPE = Pattern.compile("^[a-z_$][\\w$]*(?:\\.[a-z_$][\\w$]*)*\\.[A-Z]");
 
     private static final List<String> CATALOG = List.of("java.io",
                                                         "java.nio",
@@ -76,33 +82,64 @@ public class CstIoReferenceRule implements CstLintRule {
     public Stream<Diagnostic> analyze(Cursor root, String source, LintContext ctx) {
         return IoCode.judged(root, source, ctx)
                      .filter(code -> !code.wholeFile())
-                     .map(code -> diagnosticsOf(root, code, ctx))
+                     .map(code -> diagnosticsOf(root, source, code, ctx))
                      .or(Stream.<Diagnostic> empty());
     }
 
-    private static Stream<Diagnostic> diagnosticsOf(Cursor root, IoCode code, LintContext ctx) {
-        return Stream.concat(wildcardDiagnostics(root, ctx), useDiagnostics(root, code, ctx));
+    private static Stream<Diagnostic> diagnosticsOf(Cursor root, String source, IoCode code, LintContext ctx) {
+        return Stream.concat(wildcardDiagnostics(root, source, ctx), useDiagnostics(root, source, code, ctx));
     }
 
-    private static Stream<Diagnostic> useDiagnostics(Cursor root, IoCode code, LintContext ctx) {
-        return TypeReferences.typeReferencesOf(root,
-                                               packageName(root))
-                             .stream()
-                             .filter(reference -> !code.covers(reference.line()))
-                             .flatMap(reference -> useDiagnostic(reference, ctx));
+    private static Stream<Diagnostic> useDiagnostics(Cursor root, String source, IoCode code, LintContext ctx) {
+        var imported = ImportedNames.importedNames(root);
+
+        return NameHeads.nameHeads(root, source)
+                        .stream()
+                        .filter(head -> !code.covers(head.line()))
+                        .flatMap(head -> useDiagnostic(head, imported, ctx));
     }
 
-    private static Stream<Diagnostic> useDiagnostic(TypeReference reference, LintContext ctx) {
-        return ioPackageOf(reference).map(target -> diagnostic(reference.line(),
-                                                               reference.column(),
-                                                               target,
-                                                               ctx))
+    private static Stream<Diagnostic> useDiagnostic(NameHead head, ImportedNames imported, LintContext ctx) {
+        return ioPackageOf(head, imported).map(target -> diagnostic(head.line(),
+                                                                    head.column(),
+                                                                    target,
+                                                                    ctx))
                           .stream();
     }
 
-    private static Stream<Diagnostic> wildcardDiagnostics(Cursor root, LintContext ctx) {
-        return findAll(root, RuleKind.IMPORT_DECL).stream()
-                      .flatMap(node -> wildcardDiagnostic(node, ctx));
+    /// The catalog package a name points at: through the import that binds it, else as written when it is qualified from
+    /// a package to a type.
+    private static Option<String> ioPackageOf(NameHead head, ImportedNames imported) {
+        var binding = imported.bindingFor(head.first(), head.called());
+
+        return binding.isPresent()
+               ? binding.flatMap(bound -> ioPackage(bound.qualifiedName()))
+               : some(head.dotted()).filter(CstIoReferenceRule::isQualified)
+                     .flatMap(CstIoReferenceRule::ioPackage);
+    }
+
+    private static boolean isQualified(String dotted) {
+        return QUALIFIED_TYPE.matcher(dotted).find();
+    }
+
+    private static Stream<Diagnostic> wildcardDiagnostics(Cursor root, String source, LintContext ctx) {
+        return isSilenced(root, source)
+               ? Stream.empty()
+               : findAll(root, RuleKind.IMPORT_DECL).stream()
+                        .flatMap(node -> wildcardDiagnostic(node, ctx));
+    }
+
+    /// An import line is inside no declaration: it is silenced when every top-level type silences this rule.
+    private static boolean isSilenced(Cursor root, String source) {
+        var suppressions = SuppressionExtractor.extractSuppressions(root, source);
+        var types = findAll(root, RuleKind.TYPE_DECL).stream()
+                           .flatMap(declaration -> childrenByRule(declaration, RuleKind.TYPE_KIND).stream())
+                           .toList();
+
+        return ! types.isEmpty() && types.stream()
+                                         .allMatch(type -> SuppressionExtractor.isSuppressed(suppressions,
+                                                                                             RULE_ID,
+                                                                                             startLine(type)));
     }
 
     private static Stream<Diagnostic> wildcardDiagnostic(Cursor importDecl, LintContext ctx) {
@@ -111,15 +148,6 @@ public class CstIoReferenceRule implements CstLintRule {
                                                                    target,
                                                                    ctx))
                              .stream();
-    }
-
-    /// The catalog package a reference points at: only a name with one candidate is read, since several mean the names
-    /// of on-demand imports, which their own import line judges.
-    private static Option<String> ioPackageOf(TypeReference reference) {
-        return reference.candidates()
-                        .size() == 1
-               ? ioPackage(reference.candidates().getFirst())
-               : none();
     }
 
     private static Option<String> wildcardTarget(Cursor importDecl) {
