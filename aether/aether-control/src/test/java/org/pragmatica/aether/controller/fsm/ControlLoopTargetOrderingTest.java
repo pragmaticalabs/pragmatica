@@ -168,22 +168,28 @@ class ControlLoopTargetOrderingTest {
     }
 
     /// The owner's blueprint is deleted while its target is still committed (the removal has not committed yet): the write is refused,
-    /// and the rebuild refuses to write a target whose blueprint is gone.
+    /// and the rebuild refuses to write a target whose blueprint is gone. The refusal is expected because the test deletes that blueprint.
     @Test
     void applyScaling_blueprintDeletedTargetStillCommitted_doesNotWriteTheOrphan() {
+        FencedTargetWrites.RefusedWrites.expectRefused(OWNER);
+
         ctx.runEvaluationCycle();
         cluster.awaitHeld(1);
 
         commit(new KVCommand.Remove<>(BLUEPRINT_KEY));
         cluster.commitAllAsTheyArrive();
+        awaitRegistration(Option.some(2));
 
         assertThat(committedTarget().map(SliceTargetValue::targetInstances)).as("the orphan is not scaled").isEqualTo(Option.some(2));
         assertThat(cluster.submitted()).as("one refused submission, no rebuild written").isEqualTo(1);
     }
 
-    /// A write that did not commit re-reads the registration from the committed target, so the next decision is made from committed state.
+    /// A write that did not commit re-reads the registration from the committed target, so the next decision is made from committed state. The
+    /// refusal is expected because the test deletes the blueprint of the target's owner.
     @Test
     void applyScaling_notWritten_registrationIsTheCommittedTarget() {
+        FencedTargetWrites.RefusedWrites.expectRefused(OWNER);
+
         ctx.runEvaluationCycle();
         cluster.awaitHeld(1);
 
