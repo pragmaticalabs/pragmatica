@@ -17,7 +17,8 @@ import org.pragmatica.consensus.NodeId;
 ///
 /// - **Window**: `AbsenceBounds#coreSuspicion` `[guess: one window, per the ruling]`.
 /// - **Answer** (#4509): a listed core that answers this leader's ping with its own boot token resolves its window at once, with the same result
-///   as the completed window. The listing is still required, and a core that does not answer waits the whole window.
+///   as the completed window. The listing is still required, and a core that does not answer waits the whole window. So does a core that is
+///   draining, and one that answers with another token than the known one.
 /// - **Pending** (G-4): a departed core that `coreView` lists is liveness-pending, and its C17b is deferred until the window
 ///   resolves: positively when the window completes (the core becomes joined, so the record is superseded and rewritten, or J8's core arm
 ///   records a different known process, W3'), negatively
@@ -63,15 +64,31 @@ public sealed interface Liveness {
         return m;
     }
 
-    /// CI-15d (#4509): `node` answered this leader's ping with boot token `token`. It resolves an open window positively without waiting for it
-    /// (ruling C-4509-PONG): the answer of a core that is not pending ([#isPending]) or that carries no token changes nothing. A token the model
-    /// did not have is learned first ([Joins#onProcessKnown]), so the record is compared with the answering process.
+    /// CI-15d (#4509): `node` answered this leader's ping with boot token `token`. It resolves an open window positively without waiting for it:
+    /// the answer of a core that is not pending ([#isPending]) or that carries no token changes nothing. A token the model did not have is learned
+    /// first ([Joins#onProcessKnown]), so the record is compared with the answering process.
+    ///
+    /// Two answers join nothing and teach nothing, and leave the window to decide as it does without an answer. A draining core accepts no new
+    /// work and exits, so its departure stands. And an answer does not say under which leadership it was given, so one that carries another token
+    /// than the known one is no evidence of the process this activation knows ([#isOfAnotherProcess]).
     static ClusterModel onAnswer(ClusterModel m, Ctx ctx, NodeId node, long token) {
         if (token == 0L || !isPending(m, node)) {
             return m;
         }
 
+        if (m.seams.draining().contains(node) || isOfAnotherProcess(m, node, token)) {
+            return m;
+        }
+
         return windowCompleted(withProcess(m, ctx, node, token), ctx, node);
+    }
+
+    /// Whether the model knows `node` under a token other than `token`. Token `0` is an unknown process (C8), so it differs from none.
+    private static boolean isOfAnotherProcess(ClusterModel m, NodeId node, long token) {
+        return m.admissions.get(node)
+                           .filter(Admission::tokenKnown)
+                           .map(known -> known.token() != token)
+                           .or(false);
     }
 
     /// #4509: the active leader is joined by its own activation. It never receives its own ping, so no answer resolves its window ([#onAnswer]), and
