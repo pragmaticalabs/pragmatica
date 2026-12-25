@@ -22,6 +22,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Causes;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
@@ -30,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTNode.dhtNode;
@@ -49,6 +51,8 @@ class DHTResolveFallbackTest {
     private static final int FALLBACK_PROBE_LIMIT = 8;
     private static final TimeSpan OP_TIMEOUT = timeSpan(2).seconds();
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, OP_TIMEOUT);
+    private static final boolean READ_THROUGH_REPLICA = true;
+    private static final boolean READ_THROUGH_OUTSIDER = false;
     private static final DHTConfig FULL = new DHTConfig(DHTConfig.FULL_REPLICATION, 1, 1, OP_TIMEOUT);
 
     private static byte[] key(String s) {
@@ -142,6 +146,48 @@ class DHTResolveFallbackTest {
         assertThat(miss.kind()).isEqualTo("fallback-degraded");
         // the dead holder's probe ran to the 2s operation timeout, and the report says so
         assertThat(miss.elapsedMillis()).isGreaterThanOrEqualTo(1500L);
+    }
+
+    /// #4457: a probed node that is leaving refuses the read. It may hold the copy, so the report must not call the key absent.
+    @Test
+    void get_allMiss_fallbackProbeToLeavingNode_reportsUnreachable() {
+        assertProbeCountedAsFailed((fabric, outsider) -> fabric.closeToReads(outsider), READ_THROUGH_REPLICA);
+    }
+
+    /// #4457: a probed node that could not read its store knows nothing about the key.
+    @Test
+    void get_allMiss_fallbackProbeToNodeWithFailedStore_reportsUnreachable() {
+        assertProbeCountedAsFailed((fabric, outsider) -> fabric.failStore(outsider), READ_THROUGH_REPLICA);
+    }
+
+    /// The reader itself is outside the replica set and leaving: its own local probe is refused like a peer's.
+    @Test
+    void get_allMiss_localProbeOfLeavingReader_reportsUnreachable() {
+        assertProbeCountedAsFailed((fabric, outsider) -> fabric.closeToReads(outsider), READ_THROUGH_OUTSIDER);
+    }
+
+    @Test
+    void get_allMiss_localProbeOfReaderWithFailedStore_reportsUnreachable() {
+        assertProbeCountedAsFailed((fabric, outsider) -> fabric.failStore(outsider), READ_THROUGH_OUTSIDER);
+    }
+
+    /// One of the two nodes outside the replica set cannot say what it holds, the other answers as a non-replica: one failed probe.
+    private void assertProbeCountedAsFailed(BiConsumer<DhtFabric, NodeId> disturb, boolean throughReplica) {
+        var observer = new RecordingResolveFallbackObserver();
+        var fabric = fabric(CONFIG, observer, 5);
+        var absentKey = key("absent-key");
+        var outsider = fabric.outsiderFor(absentKey);
+
+        disturb.accept(fabric, outsider);
+        fabric.client(throughReplica ? fabric.rSetFor(absentKey).getFirst() : outsider)
+              .get(absentKey)
+              .await()
+              .onFailure(cause -> Assertions.fail(cause.message()));
+
+        var miss = observer.lastMiss();
+        assertThat(miss.probed()).isEqualTo(2);
+        assertThat(miss.probesFailed()).isEqualTo(1);
+        assertThat(miss.verdict()).isEqualTo("unreachable");
     }
 
     @Test
@@ -271,7 +317,8 @@ class DHTResolveFallbackTest {
     private record Member(NodeId id,
                           DHTNode node,
                           DistributedDHTClient client,
-                          ConsistentHashRing<NodeId> ring) {}
+                          ConsistentHashRing<NodeId> ring,
+                          HeldReadStorage store) {}
 
     private static final class DhtFabric {
         private final Map<NodeId, Member> members = new LinkedHashMap<>();
@@ -288,15 +335,24 @@ class DHTResolveFallbackTest {
             var ring = ConsistentHashRing.<NodeId>consistentHashRing();
             members.keySet().forEach(ring::addNode);
             ring.addNode(id);
-            var node = dhtNode(id, memoryStorageEngine(), ring, config);
+            var store = new HeldReadStorage(memoryStorageEngine());
+            var node = dhtNode(id, store.engine(), ring, config);
             DHTNetwork network = AcceptingNetwork.accepting(this::deliver);
             var client = distributedDHTClient(node, network, config).withResolveFallbackObserver(observer);
-            members.put(id, new Member(id, node, client, ring));
+            members.put(id, new Member(id, node, client, ring, store));
         }
 
         /// Remove a member from routing while every ring still lists it, as a killed node looks to its peers.
         void depart(NodeId id) {
             members.remove(id);
+        }
+
+        void closeToReads(NodeId id) {
+            members.get(id).node().closeToReadsAt(System.nanoTime());
+        }
+
+        void failStore(NodeId id) {
+            members.get(id).store().failReads(Causes.cause("disk"));
         }
 
         DistributedDHTClient client(NodeId id) {

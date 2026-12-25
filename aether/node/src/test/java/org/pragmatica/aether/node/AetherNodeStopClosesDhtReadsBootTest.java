@@ -75,14 +75,14 @@ class AetherNodeStopClosesDhtReadsBootTest {
 
     @Test
     @Timeout(value = 120, unit = SECONDS)
-    void aPeersRead_isRefusedAsCatchingUp_beforeTheStoppingNodeLeaves() {
+    void aPeersRead_isRefused_beforeTheStoppingNodeLeaves() {
         assertThat(answerToPeer().value().isPresent()).as("control: a running node answers with the value").isTrue();
 
         var stopping = node.stop();
         var answer = answerToPeer();
 
         assertThat(stopping.isResolved()).as("instrument: the stop is held before SWIM and the network stop").isFalse();
-        assertThat(answer.readiness()).isEqualTo(DHTMessage.Readiness.CATCHING_UP);
+        assertThat(answer.readiness()).isEqualTo(DHTMessage.Readiness.UNKNOWN);
         assertThat(answer.value().isPresent()).as("a value would vote whatever the readiness").isFalse();
     }
 

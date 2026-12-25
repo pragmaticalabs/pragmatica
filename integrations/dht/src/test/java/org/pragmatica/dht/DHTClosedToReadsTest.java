@@ -219,13 +219,13 @@ class DHTClosedToReadsTest {
         }
 
         private static void assertRefused(DHTMessage.GetResponse answer) {
-            assertThat(answer.readiness()).isEqualTo(Readiness.CATCHING_UP);
+            assertThat(answer.readiness()).isEqualTo(Readiness.UNKNOWN);
             assertThat(answer.value().isPresent()).as("a value would vote whatever the readiness").isFalse();
             assertThat(answer.tombstone()).isFalse();
         }
 
         private static void assertRefused(DHTMessage.ExistsResponse answer) {
-            assertThat(answer.readiness()).isEqualTo(Readiness.CATCHING_UP);
+            assertThat(answer.readiness()).isEqualTo(Readiness.UNKNOWN);
             assertThat(answer.exists()).isFalse();
             assertThat(answer.tombstone()).isFalse();
         }

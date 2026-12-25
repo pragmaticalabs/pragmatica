@@ -39,7 +39,7 @@ class DHTFailedReadVoteTest {
 
         store.failReads(Causes.cause("disk"));
 
-        assertThat(get().readiness()).isEqualTo(Readiness.CATCHING_UP);
+        assertThat(get().readiness()).isEqualTo(Readiness.UNKNOWN);
         assertThat(get().value().isPresent()).isFalse();
     }
 
@@ -49,7 +49,7 @@ class DHTFailedReadVoteTest {
 
         store.failReads(Causes.cause("disk"));
 
-        assertThat(exists().readiness()).isEqualTo(Readiness.CATCHING_UP);
+        assertThat(exists().readiness()).isEqualTo(Readiness.UNKNOWN);
         assertThat(exists().exists()).isFalse();
     }
 
