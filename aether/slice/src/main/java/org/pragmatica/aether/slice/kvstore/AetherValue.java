@@ -3370,6 +3370,21 @@ public sealed interface AetherValue {
             desiredTopology = List.copyOf(desiredTopology);
         }
 
+        /// Gives the length of the document, not its text; the component keeps it.
+        @Override
+        public String toString() {
+            return "ClusterConfigValue[tomlContent=" + tomlContent.map(text -> text.length() + " characters")
+                 + ", clusterName=" + clusterName
+                 + ", version=" + version
+                 + ", desiredTopology=" + desiredTopology
+                 + ", coreMin=" + coreMin
+                 + ", coreMax=" + coreMax
+                 + ", deploymentType=" + deploymentType
+                 + ", configVersion=" + configVersion
+                 + ", updatedAt=" + updatedAt
+                 + "]";
+        }
+
         /// Lost-update fence version (RFC-0018, #570): the applier rejects a `Put` of this value
         /// unless its `configVersion` is the immediate successor of the committed one. Every write
         /// site therefore derives from the CURRENT committed value and bumps by exactly one — which
