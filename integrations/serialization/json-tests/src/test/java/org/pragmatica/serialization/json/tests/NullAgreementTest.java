@@ -12,15 +12,20 @@ import org.pragmatica.http.routing.JsonCodecAdapter;
 import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Patch;
 import org.pragmatica.lang.type.TypeToken;
 import org.pragmatica.serialization.json.Json;
 import org.pragmatica.serialization.json.tests.ValueObjectFixtures.Count;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.LocalDate;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -55,7 +60,36 @@ class NullAgreementTest {
                     List<Option<String>> maybes,
                     Map<String, Option<String>> maybeByKey) {}
 
+    record Lenient(Option<Integer> maybeInt) {}
+
     record Annotated(@JsonSetter(nulls = Nulls.AS_EMPTY) List<String> list) {}
+
+    enum Level {
+        LOW,
+        HIGH
+    }
+
+    @Json
+    record Scalars(Option<Integer> maybeInt,
+                   Option<Long> maybeLong,
+                   Option<Double> maybeDouble,
+                   Option<Boolean> maybeFlag,
+                   Option<BigDecimal> maybeAmount,
+                   Option<Instant> maybeAt,
+                   Option<LocalDate> maybeDay,
+                   Option<UUID> maybeId,
+                   Option<Level> maybeLevel,
+                   Option<Count> maybeCount,
+                   Option<List<Integer>> maybeInts,
+                   List<Option<Integer>> eachMaybe,
+                   Patch<Integer> patchInt,
+                   Patch<Count> patchCount,
+                   Integer boxed,
+                   Count count,
+                   List<Integer> ints,
+                   Map<String, Integer> byKey,
+                   Option<String> text,
+                   Patch<String> patchText) {}
 
     enum Member {
         PRESENT,
@@ -204,6 +238,104 @@ class NullAgreementTest {
                                                  new TypeToken<Annotated>() {});
 
         assertEquals(new Annotated(List.of()), jackson.unwrap());
+    }
+
+    private static final Map<String, String> SCALAR_VALUES = scalarValues();
+
+    private static Map<String, String> scalarValues() {
+        var values = new LinkedHashMap<String, String>();
+
+        values.put("maybeInt", "1");
+        values.put("maybeLong", "1");
+        values.put("maybeDouble", "1.5");
+        values.put("maybeFlag", "true");
+        values.put("maybeAmount", "1.5");
+        values.put("maybeAt", "\"2026-01-01T00:00:00Z\"");
+        values.put("maybeDay", "\"2026-01-01\"");
+        values.put("maybeId", "\"00000000-0000-0001-0000-000000000001\"");
+        values.put("maybeLevel", "\"LOW\"");
+        values.put("maybeCount", "1");
+        values.put("maybeInts", "[1]");
+        values.put("eachMaybe", "[1]");
+        values.put("patchInt", "1");
+        values.put("patchCount", "1");
+        values.put("boxed", "1");
+        values.put("count", "1");
+        values.put("ints", "[1]");
+        values.put("byKey", "{\"k\":1}");
+        values.put("text", "\"t\"");
+        values.put("patchText", "\"p\"");
+
+        return values;
+    }
+
+    /// A scalar sent as text that stands for no value: empty, blank and the word `null`.
+    static Stream<Arguments> emptyTextRows() {
+        return SCALAR_VALUES.keySet()
+                            .stream()
+                            .filter(field -> !field.equals("text") && !field.equals("patchText"))
+                            .flatMap(field -> Stream.of("", " ", "null")
+                                                    .map(text -> Arguments.of(field, sentAsText(field, text))));
+    }
+
+    private static String sentAsText(String field, String text) {
+        var quoted = "\"" + text + "\"";
+
+        return switch (field) {
+            case "maybeInts", "eachMaybe", "ints" -> "[" + quoted + "]";
+            case "byKey" -> "{\"k\":" + quoted + "}";
+            default -> quoted;
+        };
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("emptyTextRows")
+    void bothReaders_refuseEmptyText_forANonTextValue(String field, String value) {
+        var values = new LinkedHashMap<>(SCALAR_VALUES);
+
+        values.put(field, value);
+
+        var document = object(values);
+        var generated = NullAgreementTest_ScalarsJson.decode(document);
+        var jackson = REQUEST_READER.deserialize(document, new TypeToken<Scalars>() {});
+
+        assertTrue(generated.isFailure(), "generated: " + generated);
+        assertTrue(jackson.isFailure(), "jackson: " + jackson);
+        jackson.onFailure(cause -> assertMentions(cause, "[\"" + field + "\"]"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", "null"})
+    void bothReaders_keepEmptyText_asATextValue(String text) {
+        var values = new LinkedHashMap<>(SCALAR_VALUES);
+
+        values.put("text", "\"" + text + "\"");
+        values.put("patchText", "\"" + text + "\"");
+
+        var document = object(values);
+        var generated = NullAgreementTest_ScalarsJson.decode(document);
+        var jackson = REQUEST_READER.deserialize(document, new TypeToken<Scalars>() {});
+
+        assertEquals(Option.some(text), jackson.unwrap().text());
+        assertEquals(Patch.value(text), jackson.unwrap().patchText());
+        assertEquals(generated.unwrap(), jackson.unwrap());
+    }
+
+    @Test
+    void requestReader_refusesANullElement_inAnArray() {
+        var jackson = REQUEST_READER.deserialize("[{\"name\":\"a\"},null]".getBytes(StandardCharsets.UTF_8),
+                                                 new TypeToken<Inner[]>() {});
+
+        assertTrue(jackson.isFailure(), "jackson: " + jackson);
+        jackson.onFailure(cause -> assertMentions(cause, "null is not accepted"));
+    }
+
+    @Test
+    void generalReader_stillReadsEmptyText_asNoValue() {
+        var general = JsonCodecAdapter.forMapper(JsonMapper.defaultJsonMapper());
+        var read = general.deserialize("{\"maybeInt\":\"\"}".getBytes(StandardCharsets.UTF_8), new TypeToken<Lenient>() {});
+
+        assertEquals(Option.some(null), read.unwrap().maybeInt());
     }
 
     private static byte[] object(Map<String, String> values) {

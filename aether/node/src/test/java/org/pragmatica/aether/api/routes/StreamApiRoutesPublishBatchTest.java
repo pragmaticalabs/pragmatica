@@ -212,6 +212,15 @@ class StreamApiRoutesPublishBatchTest {
         assertThat(wire.body()).contains("\"offset\":0");
     }
 
+    /// #4613: empty text is not a partition number; the request is refused, naming the member.
+    @Test
+    void singlePublish_emptyTextPartition_answers400_namingTheMember() throws InterruptedException {
+        var wire = dispatch(ManagementRoute.STREAMS_PUBLISH, ConsistencyMode.EVENTUAL, "{\"data\":\"a\",\"partition\":\"\"}");
+
+        assertThat(wire.status()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(wire.body()).contains("partition");
+    }
+
     private record Wire(HttpStatus status, String body) {}
 
     private static Wire dispatch(ConsistencyMode mode, String json) throws InterruptedException {
