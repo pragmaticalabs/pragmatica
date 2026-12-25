@@ -6,6 +6,7 @@ package org.pragmatica.aether.api.routes;
 
 import java.nio.charset.StandardCharsets;
 
+import org.pragmatica.aether.api.JsonText;
 import org.pragmatica.aether.config.cluster.TypedRefusal;
 import org.pragmatica.http.ContentCategory;
 import org.pragmatica.http.ContentType;
@@ -171,14 +172,7 @@ public final class ProblemResponses {
         return org.pragmatica.http.HttpStatus.INTERNAL_SERVER_ERROR;
     }
 
-    // RET-06: defensive null-coalescing when serializing a possibly-absent string field to JSON.
-    @SuppressWarnings("JBCT-RET-06")
     private static String escapeJson(String s) {
-        return s == null
-               ? ""
-               : s.replace("\\", "\\\\")
-                  .replace("\"", "\\\"")
-                  .replace("\n", "\\n")
-                  .replace("\r", "\\r");
+        return JsonText.escape(s);
     }
 }

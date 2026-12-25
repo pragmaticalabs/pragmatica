@@ -17,38 +17,66 @@ public sealed interface OperationalEvent extends Message.Local {
                         String path,
                         String actualRole,
                         String requiredRole,
+                        String requestId,
                         long timestamp) implements OperationalEvent {
         public static AccessDenied accessDenied(String principal,
                                                 String method,
                                                 String path,
                                                 String actualRole,
-                                                String requiredRole) {
-            return new AccessDenied(principal, method, path, actualRole, requiredRole, System.currentTimeMillis());
+                                                String requiredRole,
+                                                String requestId) {
+            return new AccessDenied(principal,
+                                    method,
+                                    path,
+                                    actualRole,
+                                    requiredRole,
+                                    requestId,
+                                    System.currentTimeMillis());
         }
     }
 
-    record NodeLifecycleChanged(String nodeId, String transition, String requestedBy, long timestamp) implements OperationalEvent {
-        public static NodeLifecycleChanged nodeLifecycleChanged(String nodeId, String transition, String requestedBy) {
-            return new NodeLifecycleChanged(nodeId, transition, requestedBy, System.currentTimeMillis());
+    record NodeLifecycleChanged(String nodeId,
+                                String transition,
+                                String requestedBy,
+                                String requestId,
+                                long timestamp) implements OperationalEvent {
+        public static NodeLifecycleChanged nodeLifecycleChanged(String nodeId,
+                                                                String transition,
+                                                                RequestOrigin origin) {
+            return new NodeLifecycleChanged(nodeId,
+                                            transition,
+                                            origin.actor(),
+                                            origin.requestId(),
+                                            System.currentTimeMillis());
         }
     }
 
-    record ConfigChanged(String key, String scope, String action, String requestedBy, long timestamp) implements OperationalEvent {
+    record ConfigChanged(String key,
+                         String scope,
+                         String action,
+                         String requestedBy,
+                         String requestId,
+                         long timestamp) implements OperationalEvent {
         /// The event is shown, never looked up by: it carries the key in its printed form.
-        public static ConfigChanged configChanged(String key, String scope, String action, String requestedBy) {
-            return new ConfigChanged(printedKey(key), scope, action, requestedBy, System.currentTimeMillis());
+        public static ConfigChanged configChanged(String key, String scope, String action, RequestOrigin origin) {
+            return new ConfigChanged(printedKey(key),
+                                     scope,
+                                     action,
+                                     origin.actor(),
+                                     origin.requestId(),
+                                     System.currentTimeMillis());
         }
     }
 
-    record BlueprintDeployed(String artifactCoords, String requestedBy, long timestamp) implements OperationalEvent {
-        public static BlueprintDeployed blueprintDeployed(String artifactCoords, String requestedBy) {
-            return new BlueprintDeployed(artifactCoords, requestedBy, System.currentTimeMillis());
+    record BlueprintDeployed(String artifactCoords, String requestedBy, String requestId, long timestamp) implements OperationalEvent {
+        public static BlueprintDeployed blueprintDeployed(String artifactCoords, RequestOrigin origin) {
+            return new BlueprintDeployed(artifactCoords, origin.actor(), origin.requestId(), System.currentTimeMillis());
         }
     }
 
-    record BlueprintDeleted(String artifactId, String requestedBy, long timestamp) implements OperationalEvent {
-        public static BlueprintDeleted blueprintDeleted(String artifactId, String requestedBy) {
-            return new BlueprintDeleted(artifactId, requestedBy, System.currentTimeMillis());
+    record BlueprintDeleted(String artifactId, String requestedBy, String requestId, long timestamp) implements OperationalEvent {
+        public static BlueprintDeleted blueprintDeleted(String artifactId, RequestOrigin origin) {
+            return new BlueprintDeleted(artifactId, origin.actor(), origin.requestId(), System.currentTimeMillis());
         }
     }
 

@@ -611,9 +611,9 @@ class ClusterInitCommand implements Callable<Integer> {
 
         report(plan, apply);
 
-        return Result.success(apply
-                              ? plan.render()
-                              : existing);
+        return apply
+               ? Result.success(plan.render())
+               : ClusterInitError.EditsDeclined.INSTANCE.result();
     }
 
     private boolean confirmEdits(List<String> diffs, List<String> additions) {
@@ -700,9 +700,15 @@ class ClusterInitCommand implements Callable<Integer> {
         return ExitCode.SUCCESS;
     }
 
+    private static boolean cancelledByOperator(Cause cause) {
+        return cause instanceof ClusterInitError.Aborted || cause instanceof ClusterInitError.EditsDeclined;
+    }
+
     private int onFailure(Cause cause) {
         System.err.println("Error: " + cause.message());
 
-        return ExitCode.ERROR;
+        return cancelledByOperator(cause)
+               ? ExitCode.CANCELLED
+               : ExitCode.ERROR;
     }
 }

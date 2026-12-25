@@ -97,6 +97,7 @@ import org.pragmatica.aether.http.security.SecurityError;
 import org.pragmatica.aether.api.OperationalEvent;
 import org.pragmatica.aether.config.ApiKeyEntry;
 import org.pragmatica.aether.http.security.SecurityValidator;
+import org.pragmatica.aether.invoke.InvocationContext;
 import org.pragmatica.aether.invoke.InvocationTraceStore;
 import org.pragmatica.aether.invoke.ScheduledTaskManager;
 import org.pragmatica.aether.invoke.ScheduledTaskRegistry;
@@ -1118,8 +1119,7 @@ class ManagementServerImpl implements ManagementServer {
     }
 
     private static String escapeJson(String value) {
-        return value.replace("\\", "\\\\")
-                    .replace("\"", "\\\"");
+        return JsonText.escape(value);
     }
 
     @SuppressWarnings("JBCT-PAT-01")
@@ -1423,7 +1423,9 @@ class ManagementServerImpl implements ManagementServer {
             return;
         }
 
-        if (router.map(table -> table.handle(ctx, instrumented, authenticated)).or(false)) {
+        if (router.map(table -> InvocationContext.runWithRequestId(ctx.requestId(),
+                                                                   () -> table.handle(ctx, instrumented, authenticated)))
+                  .or(false)) {
             recordRequestMetrics(methodName, path, instrumented, startTime);
 
             return;
@@ -2190,7 +2192,11 @@ class ManagementServerImpl implements ManagementServer {
             return;
         }
 
-        if (router.map(table -> table.handle(serverCtx, responseCapture, authenticated)).or(false)) {
+        if (router.map(table -> InvocationContext.runWithRequestId(serverCtx.requestId(),
+                                                                   () -> table.handle(serverCtx,
+                                                                                      responseCapture,
+                                                                                      authenticated)))
+                  .or(false)) {
             responseCapture.completion()
                            .onSuccess(responseData -> replySender.sendAnswer(network, request, ser, responseData))
                            .onFailure(cause -> sendManagementForwardFailure(network, request, ser, "", cause));
@@ -2485,7 +2491,8 @@ class ManagementServerImpl implements ManagementServer {
                                 .flatMap(authenticated -> enforceAndAuditDenial(authenticated,
                                                                                 permission,
                                                                                 methodName,
-                                                                                path))
+                                                                                path,
+                                                                                ctx.requestId()))
                                 .onFailure(cause -> handleManagementSecurityFailure(response,
                                                                                     cause,
                                                                                     path,
@@ -2571,15 +2578,20 @@ class ManagementServerImpl implements ManagementServer {
     private Result<Authenticated> enforceAndAuditDenial(Authenticated authenticated,
                                                         RoutePermission permission,
                                                         String method,
-                                                        String path) {
+                                                        String path,
+                                                        String requestId) {
         var sc = authenticated.context();
 
         return RoleEnforcer.enforce(sc, permission)
-                           .onFailure(_ -> auditAccessDenied(sc, method, path, permission))
+                           .onFailure(_ -> auditAccessDenied(sc, method, path, permission, requestId))
                            .map(_ -> authenticated);
     }
 
-    private void auditAccessDenied(SecurityContext sc, String method, String path, RoutePermission permission) {
+    private void auditAccessDenied(SecurityContext sc,
+                                   String method,
+                                   String path,
+                                   RoutePermission permission,
+                                   String requestId) {
         var principal = sc.isAuthenticated()
                         ? sc.principal().value()
                         : "anonymous";
@@ -2588,7 +2600,12 @@ class ManagementServerImpl implements ManagementServer {
 
         AuditLog.accessDenied(principal, method, path, actualRole, requiredRole);
         nodeSupplier.get()
-                    .route(OperationalEvent.AccessDenied.accessDenied(principal, method, path, actualRole, requiredRole));
+                    .route(OperationalEvent.AccessDenied.accessDenied(principal,
+                                                                      method,
+                                                                      path,
+                                                                      actualRole,
+                                                                      requiredRole,
+                                                                      requestId));
     }
 
     private static void logManagementAccess(SecurityContext securityContext,

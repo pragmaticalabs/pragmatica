@@ -68,7 +68,11 @@ import java.util.List;
     }
 
     /// Record field extracted from a TypeElement.
-    public record FieldInfo(String name, String typeName){}
+    public record FieldInfo(String name, String typeName){
+        public static FieldInfo fieldInfo(String name, String typeName) {
+            return new FieldInfo(name, typeName);
+        }
+    }
 
     /// Resolves a method return type (expected to be Promise<...>) to ReturnKind + inner type name.
     public static ResolvedReturn resolve(TypeMirror returnType, Types typeUtils) {

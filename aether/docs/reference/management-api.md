@@ -5464,14 +5464,18 @@ the stuck state #724 fixed) — and would strand the record with no automatic cl
 `POST /api/v1/schema/retry/{datasource}` accepts `PENDING` immediately: `writeRetryStatus` re-triggers
 dispatch, not only once the record has since failed — the `409` body's "or use retry if it has since
 failed" below describes the common case, not a precondition retry actually enforces. Dispatch itself
-requires this node's deployment FSM to be the elected leader and `Active` (the consensus Put that
-`writeRetryStatus` writes is only ever consumed by that state's handler); given that, it still
+requires this node's deployment FSM to be the elected leader and `Active` (the record write that
+`writeRetryStatus` makes is only ever consumed by that state's handler); given that, it still
 no-ops when either guard `SchemaOrchestratorService.acquireLock` checks is already held — the local
 per-JVM fence (`inFlightMigrations`) or the cross-node consensus lock — so a retry racing an
 in-progress attempt for the same datasource returns `LOCK_HELD` rather than starting a second run.
 `migrate` itself does not re-trigger dispatch `[mechanism: SchemaRoutes.guardReactivation switches on
 the observed status before any orchestrator effect and returns SchemaAlreadyPending for PENDING
 without writing MIGRATING]`.
+
+The write replaces only the record the request read. If it changed meanwhile the answer is `409 Conflict`
+(`SchemaRecordMoved`) and the stored record stands; with no committed core leader it is `503 Service
+Unavailable` (`SchemaRecordNotWritten`).
 
 **Response (success):**
 ```json
@@ -5515,6 +5519,8 @@ On success the response reflects a re-read of what the orchestrator actually did
 version is the artifact's real current version afterward, not the version requested. Preserves the
 existing record's artifact coordinates and owning blueprint.
 
+A schema record that changed while the undo ran (a deploy armed a migration) is not overwritten: `409 Conflict` (`SchemaRecordMoved`). If the record cannot be written because no core leader is committed, the answer is `503 Service Unavailable` (`SchemaRecordNotWritten`). Both messages say whether the undo scripts already ran.
+
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `targetVersion` | int | no | Version to undo to (defaults to `0` when absent; a non-integer value is a `400`) |
@@ -5549,6 +5555,10 @@ Works when the datasource is in `FAILED` **or `PENDING`** state; `MIGRATING` (a 
 in flight) and `COMPLETED` (nothing marked it failed) are refused with `409 Conflict` and
 ``Schema for datasource '<name>' is not in FAILED state (currently <STATUS>) — retry applies to FAILED or PENDING migrations only``
 (the observed status is named, so the refusal explains itself without a second call).
+
+The write replaces only the record the request read. If it changed meanwhile the answer is `409 Conflict`
+(`SchemaRecordMoved`) and the stored record stands; with no committed core leader it is `503 Service
+Unavailable` (`SchemaRecordNotWritten`).
 
 **Response:**
 ```json
@@ -5589,9 +5599,12 @@ that cannot read the status) is refused with `409 Conflict` (`BaselineOverInFlig
 in-flight migration would silently never run. Wait for it to finish or fail, then baseline. To
 baseline over it deliberately, pass `force=true`; the override is written to the audit log
 (`SCHEMA_BASELINE_FORCED`). `force` does not bypass the leader binding or `BaselineConflict`. The status
-is checked again under the orchestrator's migration fence, before the database is touched and just before
-`COMPLETED` is written, so a deploy that arms a migration while the baseline runs is not overwritten; that
-refusal names the stage (after the second check the database baseline has already run).
+is checked again under the orchestrator's migration fence, before the database is touched, and `COMPLETED`
+replaces only the record that check admitted, with or without `force`. A record that changed after it (a
+deploy armed a migration while the baseline ran) is not overwritten: `409 Conflict` (`SchemaRecordMoved`),
+and the armed migration is dispatched again. If the record cannot be written because no core leader is
+committed, the answer is `503 Service Unavailable` (`SchemaRecordNotWritten`). Both messages say whether
+the database baseline already ran.
 [verified: `aether/node/src/test/java/org/pragmatica/aether/api/routes/SchemaRoutesBaselineTest.java` `InFlightGuard` — route plus the real orchestrator over a fake schema manager, not a cluster run]
 
 > **Likewise guarded against a republish**: a publish that declares a version above the one baseline left is refused with

@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import org.pragmatica.aether.cli.ExitCode;
 import picocli.CommandLine;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -368,7 +369,7 @@ class ClusterInitCommandRerunTest {
         assertThat(init(output, "0")).isEqualTo(0);
         var before = read(output);
 
-        assertThat(initInteractive(output, "2", "\n")).as(stderr()).isEqualTo(0);
+        assertThat(initInteractive(output, "2", "\n")).as(stderr()).isEqualTo(ExitCode.CANCELLED);
         assertThat(read(output)).as("Enter declines: no worker section appended").isEqualTo(before);
         assertThat(stdout()).contains("+ source.primary.worker.count").contains("[y/N]").contains("left untouched");
     }
@@ -412,7 +413,7 @@ class ClusterInitCommandRerunTest {
         assertThat(init(output, "0")).isEqualTo(0);
         var edited = handTuned(output);
 
-        assertThat(initInteractive(output, "\n")).as(stderr()).isEqualTo(0);
+        assertThat(initInteractive(output, "\n")).as(stderr()).isEqualTo(ExitCode.CANCELLED);
         assertThat(read(output)).as("Enter keeps the existing value: the file is untouched").isEqualTo(edited);
         assertThat(stdout()).contains("runtime.default.jvm_args").contains("→").contains("[y/N]");
     }
@@ -426,6 +427,18 @@ class ClusterInitCommandRerunTest {
 
         assertThat(initInteractive(output, "y\n")).as(stderr()).isEqualTo(0);
         assertThat(lineDiff(edited, read(output))).containsExactly("< " + TUNED_JVM_ARGS, "> " + GENERATED_JVM_ARGS);
+    }
+
+    @Test
+    void interactive_decliningToGenerate_exitsCancelled_andWritesNothing(@TempDir Path tmp) {
+        var output = tmp.resolve("cluster-config.toml");
+        var input = "test-cluster\n\n5\n0\nn\nn\n";
+
+        System.setIn(new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)));
+
+        assertThat(new CommandLine(new ClusterCommand()).execute("init", "--output", output.toString())).as(stderr())
+                  .isEqualTo(ExitCode.CANCELLED);
+        assertThat(output).doesNotExist();
     }
 
     // ---- --force and refusals -------------------------------------------------------------------
