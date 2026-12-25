@@ -123,16 +123,15 @@ public sealed interface Orphans {
     }
 
     /// The target names an owner that the mirror does not hold, and nothing else holds the base: no published blueprint claims it (as a
-    /// different-id restore re-owning the kept slices does, G2 6.5), no other version of the owner declares what runs, no put of it is in
-    /// flight, and no rolling update names it. A replaced version that is still published does not hold it (#4049). A target with no
-    /// owner at all was set by an operator and is not an orphan.
+    /// different-id restore re-owning the kept slices does, G2 6.5), no put of it is in flight, and no rolling update names it. A version that
+    /// is only published does not hold it, whatever it declares: publishing alone runs nothing. A target with no owner at all was set by an
+    /// operator and is not an orphan.
     private static boolean isOrphanTarget(ClusterModel m, ArtifactBase base) {
         return m.targets.get(base)
                         .flatMap(target -> target.owningBlueprint())
                         .map(owner -> !m.blueprints.containsKey(owner))
                         .or(false)
                && Blueprints.claimant(m, base).isEmpty()
-               && Blueprints.successor(m, base).isEmpty()
                && !m.pendingTargetPuts.containsKey(base)
                && !m.routings.containsKey(base);
     }

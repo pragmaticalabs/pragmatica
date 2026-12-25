@@ -805,12 +805,10 @@ public sealed interface Blueprints {
     private static boolean owns(ClusterModel m, BlueprintId id, ArtifactBase base) {
         return recordedOwner(m, base).orElse(() -> m.ownerByBase.get(base))
                             .filter(id::equals)
-                            .isPresent()
-               && m.targets.get(base)
-                           .map(target -> target.owningBlueprint()
-                                                .equals(Option.some(id)))
-                           .or(true)
-               && successor(m, base).isEmpty();
+                            .isPresent() && m.targets.get(base)
+                                                     .map(target -> target.owningBlueprint()
+                                                                          .equals(Option.some(id)))
+                                                     .or(true);
     }
 
     /// The owner the put in flight records, if that blueprint is still published, else the owner the committed target records.
@@ -840,25 +838,6 @@ public sealed interface Blueprints {
                        .anyMatch(slice -> slice.artifact()
                                                .base()
                                                .equals(base));
-    }
-
-    /// A completed rollout moves the target's version and leaves the replaced blueprint recorded as its owner: the slice belongs to the
-    /// other version of that blueprint which declares what runs now, while the recorded owner does not.
-    static Option<BlueprintId> successor(ClusterModel m, ArtifactBase base) {
-        return m.targets.get(base)
-                        .flatMap(target -> target.owningBlueprint()
-                                                 .flatMap(owner -> successor(m,
-                                                                             base.withVersion(target.currentVersion()),
-                                                                             owner)));
-    }
-
-    private static Option<BlueprintId> successor(ClusterModel m, Artifact running, BlueprintId owner) {
-        var declaring = Idx.members(m.blueprintsByArtifact, running);
-
-        return declaring.contains(owner)
-               ? Option.none()
-               : Option.from(declaring.toList().stream().filter(id -> id.base()
-                                                                        .equals(owner.base())).findFirst());
     }
 
     /// The in-flight puts that name `id` end with it: their owner is gone, so they are refused or never sent again.
