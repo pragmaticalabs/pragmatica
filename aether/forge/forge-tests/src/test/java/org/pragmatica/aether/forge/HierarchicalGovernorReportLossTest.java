@@ -36,11 +36,12 @@ import static org.awaitility.Awaitility.await;
 class HierarchicalGovernorReportLossTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(120).seconds();
 
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private EmberCluster cluster;
 
     @BeforeAll
     void start() {
-        cluster = EmberCluster.emberCluster(3, 30400, 30500, 30600, "report-loss");
+        cluster = EmberCluster.emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "report-loss");
         LifecycleAwait.settled("start hierarchy cluster", cluster, cluster.start());
         await().atMost(BUDGET.millis(), TimeUnit.MILLISECONDS).until(() -> cluster.currentLeader()
                                                                                   .isPresent());

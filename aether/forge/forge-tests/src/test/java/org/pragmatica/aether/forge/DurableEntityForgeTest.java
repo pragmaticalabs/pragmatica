@@ -120,13 +120,9 @@ import static org.awaitility.Awaitility.await;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class DurableEntityForgeTest {
     private static final System.Logger LOG = System.getLogger(DurableEntityForgeTest.class.getName());
-    /// Registered in `TEST_PORT_ALLOCATION.md` (#1627). This suite used to bind 19000/19100/19200, which
-    /// `DurableTopicDeliveryForgeTest` also binds. The block is compact because this cluster has 5 nodes:
-    /// the cluster ports are 24300-24304 and SWIM is +100 (UDP 24400-24404). Management is 24320-24324
-    /// and app HTTP is 24340-24344.
-    private static final int BASE_PORT = 24300;
-    private static final int BASE_MGMT_PORT = 24320;
-    private static final int BASE_APP_HTTP_PORT = 24340;
+
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final int NODES = 5;
     /// Deliberately FEWER instances than nodes (02w hosting-set fix): the leader must mint entity arc
     /// ownership over the nodes hosting the declaring slice, never the whole member view. With 5/5 the
@@ -179,7 +175,12 @@ class DurableEntityForgeTest {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
-        cluster = emberCluster(NODES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "dur", Option.some(configProvider));
+        cluster = emberCluster(NODES,
+                               portBlock.cluster(),
+                               portBlock.mgmt(),
+                               portBlock.appHttp(),
+                               "dur",
+                               Option.some(configProvider));
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(WAIT_TIMEOUT).pollInterval(POLL_INTERVAL).until(() -> cluster.currentLeader()
                                                                                     .isPresent());
@@ -949,12 +950,12 @@ class DurableEntityForgeTest {
     /// The node id behind an app-http port. Both ports are assigned from the same per-node slot
     /// (`base + slot`), so the slot recovered from the management port identifies the node.
     private String nodeIdForAppPort(int appPort) {
-        var slot = appPort - BASE_APP_HTTP_PORT;
+        var slot = appPort - portBlock.appHttp();
 
         return cluster.status()
                       .nodes()
                       .stream()
-                      .filter(node -> node.mgmtPort() - BASE_MGMT_PORT == slot)
+                      .filter(node -> node.mgmtPort() - portBlock.mgmt() == slot)
                       .map(EmberCluster.NodeStatus::id)
                       .findFirst()
                       .orElseThrow(() -> new AssertionError("No node owns app-http port " + appPort));
