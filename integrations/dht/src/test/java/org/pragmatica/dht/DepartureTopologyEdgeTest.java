@@ -25,6 +25,7 @@ import org.pragmatica.dht.DHTRebalancerTest.Reply;
 import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
 import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Time;
 
 import java.util.List;
 import java.util.Set;
@@ -127,7 +128,7 @@ class DepartureTopologyEdgeTest {
         listener.set(DHTTopologyListener.dhtTopologyListener(node, rebalancer));
         before.accept(listener.get());
         network.ackVia(rebalancer::onMigrationDataAck);
-        var window = DepartureWindow.departureWindow(System.nanoTime() + ms(2_000).nanos());
+        var window = DepartureWindow.departureWindow(Time.nanos() + ms(2_000).nanos());
         var tuning = new DeparturePushTuning(ms(100), ms(400), DeparturePushTuning.DEFAULT.reportAfter(), ms(200));
         var report = rebalancer.pushOnDeparture(window, tuning, Set::of, new EventRecorder(() -> {})).await().unwrap();
 
