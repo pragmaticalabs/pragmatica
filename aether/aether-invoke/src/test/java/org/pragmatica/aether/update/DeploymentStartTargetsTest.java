@@ -34,7 +34,6 @@ import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-import static org.pragmatica.aether.update.DeploymentError.SliceOwnerUnknown.sliceOwnerUnknown;
 import static org.pragmatica.aether.update.DeploymentError.SliceOwnershipConflict.sliceOwnershipConflict;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -328,15 +327,6 @@ class DeploymentStartTargetsTest {
                                                                                     Map.of(SECOND.base(),
                                                                                            BlueprintId.blueprintId(BLUEPRINT).unwrap()))));
         assertThat(committedArtifacts(store, FIRST, SECOND)).as("nothing is written").isEqualTo(before);
-    }
-
-    /// Red when: the refusal leaves out how the target gets an owner.
-    @Test
-    void sliceOwnerUnknown_namesTheSliceAndTheWayOut() {
-        var message = sliceOwnerUnknown(BlueprintId.blueprintId(BLUEPRINT).unwrap(), SECOND.base()).message();
-
-        assertThat(message).contains(BLUEPRINT, SECOND.base().asString(), "Publish the application that holds the slice")
-                           .doesNotContain("recreate the cluster");
     }
 
     /// The new leader has no old version to restore for the second slice, so the rollback leaves it alone and still ends the rollout.

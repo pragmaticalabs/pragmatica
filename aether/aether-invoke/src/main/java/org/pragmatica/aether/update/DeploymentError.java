@@ -210,27 +210,6 @@ public sealed interface DeploymentError extends Cause, HttpStatusAware {
         }
     }
 
-    /// 409 — the committed target of the slice names no owning blueprint, and a rollout changes only a target that names a version of its
-    /// blueprint. Nothing was written. A publish of the application that holds the slice names it in the target.
-    record SliceOwnerUnknown(BlueprintId rejected, ArtifactBase slice) implements DeploymentError {
-        public static SliceOwnerUnknown sliceOwnerUnknown(BlueprintId rejected, ArtifactBase slice) {
-            return new SliceOwnerUnknown(rejected, slice);
-        }
-
-        @Override
-        public String message() {
-            return "Blueprint '" + rejected.asString()
-                 + "' rejected: the target of slice " + slice.asString()
-                 + " names no owning blueprint, and a rollout changes only a target that names its blueprint. Publish the application that holds"
-                 + " the slice, the first one in publish order whose published blueprint declares it: the target then names it.";
-        }
-
-        @Override
-        public HttpStatus httpStatus() {
-            return HttpStatus.CONFLICT;
-        }
-    }
-
     /// 409 — the blueprint is one of the two of an active rollout: `rolledOut`, or the owner of a slice being replaced. Its delete would take
     /// away what the rollout, or its rollback, runs. Nothing was deleted; ending the rollout lifts the refusal.
     record BlueprintInRollout(BlueprintId blueprint, String deploymentId, String rolledOut, String state) implements DeploymentError {

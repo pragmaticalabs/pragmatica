@@ -124,7 +124,7 @@ org.pragmatica.aether.resource.token.JwtClaimsError$LifetimeOutOfRange=about:bla
 org.pragmatica.aether.resource.token.JwtClaimsError$ReservedClaims=about:blank
 org.pragmatica.aether.resource.token.JwtClaimsError$Several=about:blank
 
-# root org.pragmatica.aether.update.DeploymentError (19 leaves)
+# root org.pragmatica.aether.update.DeploymentError (18 leaves)
 org.pragmatica.aether.update.DeploymentError$BlueprintApplyOpen=urn:pragmatica:problem:deployment-error.blueprint-apply-open
 org.pragmatica.aether.update.DeploymentError$BlueprintDeleteUnavailable=urn:pragmatica:problem:deployment-error.blueprint-delete-unavailable
 org.pragmatica.aether.update.DeploymentError$BlueprintInRollout=urn:pragmatica:problem:deployment-error.blueprint-in-rollout
@@ -141,7 +141,6 @@ org.pragmatica.aether.update.DeploymentError$General=urn:pragmatica:problem:depl
 org.pragmatica.aether.update.DeploymentError$InvalidTransition=urn:pragmatica:problem:deployment-error.invalid-transition
 org.pragmatica.aether.update.DeploymentError$NoCurrentVersion=urn:pragmatica:problem:deployment-error.no-current-version
 org.pragmatica.aether.update.DeploymentError$SameVersionDeployment=urn:pragmatica:problem:deployment-error.same-version-deployment
-org.pragmatica.aether.update.DeploymentError$SliceOwnerUnknown=urn:pragmatica:problem:deployment-error.slice-owner-unknown
 org.pragmatica.aether.update.DeploymentError$SliceOwnershipConflict=urn:pragmatica:problem:deployment-error.slice-ownership-conflict
 org.pragmatica.aether.update.DeploymentError$StartBasisChanged=urn:pragmatica:problem:deployment-error.start-basis-changed
 org.pragmatica.aether.update.DeploymentError$TargetContended=urn:pragmatica:problem:deployment-error.target-contended

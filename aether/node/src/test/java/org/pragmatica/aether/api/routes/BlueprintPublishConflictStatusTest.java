@@ -65,7 +65,6 @@ class BlueprintPublishConflictStatusTest {
     private static final Cause SLICE_OWNED_BY_ANOTHER = DeploymentError.SliceOwnershipConflict.sliceOwnershipConflict(REJECTED,
                                                                                                                      Map.of(SLICE,
                                                                                                                             CURRENT_OWNER));
-    private static final Cause SLICE_OWNER_UNKNOWN = DeploymentError.SliceOwnerUnknown.sliceOwnerUnknown(REJECTED, SLICE);
 
     /// Both blueprint entry points run the gate — `/api/v1/blueprints/deploy` and
     /// `/api/v1/blueprints/publish` share `publishFromArtifact`, so both must answer 409.
@@ -139,16 +138,6 @@ class BlueprintPublishConflictStatusTest {
 
         assertThat(response.status.get()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(response.body()).contains(REJECTED.asString(), SLICE.asString(), CURRENT_OWNER.asString(), "409");
-    }
-
-    /// A blueprint that declares a slice whose committed target names no owner is refused by every publish route.
-    @ParameterizedTest
-    @EnumSource(value = ManagementRoute.class, names = {"BLUEPRINT_PUBLISH_BODY", "BLUEPRINT_DEPLOY", "BLUEPRINT_PUBLISH_ARTIFACT"})
-    void publishRoutes_respondConflictNamingTheSlice_whenItsTargetNamesNoOwner(ManagementRoute route) {
-        var response = responseTo(causeFrom(route, SLICE_OWNER_UNKNOWN));
-
-        assertThat(response.status.get()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(response.body()).contains(REJECTED.asString(), SLICE.asString(), "409");
     }
 
     // --- helpers ---

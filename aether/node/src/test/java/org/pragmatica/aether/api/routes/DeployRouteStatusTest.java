@@ -183,8 +183,8 @@ class DeployRouteStatusTest {
         }
     }
 
-    /// A rollout of a blueprint that may not own a slice it declares: another blueprint owns the slice, or its committed target names no owner.
-    /// Both are a state of the cluster, so 409, and the body says which slice.
+    /// A rollout of a blueprint that may not own a slice it declares: another blueprint owns the slice.
+    /// It is a state of the cluster, so 409, and the body says which slice.
     @Nested
     class SliceOwnershipRefusal {
         private static final BlueprintId REJECTED = BlueprintId.blueprintId(COORDS).unwrap();
@@ -193,7 +193,6 @@ class DeployRouteStatusTest {
         private static final Cause OWNED_BY_ANOTHER = DeploymentError.SliceOwnershipConflict.sliceOwnershipConflict(REJECTED,
                                                                                                                   Map.of(SLICE,
                                                                                                                          OWNER));
-        private static final Cause OWNER_UNKNOWN = DeploymentError.SliceOwnerUnknown.sliceOwnerUnknown(REJECTED, SLICE);
 
         @Test
         void startRoute_respondsConflictNamingTheSliceAndItsOwner_whenAnotherBlueprintOwnsTheSlice() {
@@ -203,16 +202,6 @@ class DeployRouteStatusTest {
             assertThat(bodyOf(cause, START_INSTANCE)).contains(COORDS)
                       .contains(SLICE.asString())
                       .contains(OWNER.asString())
-                      .contains("409");
-        }
-
-        @Test
-        void startRoute_respondsConflictNamingTheSlice_whenItsTargetNamesNoOwner() {
-            var cause = startCauseFrom(OWNER_UNKNOWN, ROLLING_REQUEST);
-
-            assertThat(statusOf(cause, START_INSTANCE)).isEqualTo(HttpStatus.CONFLICT);
-            assertThat(bodyOf(cause, START_INSTANCE)).contains(COORDS)
-                      .contains(SLICE.asString())
                       .contains("409");
         }
     }
