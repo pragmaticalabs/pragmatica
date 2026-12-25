@@ -75,6 +75,66 @@ class CompositePostgresRoundTripTest {
                       rowRecord("Change", "Money price, Option<Money> discount"),
                       rowRecord("Booking", "Seat seat, Option<Seat> spare"));
 
+    /// Over core `Money`, whose mapping comes with it.
+    private static final String INVOICES = """
+        package test;
+
+        import org.pragmatica.aether.pg.codegen.annotation.Query;
+        import org.pragmatica.aether.resource.db.PgSql;
+        import org.pragmatica.lang.Option;
+        import org.pragmatica.lang.Promise;
+        import org.pragmatica.lang.Unit;
+        import org.pragmatica.lang.vo.Money;
+
+        @PgSql
+        public interface InvoiceRepo {
+            %s
+
+            @Query("INSERT INTO invoices VALUES(:invoice)")
+            Promise<Unit> add(Invoice invoice);
+
+            @Query("SELECT * FROM invoices WHERE id = :id")
+            Promise<Invoice> invoice(long id);
+        }
+        """.formatted(rowRecord("Invoice", "long id, Money total, Option<Money> refund"));
+
+    private static final String INVOICE_SCENARIO = """
+        package test;
+
+        import java.math.BigDecimal;
+        import java.util.List;
+        import org.pragmatica.aether.resource.db.PgSqlConnector;
+        import org.pragmatica.lang.Cause;
+        import org.pragmatica.lang.Option;
+        import org.pragmatica.lang.vo.Currency;
+        import org.pragmatica.lang.vo.Money;
+
+        public final class InvoiceScenario {
+            private static Money money(String amount, String code) {
+                return Money.money(new BigDecimal(amount), Currency.currency(code).unwrap()).unwrap();
+            }
+
+            private static List<Object> write(PgSqlConnector db, InvoiceRepo.Invoice invoice) {
+                var repo = InvoiceRepoFactory.invoiceRepo(db);
+                repo.add(invoice).await().unwrap();
+                return List.of(invoice, repo.invoice(invoice.id()).await().unwrap());
+            }
+
+            public static List<Object> refundedInvoice(PgSqlConnector db) {
+                return write(db, InvoiceRepo.Invoice.invoice(1L, money("1.234", "BHD"), Option.some(money("-500", "JPY"))));
+            }
+
+            public static List<Object> plainInvoice(PgSqlConnector db) {
+                return write(db, InvoiceRepo.Invoice.invoice(2L, money("10.50", "USD"), Option.none()));
+            }
+
+            public static List<Object> invoiceFailure(PgSqlConnector db) {
+                var repo = InvoiceRepoFactory.invoiceRepo(db);
+                return List.of(repo.invoice(3L).await().fold(Cause::message, Object::toString));
+            }
+        }
+        """;
+
     /// Each method returns the value written followed by the value read back.
     private static final String SCENARIO = """
         package test;
@@ -144,11 +204,12 @@ class CompositePostgresRoundTripTest {
     private static PostgreSQLContainer<?> postgres;
     private static PgSqlConnector connector;
     private static Class<?> scenario;
+    private static Class<?> invoiceScenario;
 
     @BeforeAll
     static void startPostgres() throws Exception {
         assumeTrue(DockerRequirement.dockerAvailable(), "Docker is required for the live-PostgreSQL round trip");
-        scenario = compileScenario();
+        compileScenarios();
         postgres = new PostgreSQLContainer<>("postgres:16");
         postgres.start();
         connector = new PgSqlConnectorFactory().provision(connectorConfig()).await().unwrap();
@@ -164,7 +225,7 @@ class CompositePostgresRoundTripTest {
 
     @BeforeEach
     void emptyTables() {
-        connector.update("TRUNCATE offers, bookings").await().unwrap();
+        connector.update("TRUNCATE offers, bookings, invoices").await().unwrap();
     }
 
     @Test
@@ -208,15 +269,44 @@ class CompositePostgresRoundTripTest {
                   .contains("discount_currency");
     }
 
+    @Test
+    void coreMoney_readsBackAsWritten_atTheScaleOfItsCurrency() throws Exception {
+        assertReadBackAsWritten(invoiceScenario, "refundedInvoice");
+        assertThat(rows("invoices WHERE total_amount = 1.234 AND total_currency = 'BHD' "
+                       + "AND refund_amount = -500 AND refund_currency = 'JPY'")).isEqualTo(1);
+    }
+
+    @Test
+    void emptyOptionalCoreMoney_isStoredAsNullInBothColumns() throws Exception {
+        assertReadBackAsWritten(invoiceScenario, "plainInvoice");
+        assertThat(rows("invoices WHERE refund_amount IS NULL AND refund_currency IS NULL")).isEqualTo(1);
+    }
+
+    @Test
+    void storedAmountTheCurrencyCannotHold_failsTheRead() throws Exception {
+        connector.update("INSERT INTO invoices (id, total_amount, total_currency) VALUES (3, 500.5, 'JPY')")
+                 .await()
+                 .unwrap();
+        assertThat(scenarioResult(invoiceScenario, "invoiceFailure").getFirst().toString()).contains("has more fraction digits than JPY allows");
+    }
+
     private void assertReadBackAsWritten(String method) throws Exception {
-        var writtenAndRead = scenarioResult(method);
+        assertReadBackAsWritten(scenario, method);
+    }
+
+    private static void assertReadBackAsWritten(Class<?> owner, String method) throws Exception {
+        var writtenAndRead = scenarioResult(owner, method);
 
         assertThat(writtenAndRead.get(1)).isEqualTo(writtenAndRead.getFirst());
     }
 
     private static List<?> scenarioResult(String method) throws Exception {
-        return (List<?>) scenario.getMethod(method, PgSqlConnector.class)
-                                 .invoke(null, connector);
+        return scenarioResult(scenario, method);
+    }
+
+    private static List<?> scenarioResult(Class<?> owner, String method) throws Exception {
+        return (List<?>) owner.getMethod(method, PgSqlConnector.class)
+                              .invoke(null, connector);
     }
 
     private static long rows(String fromClause) {
@@ -239,7 +329,7 @@ class CompositePostgresRoundTripTest {
         }
     }
 
-    private static Class<?> compileScenario() throws Exception {
+    private static void compileScenarios() throws Exception {
         var result = TestCompilationHelper.compileAndCompileGenerated(List.of(new TestCompilationHelper.SourceEntry("vo/Currency.java",
                                                                                                                     CompositeValueMappingBindTest.CURRENCY),
                                                                               new TestCompilationHelper.SourceEntry("vo/Money.java",
@@ -249,14 +339,19 @@ class CompositePostgresRoundTripTest {
                                                                               new TestCompilationHelper.SourceEntry("test/OfferRepo.java",
                                                                                                                     REPOSITORY),
                                                                               new TestCompilationHelper.SourceEntry("test/Scenario.java",
-                                                                                                                    SCENARIO)),
+                                                                                                                    SCENARIO),
+                                                                              new TestCompilationHelper.SourceEntry("test/InvoiceRepo.java",
+                                                                                                                    INVOICES),
+                                                                              new TestCompilationHelper.SourceEntry("test/InvoiceScenario.java",
+                                                                                                                    INVOICE_SCENARIO)),
                                                                       tempDir);
 
         assertThat(result.success()).as(result.diagnostics()).isTrue();
         var loader = new URLClassLoader(new URL[]{tempDir.resolve("classes").toUri().toURL()},
                                         CompositePostgresRoundTripTest.class.getClassLoader());
 
-        return loader.loadClass("test.Scenario");
+        scenario = loader.loadClass("test.Scenario");
+        invoiceScenario = loader.loadClass("test.InvoiceScenario");
     }
 
     private static DatabaseConnectorConfig connectorConfig() {
