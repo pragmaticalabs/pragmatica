@@ -208,6 +208,21 @@ class SwimLinkLostLivePeerTest {
                   .isEqualTo(MemberState.SUSPECT);
     }
 
+    /// A refuted suspicion is over: its window running out later condemns nobody.
+    @Test
+    void refutedSuspicion_pastItsWindow_noDeathVerdict() {
+        transport.autoHint.set(false);
+        startWith(Map.of(LEADER, true, NODE_B, true, NODE_C, true, NODE_D, true));
+        gossipAboutLeader(MemberState.SUSPECT, 0);
+        assertThat(protocol.members().get(LEADER).state()).as("instrument: the leader is suspected")
+                  .isEqualTo(MemberState.SUSPECT);
+
+        gossipAboutLeader(MemberState.ALIVE, 1);
+
+        time.never(() -> !firstHandFaulty.isEmpty() || protocol.members().get(LEADER).state() != MemberState.ALIVE,
+                   timeSpan(12).seconds());
+    }
+
     private static TransportObservation.PeerUnreachable peerUnresponsiveHint() {
         return new TransportObservation.PeerUnreachable(LEADER,
                                                         Causes.cause("ClusterSync missed pongs"),
@@ -260,6 +275,13 @@ class SwimLinkLostLivePeerTest {
                            new Ping(NODE_B,
                                     1L,
                                     List.of(MembershipUpdate.membershipUpdate(nodeId, MemberState.ALIVE, 0, addr))));
+    }
+
+    private void gossipAboutLeader(MemberState state, long incarnation) {
+        protocol.onMessage(ADDR_B,
+                           new Ping(NODE_B,
+                                    2L,
+                                    List.of(MembershipUpdate.membershipUpdate(LEADER, state, incarnation, ADDR_A))));
     }
 
     private <T extends SwimObservation> List<T> forLeader(Class<T> type) {
