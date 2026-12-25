@@ -394,9 +394,7 @@ final class SliceAdapterGenerator {
             if (stepDep != null) {
                 var factoryMethodName = lowercaseFirst(stepDep.interfaceSimpleName());
                 var params = stepResourceParams.getOrDefault(step.parameterName(), List.of());
-                var argList = params.stream()
-                                    .map(DependencyModel::parameterName)
-                                    .collect(Collectors.joining(", "));
+                var argList = params.stream().map(DependencyModel::parameterName).collect(Collectors.joining(", "));
 
                 out.line("$Lvar $L = $T.$L($L);",
                          alignment,

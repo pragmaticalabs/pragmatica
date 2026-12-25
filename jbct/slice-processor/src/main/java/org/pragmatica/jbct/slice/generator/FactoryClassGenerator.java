@@ -101,8 +101,7 @@ public class FactoryClassGenerator {
                                                                                                            .resourceType(),
                                                                                                       entry.qualifier()));
 
-        return Stream.concat(model.factoryResources()
-                                  .stream(),
+        return Stream.concat(model.factoryResources().stream(),
                              interceptors)
                      .toList();
     }
