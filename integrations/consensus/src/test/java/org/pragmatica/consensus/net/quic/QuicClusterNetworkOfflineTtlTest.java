@@ -26,6 +26,7 @@ import io.netty.handler.codec.quic.QuicChannel;
 import io.netty.handler.codec.quic.QuicSslContext;
 import io.netty.handler.codec.quic.QuicStreamChannel;
 import io.netty.handler.codec.quic.QuicStreamChannelConfig;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.consensus.NodeId;
@@ -63,6 +64,14 @@ import static org.mockito.Mockito.verify;
 /// per-path tests in the owning modules pin that each path hands THIS mechanism its caller's real wait.
 @Timeout(30)
 class QuicClusterNetworkOfflineTtlTest {
+    /// The peers this file talks to, listed in the stub topology so that they are core members, as in a formed cluster:
+    /// a node outside `topology()` is not core, and broadcast, absent-peer dispatch and inbound readmission skip it.
+    private static final List<NodeId> PEERS = Stream.of("peer-late", "peer-late-outcome", "peer-in-time", "peer-in-time-outcome", "peer-mixed",
+                                                        "peer-capped", "peer-plain", "peer-plain-in-time", "peer-dead-write", "peer-depth-a",
+                                                        "peer-depth-b", "peer-depth-full", "peer-depth-flush", "peer-depth-expired", "peer-depth-removed")
+            .map(NodeId::new)
+            .toList();
+
     private static final TimeSpan LONG_WAIT = TimeSpan.timeSpan(1).hours();
     private static final TimeSpan SHORT_WAIT = TimeSpan.timeSpan(40).millis();
     private static final long PAST_SHORT_WAIT_NANOS = Duration.ofMillis(250).toNanos();
@@ -415,7 +424,7 @@ class QuicClusterNetworkOfflineTtlTest {
             @Override public TimeSpan helloTimeout() {return TimeSpan.timeSpan(5).seconds();}
             @Override public Option<TlsConfig> tls() {return Option.empty();}
             @Override public Option<NodeState> getState(NodeId id) {return Option.empty();}
-            @Override public List<NodeId> topology() {return List.of(self.id());}
+            @Override public List<NodeId> topology() {return Stream.concat(Stream.of(self.id()), PEERS.stream()).distinct().toList();}
             @Override public void reconcile(NetworkServiceMessage.ConnectedNodesList connectedNodesList) {}
             @Override public void handleDiscoverNodes(NetworkMessage.DiscoverNodes discoverNodes) {}
             @Override public void handleDiscoveredNodes(NetworkMessage.DiscoveredNodes discoveredNodes) {}

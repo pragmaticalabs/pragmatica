@@ -17,7 +17,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
+import static org.assertj.core.api.Assertions.as;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.InstanceOfAssertFactories.type;
 import static org.pragmatica.consensus.NodeId.nodeId;
 
 /// #329 — the leader-pinned task-group owner resolver must withhold ownership from a lagging
@@ -108,6 +110,24 @@ class LeaderCatchUpGateTest {
         assertThat(afterWindow.isSuccess())
             .as("ownership granted after window expiry even while still lagging").isTrue();
         afterWindow.onSuccess(owner -> assertThat(owner).isEqualTo(SELF));
+    }
+
+    @Test
+    void leaderCatchUpGate_stampsWindowFromMonotonicSource_whenBuiltWithoutExplicitClock() {
+        // A wall-clock step must not reach the window: the start recorded by the production
+        // factory's gate has to lie between two readings of the monotonic source.
+        pendingCatchUp.set(true);
+        var gate = LeaderCatchUpGate.leaderCatchUpGate(SELF, leader::get, pendingCatchUp::get);
+
+        var before = System.nanoTime() / 1_000_000;
+
+        assertThat(gate.resolve(TaskGroup.STREAMING).isFailure()).as("ownership withheld at window open").isTrue();
+        var after = System.nanoTime() / 1_000_000;
+
+        assertThat(gate).extracting("windowStartMillis",
+                                    as(type(AtomicLong.class)))
+                  .satisfies(start -> assertThat(start.get()).as("window start read from the monotonic source")
+                                                .isBetween(before, after));
     }
 
     @Test
