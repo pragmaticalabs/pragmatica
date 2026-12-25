@@ -106,6 +106,71 @@ class RowDecodeErrorTest {
         assertThat(cause.message()).contains("'price'").contains("amount");
     }
 
+    @Test
+    void rowRejected_clientMessage_isTheFixedText() {
+        assertThat(RowDecodeError.rejected(rejection()).clientMessage()).isEqualTo(FIXED);
+    }
+
+    @Test
+    void rowRejected_messageAndPrintedForm_nameTheCauseTypeOnly() {
+        var cause = RowDecodeError.rejected(rejection());
+
+        assertThat(cause.message()).isEqualTo("Failed to decode row: UnknownCode");
+        assertThat(cause.toString()).isEqualTo("Failed to decode row: UnknownCode");
+    }
+
+    @Test
+    void rejected_keepsTheOriginalRejectionObject() {
+        var rejection = rejection();
+
+        assertThat(RowDecodeError.rejected(rejection)).isInstanceOfSatisfying(RowDecodeError.RowRejected.class,
+                                                                              rowRejected -> assertThat(rowRejected.cause()).isSameAs(rejection));
+    }
+
+    @Test
+    void rejected_decodeAndConnectorFailures_stayAsTheyAre() {
+        var decode = rejected();
+        var read = DatabaseConnectorError.readFailed("getInt(code)", new IllegalStateException(STORED));
+
+        assertThat(RowDecodeError.rejected(decode)).isSameAs(decode);
+        assertThat(RowDecodeError.rejected(read)).isSameAs(read);
+    }
+
+    @Test
+    void rejected_compositeOfDecodeAndConnectorFailures_staysAsItIs() {
+        var composite = failureOf(Result.all(RowDecodeError.guard("code",
+                                                                  Code.code(STORED)),
+                                             DatabaseConnectorError.readFailed("getInt(id)",
+                                                                               new IllegalStateException(STORED)).result())
+                                        .map((first, second) -> first));
+
+        assertThat(RowDecodeError.rejected(composite)).isSameAs(composite);
+    }
+
+    @Test
+    void rejected_compositeHoldingAnotherFailure_isARejectedRow() {
+        var composite = failureOf(Result.all(RowDecodeError.guard("code",
+                                                                  Code.code(STORED)),
+                                             Code.code(STORED))
+                                        .map((first, second) -> first));
+        var cause = RowDecodeError.rejected(composite);
+
+        assertThat(cause).isInstanceOf(RowDecodeError.RowRejected.class);
+        assertThat(cause.message()).doesNotContain(STORED);
+    }
+
+    @Test
+    void readFailed_keepsTheReadAndTheErrorClassOnly() {
+        var cause = DatabaseConnectorError.readFailed("getInt(code)", new IllegalStateException(STORED));
+
+        assertThat(cause.message()).contains("getInt(code)").contains("IllegalStateException").doesNotContain(STORED);
+        assertThat(cause.toString()).doesNotContain(STORED);
+    }
+
+    private static Cause rejection() {
+        return failureOf(Code.code(STORED));
+    }
+
     private static Cause rejected() {
         return failureOf(RowDecodeError.guard("code", Code.code(STORED)));
     }

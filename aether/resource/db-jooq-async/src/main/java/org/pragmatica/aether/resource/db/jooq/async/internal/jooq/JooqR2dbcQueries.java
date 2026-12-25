@@ -128,9 +128,7 @@ public interface JooqR2dbcQueries {
     }
 
     private static <R extends Record> Promise<List<R>> recordsOf(List<Record> rows, Class<? extends R> type) {
-        return Result.<List<R>> lift(R2dbcError::conversionFailed,
-                                     () -> asRecordType(rows, type))
-                     .async();
+        return Result.<List<R>> lift(R2dbcError::conversionFailed, () -> asRecordType(rows, type)).async();
     }
 
     private static <R extends Record> List<R> asRecordType(List<Record> rows, Class<? extends R> type) {

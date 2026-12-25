@@ -90,7 +90,8 @@ final class PgRowAccessor implements RowAccessor {
                                                                             + ")",
                                                                              "Column value was NULL"));
         } catch (Exception e) {
-            return DatabaseConnectorError.readFailed("getObject(" + column + ", " + type.getSimpleName() + ")", e)
+            return DatabaseConnectorError.readFailed("getObject(" + column + ", " + type.getSimpleName() + ")",
+                                                     e)
                                          .result();
         }
     }
@@ -100,7 +101,8 @@ final class PgRowAccessor implements RowAccessor {
         try {
             return Result.success(option(row.get(column, type)));
         } catch (Exception e) {
-            return DatabaseConnectorError.readFailed("getOptional(" + column + ", " + type.getSimpleName() + ")", e)
+            return DatabaseConnectorError.readFailed("getOptional(" + column + ", " + type.getSimpleName() + ")",
+                                                     e)
                                          .result();
         }
     }

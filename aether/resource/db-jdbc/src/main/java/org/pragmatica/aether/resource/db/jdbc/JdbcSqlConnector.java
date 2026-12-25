@@ -286,8 +286,7 @@ public final class JdbcSqlConnector implements SqlConnector {
             return DatabaseConnectorError.ResultNotFound.INSTANCE.result();
         }
 
-        var result = mapper.map(new JdbcRowAccessor(rs))
-                           .mapError(RowDecodeError::rejected);
+        var result = mapper.map(new JdbcRowAccessor(rs)).mapError(RowDecodeError::rejected);
 
         if (rs.next()) {
             return DatabaseConnectorError.multipleResults(countRemaining(rs) + 2).result();

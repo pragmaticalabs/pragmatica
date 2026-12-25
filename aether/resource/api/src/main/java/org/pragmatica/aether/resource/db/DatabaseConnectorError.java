@@ -132,7 +132,8 @@ public sealed interface DatabaseConnectorError extends Cause {
     /// A column read or row conversion which failed below the connector. The error's text may quote the stored value,
     /// so only `read` (the column and the expected type) and the error's class are kept.
     static QueryFailed readFailed(String read, Throwable error) {
-        return queryFailed(read, error.getClass().getSimpleName());
+        return queryFailed(read,
+                           error.getClass().getSimpleName());
     }
 
     static QueryFailed queryFailed(String sql, String message, Option<Throwable> cause, Option<String> sqlState) {

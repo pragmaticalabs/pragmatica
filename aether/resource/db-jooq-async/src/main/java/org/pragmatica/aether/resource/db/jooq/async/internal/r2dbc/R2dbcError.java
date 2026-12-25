@@ -16,8 +16,6 @@
  */
 package org.pragmatica.aether.resource.db.jooq.async.internal.r2dbc;
 
-import org.jooq.exception.DataTypeException;
-import org.jooq.exception.MappingException;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.utils.SqlStates;
@@ -26,6 +24,8 @@ import io.r2dbc.spi.R2dbcDataIntegrityViolationException;
 import io.r2dbc.spi.R2dbcException;
 import io.r2dbc.spi.R2dbcTimeoutException;
 import io.r2dbc.spi.R2dbcTransientException;
+import org.jooq.exception.DataTypeException;
+import org.jooq.exception.MappingException;
 
 import static org.pragmatica.aether.resource.db.jooq.async.internal.r2dbc.R2dbcError.DatabaseFailure.databaseFailure;
 
