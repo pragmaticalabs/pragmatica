@@ -18,7 +18,7 @@ import org.pragmatica.lang.Option;
 
 
 /// Absence, judged per node class (spec R-2.15, C9 to C11): the leader-local, monotonic measure `absentSince` for every
-/// node that holds a directive or observed rows.
+/// node that holds a directive, observed rows or route rows (#3771).
 ///
 /// - **Core**: absent iff the core view is wired and does not list the node.
 /// - **Assigned worker** (a WORKER directive naming community `c`): **exempt** when `c` is retiring (`targetSize == 0`) or
@@ -27,7 +27,8 @@ import org.pragmatica.lang.Option;
 /// - **Unassigned worker**: the B-017 dual-signal rule: unjudgeable while no roster exists (`M` empty) or the local supplier
 ///   is unwired; otherwise absent iff in neither.
 ///
-/// `absentSince[n]` is set on the first absent evaluation and cleared on any present, exempt or unjudgeable one. It is never
+/// `absentSince[n]` is set on the first absent evaluation and cleared on any present, exempt or unjudgeable one, and
+/// once the node holds neither a directive nor a row. It is never
 /// earlier than the leader's own activation. Nothing here removes anything.
 public sealed interface Absence {
     String CORE = "core";
@@ -194,11 +195,13 @@ public sealed interface Absence {
     }
 
     // -- bookkeeping -----------------------------------------------------------------------------------------------
-    /// The nodes that hold a directive or observed rows (the scope of step 7).
+    /// The nodes that hold a directive, observed rows or route rows (the scope of step 7). A route row can stand alone: a retired
+    /// worker's last write may commit after its cleanup (#3771).
     static Set<NodeId> candidates(ClusterModel m) {
         var nodes = new HashSet<NodeId>(m.directives.keys());
 
         nodes.addAll(m.observedByNode.keys());
+        nodes.addAll(m.routesByNode.keys());
 
         return nodes;
     }
@@ -270,7 +273,22 @@ public sealed interface Absence {
 
     /// Every node of interest, on a seam refresh or a tick (O(nodes with a directive or rows)).
     static ClusterModel refreshAll(ClusterModel m, Ctx ctx) {
-        candidates(m).stream().sorted().forEach(node -> refresh(m, ctx, node));
+        var candidates = candidates(m);
+
+        dropOldClocks(m, candidates);
+        candidates.stream().sorted().forEach(node -> refresh(m, ctx, node));
+
+        return m;
+    }
+
+    /// A node that holds nothing any more keeps no clock: otherwise a row it writes later would be judged from its earlier absence and
+    /// removed at once, before the bound. A departing node keeps it: every resubmission of its record reads it (`Backstop.warrants`).
+    private static ClusterModel dropOldClocks(ClusterModel m, Set<NodeId> candidates) {
+        m.absentSince.keys()
+                     .stream()
+                     .filter(node -> !candidates.contains(node) && !m.departing.containsKey(node))
+                     .toList()
+                     .forEach(node -> clear(m, node));
 
         return m;
     }

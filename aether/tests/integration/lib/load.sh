@@ -115,7 +115,7 @@ start_load() {
                     consec_fail=0
                 fi
             fi
-            sleep "$interval"
+            sleep "$interval"  # sleep-ok: load pacing: the request interval sets the rate
         done
         rm -f "$tick_scratch"
         echo "${success}:${failure}" > "/tmp/load_result_$$.txt"
@@ -148,7 +148,7 @@ start_mgmt_load() {
             else
                 failure=$((failure + 1))
             fi
-            sleep "$interval"
+            sleep "$interval"  # sleep-ok: load pacing: the request interval sets the rate
         done
         echo "${success}:${failure}" > "/tmp/load_result_$$.txt"
     ) &
@@ -289,7 +289,7 @@ start_sustained_load() {
                 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) count=${count} success=${success} failure=${failure} latency_ms=${latency}" >> "$log_file"
             fi
 
-            sleep "$interval"
+            sleep "$interval"  # sleep-ok: load pacing: the request interval sets the rate
         done
         echo "${success}:${failure}" > "/tmp/load_result_$$.txt"
         echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) FINAL count=${count} success=${success} failure=${failure}" >> "$log_file"

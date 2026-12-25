@@ -179,7 +179,6 @@ This section carries **policy fields only**. The effective core count is derived
 |-------------------|------|----------|----------------------------------------------------|-----------------|
 | `min`             | int  | No       | Odd, >= 3, <= derived count                        | Derived count   |
 | `max`             | int  | No       | Odd, >= derived count                              | Derived count   |
-| `max_unavailable` | int  | No       | >= 1, upper-bounded by `(derived_count - 1) / 2`  | `1`             |
 
 **REQ-3.3.1**: The derived core count MUST be odd and >= 3. This is required for quorum-based consensus.
 
@@ -191,7 +190,7 @@ This section carries **policy fields only**. The effective core count is derived
 
 **REQ-3.3.6**: **CL-14** — Pre-flight validation WARNS (does not fail) if any single source holds more than half of total capacity (cores + workers, spot excluded). This complements CL-13 for non-quorum capacity planning.
 
-**REQ-3.3.7**: `max_unavailable` bounds how many cores may be drained simultaneously during a runtime-change rolling restart (see §9.3). The default `1` preserves quorum for any healthy cluster. The hard ceiling `(count - 1) / 2` is enforced at parse time — operators cannot request a value that would break quorum.
+**REQ-3.3.7**: Removed (#3925). `[cluster.core] max_unavailable` bounded a rolling restart that no command performs. A submitted configuration carrying it is refused (PF-26); a stored one is still read.
 
 ### 3.4 `[cluster.workers]` -- Worker Topology
 
@@ -849,7 +848,7 @@ The bootstrap command `aether cluster bootstrap --config <file>` executes six se
 
 | Source Type | Action                                                                                  |
 |-------------|-----------------------------------------------------------------------------------------|
-| Cloud       | For each role sub-table, call `CloudProviderSupport.provisionVia(ComputeProvider, NodeGroupConfig)` (spot is expressed as `InstanceType.SPOT` on the resolved `ProvisionRequest`, not a separate method). Wait for `running` status. Then create firewall rules (see below). |
+| Cloud       | For each role sub-table, provision the nodes one at a time: build one `ProvisionSpec` per node (planned node id, role, instance type, user data) and call `CloudProviderSupport.provisionOne(ComputeProvider, String, ProvisionSpec)`, moving to the source's next zone on capacity-unavailability. The bootstrap asks for `InstanceType.ON_DEMAND` for every role, `spot` included. Wait for `running` status. Then create firewall rules (see below). |
 | SSH         | No-op for node provisioning. Hosts already exist.                                        |
 | Forge       | No-op for node provisioning. Ember nodes are created in-process during Phase 4.          |
 | Docker      | For each role sub-table, create containers via `DockerComputeProvider`. Wait for `running` status. |
@@ -970,13 +969,13 @@ The diff operates at `(source, role)` granularity. In this release `apply` actua
 | Remove role sub-table                | `-`    | Drain nodes in that sub-table (LIFO). Destroy.                                         |
 | Count increase in sub-table          | `~`    | Provision additional nodes. Join cluster.                                              |
 | Count decrease in sub-table          | `~`    | Drain excess (LIFO order). Destroy.                                                    |
-| Runtime change in sub-table          | `~`    | Rolling restart with `[cluster.core] max_unavailable` budget for cores; parallel for workers. |
+| Runtime change in sub-table          | `~`    | Rolling restart; parallel for workers. |
 | Source-level field change (DB URL, credentials) | `~` | Roll the whole source's nodes using the same rolling policy as runtime change.       |
 | Cluster-level only                   | `~`    | Update stored config. May trigger rolling restart for version changes.                 |
 
 **Source changes** (anything that changes the parent `[source.X]` table such as credentials, databases, region/zone, firewall rules) and **role-level count increases** are safe operations that use **replace-before-retire**: Aether provisions new nodes first, waits for them to catch up, drains old nodes, then destroys old. The cluster never drops below its original core count during a source change.
 
-**Runtime changes** (rolling the image or jvm args for an existing sub-table) use a rolling restart with `[cluster.core] max_unavailable` (default `1`) limiting concurrent core drains. Worker sub-tables parallelize. The roll reuses the existing `checkDisruptionBudget()` path so auto-heal and budget gates apply.
+**Runtime changes** (rolling the image or jvm args for an existing sub-table) use a rolling restart. Worker sub-tables parallelize. The roll reuses the existing `checkDisruptionBudget()` path so auto-heal and budget gates apply.
 
 **REQ-9.3.1**: The plan MUST be presented to the operator before execution. The `--dry-run` flag shows the plan and exits without executing.
 
@@ -1001,7 +1000,7 @@ Desired: 7 cores, 5 workers, 4 spot (3 sources)
       + core     count=2   instance=cx22   runtime=default
       + worker   count=2   instance=cx32   runtime=default
   ~ hetzner-eu-fsn1-dc14.core            count: 3 -> 5
-  ~ aws-us-east-1a.worker                runtime: ember -> container   (rolling, max_unavailable=1)
+  ~ aws-us-east-1a.worker                runtime: ember -> container   (rolling)
   + aws-us-east-1a.spot                  count=4   instance=t3.medium
   - legacy-office.worker                 (3 nodes will be drained and destroyed)
 ```
@@ -1048,40 +1047,9 @@ Desired: 7 cores, 5 workers, 4 spot (3 sources)
 
 ## 11. Provider SPI
 
-### 11.1 CloudProvider Interface
+### 11.1 CloudProvider Interface (deleted)
 
-Each cloud provider implements:
-
-```java
-public interface CloudProvider {
-    Promise<QuotaStatus> checkQuota(NodeGroupConfig group);
-    Promise<List<ProvisionedNode>> provision(NodeGroupConfig group);
-    Promise<List<ProvisionedNode>> provisionSpot(NodeGroupConfig group);
-    Promise<Unit> destroy(List<NodeId> nodes);
-    Promise<List<NodeStatus>> status(List<NodeId> nodes);
-    Promise<List<NodeAddress>> addresses(List<NodeId> nodes);
-
-    boolean supportsPreemptible();
-
-    Promise<Unit> openIngress(int port, String sourceCidr, String description, SourceId source);
-    Promise<Unit> closeIngress(int port, String sourceCidr, SourceId source);
-}
-
-public record QuotaStatus(boolean sufficient,
-                          int requested,
-                          int availableInRegion,
-                          String limitingResource) {}
-```
-
-**REQ-11.1.1**: `checkQuota` is called by pre-flight validation PF-04. It MUST not mutate cloud state — it is a read-only call to the provider API that reports whether the requested `count × instance_type` (summed across role sub-tables of the source) can be provisioned in the source's `region`/`zone`.
-
-**REQ-11.1.2**: If the provider API does not expose quota data (e.g., some Hetzner endpoints), `checkQuota` MAY return `sufficient = true` with `limitingResource = "unknown"` and a warning logged. PF-04 MUST NOT hard-fail on a best-effort provider (KL-12).
-
-**REQ-11.1.3**: `supportsPreemptible()` is consulted at pre-flight (PF-16) to reject spot sub-tables on providers that do not support them (Hetzner).
-
-**REQ-11.1.4**: `provisionSpot` is a separate entry point from `provision` so that v1 stubs can error early without touching the stable provisioning path. For Hetzner, it is never called (rejected at pre-flight). For AWS / GCP / Azure, it currently errors with *"spot provisioning not implemented in v1 for provider <name>"* (KL-10).
-
-**REQ-11.1.5**: `openIngress` / `closeIngress` create and destroy firewall rules for a source. They are called in Phase 2 after node provisioning (for `openIngress`) and during `aether cluster destroy` (for `closeIngress`). Rules are scoped to the source's infrastructure so that tearing down one source does not affect another.
+The separate `CloudProvider` SPI this section specified, with its `NodeGroupConfig` and `QuotaStatus` types, no longer exists. The bootstrap uses `ComputeProvider` (§11.4): it provisions one node per `ProvisionSpec` through `CloudProviderSupport.provisionOne` (Phase 2) and manages firewall rules through `ComputeProvider.openIngress` / `closeIngress`. `REQ-11.1.1` to `REQ-11.1.5` described the deleted interface and are no longer listed; spot sub-tables are rejected at pre-flight by the validator map (REQ-5.1.7.2).
 
 ### 11.1a FloatingIpProvider Interface
 
@@ -1116,7 +1084,7 @@ public record IpOwnership(boolean ownedByAccount, String currentAttachment) {}
 
 ### 11.3 Non-Cloud Provisioning
 
-SSH, Forge, and Docker sources do NOT use the `CloudProvider` SPI:
+SSH, Forge, and Docker sources provision no cloud instances:
 
 - **SSH**: Uses `RemoteCommandRunner` (existing in `aether/cloud-tests`) to execute commands on target hosts. No `FloatingIpProvider` is wired — elected LB is rejected at pre-flight.
 - **Forge**: Runs all nodes in-process via Ember (single JVM). A NOOP `FloatingIpProvider` is registered so that elected LB election logic runs unchanged in dev mode.
@@ -1134,8 +1102,6 @@ public interface EnvironmentIntegration {
     Option<FloatingIpProvider> floatingIp();
 }
 ```
-
-The `CloudProvider` SPI in §11.1 is a **new, higher-level** interface specifically for the bootstrap/apply flow, wrapping the existing `ComputeProvider` with source/role-aware batch operations.
 
 ---
 
@@ -1539,7 +1505,6 @@ version = "1.0.0"
 [cluster.core]
 min = 3
 max = 9
-max_unavailable = 1
 
 [cluster.workers]
 # Workers are derived from [source.X.worker] sub-tables; this block is

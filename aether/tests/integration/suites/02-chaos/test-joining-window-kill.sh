@@ -170,7 +170,7 @@ wait_for_replacement_in_kv() {
         esac
         # 200ms cadence to maximize chance of catching the SYNCING window
         # before the node reports READY.
-        sleep 0.2
+        sleep 0.2  # sleep-ok: poll interval of a loop with a deadline, waiting for the SYNCING window; short to not miss it
     done
     return 1
 }
@@ -201,7 +201,7 @@ wait_for_new_node_id_label() {
                 return 0
             fi
         fi
-        sleep 1
+        sleep 1  # sleep-ok: poll interval of a loop with a deadline, waiting for a new node id
     done
     return 1
 }

@@ -44,7 +44,7 @@ curl_http_status() {
             return 0
         fi
         i=$((i + 1))
-        sleep "${LARGE_ARTIFACT_RETRY_DELAY_S:-2}"
+        sleep "${LARGE_ARTIFACT_RETRY_DELAY_S:-2}"  # sleep-ok: retry pause, upload failed; attempts are bounded
     done
 }
 

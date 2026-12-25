@@ -143,7 +143,7 @@ class DeployUnreadableRecordRouteTest {
         var resolved = ResolvedSlice.resolvedSlice(slice(version), 3, false).unwrap();
 
         put(AppBlueprintKey.appBlueprintKey(id),
-            AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(id, List.of(resolved))));
+            AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(id, List.of(resolved)), 1L));
     }
 
     private void put(AetherKey key, AetherValue value) {

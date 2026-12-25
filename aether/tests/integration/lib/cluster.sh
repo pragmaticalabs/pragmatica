@@ -456,7 +456,7 @@ put_artifact_retry_503() {
         [ "$status" = "200" ] && break
         log_warn "PUT ${url} attempt ${attempt} answered ${status}; body: $(head -c 500 "$body_file" 2>/dev/null | tr '\n' ' ')" >&2
         { [ "$status" = "503" ] && [ "$attempt" -lt 2 ]; } || break
-        sleep "${PUT_RETRY_DELAY_S:-3}"
+        sleep "${PUT_RETRY_DELAY_S:-3}"  # sleep-ok: retry pause, one retry of a PUT answered 503
     done
     printf '%s' "$status"
 }
@@ -498,7 +498,7 @@ _seed_membership_settled() {
             stable=0
         fi
         [ "$SECONDS" -ge "$deadline" ] && return 1
-        sleep "${SEED_SETTLE_POLL_S:-2}"
+        sleep "${SEED_SETTLE_POLL_S:-2}"  # sleep-ok: spacing between the two consecutive stable reads; the loop has a deadline
     done
 }
 
@@ -566,7 +566,7 @@ scale_load_retarget_to_victim() {
             done
         fi
         [ "$SECONDS" -ge "$deadline" ] && break
-        sleep "${SCALE_VICTIM_POLL_INTERVAL_S:-0.5}"
+        sleep "${SCALE_VICTIM_POLL_INTERVAL_S:-0.5}"  # sleep-ok: poll interval of a loop with a deadline, waiting for a removed node with an app endpoint
     done
     log_warn "SCALE_LOAD_TARGET_VICTIM=1: no removed node with a derivable app endpoint within ${budget}s (removed=[$(printf '%s' "${removed:-}" | tr '\n' ' ')]); the load keeps its target" >&2
     return 0
@@ -771,7 +771,7 @@ pick_non_leader() {
         if [ "$(date +%s)" -ge "$deadline" ]; then
             break
         fi
-        sleep 2
+        sleep 2  # sleep-ok: poll interval of a loop with a deadline, waiting for convergence
     done
 
     # Deadline passed: a genuine non-convergence (not a transient), surfaced loudly.
@@ -1200,7 +1200,7 @@ wait_for_sustained_node_count() {
         # observed count below target (the `elif` below) resets the window.
         if ! count=$(_cluster_member_count_checked); then
             log_info "Read failed (transport); pausing sustain window (not resetting)"
-            sleep "$interval"
+            sleep "$interval"  # sleep-ok: sample spacing of the sustain window after a failed read; the loop has a deadline
             continue
         fi
         if [ "$count" -ge "$expected" ] 2>/dev/null; then
@@ -1220,7 +1220,7 @@ wait_for_sustained_node_count() {
             log_info "Count dipped to ${count} (< ${expected}) before sustaining; resetting stability window"
             held_since=-1
         fi
-        sleep "$interval"
+        sleep "$interval"  # sleep-ok: sample spacing of the sustain window: the count must hold for that time
     done
     log_fail "wait_for_sustained_node_count: ${expected} nodes not sustained ${sustain}s within ${timeout}s (last count=${count:-?})"
     return 1
@@ -1322,7 +1322,7 @@ wait_for_node_count_fast() {
                 return 0
             fi
         fi
-        sleep 1
+        sleep 1  # sleep-ok: poll interval of a loop with a deadline, waiting for the expected node count
     done
     log_fail "wait_for_node_count_fast: expected ${expected}, last seen '${last_count}' after ${timeout}s"
     return 1
@@ -1991,7 +1991,7 @@ push_blueprint() {
         # Transient leader / not-yet-ready errors → retry.
         if printf '%s%s' "$out" "$err" | grep -qiE 'NotLeader|leader unavailable|503|temporarily|timeout|connection refused'; then
             log_warn "push_blueprint ${coords}: transient error on attempt ${i}: $(printf '%s' "$err" | head -c 200)" >&2
-            sleep 2
+            sleep 2  # sleep-ok: retry pause, transient leader error; attempts are bounded
             i=$((i + 1))
             continue
         fi
@@ -2622,7 +2622,7 @@ _cloud_fw_wait_applied() {
             applied) case "$CLOUD_FW_LAST_COUNT" in ''|'?'|0) ;; *) return 0 ;; esac ;;
         esac
         [ "$SECONDS" -ge "$deadline" ] && return 1
-        sleep "$poll"
+        sleep "$poll"  # sleep-ok: poll interval of a loop with a deadline, waiting for the firewall state
     done
 }
 
@@ -2686,7 +2686,7 @@ cloud_heal_partition() {
                         return 1
                     fi
                     log_warn "cloud_heal_partition: delete '${fw_name}' (id ${fw_id}) refused resource_in_use; retrying in ${delay}s"
-                    sleep "$delay"
+                    sleep "$delay"  # sleep-ok: retry pause, backoff while the firewall is resource_in_use, within a budget
                     delay=$(awk -v d="$delay" 'BEGIN { d = d * 2; if (d > 8) d = 8; print d }')
                     continue
                 fi
@@ -3027,7 +3027,7 @@ reap_cloud_cluster() {
             # convergence is only declared on 3 consecutive SUCCESSFUL empty queries.
             log_warn "reap_cloud_cluster(${cluster_name}): sweep ${sweep}/${max_sweeps}: enumeration failed (rc=${hcloud_rc}) — retrying"
             empty_streak=0
-            sleep 3
+            sleep 3  # sleep-ok: retry pause, cloud enumeration failed; sweeps are bounded
             continue
         fi
         ids=""
@@ -3070,7 +3070,7 @@ reap_cloud_cluster() {
                 log_info "reap_cloud_cluster(${cluster_name}): converged — cluster fully reaped"
                 return 0
             fi
-            sleep 2
+            sleep 2  # sleep-ok: spacing of the three consecutive empty sweeps: nothing may reappear between them
             continue
         fi
         empty_streak=0
@@ -3096,7 +3096,7 @@ reap_cloud_cluster() {
         # Brief settle before re-enumerating: deletions are async on the API
         # side, and auto-heal (if a leader briefly survives) can respawn a
         # replacement that only the NEXT sweep will see.
-        sleep 3
+        sleep 3  # sleep-ok: settle for asynchronous deletions and a late auto-heal before the next sweep
     done
     log_fail "reap_cloud_cluster(${cluster_name}): did not converge after ${max_sweeps} sweeps — VMs may remain (sweep manually: tools/cloud-reaper.sh --cluster ${cluster_name} --strict-cluster --destroy --force)"
     return 1
@@ -3392,7 +3392,7 @@ _cloud_await_full_drain() {
         fi
         [ $((SECONDS - start)) -ge "$bound" ] && break
         log_info "full self-drain of '${cluster_name}' not yet confirmed (round ${round}, $((SECONDS - start))s of ${bound}s): $(printf '%s' "$report" | tr '\n' ';') — re-probing"
-        sleep "${CLOUD_DRAIN_PROBE_INTERVAL_S:-5}"
+        sleep "${CLOUD_DRAIN_PROBE_INTERVAL_S:-5}"  # sleep-ok: poll interval of a loop with a deadline, waiting for self-drain on every VM
     done
     log_fail "full self-drain of '${cluster_name}' NOT confirmed after ${round} round(s) in $((SECONDS - start))s (bound ${bound}s, checked between rounds) — refusing to reap. Blocking: $(printf '%s\n' "$report" | grep -vE '^(halted|stopped|notloaded|gone) |^listed:' | tr '\n' ';') Last round: $(printf '%s' "$report" | tr '\n' ';')"
     return 1
@@ -3604,7 +3604,7 @@ _await_backup_head_settled() {
             return 0
         fi
         previous="$head"
-        sleep "${BACKUP_SETTLE_POLL_S:-6}"
+        sleep "${BACKUP_SETTLE_POLL_S:-6}"  # sleep-ok: the backup head must stay unchanged across this interval
         waited=$((waited + ${BACKUP_SETTLE_POLL_S:-6}))
     done
     return 1
@@ -4426,7 +4426,7 @@ _restore_active_counted_gate() {
             return 0
         fi
         [ "$SECONDS" -ge "$deadline" ] && break
-        sleep "$poll"
+        sleep "$poll"  # sleep-ok: poll interval of a loop with a deadline, waiting for active and counted cores to equal the target
     done
     log_fail "restore_cluster_baseline: active core count and the leader's counted core members do not both equal the target ${target} after ${budget}s: active=${active:-<unreadable>} counted=${counted:-<unreadable>}. Active core ids (the leader does not count at least one of them when active > counted; counted ids are not exposed by /api/v1/cluster/provisioning): $(_active_core_ids | tr '\n' ' ')"
     return 1
@@ -4551,13 +4551,13 @@ _restore_slices_gate() {
                     return 1
                 fi
                 # confirm quickly rather than after a full poll interval
-                sleep 1
+                sleep 1  # sleep-ok: short gap before the second read that confirms a failed migration
                 continue
             fi
             failed_streak=0
         fi
         [ "$SECONDS" -ge "$deadline" ] && break
-        sleep "$poll"
+        sleep "$poll"  # sleep-ok: poll interval of a loop with a deadline, waiting for every slice to have an ACTIVE instance
     done
     log_fail "restore_cluster_baseline: deployed slice artifact(s) (SliceTarget-backed: 'version' set) with NO ACTIVE instance after ${budget}s — $(printf '%s' "$missing" | tr '\n' ' ')"
     return 1
@@ -4738,7 +4738,7 @@ restore_cluster_baseline() {
     local _ready_deadline=$(( _ready_start + _ready_budget ))
     log_info "Advisory wait: ${floor}+ cores reporting READY (target=${target}, budget ${_ready_budget}s, NON-FATAL — leader deficit gate is authoritative)"
     while [ "$(ready_core_count)" -lt "${floor}" ] && [ "$SECONDS" -lt "${_ready_deadline}" ]; do
-        sleep 5
+        sleep 5  # sleep-ok: poll interval of a loop with a deadline, waiting for READY cores (advisory)
     done
     local _ready_waited=$(( SECONDS - _ready_start ))
     local _ready_now; _ready_now=$(ready_core_count)
@@ -5189,7 +5189,7 @@ stream_publish_status() {
         if [ "$status" = "503" ] && printf '%s' "$resp_body" | grep -qi 'refused before writing'; then
             if [ "$SECONDS" -lt "$deadline" ]; then
                 log_warn "stream_publish ${name}: attempt ${attempt} got 503 ($(printf '%s' "$resp_body" | head -c 120)); retrying in ${delay}s" >&2
-                sleep "$delay"
+                sleep "$delay"  # sleep-ok: retry pause, backoff after a 503 refused before writing, within a deadline
                 delay=$(awk -v d="$delay" -v m="$max_delay" 'BEGIN { d = d * 2; if (d > m) d = m; print d }')
                 continue
             fi
@@ -5483,7 +5483,7 @@ deploy_cleanup() {
         complete_err=$(deploy_complete "$did" 2>&1 >/dev/null) && continue
         log_warn "deploy_cleanup: deployment ${did} stuck — rollback failed (${rollback_err}); complete failed (${complete_err})"
     done
-    sleep 1
+    sleep 1  # sleep-ok: settle after rollback/complete requests; a stuck deployment has no end condition (guess)
     return 0
 }
 

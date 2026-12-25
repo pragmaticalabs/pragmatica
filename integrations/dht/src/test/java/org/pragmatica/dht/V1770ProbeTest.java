@@ -187,6 +187,7 @@ class V1770ProbeTest {
             var read = InFlightRead.inFlightRead(new byte[]{1},
                                                  QuorumCollector.quorumCollector(2, 3, Promise.promise()),
                                                  System.nanoTime() + 3_600_000_000_000L,
+                                                 org.pragmatica.lang.utils.Deadline.unbounded(),
                                                  1000);
             var picked = java.util.Collections.synchronizedList(new ArrayList<NodeId>());
             var start = new java.util.concurrent.CountDownLatch(1);

@@ -148,7 +148,7 @@ class AetherNodeKvDispatcherFailureStopBootTest {
     private static KVCommand<AetherKey> blueprintPut() {
         var slice = ResolvedSlice.resolvedSlice(SLICE, 1, 1, false, Set.of())
                                      .unwrap();
-        var blueprint = AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER, List.of(slice), Option.none()));
+        var blueprint = AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER, List.of(slice), Option.none()), 1L);
 
         return new KVCommand.Put<AetherKey, AetherValue>(blueprintKey(), blueprint);
     }
