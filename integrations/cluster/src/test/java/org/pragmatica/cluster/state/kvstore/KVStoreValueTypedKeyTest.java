@@ -112,6 +112,19 @@ class KVStoreValueTypedKeyTest {
         assertThat(store.get(KEY)).isEqualTo(Option.some(new Setting("leader")));
     }
 
+    /// A dropped bare put tells its caller nothing, so it is counted. A refusal with another cause is not.
+    @Test
+    void aBarePutRefusedForItsValueType_isCounted() {
+        put(KEY, SETTING);
+        put(LeaderKey.INSTANCE, new LeaderValue(new NodeId("core"), 0));
+        assertThat(store.mistypedPutRefusals()).as("an applied put and a stale one").isZero();
+
+        put(KEY, FOREIGN);
+        put(KEY, FOREIGN);
+
+        assertThat(store.mistypedPutRefusals()).isEqualTo(2);
+    }
+
     @Test
     void aKeyWithoutTheMarker_takesValuesOfAnyType() {
         var free = new FreeKey();
