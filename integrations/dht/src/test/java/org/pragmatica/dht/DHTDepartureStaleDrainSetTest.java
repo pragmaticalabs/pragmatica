@@ -35,7 +35,9 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 /// exhausts the ring, no node lies beyond the vacated slots, so the push must fall back to every
 /// remaining node instead of only the newcomers. Keys are under-replicated (one responsible replica
 /// lacks each), as run 7's joiners were; the empty-set arm is the positive control. Its nodes also keep taking writes while they
-/// leave ([NeverClosedStorage]), or a co-drainer would refuse the copy and the push would go on to the next node (#3256).
+/// leave ([NeverClosedStorage]), or a co-drainer would refuse the copy and the push would go on to the next node (#3256). A push goes to
+/// every replica left (#4457), so only a drain of more nodes than there are replicas can lose a key: the control and its exact-set
+/// counterpart drain one more.
 @Timeout(30)
 class DHTDepartureStaleDrainSetTest {
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
@@ -70,7 +72,7 @@ class DHTDepartureStaleDrainSetTest {
     @Test
     void coDrain_realRing_staleEntryNeverLosesALastCopy_controlWithoutTheSetDoes() {
         var rnd = new Random(1820);
-        int lossWithStale = 0, lossWithExact = 0, lossWithEmpty = 0, trials = 0;
+        int lossWithStale = 0, lossWithExact = 0, lossWithEmpty = 0, lossWideExact = 0, trials = 0;
 
         for (int t = 0; t < 120; t++) {
             int n = 5 + rnd.nextInt(5);
@@ -93,14 +95,18 @@ class DHTDepartureStaleDrainSetTest {
             trials++;
             lossWithStale += losses(names, drainers, Set.copyOf(staleSet), BUDGET, 0L);
             lossWithExact += losses(names, drainers, drainers, BUDGET, 0L);
-            lossWithEmpty += trials <= CONTROL_TRIALS
-                             ? losses(names, drainers, Set.of(), CONTROL_BUDGET, 0L, NeverClosedStorage::neverClosed)
-                             : 0;
+            if (trials <= CONTROL_TRIALS) {
+                var wide = Set.copyOf(shuffled.subList(0, CONFIG.effectiveReplicationFactor(n) + 1));
+
+                lossWithEmpty += losses(names, wide, Set.of(), CONTROL_BUDGET, 0L, NeverClosedStorage::neverClosed);
+                lossWideExact += losses(names, wide, wide, BUDGET, 0L);
+            }
         }
 
         System.out.printf("coDrain trials=%d lossStale=%d lossExact=%d lossEmpty(base behaviour)=%d%n",
                           trials, lossWithStale, lossWithExact, lossWithEmpty);
         assertThat(lossWithEmpty).as("positive control: the instrument can see a loss").isPositive();
+        assertThat(lossWideExact).as("the control's drain with the exact set loses nothing").isZero();
         assertThat(lossWithExact).as("exact drain set loses nothing").isZero();
         assertThat(lossWithStale).as("a stale extra entry loses nothing").isZero();
     }

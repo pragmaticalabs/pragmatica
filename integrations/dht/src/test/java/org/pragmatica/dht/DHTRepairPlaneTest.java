@@ -346,8 +346,8 @@ class DHTRepairPlaneTest {
             assertThat(newcomer.node().getLocal(keys.get(41)).await().unwrap().unwrap()).isEqualTo(value(MIB, 541));
         }
 
-        /// Pages leave one after another, each once the previous is acked: with no ack coming back only the first page's keys
-        /// leave — the page is split on silence (#3345 P1) and its parts resent every `resendAfter` (#2034) — and when the budget
+        /// Pages leave one after another, each once the previous is acked: with no ack coming back from the newcomer only the first
+        /// page's keys leave for it (the reachable former replica is sent every key in the second part, #4457) — the page is split on silence (#3345 P1) and its parts resent every `resendAfter` (#2034) — and when the budget
         /// expires every key, sent and unsent, is reported at risk.
         @Test
         void unackedPush_reportsEveryPlannedKeyAtRisk_andOnlyTheFirstPagesKeysLeave() {
@@ -364,13 +364,13 @@ class DHTRepairPlaneTest {
             cluster.unreachable.add(newcomer.id());
             DeparturePushes.push(leaver.rebalancer(), timeSpan(300).millis(), (atRisk, _) -> reported.set(atRisk)).await();
 
-            var pushes = cluster.sentOfType(DHTMessage.MigrationDataResponse.class);
+            var pushes = cluster.sentTo(newcomer.id(), DHTMessage.MigrationDataResponse.class);
             var firstPage = keysOf(pushes.getFirst());
 
             assertThat(pushes).as("the first page's keys are resent").hasSizeGreaterThanOrEqualTo(2);
             assertThat(firstPage).as("control: the first page carries several keys, not all of them").hasSizeBetween(2, keys.size() - 1);
             assertThat(pushes.stream().flatMap(push -> keysOf(push).stream()).distinct())
-                .as("the chain waits for the first ack: only page 1's keys ever leave")
+                .as("the chain waits for the first ack: only page 1's keys ever leave for the newcomer")
                 .containsExactlyInAnyOrderElementsOf(firstPage);
             assertThat(reported).as("unsent pages are at risk too").hasValue(keys.size());
         }

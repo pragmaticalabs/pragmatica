@@ -216,13 +216,11 @@ class DHTChurnSurvivalTest {
         assertThat(cluster.resolve(key)).as("only the third pre-join holder's stranded copy is left").isTrue();
     }
 
-    /// A drain that races the joiner's pull: the departure push excludes every CURRENT member of
-    /// the responsible set, joiner included, so a not-yet-backfilled joiner is not pushed to. The
-    /// key still survives on the push's newcomer target, and the joiner's own round (here run late)
-    /// completes the set from that holder — which is why membership, not holding, remains the
-    /// push's exclusion criterion (a per-key holding query would need a new wire message).
+    /// A drain that races the joiner's pull (#4457): the joiner is a CURRENT member of the responsible set that does not hold the key
+    /// yet, and the ring cannot tell. The departure push leaves no member out, so the joiner has the key before its own round (here run
+    /// late), and so has the push's newcomer.
     @Test
-    void drainRacingTheJoinersPull_keepsTheKeyOnTheNewcomer_andTheLateRoundCompletesTheJoiner() {
+    void drainRacingTheJoinersPull_stocksTheNewcomerAndTheJoiner_beforeTheJoinersRound() {
         var cluster = fiveNodeCluster();
         var joiner = new NodeId("node-5");
         var key = cluster.findKeyGainedByJoiner(joiner, "race");
@@ -234,12 +232,12 @@ class DHTChurnSurvivalTest {
         var departing = cluster.responsibleFor(key).stream().filter(preJoinHolders::contains).toList();
         departing.forEach(node -> departWithPush(cluster, node));
 
-        assertThat(cluster.holds(joiner, key)).as("the push skipped the joiner (a current member)").isFalse();
-        assertThat(cluster.inSetCopies(key)).as("the push stocked the newcomers").isGreaterThanOrEqualTo(1);
+        assertThat(cluster.holds(joiner, key)).as("the push reaches the joiner (a current member without the key)").isTrue();
+        assertThat(cluster.inSetCopies(key)).as("the push stocked the newcomers besides the joiner").isGreaterThanOrEqualTo(2);
 
         cluster.member(joiner).antiEntropy().synchronizeNow();
 
-        assertThat(cluster.holds(joiner, key)).as("the joiner's round pulls from the stocked newcomer").isTrue();
+        assertThat(cluster.holds(joiner, key)).as("the joiner's late round keeps the key").isTrue();
     }
 
     /// The DEPARTING→MEMBER recovery edge re-adds a pruned node to the ring — the same shape as a

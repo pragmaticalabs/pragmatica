@@ -222,6 +222,15 @@ final class RepairCluster {
         }
     }
 
+    <M extends ProtocolMessage> List<M> sentTo(NodeId target, Class<M> type) {
+        return sent.stream()
+                   .filter(message -> message.getKey().equals(target))
+                   .map(Map.Entry::getValue)
+                   .filter(type::isInstance)
+                   .map(type::cast)
+                   .toList();
+    }
+
     <M extends ProtocolMessage> List<M> sentOfType(Class<M> type) {
         return sent.stream()
                    .map(Map.Entry::getValue)

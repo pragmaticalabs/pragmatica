@@ -44,7 +44,8 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 /// under-replicated keys (one responsible replica lacks each, as run 7's joiners left them), two or three
 /// concurrent drainers, 120 random topologies. The pre-#1818 arm (no co-drain exclusion anywhere) is the
 /// positive control; its nodes also keep taking writes while they leave ([NeverClosedStorage]), or a co-drainer would refuse the copy
-/// and the push would go on to the next node (#3256). The receiver's use of the carried leaving set is pinned apart, with one drainer
+/// and the push would go on to the next node (#3256). A push goes to every replica left (#4457), so only a drain of more nodes than there
+/// are replicas can lose a key: the control and its exact-set counterpart drain one more. The receiver's use of the carried leaving set is pinned apart, with one drainer
 /// more than the replication factor: with fewer, a first surviving target accepts even without it.
 class DHTDepartureReceiverViewTest {
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
@@ -156,6 +157,7 @@ class DHTDepartureReceiverViewTest {
         assertThat(arms.counted).as("zero-loss arms whose pushes all enumerated (an arm with a NOT_ENUMERATED push is not counted)").isPositive();
 
         assertThat(arms.control).as("positive control: the pre-#1818 push loses keys in this harness").isPositive();
+        assertThat(arms.wideExactKnown).as("the control's drain with the exact set known: %s", arms.evidence).isZero();
         assertThat(arms.exactKnown).as("receivers know the exact drain set: %s", arms.evidence).isZero();
         assertThat(arms.noneKnown).as("receivers have not yet heard of any co-drainer: %s", arms.evidence).isZero();
         assertThat(arms.firstOnlyKnown).as("staggered: receivers know only the first drainer: %s", arms.evidence).isZero();
@@ -164,7 +166,7 @@ class DHTDepartureReceiverViewTest {
     }
 
     private static final class Arms {
-        int trials, exactKnown, noneKnown, firstOnlyKnown, staleAtPusher, staleKnownByAll, control, counted, notEnumerated;
+        int trials, exactKnown, wideExactKnown, noneKnown, firstOnlyKnown, staleAtPusher, staleKnownByAll, control, counted, notEnumerated;
         /// Every outcome that broke the promise, with the reports of all its drainers.
         final List<String> evidence = new ArrayList<>();
 
@@ -258,7 +260,11 @@ class DHTDepartureReceiverViewTest {
         arms.firstOnlyKnown += arms.zeroLossArm("firstOnlyKnown", losses(names, drainers, drainers, first));
         arms.staleAtPusher += arms.zeroLossArm("staleAtPusher", losses(names, drainers, Set.copyOf(stale), drainers));
         arms.staleKnownByAll += arms.zeroLossArm("staleKnownByAll", losses(names, drainers, Set.copyOf(stale), Set.copyOf(stale)));
-        arms.control += losses(names, drainers, Set.of(), Set.of(), new Cluster(names, _ -> neverClosed(memoryStorageEngine()), Set.of())).broken()
+
+        var wide = Set.copyOf(shuffled.subList(0, CONFIG.effectiveReplicationFactor(n) + 1));
+
+        arms.wideExactKnown += arms.zeroLossArm("wideExactKnown", losses(names, wide, wide, wide));
+        arms.control += losses(names, wide, Set.of(), Set.of(), new Cluster(names, _ -> neverClosed(memoryStorageEngine()), Set.of())).broken()
                                                                                                                              .size();
     }
 
