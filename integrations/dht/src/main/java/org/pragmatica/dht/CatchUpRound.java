@@ -37,7 +37,8 @@ import org.pragmatica.dht.DHTMessage.Readiness;
 ///     data gone): pull from every source whose digest differs, the union of what survives.
 /// The partition becomes serving when every pull it waits on was stored. A source that never answers
 /// keeps the round undecided; it is abandoned after [DHTAntiEntropy#CATCH_UP_ROUND_TIMEOUT] and a fresh
-/// one starts, so a silent serving source can delay a catch-up but never turn it anchorless.
+/// one starts, so a silent serving source can delay a catch-up but never turn it anchorless. A timed-out round
+/// decides without its silent sources only when enough serving holders answered ([#decideOnAnswersInHand]).
 final class CatchUpRound {
     private record Answer(Readiness readiness, boolean digestMatches) {}
 
@@ -45,10 +46,13 @@ final class CatchUpRound {
     private final long generation;
     private final Partition partition;
     private final Set<NodeId> sources;
-    /// The sources a serving answer from may authorize deciding without the silent ones: current co-replicas
-    /// and exactly recorded previous holders — never a boot-walk node, which answers SERVING for a
-    /// partition it may never have held.
+    /// The sources a serving answer from may authorize deciding without the silent ones: the partition's PREVIOUS
+    /// replica set, which acknowledged the writes this node is missing — never a co-replica outside it, and never a
+    /// boot-walk node, which answers SERVING for a partition it may never have held.
     private final Set<NodeId> anchors;
+    /// How many serving anchors a decision without the silent sources needs: enough to share a member with every
+    /// write quorum of the previous set, so no acknowledged write sits on the silent ones alone.
+    private final int servingAnchorsNeeded;
     private final long startedNanos;
     private final ConcurrentHashMap<NodeId, Answer> answers = new ConcurrentHashMap<>();
     private final Set<NodeId> outstandingPulls = ConcurrentHashMap.newKeySet();
@@ -70,12 +74,14 @@ final class CatchUpRound {
                          Partition partition,
                          Set<NodeId> sources,
                          Set<NodeId> anchors,
+                         int servingAnchorsNeeded,
                          LongSupplier clock) {
         this.id = id;
         this.generation = generation;
         this.partition = partition;
         this.sources = Set.copyOf(sources);
         this.anchors = Set.copyOf(anchors);
+        this.servingAnchorsNeeded = servingAnchorsNeeded;
         this.clock = clock;
         this.startedNanos = clock.getAsLong();
     }
@@ -85,8 +91,9 @@ final class CatchUpRound {
                                      Partition partition,
                                      Set<NodeId> sources,
                                      Set<NodeId> anchors,
+                                     int servingAnchorsNeeded,
                                      LongSupplier clock) {
-        return new CatchUpRound(id, generation, partition, sources, anchors, clock);
+        return new CatchUpRound(id, generation, partition, sources, anchors, servingAnchorsNeeded, clock);
     }
 
     /// The pending spell this round was started for.
@@ -136,22 +143,26 @@ final class CatchUpRound {
         return decidedAtNanos.compareAndSet(UNDECIDED, clock.getAsLong());
     }
 
-    /// Decide on the answers in hand, for a round some source never answered (#1777, H2): allowed only when at
-    /// least one answer came from a serving ANCHOR (co-replica or recorded previous holder) and none was
-    /// UNKNOWN. A serving boot-walk node may hold nothing for the partition, so its answer alone would
-    /// complete it empty while the silent holder keeps the data. A round that heard only from
-    /// catching-up sources never decides on silence — it would be anchorless on a guess. Returns `true`
-    /// exactly once, when this call claimed the decision.
+    /// Decide on the answers in hand, for a round some source never answered (#1777, H2): allowed only when
+    /// [#servingAnchorsNeeded] answers came from serving ANCHORS (the previous replica set) and none was
+    /// UNKNOWN. Fewer may all have missed a write the silent holders acknowledged (#4457), and the partition
+    /// would serve the value from before it. A serving boot-walk node may hold nothing for the partition, so it
+    /// does not count. A round that heard only from catching-up sources never decides on silence — it would be
+    /// anchorless on a guess. Returns `true` exactly once, when this call claimed the decision.
     boolean decideOnAnswersInHand() {
-        var anyServing = answers.entrySet()
-                                .stream()
-                                .anyMatch(entry -> anchors.contains(entry.getKey()) && entry.getValue()
-                                                                                            .readiness()
-                                                                                            .authoritative());
-
-        return anyServing
+        return servingAnchors() >= servingAnchorsNeeded
                && !anyUnknown()
                && claimDecision();
+    }
+
+    private long servingAnchors() {
+        return answers.entrySet()
+                      .stream()
+                      .filter(entry -> anchors.contains(entry.getKey()))
+                      .filter(entry -> entry.getValue()
+                                            .readiness()
+                                            .authoritative())
+                      .count();
     }
 
     int silentCount() {

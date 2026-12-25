@@ -403,11 +403,13 @@ public final class DHTAntiEntropy {
             return;
         }
 
+        var anchors = anchors(partition, coReplicas);
         var round = CatchUpRound.catchUpRound(roundIds.incrementAndGet(),
                                               node.catchUpGeneration(partition),
                                               partition,
                                               sources,
-                                              anchors(partition, coReplicas),
+                                              anchors,
+                                              servingAnchorsNeeded(anchors.size()),
                                               clock);
 
         rounds.put(partition.value(), round);
@@ -422,10 +424,11 @@ public final class DHTAntiEntropy {
     /// hold this partition's data (#1777, ruling C1). Self is never a source, and neither is a node the
     /// transport does not consider live: a dead source never answers, and a round waits for every source,
     /// so it would never decide (the same liveness view the read path filters its targets by).
-    /// A round that timed out with a source still silent decides on the answers in hand when a serving source
-    /// answered (#1777, H2): a live-but-silent node — SUSPECT, a backpressured lane — must not hold the
-    /// partition catching up while an authoritative answer is in. Pulls from every answered source whose
-    /// digest differs; the silent one's data is not waited for.
+    /// A round that timed out with a source still silent decides on the answers in hand when enough of the previous
+    /// set answered serving to have met every acknowledged write (#1777 H2, #4457): a live-but-silent node —
+    /// SUSPECT, a backpressured lane — must not hold the partition catching up then. Short of that the partition
+    /// waits until the silent source answers or leaves the ring. Pulls from every answered source whose digest
+    /// differs; the silent one's data is not waited for.
     private boolean decidedOnAnswersInHand(CatchUpRound round) {
         if (!round.decideOnAnswersInHand()) {
             return false;
@@ -459,12 +462,25 @@ public final class DHTAntiEntropy {
         return Set.copyOf(sources);
     }
 
+    /// The previous replica set of `partition`: the recorded one, or the current co-replicas when none was recorded (a
+    /// partition pending since boot). A co-replica outside a recorded set acknowledged none of the writes this node misses.
     private Set<NodeId> anchors(Partition partition, List<NodeId> coReplicas) {
-        var anchors = new HashSet<>(coReplicas);
+        var recorded = node.recordedPreviousHolders(partition);
 
-        anchors.addAll(node.recordedPreviousHolders(partition));
+        return recorded.isEmpty()
+               ? Set.copyOf(coReplicas)
+               : recorded;
+    }
 
-        return Set.copyOf(anchors);
+    /// The serving members of the previous set that share a member with every write quorum of it: RF - W + 1 (#4457). The
+    /// recorded set can be the union of several, so its size counts when it is the larger; W is the smallest a write may
+    /// have been acknowledged at.
+    private int servingAnchorsNeeded(int previousSetSize) {
+        var members = node.ring().nodeCount();
+        var replicationFactor = config.get().effectiveReplicationFactor(members);
+        var writeQuorum = Math.min(node.smallestWriteQuorum(), replicationFactor);
+
+        return Math.max(replicationFactor, previousSetSize) - writeQuorum + 1;
     }
 
     private Set<NodeId> liveOnly(Set<NodeId> candidates) {

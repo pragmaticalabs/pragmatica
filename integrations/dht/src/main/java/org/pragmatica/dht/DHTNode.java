@@ -263,6 +263,18 @@ public final class DHTNode {
                              current.retryPolicy());
     }
 
+    /// The smallest write quorum a write may have been acknowledged at: while a replication change is unsettled, a node
+    /// that has not applied it still acknowledges at the old quorum, so the smaller of the two; the current one otherwise.
+    /// [#config] answers the opposite question, the quorum this node's own writes must reach.
+    int smallestWriteQuorum() {
+        var current = config.get().writeQuorum();
+
+        return quorumFloor.get()
+                          .map(floor -> Math.min(floor.writeQuorum(),
+                                                 current))
+                          .or(current);
+    }
+
     /// Whether a replication change is still unsettled on this node (#1777 R1b, a gauge).
     public boolean replicationChangeSettling() {
         return quorumFloor.get()

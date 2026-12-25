@@ -80,8 +80,7 @@ class DHTCatchUpRegainTest {
         var kk = key;
         cluster.replicasOf(kk).stream().filter(id -> !id.equals(joiner)).forEach(id -> cluster.seedOnly(id, kk));
         var p = x.partitionFor(key);
-        var silent = cluster.replicasOf(key).stream().filter(id -> !id.equals(joiner)).findFirst().orElseThrow();
-        cluster.silence(silent);
+        cluster.silence(x.ring().nodesFor(key, 4).getLast());   // the holder the joiner displaced: both co-replicas answer
         cluster.member(joiner).antiEntropy().catchUpNow();
         Thread.sleep(60);
         cluster.holdPullAnswers();
