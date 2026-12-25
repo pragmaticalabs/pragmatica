@@ -6,7 +6,9 @@ package org.pragmatica.aether.ember;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 import org.pragmatica.aether.deployment.cluster.fsm2.Timing;
@@ -15,6 +17,7 @@ import org.pragmatica.aether.ember.ServingGateRig.GateLog;
 import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.slice.kvstore.NodePhase;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.testing.PollUntil;
 
@@ -91,7 +94,8 @@ class EmberServingGateOutageTest {
         var healed = System.nanoTime();
 
         cores.forEach(core -> core.blackhole(false));
-        var clearing = PollUntil.pollUntil(() -> departed(cores),
+        var timeline = new ClearingTimeline(cores, healed);
+        var clearing = PollUntil.pollUntil(() -> timeline.sampled(departed(cores)),
                                            gone -> !gone.isEmpty() || cores.stream()
                                                                            .allMatch(core -> core.membershipFsm()
                                                                                                  .deadMembers()
@@ -111,6 +115,7 @@ class EmberServingGateOutageTest {
                           + " ms, reopened " + cores.stream()
                                                     .map(core -> core.self() + "=" + gateLog.reopenedAt(core.self()))
                                                     .toList());
+        System.out.println("all-core outage timeline (ms after the heal): " + timeline.summary());
         assertThat(clearing.finalValue()).as("cores with a DEPARTED record while the verdicts cleared").isEmpty();
         assertThat(window.finalValue()).as("cores with a DEPARTED record within three holds of the heal").isEmpty();
         assertThat(clearing.met()).as("every Dead verdict clears after the heal").isTrue();
@@ -252,5 +257,42 @@ class EmberServingGateOutageTest {
 
     private static void pause(Duration length) {
         PollUntil.pollUntil(() -> false, met -> met, length, Duration.ofSeconds(1));
+    }
+
+    /// Test-only measurement of the heal: per observer, when it regained its quorum and when it dropped each Dead verdict, to the poll interval.
+    private static final class ClearingTimeline {
+        private final List<AetherNode> cores;
+        private final long healed;
+        private final Map<String, Long> firstSeenAt = new TreeMap<>();
+
+        private ClearingTimeline(List<AetherNode> cores, long healed) {
+            this.cores = cores;
+            this.healed = healed;
+        }
+
+        private Set<NodeId> sampled(Set<NodeId> departed) {
+            cores.forEach(this::sample);
+
+            return departed;
+        }
+
+        @Contract
+        private void sample(AetherNode core) {
+            var dead = core.membershipFsm().deadMembers().keySet();
+            var at = elapsedMs(healed);
+
+            if (!isBelowQuorum(core)) {
+                firstSeenAt.putIfAbsent(core.self().id() + " quorum", at);
+            }
+
+            cores.stream()
+                 .map(AetherNode::self)
+                 .filter(id -> !id.equals(core.self()) && !dead.contains(id))
+                 .forEach(id -> firstSeenAt.putIfAbsent(core.self().id() + " clears " + id.id(), at));
+        }
+
+        private String summary() {
+            return firstSeenAt.toString();
+        }
     }
 }
