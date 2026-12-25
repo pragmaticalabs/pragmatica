@@ -54,15 +54,23 @@ public sealed interface DepartureFlow {
     /// The guard reads the state before the clearing: a node whose record is superseded (joined, same process) is not departed, so its removal is
     /// recorded like any other. A removal that finds an inferred departure in flight takes it over: that write may still land and record the
     /// departure, and if it is refused or fails, it is resubmitted as this removal instead of being dropped when the node is seen again.
+    /// A recorded node whose join was open held a share of its slices ([Placement]); its removal frees that share, so it requests the pass that places
+    /// it (#4509). No pass runs here: a pass removes only nodes that still count, and a recorded one does not.
     static ClusterModel onDeparture(ClusterModel m, Ctx ctx, NodeId node, DepartureCause cause) {
         var recorded = m.departed.contains(node) || m.departing.containsKey(node);
+        var joinOpen = Liveness.isPending(m, node);
 
         Joins.clearJoined(m, node);
         m.inherited = m.inherited.remove(node);
+        if (!recorded) {
+            return depart(m, ctx, node, cause, false);
+        }
 
-        return recorded
-               ? takeOverInferred(m, node, cause)
-               : depart(m, ctx, node, cause, false);
+        takeOverInferred(m, node, cause);
+
+        return joinOpen
+               ? Reconcile.request(m, ctx)
+               : m;
     }
 
     private static ClusterModel takeOverInferred(ClusterModel m, NodeId node, DepartureCause cause) {
