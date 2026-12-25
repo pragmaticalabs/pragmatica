@@ -30,6 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class JoinLostWhileDormantTest {
     private static final Set<NodeId> ALL_CORES = Set.of(CORE_1, CORE_2, CORE_3);
     private static final long TOKEN_2 = 0x2222L;
+    private static final long OTHER_TOKEN_2 = 0x2223L;
     private static final long TICK_MS = 30_000L;
     private static final long FLAP_TEST_BOUND_MS = 60_000L;
     private static final SliceDesiredKey LOST_GOAL = new SliceDesiredKey(CORE_2, ORDERS);
@@ -152,5 +153,57 @@ class JoinLostWhileDormantTest {
         w.h.deliver(new ClusterInput.CoreAnswered(CORE_2, 0L, w.h.model().incarnation()));
         w.h.advance(FLAP_TEST_BOUND_MS);
         assertThat(w.present(LOST_GOAL)).isFalse();
+    }
+
+    // Red when: a core that is draining is joined by its answer, so the departure of a core that is about to exit is superseded. Once the core no
+    // longer drains, its next answer joins it.
+    @Test
+    void answerOfADrainingCore_joinsNothing_untilTheDrainEnds() {
+        var w = returnedWhileDormant();
+
+        w.refreshSeams(s -> s.withDraining(Set.of(CORE_2)));
+        w.h.deliver(answer(w, w.h.model().incarnation()));
+        assertThat(w.h.model().isDeparted(CORE_2)).as("draining: its departure stands").isTrue();
+        w.refreshSeams(s -> s.withDraining(Set.of()));
+        assertThat(w.h.model().isDeparted(CORE_2)).as("control: the end of the drain alone joins nothing").isTrue();
+        w.h.deliver(answer(w, w.h.model().incarnation()));
+        assertThat(w.h.model().isDeparted(CORE_2)).as("no longer draining: joined by its answer").isFalse();
+    }
+
+    // Red when: an answer that carries another token than the one the model holds for the core joins the core or replaces that token; or when such
+    // an answer stops the window from joining the core.
+    @Test
+    void answerWithAnotherTokenThanTheKnownOne_joinsAndTeachesNothing_andTheWindowDecides() {
+        var w = returnedWhileDormant();
+
+        w.h.deliver(new ClusterInput.CoreAnswered(CORE_2, OTHER_TOKEN_2, w.h.model().incarnation()));
+        assertThat(w.h.model().isDeparted(CORE_2)).as("not joined").isTrue();
+        assertThat(knownToken(w)).as("the known token stands").isEqualTo(TOKEN_2);
+        w.h.advance(ms(w.h.settings.bounds().coreSuspicion()) + TICK_MS);
+        assertThat(w.h.model().isDeparted(CORE_2)).as("joined by the completed window").isFalse();
+        assertThat(w.present(LOST_GOAL)).as("and placed on again").isTrue();
+    }
+
+    // Red when: a token the model does not have is not learned from the answer, so the departure record of another process reads as the answering
+    // core's own.
+    @Test
+    void answerWithAToken_whileNoneIsKnown_isLearned_andJoinsTheAnsweringProcess() {
+        var w = returnedWhileDormant();
+
+        w.h.deliver(new ClusterInput.Deactivate());
+        w.h.admissions.put(CORE_2, Admission.UNKNOWN);
+        w.activate();
+        assertThat(knownToken(w)).as("control: no token is known").isZero();
+        w.h.deliver(new ClusterInput.CoreAnswered(CORE_2, OTHER_TOKEN_2, w.h.model().incarnation()));
+        assertThat(knownToken(w)).as("learned").isEqualTo(OTHER_TOKEN_2);
+        assertThat(w.recordOf(CORE_2).map(NodeDepartureValue::state)).isEqualTo(Option.some(DepartureState.ADMITTED));
+        assertThat(w.recordOf(CORE_2).map(record -> record.process().bootToken())).as("admitted as the answering process")
+                                                                                  .isEqualTo(Option.some(OTHER_TOKEN_2));
+    }
+
+    private static long knownToken(MbWorld w) {
+        return w.h.model().admissions.get(CORE_2)
+                                     .or(Admission.UNKNOWN)
+                                     .token();
     }
 }
