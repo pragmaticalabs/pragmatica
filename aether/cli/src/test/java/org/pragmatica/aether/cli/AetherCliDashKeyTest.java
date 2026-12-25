@@ -159,7 +159,7 @@ class AetherCliDashKeyTest {
 
     @Test
     void unmatchedWordWithoutOption_keepsItsOwnMessage() throws IOException {
-        var outcome = run(Option.empty(), "", "status", "surplus-word");
+        var outcome = run(Option.empty(), "", "status", "node-a", "surplus-word");
 
         assertThat(outcome.exit()).as(outcome.output()).isEqualTo(2);
         assertThat(outcome.output()).contains("surplus-word");
