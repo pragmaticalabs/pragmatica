@@ -83,7 +83,7 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
     /// What the calls of one file are resolved with.
     private record Calls(NameHeads.Code code,
                          ImportedNames imported,
-                         String packageName,
+                         String ownPackage,
                          String basePackage,
                          List<OnDemand> onDemand) {
         static Calls calls(Cursor root, NameHeads.Code code, ImportedNames imported, String basePackage) {
@@ -401,7 +401,7 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
                                                  .substring(0,
                                                             binding.qualifiedName()
                                                                    .lastIndexOf('.')));
-        var owners = single.map(Stream::of)
+        var owners = single.map(owner -> Stream.of(owner))
                            .or(() -> onDemandOwners(calls, called));
 
         return owners.anyMatch(owner -> isNamedAfter(called, lastSegment(owner)) && isUnderBasePackage(calls, owner));
@@ -444,7 +444,7 @@ record SliceResources(List<Span> declarations, List<Misuse> misuses) {
 
         return open
                ? Option.none()
-               : Option.some(calls.packageName() + "." + written);
+               : Option.some(calls.ownPackage() + "." + written);
     }
 
     private static boolean isForeignPackage(Calls calls, OnDemand imported) {
