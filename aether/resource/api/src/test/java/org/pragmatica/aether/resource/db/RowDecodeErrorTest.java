@@ -4,14 +4,15 @@
 package org.pragmatica.aether.resource.db;
 
 import java.util.List;
-import java.util.concurrent.atomic.AtomicReference;
 
-import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.utils.Causes;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.Test;
+
 import static org.pragmatica.lang.Result.success;
+import static org.assertj.core.api.Assertions.assertThat;
 
 
 /// A row which cannot be decoded answers a client with a fixed text, and no text about it repeats the stored value.
@@ -52,7 +53,9 @@ class RowDecodeErrorTest {
 
     @Test
     void oneFailingColumnOfSeveral_answersTheFixedText() {
-        var cause = failureOf(Result.all(RowDecodeError.guard("code", Code.code(STORED)), success("fine"))
+        var cause = failureOf(Result.all(RowDecodeError.guard("code",
+                                                              Code.code(STORED)),
+                                         success("fine"))
                                     .map((code, other) -> code));
 
         assertThat(cause.clientMessage()).isEqualTo(FIXED);
@@ -61,8 +64,10 @@ class RowDecodeErrorTest {
 
     @Test
     void severalFailingColumns_carryNoValue() {
-        var cause = failureOf(Result.all(RowDecodeError.guard("first", Code.code(STORED)),
-                                         RowDecodeError.guard("second", Code.code(STORED)))
+        var cause = failureOf(Result.all(RowDecodeError.guard("first",
+                                                              Code.code(STORED)),
+                                         RowDecodeError.guard("second",
+                                                              Code.code(STORED)))
                                     .map((first, second) -> first));
 
         assertThat(cause.clientMessage()).contains(FIXED).doesNotContain(STORED);
@@ -71,8 +76,10 @@ class RowDecodeErrorTest {
 
     @Test
     void nestedDecodeFailure_message_keepsEveryColumnName() {
-        var parts = Result.all(RowDecodeError.guard("amount", Code.code(STORED)),
-                               RowDecodeError.guard("currency", Code.code(STORED)))
+        var parts = Result.all(RowDecodeError.guard("amount",
+                                                    Code.code(STORED)),
+                               RowDecodeError.guard("currency",
+                                                    Code.code(STORED)))
                           .map((amount, currency) -> amount);
         var cause = failureOf(RowDecodeError.guard("price", parts));
 
@@ -85,8 +92,7 @@ class RowDecodeErrorTest {
     /// A composite part without a `lift` is a plain read: its failures reach the composite's guard unwrapped.
     @Test
     void unwrappedFailuresInsideAComposite_areNamedByTypeOnly() {
-        var parts = Result.all(Code.code(STORED), Code.code(STORED))
-                          .map((first, second) -> first);
+        var parts = Result.all(Code.code(STORED), Code.code(STORED)).map((first, second) -> first);
 
         assertThat(failureOf(RowDecodeError.guard("price", parts)).message()).isEqualTo("Failed to decode column 'price': "
                                                                                        + "UnknownCode; UnknownCode");
@@ -105,10 +111,7 @@ class RowDecodeErrorTest {
     }
 
     private static Cause failureOf(Result<?> result) {
-        var cause = new AtomicReference<Cause>();
-
-        result.onFailure(cause::set);
-
-        return cause.get();
+        return result.fold(cause -> cause,
+                           value -> Causes.cause("unexpectedly decoded " + value));
     }
 }
