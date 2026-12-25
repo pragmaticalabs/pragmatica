@@ -136,7 +136,8 @@ public sealed interface KafkaError extends Cause {
     /// The message names the client failure's class and never its text: client texts quote configuration values
     /// (`ConfigException` the rejected value, the SSL engine the keystore path). The text stays in `source()`.
     private static String describe(String summary, Throwable failure) {
-        return summary + ": " + failure.getClass().getSimpleName();
+        return summary + ": " + failure.getClass()
+                                       .getSimpleName();
     }
 
     private static boolean isMetadataTimeout(TimeoutException failure) {
