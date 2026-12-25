@@ -4335,7 +4335,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             return Promise.success(List.of(new ByIdRead.Skipped()));
         }
 
-        return readInstance(attested, source).map(List::of);
+        return readInstance(attested, source).map(read -> List.of(read));
     }
 
     /// The by-id read of `id` at `source`, answered as what it showed: the instance, `NotFound` for the provider's not-found cause, `Failed` for any
