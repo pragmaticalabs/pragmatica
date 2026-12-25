@@ -88,6 +88,7 @@ class IoReferencePositionsTest {
                          at("constructor reference", file, "class A { Object f = map(File::new); }"),
                          at("array constructor reference", file, "class A { Object f = map(File[]::new); }"),
                          at("explicit type argument of a call", file, "class A { Object f = java.util.List.<File>of(); }"),
+                         at("statically imported call after a comparison", "import static java.nio.file.Files.size;", "class A { boolean f(int a) { return a < 0 || a > size(null); } }"),
                          at("statically imported call", "import static java.nio.file.Files.readString;", "class A { Object f = readString(null); }"),
                          at("statically imported constant", "import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;", "class A { Object f = REPLACE_EXISTING; }"),
                          at("static import of a nested type", "import static java.net.http.HttpClient.Version;", "class A { Version f; }"),
@@ -117,6 +118,14 @@ class IoReferencePositionsTest {
                          at("declared nested type", file, "class A { record File() {} File f; }"),
                          at("declared method shadowing a static import", "import static java.nio.file.Files.lines;", "class A { int lines() { return 0; } int g() { return lines(); } }"),
                          at("declared variable shadowing a static import", "import static java.io.File.separator;", "class A { int f(int separator) { return separator; } }"),
+                         at("member after type arguments", "import static java.nio.file.Files.lines;", "class A { Object f(Order r) { return r.<String>lines(); } }"),
+                         at("member after nested type arguments", "import static java.nio.file.Files.lines;", "class A { Object f(Order r) { return r.<Map<K, List<V>>>lines(); } }"),
+                         at("member after a method reference with type arguments", "import static java.nio.file.Files.lines;", "class A { Object f = map(Order::<String>lines); }"),
+                         at("for-each variable shadowing a static import", "import static java.io.File.separator;", "class A { void f() { for (String separator : all()) { use(separator); } } }"),
+                         at("var for-each variable shadowing a static import", "import static java.io.File.separator;", "class A { void f() { for (var separator : all()) { use(separator); } } }"),
+                         at("try resource shadowing a static import", "import static java.io.File.separator;", "class A { void f() { try (var separator = open()) { use(separator); } } }"),
+                         at("catch parameter shadowing a static import", "import static java.io.File.separator;", "class A { void f() { try { g(); } catch (IllegalStateException | IllegalArgumentException separator) { use(separator); } } }"),
+                         at("record pattern variable shadowing a static import", "import static java.io.File.separator;", "class A { void f(Object o) { if (o instanceof Line(String separator)) { use(separator); } } }"),
                          at("variable named like a package root", "", "class A { Object f(Reactor reactor) { return reactor.core(); } }"),
                          at("charset package", "import java.nio.charset.StandardCharsets;", "class A { Object f = StandardCharsets.UTF_8; }"));
     }

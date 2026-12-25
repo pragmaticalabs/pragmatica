@@ -5,6 +5,7 @@ import java.util.HashSet;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -129,7 +130,7 @@ public sealed interface TypeReferences permits TypeReferences.unused {
     }
 
     private static boolean isTypeName(String segment) {
-        return Character.isUpperCase(segment.charAt(0)) && (segment.length() == 1 || !segment.equals(segment.toUpperCase()));
+        return Character.isUpperCase(segment.charAt(0)) && (segment.length() == 1 || !segment.equals(segment.toUpperCase(Locale.ROOT)));
     }
 
     private static Stream<TypeReference> referenceOf(Cursor node,

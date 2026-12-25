@@ -6,6 +6,8 @@ import org.pragmatica.jbct.lint.DiagnosticSeverity;
 import org.pragmatica.jbct.lint.LintContext;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -95,6 +97,81 @@ class IoCompositionRuleTest {
                 }
             }
             """));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "java.time.DayOfWeek", "java.time.Month", "java.time.MonthDay", "java.time.OffsetTime", "java.time.Year", "java.time.YearMonth",
+        "java.time.chrono.HijrahDate", "java.time.chrono.JapaneseDate", "java.time.chrono.MinguoDate", "java.time.chrono.ThaiBuddhistDate",
+        "java.time.format.DateTimeFormatter", "java.time.format.DecimalStyle", "java.time.format.FormatStyle",
+        "java.time.format.ResolverStyle", "java.time.format.SignStyle", "java.time.format.TextStyle",
+        "java.time.temporal.ChronoField", "java.time.temporal.ChronoUnit", "java.time.temporal.ValueRange", "java.time.temporal.WeekFields",
+        "java.time.zone.ZoneOffsetTransition", "java.time.zone.ZoneOffsetTransitionRule", "java.time.zone.ZoneRules",
+        "java.sql.ClientInfoStatus", "java.sql.Date", "java.sql.DriverPropertyInfo", "java.sql.JDBCType", "java.sql.PseudoColumnUsage",
+        "java.sql.RowId", "java.sql.RowIdLifetime", "java.sql.SQLType", "java.sql.Time", "java.sql.Timestamp",
+        "java.io.File", "java.nio.charset.Charset",
+        "java.nio.file.FileVisitOption", "java.nio.file.FileVisitResult", "java.nio.file.LinkOption",
+        "java.nio.file.StandardCopyOption", "java.nio.file.StandardOpenOption",
+        "java.nio.file.attribute.AclEntry", "java.nio.file.attribute.AclEntryFlag", "java.nio.file.attribute.AclEntryPermission",
+        "java.nio.file.attribute.AclEntryType", "java.nio.file.attribute.BasicFileAttributes",
+        "java.nio.file.attribute.DosFileAttributes", "java.nio.file.attribute.FileAttribute", "java.nio.file.attribute.FileTime",
+        "java.nio.file.attribute.GroupPrincipal", "java.nio.file.attribute.PosixFileAttributes",
+        "java.nio.file.attribute.PosixFilePermission", "java.nio.file.attribute.UserPrincipal",
+        "java.net.HttpCookie", "java.net.Inet4Address", "java.net.Inet6Address", "java.net.InetAddress", "java.net.InetSocketAddress",
+        "java.net.InterfaceAddress", "java.net.PasswordAuthentication", "java.net.ProtocolFamily", "java.net.Proxy",
+        "java.net.SocketAddress", "java.net.SocketOption", "java.net.StandardProtocolFamily", "java.net.UnixDomainSocketAddress",
+        "java.net.http.HttpHeaders", "java.net.http.HttpRequest", "java.net.http.HttpResponse",
+        "java.math.MathContext", "java.math.RoundingMode",
+        "java.util.ArrayDeque", "java.util.ArrayList", "java.util.BitSet", "java.util.Calendar", "java.util.Date", "java.util.Deque",
+        "java.util.DoubleSummaryStatistics", "java.util.EnumMap", "java.util.EnumSet", "java.util.GregorianCalendar",
+        "java.util.HashMap", "java.util.HashSet", "java.util.Hashtable", "java.util.HexFormat", "java.util.IdentityHashMap",
+        "java.util.IntSummaryStatistics", "java.util.LinkedHashMap", "java.util.LinkedHashSet", "java.util.LinkedList",
+        "java.util.LongSummaryStatistics", "java.util.NavigableMap", "java.util.NavigableSet", "java.util.OptionalDouble",
+        "java.util.OptionalInt", "java.util.OptionalLong", "java.util.PriorityQueue", "java.util.Properties", "java.util.Queue",
+        "java.util.ResourceBundle", "java.util.SequencedCollection", "java.util.SequencedMap", "java.util.SequencedSet",
+        "java.util.SimpleTimeZone", "java.util.SortedMap", "java.util.SortedSet", "java.util.Stack", "java.util.StringJoiner",
+        "java.util.TimeZone", "java.util.TreeMap", "java.util.TreeSet", "java.util.Vector", "java.util.WeakHashMap",
+        "java.util.concurrent.ConcurrentHashMap", "java.util.concurrent.ConcurrentMap", "java.util.concurrent.CopyOnWriteArrayList",
+        "java.util.concurrent.CopyOnWriteArraySet", "java.util.concurrent.TimeUnit",
+        "java.util.concurrent.atomic.AtomicBoolean", "java.util.concurrent.atomic.AtomicInteger",
+        "java.util.concurrent.atomic.AtomicLong", "java.util.concurrent.atomic.AtomicReference",
+        "java.util.regex.Pattern"
+    })
+    void jdkValueType_isNotADependency_howeverItIsImported(String type) {
+        var simple = type.substring(type.lastIndexOf('.') + 1);
+        var onDemand = type.substring(0, type.lastIndexOf('.')) + ".*";
+
+        assertTrue(lines(holding("import " + type + ";", simple)).isEmpty());
+        assertTrue(lines(holding("import " + onDemand + ";", simple)).isEmpty());
+        assertTrue(lines(holding("", type)).isEmpty());
+    }
+
+    /// Without the JDK import the name is a type of the project's own package.
+    @ParameterizedTest
+    @ValueSource(strings = {"Queue", "File", "Date", "Pattern"})
+    void samePackageTypeNamedLikeAJdkValue_isStillADependency(String type) {
+        assertEquals(List.of(4), lines(holding("", type)));
+        assertEquals(List.of(4), lines(holding("import java.time.*;", type)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Duration", "Queue"})
+    void typeTheFileDeclares_isStillADependency(String type) {
+        var source = holding("import java.util.*;", type) + "interface " + type + " {}\n";
+
+        assertEquals(List.of(4), lines(source));
+    }
+
+    private static String holding(String imports, String type) {
+        return """
+            package com.acme.orders.io;
+            %s
+            record OrderGateway(OrderStore store, %s held) {
+                Promise<Order> load(Request request) {
+                    return store.find(request.id()).flatMap(order -> held.apply(order));
+                }
+            }
+            """.formatted(imports, type);
     }
 
     @Test

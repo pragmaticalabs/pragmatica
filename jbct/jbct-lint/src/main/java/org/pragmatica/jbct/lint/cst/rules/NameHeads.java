@@ -106,8 +106,30 @@ sealed interface NameHeads permits NameHeads.unused {
         boolean isHead(int index) {
             return isName(index)
                    && !is(index - 1, ".")
-                   && !is(index - 1, "::")
-                   && !(is(index - 1, ":") && is(index - 2, ":"));
+                   && !isAccess(index - 1)
+                   && !(is(index - 1, ">") && isAccess(beforeTypeArguments(index - 2, 1)));
+        }
+
+        /// Whether a member access ends at `index`.
+        private boolean isAccess(int index) {
+            return is(index, ".") || is(index, "::") || is(index, ":") && is(index - 1, ":");
+        }
+
+        /// The token before the `<` that opens the type arguments still `depth` deep at `index`, read backwards.
+        private int beforeTypeArguments(int index, int depth) {
+            return depth == 0 || index < 0
+                   ? index
+                   : beforeTypeArguments(index - 1, depth + angleChange(index));
+        }
+
+        private int angleChange(int index) {
+            return switch (text(index)) {
+                case ">" -> 1;
+                case ">>" -> 2;
+                case ">>>" -> 3;
+                case "<" -> - 1;
+                default -> 0;
+            };
         }
 
         /// The dotted name from `index`, the type annotations between its segments left out.
