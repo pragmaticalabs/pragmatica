@@ -18,6 +18,7 @@ package org.pragmatica.consensus.net.quic;
 import java.net.InetSocketAddress;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntConsumer;
 
 import org.pragmatica.consensus.NodeId;
@@ -260,6 +261,13 @@ final class QuicClusterServerInstance implements QuicClusterServer {
     /// port 0 has no other way to learn it. No-op unless a test installs a hook.
     private volatile IntConsumer beforePublish = _ -> {};
 
+    /// #4705: the one stop of this server; unset until the first [#stop].
+    private final AtomicReference<Promise<Unit>> stopping = new AtomicReference<>();
+
+    /// #4705 test seam: runs after the channel's close was requested and before its listener is attached, so a test can
+    /// call `stop()` again in that window. No-op unless a test installs a hook.
+    private volatile Runnable beforeCloseListener = () -> {};
+
     /// #3635 test seam: runs after a failed bind's owned group is released and before the failure is reported, so a test can
     /// attach its observer to the start promise before it can resolve. No-op unless a test installs a hook.
     private volatile Runnable beforeBindFailureReport = () -> {};
@@ -305,9 +313,23 @@ final class QuicClusterServerInstance implements QuicClusterServer {
         return Promise.promise(promise -> bindServer(port, promise));
     }
 
+    /// #4705: one stop, shared by every caller. A second shutdown path of its own would find the channel already taken
+    /// and end the event loop while the first still waits for the channel's close.
     @Override
     public Promise<Unit> stop() {
-        return Promise.promise(this::initiateShutdown).timeout(TimeSpan.timeSpan(SHUTDOWN_TIMEOUT_MS + 1_000L).millis());
+        var first = Promise.<Unit> promise();
+
+        if (stopping.compareAndSet(null, first)) {
+            first.async(this::initiateShutdown).timeout(TimeSpan.timeSpan(SHUTDOWN_TIMEOUT_MS + 1_000L).millis());
+        }
+
+        return stopping.get();
+    }
+
+    /// #4705 test seam, see [#beforeCloseListener].
+    @Contract
+    void beforeCloseListenerForTest(Runnable hook) {
+        beforeCloseListener = hook;
     }
 
     /// #1456 test seam — see [#beforePublish].
@@ -478,7 +500,10 @@ final class QuicClusterServerInstance implements QuicClusterServer {
 
     private void closeAndShutdown(Channel channel, Promise<Unit> promise) {
         log.info("Stopping QUIC cluster server");
-        channel.close().addListener(_ -> shutdownEventLoop(promise));
+        var closing = channel.close();
+
+        beforeCloseListener.run();
+        closing.addListener(_ -> shutdownEventLoop(promise));
     }
 
     private void shutdownEventLoop(Promise<Unit> promise) {
