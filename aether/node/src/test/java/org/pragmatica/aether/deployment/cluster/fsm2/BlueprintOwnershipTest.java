@@ -494,8 +494,8 @@ class BlueprintOwnershipTest {
         assertOwner(h, V1);
     }
 
-    // Red when: the rollback of a refused republish removes the target of a slice that another application owns. Every declared target is
-    // committed at its version, so the re-drive has nothing to send and only the rollback can write.
+    // Red when: the end of a refused republish removes or rewrites the target of a slice that another application owns. A refused publish
+    // changes no target, so its apply ends as failed and there is nothing to roll back.
     @Test
     void refusedBlueprintAfterLeaderChange_rolledBack_keepsTheOwnersTarget() {
         var h = running();
@@ -505,15 +505,14 @@ class BlueprintOwnershipTest {
         deployForeign(h, "attempt-9", Option.some(previous), one(BILLING), one(ORDERS));
         assertRefusedAndIndexed(h);
         h.advance(h.settings.timing().applyDeadline() + h.settings.timing().tick() * 2);
-        assertThat(applyIsOpen(h, FOREIGN)).as("control: the apply was rolled back").isFalse();
-        assertThat(h.submits(SubmitKind.ROLLBACK)).as("control: the rollback was submitted").isNotEmpty();
+        assertRefusedApplyFailed(h);
+        assertThat(h.submits(SubmitKind.ROLLBACK)).as("a refused publish changes no target, so nothing is rolled back").isEmpty();
         assertOwner(h, V1);
     }
 
-    // Tripwire for the present behaviour: the open apply of a refused blueprint makes it the claimant, so the target of a deleted owner is no
-    // orphan. Nothing is written. If the first assertion fails, the target is removed sooner, which is better: drop this test.
+    // Red when: the refused blueprint holds the slice after its apply ended, so the target of the deleted owner stays for ever.
     @Test
-    void refusedBlueprintAfterLeaderChange_whoseOwnerIsDeleted_keepsTheOrphanTargetWhileItsApplyIsOpen() {
+    void refusedBlueprintAfterLeaderChange_whoseOwnerIsDeleted_removesTheTargetThatNamesTheDeletedOwner() {
         var h = running();
 
         deployForeign(h, "attempt-9", Option.none(), one(ORDERS_V2));
@@ -522,10 +521,31 @@ class BlueprintOwnershipTest {
         h.policy = FsmHarness.SettlePolicy.APPLY;
         changeLeader(h);
         assertRefusedApplyFailed(h);
+        assertOwner(h, V1);
         h.clearLog();
         ticks(h, 10);
-        assertOwner(h, V1);
-        assertThat(h.submits(SubmitKind.ORPHAN_TARGET)).isEmpty();
+        assertThat(target(h)).isEqualTo(Option.none());
+        assertThat(h.submits(SubmitKind.ORPHAN_TARGET)).hasSize(1);
         assertThat(h.submits(SubmitKind.TARGETS)).as("the refused blueprint writes no target").isEmpty();
+    }
+
+    // Red when: a target that names no owner counts as the target of a deleted owner, so a running application loses its slice.
+    @ParameterizedTest(name = "deleted {0}, still declared by {1}")
+    @CsvSource({V1 + "," + V2, V2 + "," + V1})
+    void targetWithoutAnOwner_stillDeclaredByABlueprint_staysWhenAnotherVersionIsDeleted(String deleted, String declaring) {
+        var h = running();
+        var ownerless = SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, Option.none());
+
+        register(h, V2, ORDERS);
+        h.seed(TARGET, ownerless);
+        h.drain();
+        delete(h, deleted);
+        changeLeader(h);
+        ticks(h, 10);
+        assertThat(h.model().blueprints.containsKey(blueprintId(declaring))).as("control: a stored blueprint declares the slice")
+                  .isTrue();
+        assertThat(targetVersion(h)).isEqualTo(Option.some(ORDERS.version()));
+        assertThat(target(h).flatMap(SliceTargetValue::owningBlueprint)).isEqualTo(Option.none());
+        assertThat(h.submits(SubmitKind.ORPHAN_TARGET)).isEmpty();
     }
 }
