@@ -197,11 +197,17 @@ final class FsmHarness {
         applyCommand(new KVCommand.Put<StructuredKey, Object>(LeaderKey.INSTANCE, new LeaderValue(leader, viewSequence)));
     }
 
-    /// Takes the committed leader away, as during an election; answers the leader committed after that.
+    /// Takes the committed leader away, as during an election; answers the leader committed after that. The applier admits the removal only with
+    /// a witness of a newer view.
     Option<LeaderValue> removeLeader() {
-        applyCommand(new KVCommand.Remove<StructuredKey>(LeaderKey.INSTANCE));
+        applyCommand(new KVCommand.Remove<StructuredKey>(LeaderKey.INSTANCE,
+                                                         committedLeader().map(leader -> (Object) newerView(leader))));
 
         return committedLeader();
+    }
+
+    private static LeaderValue newerView(LeaderValue committed) {
+        return new LeaderValue(committed.leader(), committed.viewSequence() + 1);
     }
 
     Option<LeaderValue> committedLeader() {
