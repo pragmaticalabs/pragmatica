@@ -95,7 +95,7 @@ class DhtLocalUsageTest {
             @SuppressWarnings("unchecked") var args = (List<Object>) call.get(1);
 
             assertThat(args).as("%s: the 6-argument form, nothing added to the epoch", call.get(0)).hasSize(6);
-            assertThat(args.subList(2, 6)).containsExactly(5L, 1L, 2L, 3L);
+            assertThat(args.subList(2, 6)).containsExactly(writeVersionAt(5L), 1L, 2L, 3L);
         });
     }
 }
