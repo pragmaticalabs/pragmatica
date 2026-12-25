@@ -241,7 +241,7 @@ class ConfigValidatorTest {
         ConfigValidator.validate(config)
             .onSuccessRun(Assertions::fail)
             .onFailure(cause -> assertThat(cause.message())
-                .contains("Storage maintenance interval must be positive"));
+                .contains("timeouts.storage_maintenance.interval must be positive"));
     }
 
     /// #250 review (round 2): positivity alone let 1ms through — a value technically legal but far
@@ -257,7 +257,7 @@ class ConfigValidatorTest {
         ConfigValidator.validate(config)
             .onSuccessRun(Assertions::fail)
             .onFailure(cause -> assertThat(cause.message())
-                .contains("Storage maintenance interval must be at least"));
+                .contains("timeouts.storage_maintenance.interval must be at least"));
     }
 
     private static TimeoutsConfig timeoutsWithStorageMaintenanceInterval(TimeSpan interval) {

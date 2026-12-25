@@ -88,6 +88,9 @@ public final class ConfigValidator {
 
         clusterErrors(config.cluster(), errors);
         nodeErrors(config.node(), errors);
+        zeroTimeoutErrors(config.timeouts(), errors);
+        pingIntervalErrors(config.timeouts().cluster(),
+                           errors);
         absenceWindowErrors(config.timeouts().cluster(),
                             errors);
         readmissionErrors(config.timeouts().cluster(),
@@ -169,6 +172,103 @@ public final class ConfigValidator {
         }
     }
 
+    /// #4685: a zero duration makes the runtime expire, poll or fence at once, so every `[timeouts]` duration must be at least one
+    /// millisecond (a shorter one reads as zero). Checked elsewhere: `offline_buffer_cap`, `apply_deadline` and `storage_maintenance.interval`
+    /// by their own rules below. Zero stays legal for `deployment.apply_schema_pause_max` (no pause) and the retry counts are not durations.
+    private static void zeroTimeoutErrors(TimeoutsConfig timeouts, List<String> errors) {
+        zeroRequestTimeoutErrors(timeouts.invocation(), timeouts.forwarding(), errors);
+        zeroDeploymentTimeoutErrors(timeouts.deployment(), errors);
+        zeroClusterTimeoutErrors(timeouts.cluster(), timeouts.election(), timeouts.swim(), errors);
+        zeroBackgroundTimeoutErrors(timeouts.observability(), timeouts.dht(), timeouts.scaling(), errors);
+    }
+
+    private static void zeroRequestTimeoutErrors(TimeoutsConfig.InvocationTimeouts invocation,
+                                                 TimeoutsConfig.ForwardingTimeouts forwarding,
+                                                 List<String> errors) {
+        positiveTimeSpanError(invocation.timeout(), "timeouts.invocation.timeout", errors);
+        positiveTimeSpanError(invocation.invokerTimeout(), "timeouts.invocation.invoker_timeout", errors);
+        positiveTimeSpanError(forwarding.retryDelay(), "timeouts.forwarding.retry_delay", errors);
+        positiveTimeSpanError(forwarding.appTimeout(), "timeouts.forwarding.app_timeout", errors);
+        positiveTimeSpanError(forwarding.managementTimeout(), "timeouts.forwarding.management_timeout", errors);
+        positiveTimeSpanError(forwarding.requestBudget(), "timeouts.forwarding.request_budget", errors);
+        positiveTimeSpanError(forwarding.managementRequestBudget(),
+                              "timeouts.forwarding.management_request_budget",
+                              errors);
+    }
+
+    private static void zeroDeploymentTimeoutErrors(TimeoutsConfig.DeploymentTimeouts deployment, List<String> errors) {
+        positiveTimeSpanError(deployment.loading(), "timeouts.deployment.loading", errors);
+        positiveTimeSpanError(deployment.activating(), "timeouts.deployment.activating", errors);
+        positiveTimeSpanError(deployment.deactivating(), "timeouts.deployment.deactivating", errors);
+        positiveTimeSpanError(deployment.unloading(), "timeouts.deployment.unloading", errors);
+        positiveTimeSpanError(deployment.activationChain(), "timeouts.deployment.activation_chain", errors);
+        positiveTimeSpanError(deployment.transitionRetryDelay(), "timeouts.deployment.transition_retry_delay", errors);
+        positiveTimeSpanError(deployment.reconciliationInterval(), "timeouts.deployment.reconciliation_interval", errors);
+    }
+
+    private static void zeroClusterTimeoutErrors(TimeoutsConfig.ClusterTimeouts cluster,
+                                                 TimeoutsConfig.ElectionTimeouts election,
+                                                 TimeoutsConfig.SwimTimeouts swim,
+                                                 List<String> errors) {
+        positiveTimeSpanError(cluster.hello(), "timeouts.cluster.hello", errors);
+        positiveTimeSpanError(cluster.reconciliationInterval(), "timeouts.cluster.reconciliation_interval", errors);
+        positiveTimeSpanError(cluster.pingInterval(), "timeouts.cluster.ping_interval", errors);
+        positiveTimeSpanError(cluster.coreAbsence(), "timeouts.cluster.core_absence", errors);
+        positiveTimeSpanError(cluster.communityAbsence(), "timeouts.cluster.community_absence", errors);
+        positiveTimeSpanError(election.baseDelay(), "timeouts.election.base_delay", errors);
+        positiveTimeSpanError(election.perRankDelay(), "timeouts.election.per_rank_delay", errors);
+        positiveTimeSpanError(election.retryDelay(), "timeouts.election.retry_delay", errors);
+        positiveTimeSpanError(swim.period(), "timeouts.swim.period", errors);
+        positiveTimeSpanError(swim.probeTimeout(), "timeouts.swim.probe_timeout", errors);
+        positiveTimeSpanError(swim.suspectTimeout(), "timeouts.swim.suspect_timeout", errors);
+    }
+
+    private static void zeroBackgroundTimeoutErrors(TimeoutsConfig.ObservabilityTimeouts observability,
+                                                    TimeoutsConfig.DhtTimeouts dht,
+                                                    TimeoutsConfig.ScalingTimeouts scaling,
+                                                    List<String> errors) {
+        positiveTimeSpanError(observability.metricsSlidingWindow(),
+                              "timeouts.observability.metrics_sliding_window",
+                              errors);
+        positiveTimeSpanError(observability.eventLoopProbe(), "timeouts.observability.event_loop_probe", errors);
+        positiveTimeSpanError(observability.invocationCleanup(), "timeouts.observability.invocation_cleanup", errors);
+        positiveTimeSpanError(dht.operation(), "timeouts.dht.operation", errors);
+        positiveTimeSpanError(dht.antiEntropyInterval(), "timeouts.dht.anti_entropy_interval", errors);
+        positiveTimeSpanError(scaling.autoHealStartupCooldown(), "timeouts.scaling.auto_heal_startup_cooldown", errors);
+        positiveTimeSpanError(scaling.autoHealProvisioningTimeout(),
+                              "timeouts.scaling.auto_heal_provisioning_timeout",
+                              errors);
+        positiveTimeSpanError(scaling.autoHealSwimHintsTtl(), "timeouts.scaling.auto_heal_swim_hints_ttl", errors);
+    }
+
+    /// #4685: both absence windows count the silence between two pings of the leader, so a window no longer than the ping interval runs out
+    /// in a healthy cluster: every node fences itself, or the core reads every node as absent. Strictly less: equal timers race.
+    private static void pingIntervalErrors(TimeoutsConfig.ClusterTimeouts cluster, List<String> errors) {
+        pingWindowError(cluster.pingInterval(),
+                        cluster.coreAbsence(),
+                        "timeouts.cluster.core_absence",
+                        "every node would fence itself between two pings",
+                        errors);
+        pingWindowError(cluster.pingInterval(),
+                        cluster.communityAbsence(),
+                        "timeouts.cluster.community_absence",
+                        "the core would read every node as absent between two pings",
+                        errors);
+    }
+
+    private static void pingWindowError(TimeSpan pingInterval,
+                                        TimeSpan window,
+                                        String windowKey,
+                                        String consequence,
+                                        List<String> errors) {
+        if (pingInterval.nanos() >= window.nanos()) {
+            errors.add("timeouts.cluster.ping_interval (%s) must be strictly less than %s (%s): otherwise %s".formatted(pingInterval,
+                                                                                                                        windowKey,
+                                                                                                                        window,
+                                                                                                                        consequence));
+        }
+    }
+
     private static void absenceWindowErrors(TimeoutsConfig.ClusterTimeouts cluster, List<String> errors) {
         if (!cluster.absenceWindowsOrdered()) {
             errors.add(("the worker stop bound (%s) must be strictly less than timeouts.cluster.community_absence (%s): a community has to stop "
@@ -211,9 +311,9 @@ public final class ConfigValidator {
                                                  List<String> errors) {
         var interval = storageMaintenance.interval();
 
-        positiveTimeSpanError(interval, "Storage maintenance interval", errors);
+        positiveTimeSpanError(interval, "timeouts.storage_maintenance.interval", errors);
         if (interval.millis() > 0 && interval.millis() < MIN_STORAGE_MAINTENANCE_INTERVAL.millis()) {
-            errors.add("Storage maintenance interval must be at least " + MIN_STORAGE_MAINTENANCE_INTERVAL.millis()
+            errors.add("timeouts.storage_maintenance.interval must be at least " + MIN_STORAGE_MAINTENANCE_INTERVAL.millis()
                       + "ms (a pass that iterates all lifecycles must not run back to back). Got: " + interval.millis()
                       + "ms");
         }
