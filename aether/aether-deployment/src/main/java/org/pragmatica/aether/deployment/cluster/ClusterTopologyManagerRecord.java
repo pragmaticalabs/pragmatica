@@ -4142,9 +4142,10 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                            String cause) {}
 
     /// Looks the instance up at the node's source provider two ways, and refuses on either: by the node's LABELS (a wrong or `unknown` attested id cannot
-    /// hide a listed instance) and, when the operator names an id, by that ID (an instance the operator names that the provider shows without the node's
-    /// labels is refused too). A listed instance that is not terminated, or a read that fails (a not-found for the id is an answer, not a failure), refuses
-    /// the clear unless forced; the state seen is returned for the event. An EXTERNAL node has no provider of ours to ask: refused unless forced.
+    /// hide a listed instance) and by ID ([#readById]): the id the node's reservation records, whatever the operator attests (#2146), and the id the
+    /// operator names (an instance the provider shows without the node's labels is refused too). A listed instance that is not terminated, or a read that
+    /// fails (a not-found for the id is an answer, not a failure), refuses the clear unless forced; the state seen is returned for the event. An EXTERNAL
+    /// node has no provider of ours to ask: refused unless forced.
     private Promise<ProviderSeen> providerState(NodeId nodeId, String attested, boolean force, long epoch) {
         if (lifecycleManager.externalNode(nodeId)) {
             return force
@@ -4159,15 +4160,15 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                               CLEAR_CHAIN,
                                                               nodeId,
                                                               clearDropped(nodeId, NOTHING_DONE),
-                                                              () -> readById(attested, source)).flatMap(byId -> whileCurrent(epoch,
-                                                                                                                             CLEAR_CHAIN,
-                                                                                                                             nodeId,
-                                                                                                                             clearDropped(nodeId,
-                                                                                                                                          NOTHING_DONE),
-                                                                                                                             () -> judge(nodeId,
-                                                                                                                                         labelled,
-                                                                                                                                         byId,
-                                                                                                                                         force))));
+                                                              () -> readById(nodeId, attested, source, epoch)).flatMap(byId -> whileCurrent(epoch,
+                                                                                                                                            CLEAR_CHAIN,
+                                                                                                                                            nodeId,
+                                                                                                                                            clearDropped(nodeId,
+                                                                                                                                                         NOTHING_DONE),
+                                                                                                                                            () -> judge(nodeId,
+                                                                                                                                                        labelled,
+                                                                                                                                                        byId,
+                                                                                                                                                        force))));
     }
 
     /// What the provider reads showed: the state for the event, and whether NO read showed the instance live or failed (only then may the clear return the capacity).
@@ -4194,7 +4195,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         }
     }
 
-    /// What the by-id read answered. `Skipped`: the operator attested `unknown`, there is no id to read.
+    /// What the by-id read answered. `Skipped`: the operator attested `unknown` and the node's reservation records no instance, there is no id to read.
     private sealed interface ByIdRead {
         record Skipped() implements ByIdRead {}
 
@@ -4205,7 +4206,60 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         record Failed(String id, Cause cause) implements ByIdRead {}
     }
 
-    private Promise<ByIdRead> readById(String attested, SourceName source) {
+    /// The by-id read [#judge] is handed (#2146, C-2146-ID). An instance the node's reservation records is read whatever the operator attests, and what it
+    /// shows is judged as an attested one's: unless it is gone, it is the answer. Only then, or with nothing recorded, does the attested id decide.
+    private Promise<ByIdRead> readById(NodeId nodeId, String attested, SourceName source, long epoch) {
+        return lifecycleManager.recordedInstance(nodeId)
+                               .fold(() -> readAttested(attested, source),
+                                     recorded -> readRecordedFirst(nodeId, recorded, attested, source, epoch));
+    }
+
+    /// The tenure is checked again between the two reads: a replaced one asks the provider nothing more.
+    private Promise<ByIdRead> readRecordedFirst(NodeId nodeId,
+                                                NodeLifecycleManager.RecordedInstance recorded,
+                                                String attested,
+                                                SourceName source,
+                                                long epoch) {
+        return readRecorded(recorded, source).flatMap(read -> whileCurrent(epoch,
+                                                                           CLEAR_CHAIN,
+                                                                           nodeId,
+                                                                           clearDropped(nodeId, NOTHING_DONE),
+                                                                           () -> readAnotherAttested(recorded,
+                                                                                                     read,
+                                                                                                     attested,
+                                                                                                     source)));
+    }
+
+    /// Read in the account the reservation was made in: another account's "not found" says nothing about this machine.
+    private Promise<ByIdRead> readRecorded(NodeLifecycleManager.RecordedInstance recorded, SourceName source) {
+        return InstanceId.instanceId(recorded.id())
+                         .async()
+                         .flatMap(instance -> lifecycleManager.instanceStatus(instance,
+                                                                              source,
+                                                                              recorded.binding()))
+                         .fold(result -> Promise.success(byIdRead(recorded.id(),
+                                                                  result)));
+    }
+
+    /// The recorded instance is gone and the operator names another one: that one is read too.
+    private Promise<ByIdRead> readAnotherAttested(NodeLifecycleManager.RecordedInstance recorded,
+                                                  ByIdRead read,
+                                                  String attested,
+                                                  SourceName source) {
+        return ! gone(read) || attested.equals(UNKNOWN_INSTANCE) || attested.equals(recorded.id())
+               ? Promise.success(read)
+               : readInstance(attested, source);
+    }
+
+    private static boolean gone(ByIdRead read) {
+        return switch (read) {
+            case ByIdRead.NotFound _ -> true;
+            case ByIdRead.Found(var info) -> info.status() instanceof InstanceStatus.Terminated;
+            case ByIdRead.Failed _, ByIdRead.Skipped _ -> false;
+        };
+    }
+
+    private Promise<ByIdRead> readAttested(String attested, SourceName source) {
         if (attested.equals(UNKNOWN_INSTANCE)) {
             return Promise.success(new ByIdRead.Skipped());
         }
@@ -4214,13 +4268,16 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     /// The by-id read of `id` at `source`, answered as what it showed: the instance, `NotFound` for the provider's not-found cause, `Failed` for any
-    /// other cause. Shared by the operator's clear (through [#readById], which skips the `unknown` attestation first) and by E4's read (#3413), which
+    /// other cause. Shared by the operator's clear (through [#readAttested], which skips the `unknown` attestation first) and by E4's read (#3413), which
     /// reads a reported id as it is and never answers `Skipped`.
     private Promise<ByIdRead> readInstance(String id, SourceName source) {
         return lifecycleManager.instanceStatus(new InstanceId(id),
                                                source)
-                               .fold(result -> Promise.success(result.fold(cause -> byIdFailure(id, cause),
-                                                                           ByIdRead.Found::new)));
+                               .fold(result -> Promise.success(byIdRead(id, result)));
+    }
+
+    private static ByIdRead byIdRead(String id, Result<InstanceInfo> result) {
+        return result.fold(cause -> byIdFailure(id, cause), ByIdRead.Found::new);
     }
 
     private static ByIdRead byIdFailure(String attested, Cause cause) {

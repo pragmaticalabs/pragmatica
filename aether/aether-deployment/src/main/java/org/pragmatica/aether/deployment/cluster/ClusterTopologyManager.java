@@ -292,9 +292,10 @@ public interface ClusterTopologyManager extends TopologyManager {
 
     /// #2062 (owner ruling 28992d91b): an OPERATOR clears ONE mark, by node id, after verifying at the provider and terminating the instance by hand.
     /// `attestedInstance` is the provider instance id the operator terminated (or `unknown`). Before it clears, the manager asks the node's source provider
-    /// twice: for the node's LABELLED instances (so a wrong or `unknown` id does not hide a listed instance) and, when an id is given, for that INSTANCE by
-    /// id (so an instance the provider shows without the node's labels is not missed). Either showing an instance that is not terminated, or either read
-    /// failing (a not-found for the id is an answer), REFUSES the clear (fail closed) unless `force`, which overrides both and is recorded in the event
+    /// two ways: for the node's LABELLED instances (so a wrong or `unknown` id does not hide a listed instance) and by id (so an instance the provider shows
+    /// without the node's labels is not missed): the instance the node's capacity reservation records, also when the operator attests `unknown` (#2146), and,
+    /// when that one is gone or none is recorded, the instance the operator names. Any of them showing an instance that is not terminated, or a read
+    /// failing (a not-found for the id is an answer), REFUSES the clear (fail closed) unless `force`, which overrides them and is recorded in the event
     /// with the provider state seen. An EXTERNAL node has no provider of ours to ask: refused unless `force`. Also refused, with nothing cleared: no mark, a
     /// node that shows life, a mark that changed since it was read, a manager that is not the active leader. A clear writes the exact mark it read, so a mark
     /// of a later incarnation survives it, and closes the open warning cluster-wide. The mark delete is the LAST durable step: the capacity return and, when
