@@ -708,6 +708,36 @@ class PartitionFencedDurableEntityTimerTest {
         return entity;
     }
 
+    /// Text with an unpaired surrogate has no UTF-8 form: the log keeps `?` in its place, so two such keys (or
+    /// tokens) were distinct until a replay and one entry after it (#4607).
+    @Nested
+    class UnpairedSurrogates {
+        private static final String HIGH = "secret\uD800";
+        private static final String LOW = "secret\uDC00";
+
+        @Test
+        void replay_keysDifferingOnlyInASurrogate_doNotBecomeOneEntity() {
+            var entity = ownedEntity();
+
+            entity.create(HIGH, 1).await();
+            entity.create(LOW, 2).await();
+
+            assertThat(read(ownedEntity(), "secret?")).isEqualTo(Option.none());
+        }
+
+        @Test
+        void replay_tokensDifferingOnlyInASurrogate_doNotBecomeOneTimer() {
+            var entity = seededEntity();
+
+            entity.scheduleTimer("k1", DELAY, new IntOp.Add(5), DurableEntity.TimerToken.timerToken(HIGH)).await();
+            entity.scheduleTimer("k1", DELAY, new IntOp.Add(7), DurableEntity.TimerToken.timerToken(LOW)).await();
+            var replayed = ownedEntity();
+
+            assertThat(read(replayed, "k1")).isEqualTo(Option.some(1));
+            assertThat(replayed.fold().isTimerPending(arc.partitionOf("k1"), "k1", "secret?")).isFalse();
+        }
+    }
+
     private PartitionFencedDurableEntity<String, Integer, IntOp> ownedEntity() {
         return entityAs(SELF, fixedOwner(SELF));
     }
