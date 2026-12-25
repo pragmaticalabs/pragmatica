@@ -97,6 +97,24 @@ class ClusterExportFormatDispatchTest {
         assertEquals(ExitCode.ERROR, exitCode);
     }
 
+    @Test
+    void namingTheMissingRole_refusedKey_namesTheAdminKey() {
+        for (var status : new int[]{401, 403}) {
+            var refusal = new ClusterHttpClient.HttpError.ApiError(status, "refused");
+            var named = ClusterExportCommand.namingTheMissingRole(refusal);
+
+            assertEquals("the configuration text needs an ADMIN key", named.message());
+            assertEquals(refusal, named.source().unwrap());
+        }
+    }
+
+    @Test
+    void namingTheMissingRole_otherFailure_isUnchanged() {
+        var notFound = new ClusterHttpClient.HttpError.ApiError(404, "No cluster configuration stored");
+
+        assertEquals(notFound, ClusterExportCommand.namingTheMissingRole(notFound));
+    }
+
     private static OutputOptions parseOptions(String... args) {
         var options = new OutputOptions();
         new CommandLine(new Holder(options)).parseArgs(args);

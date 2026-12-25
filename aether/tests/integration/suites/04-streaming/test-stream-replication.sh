@@ -31,7 +31,7 @@ test_publish_events_for_replication() {
     trace=$(mktemp)
     STREAM_PUBLISH_TRACE="$trace"
     for i in $(seq 1 10); do
-        local payload="{\"key\":\"repl-${i}\",\"data\":\"replicated-payload-${i}\",\"timestamp\":$(now_epoch)}"
+        local payload="{\"data\":\"replicated-payload-${i}\"}"
         # `2>&1` here discarded the `api ... status=NNN: <body>` diagnostic `_api_call` emits on
         # stderr, leaving a short count as the only evidence of why a publish failed.
         if stream_publish "$STREAM_NAME" "$payload" > /dev/null 2>>"$errfile"; then

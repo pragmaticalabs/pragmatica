@@ -1368,6 +1368,38 @@ public enum OperatorWarningCode {
     /// the core has now handshaken and agrees on every label the cluster requires to agree, so the node goes on to sync. Raised only
     /// after the warning was, once per wait episode.
     CONSENSUS_QUORUM_COMPLETE("consensus-quorum-complete", "consensus", WarningLevel.INFO, CONSENSUS_QUORUM_INCOMPLETE),
+    /// A committed stream configuration gets no stream catalog entry (#4470): its name is no stream address, it carries no incarnation, its shape is
+    /// not positive, another configuration of the same address has the entry, or a newer version wrote the stored definition. Raised by the leader,
+    /// once per leadership and reason. Subject is the stored configuration name. Closed by [#STREAM_CATALOG_ENTRY_ACCEPTED].
+    STREAM_CATALOG_ENTRY_REFUSED("stream-catalog-entry-refused", "stream-catalog", WarningLevel.WARNING),
+    /// The recovery of [#STREAM_CATALOG_ENTRY_REFUSED], same subject (#4470): nothing refuses the configuration any more, because it was changed or
+    /// is gone. Raised by the leader that raised the warning, in the same leadership: a cause that ends during a leader change gets no recovery.
+    STREAM_CATALOG_ENTRY_ACCEPTED("stream-catalog-entry-accepted",
+                                  "stream-catalog",
+                                  WarningLevel.INFO,
+                                  STREAM_CATALOG_ENTRY_REFUSED),
+    /// The committed configuration of a stream asks for a change an existing stream cannot take (#4470), so its catalog entry keeps the earlier
+    /// settings. Raised by the leader, once per leadership while the difference lasts. Subject is the stored configuration name. Closed by
+    /// [#STREAM_SETTINGS_CHANGE_SETTLED].
+    STREAM_SETTINGS_CHANGE_REFUSED("stream-settings-change-refused", "stream-catalog", WarningLevel.WARNING),
+    /// The recovery of [#STREAM_SETTINGS_CHANGE_REFUSED], same subject (#4470): the committed configuration asks for no refused change any more, or
+    /// is gone. Raised by the leader that raised the warning, in the same leadership: a cause that ends during a leader change gets no recovery.
+    STREAM_SETTINGS_CHANGE_SETTLED("stream-settings-change-settled",
+                                   "stream-catalog",
+                                   WarningLevel.INFO,
+                                   STREAM_SETTINGS_CHANGE_REFUSED),
+    /// The leader retired the catalog entry of a stream whose committed configuration is gone (#4470). INFO: a record of the end of the stream,
+    /// it opens no alarm. Subject is the stream address.
+    STREAM_DEFINITION_RETIRED("stream-definition-retired", "stream-catalog", WarningLevel.INFO),
+    /// The leader's writes to the stream catalog do not go through (#4470): the retry backoff reached its maximum. The retries go on. Raised by the
+    /// leader, once until the catalog is up to date again. Subject is the leader node. Closed by [#STREAM_CATALOG_WRITE_RESUMED].
+    STREAM_CATALOG_WRITE_STALLED("stream-catalog-write-stalled", "stream-catalog", WarningLevel.WARNING),
+    /// The recovery of [#STREAM_CATALOG_WRITE_STALLED], same subject (#4470): the catalog is up to date again. Raised by the leader that raised the
+    /// warning, in the same leadership: a stall that ends during a leader change gets no recovery.
+    STREAM_CATALOG_WRITE_RESUMED("stream-catalog-write-resumed",
+                                 "stream-catalog",
+                                 WarningLevel.INFO,
+                                 STREAM_CATALOG_WRITE_STALLED),
     /// A blueprint rollback puts the SliceTarget of a slice no blueprint owns back to the restored version (#4049). A past event with no
     /// recovery, raised as the rollback is decided. Subject is the slice; the message names the version replaced and the version set.
     ROLLBACK_OWNERLESS_TARGET("rollback-ownerless-target", "deployment", WarningLevel.INFO),

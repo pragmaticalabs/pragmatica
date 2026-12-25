@@ -1,0 +1,2 @@
+### Changed (2026-12-25 — #4557: cluster tests repeated one decision in several variants)
+- **Variants of one decision moved from in-process cluster tests to direct tests of the state machine or route.** Tests only; no product code changed. Cluster runs that show the wiring, or something only a cluster can show, stay [verified: `NodeLifecycleRoutesDrainBudgetTest`, `AetherNodeDrainSetObserverTest`, `OwnDirectiveRetirementTest`, `OwnDirectiveWiringTest`, `QuorumLossDetectorTest`].

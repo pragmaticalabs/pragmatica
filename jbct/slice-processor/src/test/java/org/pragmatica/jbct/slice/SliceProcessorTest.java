@@ -19,6 +19,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import javax.lang.model.type.TypeKind;
 import javax.tools.JavaFileObject;
 import javax.tools.StandardLocation;
+import java.io.File;
 import java.io.IOException;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Proxy;
@@ -38,7 +39,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -662,6 +662,36 @@ class SliceProcessorTest {
         assertThat(diagnostics).contains("Generated routes: UploadService");
     }
 
+    /// #3012: a value object stored in several columns has no single segment to parse, so the refusal says that and what
+    /// to do instead, not that its column record is an unsupported primitive.
+    @Test
+    void compositeValueObjectPathParam_isRefusedAsStoredInSeveralColumns(@TempDir Path classes) throws IOException {
+        var money = JavaFileObjects.forSourceString("upload.Money",
+                                                    """
+            package upload;
+
+            import java.math.BigDecimal;
+            import org.pragmatica.lang.vo.ValueMapping;
+
+            public record Money(BigDecimal amount, String currency) {
+                public record Columns(BigDecimal amount, String currency) {}
+
+                public static ValueMapping<Money, Columns> valueMapping() {
+                    return null;
+                }
+            }
+            """);
+        var diagnostics = compileWithRoutes(classes,
+                                            "upload = \"GET /quotes/{price}\"",
+                                            "record Quote(Money price) {}\n\n    Promise<String> upload(Quote request);",
+                                            List.of(money));
+
+        assertThat(diagnostics).contains("Value object 'upload.Money' bound to path/query parameter 'price'");
+        assertThat(diagnostics).contains("is stored in several columns (its ValueMapping maps to the record 'upload.Money.Columns')");
+        assertThat(diagnostics).contains("Declare each part as its own parameter and build the value object in the slice.");
+        assertThat(diagnostics).doesNotContain("Supported primitives");
+    }
+
     /// #2805 (owner ruling 2026-11-08): `status = 204` on a result that is not `Unit` fails the build; a 204 response
     /// carries no body, so the value would be dropped.
     @Test
@@ -1238,7 +1268,7 @@ class SliceProcessorTest {
     @Test
     void codecSweep_skipsExactlyTheTypesFrameworkCodecsRegisters() throws Exception {
         var registered = registeredTypeNames();
-        var unregistered = List.<Class<?>>of(DayOfWeek.class, ChronoUnit.class, RoundingMode.class, UUID.class,
+        var unregistered = List.<Class<?>>of(DayOfWeek.class, ChronoUnit.class, RoundingMode.class, File.class,
                                              ArrayList.class, Instant.class, BigDecimal.class);
         var candidates = new LinkedHashSet<Class<?>>(FrameworkCodecs.frameworkCodecs().registeredTypes().keySet());
 
@@ -1282,17 +1312,17 @@ class SliceProcessorTest {
 
     /// C-4029-5b: platform enums keep their generated ENUM codecs. C-4029-6: a concrete class that is neither a record
     /// nor an enum goes on the startup checklist, never an OPAQUE entry, whose body dispatches back to itself. The load
-    /// check then resolves `ArrayList` through the `List` codec and refuses `UUID` by name.
+    /// check then resolves `ArrayList` through the `List` codec and refuses `File` by name.
     @Test
     void codecSweep_generatesPlatformEnumsAndListsConcreteClassesForTheLoadCheck() throws Exception {
         var sweep = sweepOf(Stream.of("java.time.DayOfWeek", "java.time.temporal.ChronoUnit", "java.math.RoundingMode",
-                                      "java.util.UUID", "java.util.ArrayList<String>")
+                                      "java.io.File", "java.util.ArrayList<String>")
                                   .map(SliceProcessorTest::single)
                                   .toList());
 
         assertThat(sweep.entries()).containsExactly("java.time.DayOfWeek", "java.time.temporal.ChronoUnit",
                                                     "java.math.RoundingMode");
-        assertThat(sweep.required()).containsExactly("java.util.UUID", "java.util.ArrayList");
+        assertThat(sweep.required()).containsExactly("java.io.File", "java.util.ArrayList");
     }
 
     private record Sweep(List<String> entries, List<String> required) {
@@ -1379,16 +1409,16 @@ class SliceProcessorTest {
 
     @Test
     void codecClosure_warnsOncePerType_andKeepsJdkComponentOffTheRequiredList() throws Exception {
-        var compilation = assertClosureWarning("record Item(java.util.UUID price, java.util.UUID cost) {}\n"
+        var compilation = assertClosureWarning("record Item(java.io.File price, java.io.File cost) {}\n"
                                               + "    record Holder(java.util.List<Item> items) {}",
-                                               "java.util.UUID",
+                                               "java.io.File",
                                                "Holder.items.price");
 
         assertThat(compilation.warnings()
                               .stream()
-                              .filter(warning -> warning.getMessage(null).contains("java.util.UUID"))
+                              .filter(warning -> warning.getMessage(null).contains("java.io.File"))
                               .count()).isEqualTo(1L);
-        assertThat(factorySource(compilation)).doesNotContain("UUID.class");
+        assertThat(factorySource(compilation)).doesNotContain("File.class");
     }
 
     @Test
@@ -1433,6 +1463,112 @@ class SliceProcessorTest {
         assertCompilation(compilation).hadWarningContaining(type
                                                            + ", reached via " + path
                                                            + ", has no codec on a node; a call that crosses nodes fails");
+    }
+
+    private void assertUnresolvedWarning(Compilation compilation, String type, String path) {
+        assertCompilation(compilation).succeeded();
+        assertCompilation(compilation).hadWarningContaining(type + ", reached via " + path + ", arrives unresolved");
+    }
+
+    /// Compile a slice whose one method is `signature`, with no record around the types it names.
+    private Compilation compileSignature(String signature) {
+        var slice = JavaFileObjects.forSourceString("test.SignatureService",
+                                                    """
+            package test;
+
+            import org.pragmatica.aether.slice.annotation.Slice;
+            import org.pragmatica.lang.Promise;
+
+            @Slice
+            public interface SignatureService {
+                %s;
+                interface Open {}
+
+                static SignatureService signatureService() {
+                    return null;
+                }
+            }
+            """.formatted(signature));
+        var sources = commonSources();
+
+        sources.add(slice);
+
+        return javac().withProcessors(new SliceProcessor())
+                    .compile(sources);
+    }
+
+    private static long codecWarnings(Compilation compilation) {
+        return compilation.warnings()
+                          .stream()
+                          .filter(warning -> warning.getMessage(null).contains("has no codec on a node"))
+                          .count();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"java.util.Deque<String>", "java.util.Queue<String>", "java.nio.file.Path",
+                            "java.io.InputStream", "java.net.InetAddress", "java.util.Map.Entry<String, String>"})
+    void codecClosure_warns_whenComponentIsAJdkOpenTypeWithoutCodec(String component) {
+        var type = component.replaceAll("<.*", "");
+
+        assertClosureWarning("record Holder(" + component + " value) {}", type, "Holder.value");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"java.util.Deque<String>", "java.nio.file.Path", "java.io.InputStream", "java.io.File",
+                            "String[]"})
+    void codecClosure_warns_whenASignatureNamesAPlatformTypeWithoutCodec(String type) {
+        assertWarning(compileSignature("Promise<String> take(" + type + " value)"),
+                      type.replaceAll("<.*", ""),
+                      "method 'take' parameter 'value'");
+    }
+
+    @Test
+    void codecClosure_warns_whenASignatureReturnsAJdkOpenTypeWithoutCodec() {
+        assertWarning(compileSignature("Promise<java.nio.file.Path> take(String value)"),
+                      "java.nio.file.Path",
+                      "method 'take' return");
+    }
+
+    @Test
+    void codecClosure_warns_whenASignatureNamesAnArrayOfTheSlicesOwnType() {
+        assertWarning(compileSignature("record Item() {}\n    Promise<String> take(Item[] value)"),
+                      "test.SignatureService.Item[]",
+                      "method 'take' parameter 'value'");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Object", "Number", "CharSequence", "Comparable<String>", "java.util.Collection<String>",
+                            "Iterable<String>",
+                            "org.pragmatica.lang.Cause"})
+    void codecClosure_isSilent_whenAValueOfTheComponentTypeCanCross(String component) {
+        var compilation = compileClosureSlice("record Holder(" + component + " value) {}");
+
+        assertCompilation(compilation).succeeded();
+        assertThat(codecWarnings(compilation)).isEqualTo(0L);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"java.net.InetSocketAddress", "java.net.SocketAddress"})
+    void codecClosure_warns_whenAComponentIsAnAddressThatArrivesUnresolved(String type) {
+        assertUnresolvedWarning(compileClosureSlice("record Holder(" + type + " value) {}"), type, "Holder.value");
+    }
+
+    @Test
+    void codecClosure_warns_whenASignatureNamesAnAddressThatArrivesUnresolved() {
+        assertUnresolvedWarning(compileSignature("Promise<String> take(java.net.InetSocketAddress value)"),
+                                "java.net.InetSocketAddress",
+                                "method 'take' parameter 'value'");
+    }
+
+    /// The node supplies these, or refuses the slice when it loads it: documented in `slice-api.md`.
+    @ParameterizedTest
+    @ValueSource(strings = {"Open", "java.util.Collection<String>",
+                            "org.pragmatica.lang.Cause"})
+    void codecClosure_isSilent_whenASignatureNamesATypeTheNodeMaySupply(String type) {
+        var compilation = compileSignature("Promise<String> take(" + type + " value)");
+
+        assertCompilation(compilation).succeeded();
+        assertThat(codecWarnings(compilation)).isEqualTo(0L);
     }
 
     private String factorySource(Compilation compilation) throws IOException {

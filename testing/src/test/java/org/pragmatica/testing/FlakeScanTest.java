@@ -226,6 +226,7 @@ class FlakeScanTest {
         planted.put("config.udpPort" + "(8085);", FlakeScan.Kind.FIXED_PORT);
         planted.put("config.tcpPort" + "(8086);", FlakeScan.Kind.FIXED_PORT);
         planted.put("config.httpPort" + "(8087);", FlakeScan.Kind.FIXED_PORT);
+        planted.put("var cluster = ember" + "Cluster(3, 5000, 5100, \"n\");", FlakeScan.Kind.FIXED_PORT);
         planted.put("assertThat(elapsedMs).isLess" + "Than(500);", FlakeScan.Kind.WALL_CLOCK_BOUND);
         planted.put("assertThat(elapsedMs).isLessThan" + "OrEqualTo(500);", FlakeScan.Kind.WALL_CLOCK_BOUND);
         planted.put("assertThat(elapsedMs).is" + "Between(1, 500);", FlakeScan.Kind.WALL_CLOCK_BOUND);
