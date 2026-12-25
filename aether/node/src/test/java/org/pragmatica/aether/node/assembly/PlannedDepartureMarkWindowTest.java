@@ -61,6 +61,8 @@ class PlannedDepartureMarkWindowTest {
     private static final NodeId SELF = new NodeId("observer-node");
     private static final NodeId NODE = new NodeId("drained");
     private static final long T0 = 1_000_000L;
+    private static final TimeSpan HOUR = TimeSpan.timeSpan(1).hours();
+    private static final TimeSpan WITHDRAWAL = TimeSpan.timeSpan(300).millis();
     private static final long AFTER_THE_OMISSION_GRACE = T0 + AlertManager.DRAIN_OMISSION_GRACE_MS;
 
     private record World(MembershipFsm fsm, AlertManager alerts, ClusterEventAggregator aggregator, List<Object> warnings) {

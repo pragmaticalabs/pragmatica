@@ -124,7 +124,7 @@ class EmberDrainedNodeRefutationTest {
         awaitTrue(scene,
                   "the leader has the core's report that it drains",
                   EXIT_DEADLINE,
-                  () -> scene.reported() == NodeReportedState.DRAINING);
+                  () -> option(scene.reported()).filter(NodeReportedState::isDraining).isPresent());
         awaitTrue(scene,
                   "the core drains and the leader holds it " + leaderRecord,
                   EXIT_DEADLINE,
