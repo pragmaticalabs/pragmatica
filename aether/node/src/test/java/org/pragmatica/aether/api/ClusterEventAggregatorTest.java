@@ -3393,6 +3393,8 @@ class ClusterEventAggregatorTest {
                 OperatorWarningCode.ROUTE_UNPUBLISH_AWAIT_EXPIRED,
                 OperatorWarningCode.DATASOURCE_DEMAND_EXCEEDS_SERVER_LIMIT,
                 OperatorWarningCode.DATASOURCE_SERVER_REFUSED_CONNECTION,
+                // the resource health warning of #3943
+                OperatorWarningCode.RESOURCE_UNHEALTHY,
                 // the 12 FSM2 openers the D.6 recoveries close (#2761)
                 OperatorWarningCode.DEPARTURE_INFERRED,
                 OperatorWarningCode.DEPARTURE_INFERRED_SUPPRESSED,
