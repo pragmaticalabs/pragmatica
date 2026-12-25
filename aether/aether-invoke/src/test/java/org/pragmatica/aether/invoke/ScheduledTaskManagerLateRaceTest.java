@@ -6,26 +6,35 @@ package org.pragmatica.aether.invoke;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.slice.ExecutionMode;
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskClaimKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ScheduledTaskStateKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskClaimValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskStateValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ScheduledTaskValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.leader.LeaderNotification;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.messaging.MessageRouter;
+import org.pragmatica.serialization.FrameworkCodecs;
 
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
 /// #1723 F2: in production the state writer is asynchronous consensus and the reader is the COMMITTED registry, so a
 /// late response can land after a fire's UNKNOWN row was submitted but before it committed. Every other test applies
@@ -229,5 +238,123 @@ class ScheduledTaskManagerLateRaceTest {
         assertThat(resolved.lateResolutions()).as("only fire 6 is resolved").isEqualTo(1);
         assertThat(resolved.totalExecutions()).as("fire 6 was an execution").isEqualTo(4);
         assertThat(resolved.lastOutcome()).as("fire 6 is the newest").isEqualTo(ScheduledTaskStateValue.OUTCOME_SUCCESS);
+    }
+
+    /// A fire of the old leader is UNKNOWN; its late answer is turned into a state write while the old leader has not seen
+    /// anything newer, and that write is applied only after a new leader acquired the claim, ran and recorded its own fire.
+    /// Claims and state rows go through one cluster applier.
+    @Test
+    void lateAnswer_appliedAfterANewerAcquisition_keepsTheNewerFiresOutcomeAndCounters() throws Exception {
+        var oldNode = new NodeId("node-old");
+        var newNode = new NodeId("node-new");
+        var artifact = Artifact.artifact("org.example:my-slice:1.0.0").unwrap();
+        var method = MethodName.methodName("cleanup").unwrap();
+        var taskKey = ScheduledTaskKey.scheduledTaskKey("cache", artifact, method);
+        var stateKey = ScheduledTaskStateKey.scheduledTaskStateKey("cache", artifact, method);
+        var claimKey = ScheduledTaskClaimKey.scheduledTaskClaimKey(taskKey);
+        var codec = FrameworkCodecs.frameworkCodecs();
+        var applier = new KVStore<AetherKey, AetherValue>(MessageRouter.mutable(), codec, codec);
+        var store = ScheduledClaimStore.over(applier);
+        var heldLate = new CopyOnWriteArrayList<KVCommand<AetherKey>>();
+        Consumer<KVCommand<AetherKey>> oldWriter = command -> {
+            if (isLateResolution(command)) {
+                heldLate.add(command);
+            } else {
+                store.write(command);
+            }
+        };
+        var oldStub = new ScheduledTaskManagerTest.StubSliceInvoker(new CopyOnWriteArrayList<>(), Option.none());
+        var oldRegistry = ScheduledTaskRegistry.scheduledTaskRegistry();
+        var oldLeader = singleModeManager(oldRegistry, oldStub, oldNode, oldWriter, applier, store);
+
+        oldStub.unknownWithLateOutcome.set(true);
+        startSingleModeTask(oldRegistry, oldLeader, taskKey, oldNode);
+        awaitUntil(() -> applier.getTyped(stateKey, ScheduledTaskStateValue.class).isPresent());
+        oldLeader.stop();
+        oldStub.lateOutcomes.getFirst().succeed(Unit.unit());
+        awaitUntil(() -> !heldLate.isEmpty());
+
+        var newStub = new ScheduledTaskManagerTest.StubSliceInvoker(new CopyOnWriteArrayList<>(), Option.none());
+        var newRegistry = ScheduledTaskRegistry.scheduledTaskRegistry();
+        var newLeader = singleModeManager(newRegistry, newStub, newNode, store::write, applier, store);
+
+        newStub.setCompletionFailure(Option.some(() -> "newer fire failed"));
+        startSingleModeTask(newRegistry, newLeader, taskKey, newNode);
+        awaitUntil(() -> applier.getTyped(stateKey, ScheduledTaskStateValue.class)
+                                .map(row -> row.fireSeq() == 2)
+                                .or(false));
+        newLeader.stop();
+
+        var newer = applier.getTyped(stateKey, ScheduledTaskStateValue.class).unwrap();
+        var newerClaim = applier.getTyped(claimKey, ScheduledTaskClaimValue.class).unwrap();
+
+        assertThat(newer.lastOutcome()).as("premise: the newer fire failed").isEqualTo(ScheduledTaskStateValue.OUTCOME_FAILURE);
+        assertThat(newerClaim.holder()).as("premise: the new leader acquired the claim").isEqualTo(newNode);
+
+        store.write(heldLate.getFirst());
+
+        var after = applier.getTyped(stateKey, ScheduledTaskStateValue.class).unwrap();
+
+        assertThat(applier.getTyped(claimKey, ScheduledTaskClaimValue.class).unwrap()).isEqualTo(newerClaim);
+        assertThat(after).as("fireSeq, outcome, streak, message, timeouts, executions, late resolutions")
+                         .extracting(ScheduledTaskStateValue::fireSeq,
+                                     ScheduledTaskStateValue::lastOutcome,
+                                     ScheduledTaskStateValue::consecutiveFailures,
+                                     ScheduledTaskStateValue::lastFailureMessage,
+                                     ScheduledTaskStateValue::completionTimeouts,
+                                     ScheduledTaskStateValue::totalExecutions,
+                                     ScheduledTaskStateValue::lateResolutions)
+                         .containsExactly(newer.fireSeq(),
+                                          newer.lastOutcome(),
+                                          newer.consecutiveFailures(),
+                                          newer.lastFailureMessage(),
+                                          newer.completionTimeouts(),
+                                          newer.totalExecutions() + 1,
+                                          newer.lateResolutions() + 1);
+    }
+
+    private static boolean isLateResolution(KVCommand<AetherKey> command) {
+        return command instanceof KVCommand.Put<AetherKey, ?> put
+               && put.value() instanceof ScheduledTaskStateValue value
+               && value.lateResolutions() > 0;
+    }
+
+    private static ScheduledTaskManager singleModeManager(ScheduledTaskRegistry registry,
+                                                          SliceInvoker invoker,
+                                                          NodeId self,
+                                                          Consumer<KVCommand<AetherKey>> writer,
+                                                          KVStore<AetherKey, AetherValue> applier,
+                                                          ScheduledClaimStore store) {
+        return ScheduledTaskManager.scheduledTaskManager(registry,
+                                                         invoker,
+                                                         self,
+                                                         writer,
+                                                         key -> applier.getTyped(key, ScheduledTaskStateValue.class),
+                                                         new ScheduledTaskManagerTest.TestLeaderManager(self),
+                                                         timeSpan(30).seconds(),
+                                                         ScheduledFireObserver.NONE,
+                                                         store);
+    }
+
+    private static void startSingleModeTask(ScheduledTaskRegistry registry,
+                                            ScheduledTaskManager manager,
+                                            ScheduledTaskKey taskKey,
+                                            NodeId owner) {
+        registry.onScheduledTaskPut(new ValuePut<>(new KVCommand.Put<>(taskKey,
+                                                                       ScheduledTaskValue.intervalTask(owner,
+                                                                                                       "1s",
+                                                                                                       ExecutionMode.SINGLE)),
+                                                   Option.none()));
+        manager.onLeaderChange(LeaderNotification.leaderChange(Option.some(owner), true));
+        manager.onQuorumStateChange(ClusterStateNotification.active());
+    }
+
+    private static void awaitUntil(BooleanSupplier condition) throws InterruptedException {
+        var deadline = System.currentTimeMillis() + 10_000;
+
+        while (!condition.getAsBoolean() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10);
+        }
+        assertThat(condition.getAsBoolean()).as("premise reached in time").isTrue();
     }
 }
