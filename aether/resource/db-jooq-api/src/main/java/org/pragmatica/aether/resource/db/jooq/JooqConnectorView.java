@@ -85,13 +85,6 @@ public final class JooqConnectorView implements JooqConnector {
     }
 
     @Override
-    public Promise<Boolean> isHealthy() {
-        return released.get()
-               ? DatabaseConnectorError.HandleReleased.INSTANCE.promise()
-               : pool.isHealthy();
-    }
-
-    @Override
     public DatabaseConnectorConfig config() {
         return pool.config();
     }

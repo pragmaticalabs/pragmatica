@@ -146,6 +146,7 @@ public sealed interface ManagementRoutePermissions {
                        ManagementRoute.OBSERVABILITY_CONFIG_DELETE,
                        ManagementRoute.CONFIG_NODE_DELETE,
                        ManagementRoute.CLUSTER_CONFIG_APPLY,
+                       ManagementRoute.CLUSTER_CONFIG_PREVIEW,
                        ManagementRoute.CLUSTER_CONFIG_TEXT_GET,
                        ManagementRoute.SLICE_CONFIG,
                        ManagementRoute.CLUSTER_KEYS_CREATE,

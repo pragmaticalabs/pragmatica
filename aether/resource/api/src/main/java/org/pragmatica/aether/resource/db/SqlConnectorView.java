@@ -89,13 +89,6 @@ public class SqlConnectorView implements SqlConnector {
     }
 
     @Override
-    public Promise<Boolean> isHealthy() {
-        return released.get()
-               ? DatabaseConnectorError.HandleReleased.INSTANCE.promise()
-               : pool.isHealthy();
-    }
-
-    @Override
     public DatabaseConnectorConfig config() {
         return pool.config();
     }

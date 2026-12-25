@@ -52,11 +52,26 @@ public final class SliceScopedResourceProvider implements ResourceProviderFacade
         return sliceScopedResourceProvider(sliceClassLoader, nodeProvider, RemovedDatasourceKeys::loadFromConfigService);
     }
 
+    /// Variant for a node: `listing`, the node's own provider, also lists what the overlay provisions
+    /// ([SpiResourceProvider#provisionedResources]), so the health monitor sees the slice's own resource types too.
+    public static Option<ResourceProviderFacade> sliceScopedResourceProvider(ClassLoader sliceClassLoader,
+                                                                             ResourceProviderFacade nodeProvider,
+                                                                             Option<SpiResourceProvider> listing) {
+        return overlayOf(sliceClassLoader, nodeProvider, RemovedDatasourceKeys::loadFromConfigService).onPresent(overlay -> listing.onPresent(node -> node.includeOverlay(overlay.sliceScoped)))
+                        .map(overlay -> overlay);
+    }
+
     /// Variant taking an explicit configuration loader, for callers that do not run against the
     /// global `ConfigService` singleton.
     public static Option<ResourceProviderFacade> sliceScopedResourceProvider(ClassLoader sliceClassLoader,
                                                                              ResourceProviderFacade nodeProvider,
                                                                              Fn2<Result<?>, String, Class<?>> configLoader) {
+        return overlayOf(sliceClassLoader, nodeProvider, configLoader).map(overlay -> overlay);
+    }
+
+    private static Option<SliceScopedResourceProvider> overlayOf(ClassLoader sliceClassLoader,
+                                                                 ResourceProviderFacade nodeProvider,
+                                                                 Fn2<Result<?>, String, Class<?>> configLoader) {
         var sliceFactories = discoverSliceFactories(sliceClassLoader);
 
         return sliceFactories.isEmpty()

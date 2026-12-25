@@ -939,10 +939,5 @@ class MigrationFenceInJvmTest {
         public DatabaseType databaseType() {
             return type;
         }
-
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return delegate.isHealthy();
-        }
     }
 }
