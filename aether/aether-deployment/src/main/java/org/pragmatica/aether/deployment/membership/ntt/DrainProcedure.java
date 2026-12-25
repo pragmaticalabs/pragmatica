@@ -22,6 +22,7 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.SharedScheduler;
+import org.pragmatica.lang.utils.Time;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -325,8 +326,8 @@ public final class DrainProcedure {
     }
 
     private void startDrain(DrainReason reason) {
-        drainStartNanos = System.nanoTime();
-        drainStartMillis = System.currentTimeMillis();
+        drainStartNanos = Time.nanos();
+        drainStartMillis = Time.millis();
         initiatedReason.set(reason);
         episodePush.set(pushFor(reason));
         log.warn("DrainProcedure: DRAINING (reason={}) — closing tracker gate, configured grace={}ms",
@@ -344,7 +345,7 @@ public final class DrainProcedure {
     /// earlier one: its own window was longer, and the exit does not wait for it.
     private void endWithinCoreAbsenceGrace() {
         var grace = ClusterTimeouts.CORE_ABSENCE_DRAIN_GRACE;
-        var end = System.nanoTime() + grace.nanos();
+        var end = Time.nanos() + grace.nanos();
 
         if (state.get() != DrainState.DRAINING || !coreAbsenceEndNanos.compareAndSet(NO_CORE_ABSENCE, Option.some(end))) {
             return;

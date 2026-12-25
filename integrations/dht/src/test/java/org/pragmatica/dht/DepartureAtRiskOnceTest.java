@@ -24,6 +24,7 @@ import org.pragmatica.dht.DHTRebalancerTest.Incomplete;
 import org.pragmatica.dht.DHTRebalancerTest.Reply;
 import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Time;
 
 import java.util.Set;
 
@@ -53,7 +54,7 @@ class DepartureAtRiskOnceTest {
         network.ackVia(rebalancer::onMigrationDataAck);
         var recorder = new EventRecorder(() -> {});
         var tuning = new DeparturePushTuning(ms(50), ms(200), DeparturePushTuning.DEFAULT.reportAfter(), ms(200));
-        var report = rebalancer.pushOnDeparture(DepartureWindow.departureWindow(System.nanoTime() + ms(400).nanos()),
+        var report = rebalancer.pushOnDeparture(DepartureWindow.departureWindow(Time.nanos() + ms(400).nanos()),
                                                 tuning,
                                                 Set::of,
                                                 recorder)
