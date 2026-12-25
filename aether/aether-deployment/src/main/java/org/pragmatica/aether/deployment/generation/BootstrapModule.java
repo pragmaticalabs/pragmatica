@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -24,12 +25,16 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DhtPartitionOwnershipValue;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.hlc.HlcClock;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.SharedScheduler;
 import org.pragmatica.utility.react.ReactExecutor;
 
 import org.slf4j.Logger;
@@ -68,6 +73,18 @@ public interface BootstrapModule {
     @Contract
     void onIncarnationCommitted();
 
+    /// The node is stopping (#4585): cancels the pending retry of a failed core-partition write and lets no later one be scheduled or
+    /// submit a write. Terminal.
+    @Contract
+    void stop();
+
+    /// One-shot scheduler of the retry of a failed core-partition write. Production uses [SharedScheduler#schedule]; a test injects
+    /// one that captures the retry instead of timing it.
+    @FunctionalInterface
+    interface RetryScheduler {
+        ScheduledFuture<?> schedule(Runnable runnable, TimeSpan delay);
+    }
+
     /// The executor `retryIfNeeded` runs its attempt on. A node installs its gated executor once, at assembly; until
     /// then (and in a host that installs none) the attempt runs inline, as before D1-react.
     default Unit installReactExecutor(ReactExecutor executor) {
@@ -91,6 +108,28 @@ public interface BootstrapModule {
                                            Supplier<NodeId> selfSupplier,
                                            Supplier<ClusterConfigBaseline> configBaselineSupplier,
                                            ClusterNode<KVCommand<AetherKey>> cluster) {
+        return bootstrapModule(isLeaderSupplier,
+                               generationEpochSupplier,
+                               leaderEpochSupplier,
+                               hlcClock,
+                               coreMembersSupplier,
+                               kvSnapshotSupplier,
+                               selfSupplier,
+                               configBaselineSupplier,
+                               cluster,
+                               SharedScheduler::schedule);
+    }
+
+    static BootstrapModule bootstrapModule(BooleanSupplier isLeaderSupplier,
+                                           Supplier<Epoch> generationEpochSupplier,
+                                           Supplier<Option<Long>> leaderEpochSupplier,
+                                           HlcClock hlcClock,
+                                           Supplier<Set<NodeId>> coreMembersSupplier,
+                                           Supplier<Map<AetherKey, AetherValue>> kvSnapshotSupplier,
+                                           Supplier<NodeId> selfSupplier,
+                                           Supplier<ClusterConfigBaseline> configBaselineSupplier,
+                                           ClusterNode<KVCommand<AetherKey>> cluster,
+                                           RetryScheduler retryScheduler) {
         return new BootstrapModuleRecord(isLeaderSupplier,
                                          generationEpochSupplier,
                                          leaderEpochSupplier,
@@ -102,7 +141,8 @@ public interface BootstrapModule {
                                          Option.some(cluster),
                                          new AtomicBoolean(false),
                                          new AtomicInteger(),
-                                         new AtomicReference<>(ReactExecutor.inline("BootstrapModule")));
+                                         new AtomicReference<>(ReactExecutor.inline("BootstrapModule")),
+                                         BootstrapRetryTimer.bootstrapRetryTimer(retryScheduler));
     }
 }
 
@@ -117,7 +157,8 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
                              Option<ClusterNode<KVCommand<AetherKey>>> cluster,
                              AtomicBoolean bootstrapComplete,
                              AtomicInteger bootstrapAttempts,
-                             AtomicReference<ReactExecutor> react) implements BootstrapModule {
+                             AtomicReference<ReactExecutor> react,
+                             BootstrapRetryTimer retryTimer) implements BootstrapModule {
     private static final Logger log = LoggerFactory.getLogger(BootstrapModuleRecord.class);
     private static final int SEED_CORE_MIN = 3;
     private static final int SEED_CORE_MAX = 15;
@@ -126,17 +167,26 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
     @Override
     public void onLeaderGained() {
         log.info("BootstrapModule becoming leader — reading core members from membership FSM, then planning bootstrap");
+        var term = retryTimer.nextTerm();
+
         bootstrapComplete.set(false);
         bootstrapAttempts.set(0);
-        performLeaderChangeBootstrap(coreMembersSupplier.get());
+        performLeaderChangeBootstrap(coreMembersSupplier.get(), term);
     }
 
     @Contract
     @Override
     public void onLeaderLost() {
         log.info("BootstrapModule stepping down — resetting bootstrap state");
+        retryTimer.nextTerm();
         bootstrapComplete.set(false);
         bootstrapAttempts.set(0);
+    }
+
+    @Contract
+    @Override
+    public void stop() {
+        retryTimer.stop();
     }
 
     @Contract
@@ -154,6 +204,7 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
     @Contract
     private void reopenBudgetAndRetry() {
         bootstrapAttempts.set(0);
+        retryTimer.reset();
         retryBootstrapIfNeeded();
     }
 
@@ -172,13 +223,14 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
     }
 
     @Contract
-    private void performLeaderChangeBootstrap(Set<NodeId> coreMembers) {
-        cluster.onPresent(clusterNode -> applyLeaderChangeBootstrapBatch(clusterNode, coreMembers));
+    private void performLeaderChangeBootstrap(Set<NodeId> coreMembers, long term) {
+        cluster.onPresent(clusterNode -> applyLeaderChangeBootstrapBatch(clusterNode, coreMembers, term));
     }
 
     @Contract
     private void applyLeaderChangeBootstrapBatch(ClusterNode<KVCommand<AetherKey>> clusterNode,
-                                                 Set<NodeId> coreMembers) {
+                                                 Set<NodeId> coreMembers,
+                                                 long term) {
         var capturedEpoch = leaderEpochSupplier.get();
         var batch = new ArrayList<KVCommand<AetherKey>>();
         var corePlan = planCoreBootstrap(coreMembers);
@@ -190,9 +242,10 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
         }
 
         if (leaderEpochChanged(capturedEpoch)) {
-            log.info("Leader epoch changed during DHT bootstrap planning (captured={}, current={}); skipping partition write — next leader will retry",
+            log.info("Leader epoch changed during DHT bootstrap planning (captured={}, current={}); skipping partition write — the leader's next pass plans it again",
                      capturedEpoch,
                      leaderEpochSupplier.get());
+            corePlan.onPresent(_ -> scheduleCoreRetry(term));
 
             return;
         }
@@ -200,7 +253,7 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
         // restore decision commits; submitted apart from the runtime core-partition write so that refusal
         // never holds the DHT core bootstrap back. The decision's commit re-drives it via retryIfNeeded.
         configPlan.onPresent(plan -> seedClusterConfig(clusterNode, plan));
-        if (batch.isEmpty()) {
+        if (batch.isEmpty() || !retryTimer.isCurrent(term)) {
             return;
         }
 
@@ -220,6 +273,7 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
                                                   bootstrapAttempts.get(),
                                                   BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS,
                                                   cause.message()))
+                   .withFailure(cause -> onCoreWriteFailed(term, cause))
                    .withSuccess(_ -> onLeaderChangeBootstrapCommitted(hasCore, provisional, commandCount));
     }
 
@@ -248,17 +302,19 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
     }
 
     @Contract
-    private void attemptBootstrap(Set<NodeId> coreMembers) {
+    private void attemptBootstrap(Set<NodeId> coreMembers, long term) {
         if (bootstrapComplete.get()) {
             return;
         }
 
-        cluster.onPresent(clusterNode -> applyCoreBootstrapRetry(clusterNode, coreMembers));
+        cluster.onPresent(clusterNode -> applyCoreBootstrapRetry(clusterNode, coreMembers, term));
     }
 
     @Contract
-    private void applyCoreBootstrapRetry(ClusterNode<KVCommand<AetherKey>> clusterNode, Set<NodeId> coreMembers) {
-        planCoreBootstrap(coreMembers).onPresent(plan -> writeCoreBootstrap(clusterNode, plan));
+    private void applyCoreBootstrapRetry(ClusterNode<KVCommand<AetherKey>> clusterNode,
+                                         Set<NodeId> coreMembers,
+                                         long term) {
+        planCoreBootstrap(coreMembers).onPresent(plan -> writeCoreBootstrap(clusterNode, plan, term));
     }
 
     private Option<CoreBootstrapPlan> planCoreBootstrap(Set<NodeId> coreMembers) {
@@ -367,11 +423,62 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
             return;
         }
 
-        if (!bootstrapComplete.get() && bootstrapAttempts.get() < BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS) {
-            attemptBootstrap(coreMembersSupplier.get());
+        retryCoreIfNeeded(retryTimer.term());
+        retryConfigSeedIfNeeded();
+    }
+
+    @Contract
+    private void retryCoreIfNeeded(long term) {
+        if (!bootstrapComplete.get() && !attemptBudgetSpent()) {
+            attemptBootstrap(coreMembersSupplier.get(), term);
+        }
+    }
+
+    private boolean attemptBudgetSpent() {
+        return bootstrapAttempts.get() >= BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS;
+    }
+
+    /// FER (#4585): a core write that failed, or was skipped, is planned again on a timer, because a quiet cluster delivers no event
+    /// that would re-drive it. While this node leads and the record still needs the write, one retry is pending, until the attempt
+    /// budget is spent; the next leadership or incarnation commit re-opens the budget. The retry runs on the react executor, whose
+    /// gate drops it after an engine stop.
+    @Contract
+    private void scheduleCoreRetry(long term) {
+        if (attemptBudgetSpent()) {
+            return;
         }
 
-        retryConfigSeedIfNeeded();
+        retryTimer.schedule(term,
+                            () -> react.get()
+                                       .react("bootstrap-retry-timer",
+                                              () -> retryCoreOnTimer(term)));
+    }
+
+    /// The term is read again here: the leadership can end, or the module stop, after the retry fired and before this reaction runs.
+    @Contract
+    private void retryCoreOnTimer(long term) {
+        if (retryTimer.isCurrent(term) && isLeaderSupplier.getAsBoolean()) {
+            retryCoreIfNeeded(term);
+        }
+    }
+
+    @Contract
+    private void onCoreWriteFailed(long term, Cause cause) {
+        if (!retryTimer.isCurrent(term)) {
+            return;
+        }
+
+        if (sparesAttemptBudget(cause)) {
+            bootstrapAttempts.updateAndGet(attempts -> Math.max(0, attempts - 1));
+        }
+
+        scheduleCoreRetry(term);
+    }
+
+    /// The engine could not commit the write now, which says nothing about the write itself: such a failure takes no attempt from the
+    /// budget, so a pause longer than the budget cannot leave the record unwritten.
+    private static boolean sparesAttemptBudget(Cause cause) {
+        return cause instanceof ConsensusError.ApplyTimeout || cause instanceof ConsensusError.BackpressureExceeded || cause instanceof ConsensusError.QuorumPaused;
     }
 
     @Contract
@@ -498,24 +605,30 @@ record BootstrapModuleRecord(BooleanSupplier isLeaderSupplier,
     }
 
     @Contract
-    private void writeCoreBootstrap(ClusterNode<KVCommand<AetherKey>> clusterNode, CoreBootstrapPlan plan) {
+    private void writeCoreBootstrap(ClusterNode<KVCommand<AetherKey>> clusterNode, CoreBootstrapPlan plan, long term) {
         var capturedEpoch = leaderEpochSupplier.get();
 
         if (leaderEpochChanged(capturedEpoch)) {
             log.info("Leader epoch changed during DHT bootstrap retry (captured={}, current={}); skipping partition write",
                      capturedEpoch,
                      leaderEpochSupplier.get());
+            scheduleCoreRetry(term);
 
+            return;
+        }
+
+        if (!retryTimer.isCurrent(term)) {
             return;
         }
 
         logCoreBootstrap(plan);
         bootstrapAttempts.incrementAndGet();
         clusterNode.apply(List.of(plan.command()))
-                   .onFailure(cause -> log.warn("Core DhtPartitionOwnership bootstrap failed (attempt {}/{}): {}",
-                                                bootstrapAttempts.get(),
-                                                BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS,
-                                                cause.message()))
+                   .withFailure(cause -> log.warn("Core DhtPartitionOwnership bootstrap failed (attempt {}/{}): {}",
+                                                  bootstrapAttempts.get(),
+                                                  BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS,
+                                                  cause.message()))
+                   .withFailure(cause -> onCoreWriteFailed(term, cause))
                    .withSuccess(_ -> onCoreBootstrapCommitted(plan.provisional()));
     }
 

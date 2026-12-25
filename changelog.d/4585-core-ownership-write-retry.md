@@ -1,0 +1,4 @@
+### Fixed (2026-12-25 — #4585: a failed core ownership write was never retried on a quiet cluster)
+- **A leader whose core-partition ownership write failed waited for the next membership or KV event to write it again.** A quiet cluster, a single node above all, delivers none, so the node stayed not ready.
+- The leader now retries the write on a timer, 500 ms doubling to 30 s, with at most one retry pending. Leadership loss and node stop cancel it, and a retry that already fired writes nothing after either. [verified: `BootstrapRetryTimerTest`]
+- A write that fails by apply timeout, back pressure or a paused quorum no longer uses up one of the three attempts; any other failure still does, and after three of them the leader stops retrying until the next leadership or incarnation commit. [verified: `BootstrapRetryTimerTest`]

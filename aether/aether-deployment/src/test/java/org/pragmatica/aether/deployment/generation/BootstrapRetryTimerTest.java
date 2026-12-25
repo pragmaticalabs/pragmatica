@@ -17,11 +17,17 @@ import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.utility.react.ReactExecutor;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Delayed;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -37,6 +43,7 @@ class BootstrapRetryTimerTest {
     private static final long RABIA_TERM = 1L;
 
     private final RecordingClusterNode cluster = new RecordingClusterNode();
+    private final ManualScheduler scheduler = new ManualScheduler();
     private final AtomicLong incarnation = new AtomicLong(INCARNATION);
 
     /// Real scheduler, no event after the failure: only the module's own timer can commit the record.
@@ -57,6 +64,172 @@ class BootstrapRetryTimerTest {
                                             .isTrue();
     }
 
+    /// The first mint, written at leader gain, is covered as the rewrite is.
+    @Test
+    void firstMintFails_timerCommitsIt() {
+        var module = module();
+
+        cluster.failCoreWrites(1, new ConsensusError.QuorumPaused(SELF));
+        module.onLeaderGained();
+        assertThat(committedCoreIncarnation()).isEqualTo(Option.none());
+        assertThat(scheduler.pending()).as("one retry is pending").hasSize(1);
+
+        scheduler.fireNext();
+
+        assertThat(committedCoreIncarnation()).isEqualTo(Option.some(INCARNATION));
+        assertThat(scheduler.pending()).as("nothing is left to retry").isEmpty();
+    }
+
+    /// The leadership ends while a retry is pending. The leader supplier keeps answering true: the module's own term must stop it.
+    @Test
+    void leaderLost_withARetryPending_writesNothing() {
+        var module = module();
+
+        cluster.failCoreWrites(1);
+        module.onLeaderGained();
+        var retry = scheduler.pending().getFirst();
+        module.onLeaderLost();
+
+        assertThat(retry.isCancelled()).as("the pending retry is cancelled").isTrue();
+        retry.run();
+        assertThat(cluster.batches).as("only the failed write of the lost leadership").hasSize(1);
+        assertThat(scheduler.pending()).isEmpty();
+    }
+
+    /// The retry fired, and its reaction was queued, before the leadership ended: a cancel cannot reach it any more.
+    @Test
+    void leaderLost_afterTheRetryFired_beforeItsReactionRuns_writesNothing() {
+        var module = module();
+        var held = new HeldReactExecutor();
+
+        module.installReactExecutor(held);
+        cluster.failCoreWrites(1);
+        module.onLeaderGained();
+        scheduler.fireNext();
+        assertThat(held.queued).as("the retry's reaction is queued").hasSize(1);
+        module.onLeaderLost();
+        held.runAll();
+
+        assertThat(cluster.batches).as("only the failed write of the lost leadership").hasSize(1);
+        assertThat(scheduler.pending()).isEmpty();
+    }
+
+    /// A write of the old leadership fails after the leadership ended: its failure must not arm a retry.
+    @Test
+    void writeFailingAfterLeaderLoss_schedulesNothing() {
+        var module = module();
+        var control = cluster.holdCoreWrite();
+
+        module.onLeaderGained();
+        control.fail(new ConsensusError.ApplyTimeout(1L));
+        assertThat(scheduler.pending()).as("control: the same failure while leading arms a retry").hasSize(1);
+        module.onLeaderLost();
+        scheduler.scheduled.clear();
+
+        var inFlight = cluster.holdCoreWrite();
+
+        module.onLeaderGained();
+        module.onLeaderLost();
+        inFlight.fail(new ConsensusError.ApplyTimeout(1L));
+
+        assertThat(scheduler.scheduled).isEmpty();
+    }
+
+    @Test
+    void stop_withARetryPending_writesNothing_andNothingIsScheduledLater() {
+        var module = module();
+
+        cluster.failCoreWrites(2);
+        module.onLeaderGained();
+        var retry = scheduler.pending().getFirst();
+        module.stop();
+
+        assertThat(retry.isCancelled()).as("the pending retry is cancelled").isTrue();
+        retry.run();
+        module.retryIfNeeded();
+        module.onLeaderGained();
+        assertThat(cluster.batches).as("only the write that failed before the stop").hasSize(1);
+        assertThat(scheduler.pending()).isEmpty();
+    }
+
+    @Test
+    void stop_afterTheRetryFired_beforeItsReactionRuns_writesNothing() {
+        var module = module();
+        var held = new HeldReactExecutor();
+
+        module.installReactExecutor(held);
+        cluster.failCoreWrites(1);
+        module.onLeaderGained();
+        scheduler.fireNext();
+        module.stop();
+        held.runAll();
+
+        assertThat(cluster.batches).as("only the write that failed before the stop").hasSize(1);
+    }
+
+    @Test
+    void severalFailures_keepOneRetryPending() {
+        var module = module();
+
+        cluster.failCoreWrites(3, new ConsensusError.BackpressureExceeded(1, 1));
+        module.onLeaderGained();
+        module.retryIfNeeded();
+        module.retryIfNeeded();
+
+        assertThat(cluster.batches).hasSize(3);
+        assertThat(scheduler.pending()).hasSize(1);
+    }
+
+    /// More failures of each kind than the budget holds, then a success: the record is still committed.
+    @Test
+    void timeoutBackpressureAndPause_takeNoAttemptFromTheBudget() {
+        for (var cause : List.of(new ConsensusError.ApplyTimeout(1L),
+                                 new ConsensusError.BackpressureExceeded(1, 1),
+                                 new ConsensusError.QuorumPaused(SELF))) {
+            var module = module();
+            var failures = 2 * BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS;
+
+            cluster.batches.clear();
+            cluster.committed.clear();
+            cluster.failCoreWrites(failures, cause);
+            module.onLeaderGained();
+            for (var pass = 0; pass < failures; pass++) {
+                scheduler.fireNext();
+            }
+
+            assertThat(committedCoreIncarnation()).as("committed after %d x %s", failures, cause.message())
+                                                  .isEqualTo(Option.some(INCARNATION));
+        }
+    }
+
+    @Test
+    void otherFailures_spendTheBudget_andEndTheRetries() {
+        var module = module();
+
+        cluster.failCoreWrites(Integer.MAX_VALUE);
+        module.onLeaderGained();
+        while (!scheduler.pending().isEmpty()) {
+            scheduler.fireNext();
+        }
+
+        assertThat(cluster.batches).hasSize(BootstrapModule.BOOTSTRAP_MAX_ATTEMPTS);
+    }
+
+    @Test
+    void backoff_doublesToTheMaximum_andRestartsWithTheNextLeadership() {
+        var module = module();
+
+        cluster.failCoreWrites(Integer.MAX_VALUE, new ConsensusError.QuorumPaused(SELF));
+        module.onLeaderGained();
+        for (var pass = 0; pass < 7; pass++) {
+            scheduler.fireNext();
+        }
+        module.onLeaderLost();
+        module.onLeaderGained();
+
+        assertThat(scheduler.delaysMillis()).containsExactly(500L, 1_000L, 2_000L, 4_000L, 8_000L, 16_000L, 30_000L, 30_000L, 500L);
+    }
+
     private boolean rewrittenWithin(long millis) throws InterruptedException {
         var deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
 
@@ -68,6 +241,19 @@ class BootstrapRetryTimerTest {
         }
 
         return false;
+    }
+
+    private BootstrapModule module() {
+        return BootstrapModule.bootstrapModule(() -> true,
+                                               this::generationEpoch,
+                                               () -> Option.<Long>none(),
+                                               HlcClock.hlcClock(new NodeId("test-self")),
+                                               () -> Set.of(SELF),
+                                               this::committedKv,
+                                               () -> SELF,
+                                               () -> new BootstrapModule.ClusterConfigBaseline(1, 1, 0),
+                                               cluster,
+                                               scheduler);
     }
 
     private BootstrapModule productionModule() {
@@ -105,5 +291,99 @@ class BootstrapRetryTimerTest {
         if (command instanceof KVCommand.Put<?, ?> put) {
             kv.put((AetherKey) put.key(), (AetherValue) put.value());
         }
+    }
+
+    /// Captures each scheduled retry instead of timing it. A cancelled one can still be run by a test: a cancel can lose to a
+    /// retry that is already firing.
+    private static final class ManualScheduler implements BootstrapModule.RetryScheduler {
+        private final List<ScheduledRetry> scheduled = new ArrayList<>();
+
+        @Override
+        public ScheduledFuture<?> schedule(Runnable runnable, TimeSpan delay) {
+            var retry = new ScheduledRetry(runnable, delay);
+
+            scheduled.add(retry);
+
+            return retry;
+        }
+
+        List<ScheduledRetry> pending() {
+            return scheduled.stream().filter(retry -> !retry.isDone()).toList();
+        }
+
+        void fireNext() {
+            pending().getFirst().run();
+        }
+
+        List<Long> delaysMillis() {
+            return scheduled.stream().map(retry -> retry.getDelay(TimeUnit.MILLISECONDS)).toList();
+        }
+    }
+
+    private static final class ScheduledRetry implements ScheduledFuture<Object> {
+        private final Runnable runnable;
+        private final TimeSpan delay;
+        private boolean cancelled;
+        private boolean fired;
+
+        private ScheduledRetry(Runnable runnable, TimeSpan delay) {
+            this.runnable = runnable;
+            this.delay = delay;
+        }
+
+        void run() {
+            fired = true;
+            runnable.run();
+        }
+
+        @Override public long getDelay(TimeUnit unit) {return unit.convert(delay.nanos(), TimeUnit.NANOSECONDS);}
+
+        @Override public int compareTo(Delayed other) {
+            return Long.compare(getDelay(TimeUnit.NANOSECONDS), other.getDelay(TimeUnit.NANOSECONDS));
+        }
+
+        @Override public boolean cancel(boolean mayInterruptIfRunning) {
+            cancelled = !fired;
+
+            return cancelled;
+        }
+
+        @Override public boolean isCancelled() {return cancelled;}
+
+        @Override public boolean isDone() {return cancelled || fired;}
+
+        @Override public Object get() {return Unit.unit();}
+
+        @Override public Object get(long timeout, TimeUnit unit) {return Unit.unit();}
+    }
+
+    /// Queues every reaction until the test runs them.
+    private static final class HeldReactExecutor implements ReactExecutor {
+        private final List<Runnable> queued = new ArrayList<>();
+
+        void runAll() {
+            var reactions = List.copyOf(queued);
+
+            queued.clear();
+            reactions.forEach(Runnable::run);
+        }
+
+        @Override public Unit react(String reaction, Runnable call) {
+            queued.add(call);
+
+            return Unit.unit();
+        }
+
+        @Override public Unit undo(String reaction, Runnable call) {return react(reaction, call);}
+
+        @Override public String component() {return "BootstrapModule";}
+
+        @Override public long queueDepth() {return queued.size();}
+
+        @Override public long highWater() {return queued.size();}
+
+        @Override public long droppedEngineStopped() {return 0L;}
+
+        @Override public Unit close() {return Unit.unit();}
     }
 }
