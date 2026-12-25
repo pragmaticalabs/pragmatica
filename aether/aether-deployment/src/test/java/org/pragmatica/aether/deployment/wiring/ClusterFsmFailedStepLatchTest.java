@@ -76,7 +76,7 @@ class ClusterFsmFailedStepLatchTest {
 
     /// The first pass (the one `Rebuild` queued) throws; then the POST_ACTIVATION timer and the TICK arrive. Returns the passes that ran.
     private static long aPassStepThrows_thenATick(ClusterRig rig, LogCapture logs) {
-        rig.failStepAfter("Rebuild");
+        rig.failStepOf("Reconcile");
         rig.activateUnsettled();
         rig.awaitThat(() -> failedSteps(logs) == 1);
         rig.settle();
@@ -138,7 +138,7 @@ class ClusterFsmFailedStepLatchTest {
     private static long aFlushStepThrows_thenTheTimers(ClusterRig rig, LogCapture logs, Consumer<ClusterRig> targetAndSettle) {
         // The second barrier is behind the activation's own pass, which the first one can overtake.
         rig.activate().settle();
-        rig.failStepAfter("Reconcile");
+        rig.failStepOf("Flush");
         targetAndSettle.accept(rig);
 
         assertThat(rig.countOf("Flush")).as("control: the failed step was the flush").isZero();
@@ -178,7 +178,7 @@ class ClusterFsmFailedStepLatchTest {
     /// step's tail) is dropped after the state committed `flushQueued = true`. Returns the goal batches the engine received.
     private static long aPassDispatchThrowsOnItsSecondEffect_thenTheTimers(ClusterRig rig, LogCapture logs) {
         rig.activate();
-        rig.failSinkAfter("KvPut", 2);
+        rig.failSinkOf("Reconcile", 2);
         rig.target(ORDERS, 2);
         rig.settle();
 
@@ -279,7 +279,7 @@ class ClusterFsmFailedStepLatchTest {
     /// The first pass throws. Returns the `Warn` effects the sink received (the cluster FSM's operator channel: `EffectTranslator` raises them) with
     /// the failure code, before the recovery period ran.
     private static long aFailedPass_warnings(ClusterRig rig, LogCapture logs) {
-        rig.failStepAfter("Rebuild");
+        rig.failStepOf("Reconcile");
         rig.activateUnsettled();
         rig.awaitThat(() -> failedSteps(logs) == 1);
         rig.settle();
