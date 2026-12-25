@@ -24,6 +24,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.stream.StreamSupport;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -406,6 +408,63 @@ class QuicClusterNetworkLifecycleTest {
         assertThat(outcome.isFailure()).as("the start fails: %s", outcome).isTrue();
         outcome.onFailure(cause -> assertThat(cause).as("the start reports the stop").isEqualTo(QuicTransportError.General.NETWORK_STOPPED));
         assertThat(network.boundPort().isEmpty()).as("no bound server after stop").isTrue();
+    }
+
+    /// #4645: the old server's stop is bounded, so it can fail. A loop of its group that is not the channel's own is
+    /// held past the bound; the channel still closes, the stop times out, and the renewal must build the new server
+    /// anyway. Takes the whole bound (6 s). Mutation that reddens it: chain the rebuild with `flatMap`.
+    @Test
+    void rotation_buildsTheNewServer_whenTheOldServersStopTimesOut() {
+        var network = network();
+        var built = observeBuilt(network);
+        var release = new CountDownLatch(1);
+
+        network.startOnPort(0).await(AWAIT).onFailure(cause -> fail("start failed: " + cause.message()));
+        holdLastLoop(built.getFirst().server(), release);
+
+        try {
+            network.rotateCertificate(serverSsl("held-rotated"), clientSsl("held-rotated"))
+                   .await(AWAIT)
+                   .onFailure(cause -> fail("rotation failed: " + cause.message()));
+
+            assertThat(built).as("control: the rotation built a second server").hasSize(2);
+            assertThat(built.getFirst().server().isTerminated()).as("control: the old group could not terminate").isFalse();
+
+            var port = network.boundPort().fold(() -> fail("not bound after the rotation"), bound -> bound);
+
+            assertThat(dialNetwork(port).isSuccess()).as("a peer connects to the new server").isTrue();
+        } finally {
+            release.countDown();
+        }
+    }
+
+    /// The server channel is registered on the group's first loop, so the last one is free of it.
+    private static void holdLastLoop(io.netty.channel.EventLoopGroup group, CountDownLatch release) {
+        var loops = StreamSupport.stream(group.spliterator(), false).toList();
+
+        assertThat(loops).as("control: the group has a loop to spare").hasSizeGreaterThan(2);
+        loops.getLast().execute(() -> awaitUninterrupted(release));
+    }
+
+    private static void awaitUninterrupted(CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private Result<QuicPeerConnection> dialNetwork(int port) {
+        var codec = LaneProbe.codec();
+        var address = NodeAddress.nodeAddress("127.0.0.1", 19994).fold(_ -> fail("bad address"), a -> a);
+        var client = QuicClusterClient.quicClusterClient(PEER, address, Map.of(), codec, codec, QuicTransportMetrics.quicTransportMetrics(),
+                                                         clientSsl("held-peer"), Option.empty(), (_, _) -> {});
+
+        try {
+            return client.connect(SELF, new InetSocketAddress("127.0.0.1", port)).await(AWAIT);
+        } finally {
+            client.close().await(AWAIT);
+        }
     }
 
     /// Wraps the re-check's real release (it still runs) so that it reports a failure, counting each such report.
