@@ -100,6 +100,7 @@ public final class ControlledClock implements Time.Control {
         var end = nanosAfter(timeoutNanos);
         var started = System.nanoTime();
         // A task run inline on the holding thread must not wait for itself to become quiet.
+        // Assumes hold() came from outside a counted task: a task of an earlier generation is not in the count.
         var own = TaskCount.current() == null
                   ? 0
                   : 1;
