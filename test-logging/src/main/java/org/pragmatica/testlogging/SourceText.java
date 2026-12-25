@@ -26,6 +26,8 @@ public final class SourceText {
     /// The lines of `file` that are not comment lines, each followed by `\n`.
     ///
     /// @throws IOException if the file cannot be read as UTF-8
+    // An IOException fails the calling test, as with SourceWalk; this module has no Result type to carry it.
+    @SuppressWarnings("JBCT-EX-01")
     public static String withoutCommentLines(Path file) throws IOException {
         var key = file.toAbsolutePath();
         var kept = TEXTS.get(key);
@@ -41,6 +43,8 @@ public final class SourceText {
         return text;
     }
 
+    // An IOException fails the calling test, as with SourceWalk; this module has no Result type to carry it.
+    @SuppressWarnings("JBCT-EX-01")
     private static String read(Path file) throws IOException {
         return Files.readAllLines(file)
                     .stream()
