@@ -1210,7 +1210,9 @@ slice(s). `[mechanism: `SliceRoutes.computeOverallStatus`; pinned through the re
 
 ### DELETE /api/v1/blueprints/{id}
 
-Delete a published blueprint.
+Delete a published blueprint. Refused with **409 Conflict** while any version of the blueprint is being rolled out, because the rollout
+and its rollback run from these versions: complete the rollout or roll it back, then retry. Refused with **503** while no core
+leader is committed. A refused delete deletes nothing.
 
 **Response:**
 ```json
@@ -1411,7 +1413,7 @@ stores nothing. The `detail` names the refused blueprint, the slices and their o
 delete the blueprint that owns them.
 
 The check is part of the transaction that stores the blueprint: if a target it read has changed, nothing is stored and the publish
-is built again. A publish writes no target, so two publishes at the same moment that both declare a slice without a target can both
+is built again. A publish rewrites the targets its blueprint owns and creates none, so two publishes at the same moment that both declare a slice without a target can both
 be stored; the cluster then deploys only one and raises `blueprint-rejected` for the other.
 
 [verified: `aether/node/src/test/java/org/pragmatica/aether/deployment/cluster/fsm2/CrossBlueprintDependencyTest.java`]

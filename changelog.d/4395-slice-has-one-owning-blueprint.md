@@ -17,5 +17,7 @@
   both claimed it after a leader change. [verified: CrossBlueprintDependencyTest]
 - A register-only publish opens no apply and records no deployment in progress. It is refused with 409 while an apply of the same blueprint version
   is open, and removes the apply record and the outcome of an ended one. [verified: CrossBlueprintDependencyTest]
+- No version of a blueprint is deleted while any version of it is being rolled out; the request is refused with 409.
+  [verified: CrossBlueprintDependencyTest]
 - **Every slice target names its owning blueprint; recreate a cluster from before this change**, because its stored
   targets may name none.
