@@ -9,6 +9,8 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
+import org.pragmatica.aether.deployment.cluster.DrainQueue;
+import org.pragmatica.aether.deployment.cluster.DrainQueue.WaitEnd;
 import org.pragmatica.aether.deployment.cluster.DrainSink;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.EndKind;
 import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Refusal;
@@ -18,6 +20,7 @@ import org.pragmatica.consensus.drain.OpenDrain;
 import org.pragmatica.consensus.drain.Origin;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -57,6 +60,7 @@ final class TopologyDrains {
     private static final Logger log = LoggerFactory.getLogger(TopologyDrains.class);
     private static final int SETTLED = 1;
     private static final int END_REQUESTED = 2;
+    private static final int COMMITTED = 4;
 
     /// An attempt asked of the ledger. `life` is the life of `target` its ACCEPT named, captured once when the attempt was asked (an adopted attempt:
     /// the committed entry's own life) and carried by its END (G44.1a). `state` tells whether its ACCEPT has answered and whether its END was asked for;
@@ -68,6 +72,7 @@ final class TopologyDrains {
 
         /// An attempt the ledger already holds (a leader's before it): its ACCEPT is answered, nothing is in flight.
         Held adopted() {
+            commit();
             settle();
 
             return this;
@@ -76,6 +81,16 @@ final class TopologyDrains {
         /// The ACCEPT answered; true when an END was asked for while it was in flight (the caller runs it now).
         boolean settle() {
             return (state.getAndUpdate(current -> current | SETTLED) & END_REQUESTED) != 0;
+        }
+
+        /// The ledger committed the ACCEPT: from here an entry that is not in the ledger has ended.
+        @Contract
+        void commit() {
+            state.getAndUpdate(current -> current | COMMITTED);
+        }
+
+        boolean committed() {
+            return (state.get() & COMMITTED) != 0;
         }
 
         /// An END is asked for; true when the ACCEPT has answered and no END was asked for before (the caller runs it now).
@@ -89,6 +104,9 @@ final class TopologyDrains {
     private final DrainLedgerWriter writer;
     private final DrainRoster roster;
     private final ConcurrentMap<AcceptId, Held> held = new ConcurrentHashMap<>();
+    /// The attempts that wait for their command (#4457), each with the one call its wait ends by. A wait leaves when its entry is pinned, when its
+    /// committed entry is no longer in the ledger, or with its attempt.
+    private final ConcurrentMap<AcceptId, Consumer<WaitEnd>> waits = new ConcurrentHashMap<>();
 
     private TopologyDrains(DrainLedgerWriter writer, DrainRoster roster) {
         this.writer = writer;
@@ -96,7 +114,11 @@ final class TopologyDrains {
     }
 
     static TopologyDrains topologyDrains(DrainLedgerWriter writer, DrainRoster roster) {
-        return new TopologyDrains(writer, roster);
+        var drains = new TopologyDrains(writer, roster);
+
+        writer.onPinned(drains::pinned);
+
+        return drains;
     }
 
     /// The sink the topology manager requests its drains through: the ledger's ACCEPT by [#request], then the membership state machine
@@ -108,7 +130,55 @@ final class TopologyDrains {
                                        this::adopt,
                                        writer::beginTenure,
                                        this::rederive,
-                                       this::cancelRederive);
+                                       this::cancelRederive,
+                                       queue());
+    }
+
+    private DrainQueue queue() {
+        return new DrainQueue() {
+            @Contract
+            @Override
+            public void awaitCommand(NodeId target, AcceptId attempt, Consumer<WaitEnd> ended) {
+                waits.put(attempt, ended);
+            }
+
+            @Override
+            public TimeSpan drainWindow() {
+                return roster.drainWindow();
+            }
+        };
+    }
+
+    /// The registry was projected with `head` pinned: the wait of its attempt ends commanded, and the wait of every attempt whose committed entry has
+    /// left the ledger ends too.
+    @Contract
+    private void pinned(Option<OpenDrain> head) {
+        head.onPresent(entry -> endWait(entry.acceptId(), WaitEnd.COMMANDED));
+        held.values().forEach(this::endWaitIfEnded);
+    }
+
+    /// Reads the ledger only, never membership: it may run under the manager's monitor.
+    @Contract
+    private void endWaitIfEnded(Held entry) {
+        if (entry.committed() && !writer.holdsEntryOf(entry.attempt())) {
+            endWait(entry.attempt(),
+                    writer.lifeEnded(entry.target(), entry.life())
+                    ? WaitEnd.TARGET_GONE
+                    : WaitEnd.WITHDRAWN);
+        }
+    }
+
+    @Contract
+    private void endWait(AcceptId attempt, WaitEnd end) {
+        Option.option(waits.remove(attempt)).onPresent(ended -> ended.accept(end));
+    }
+
+    /// The attempt leaves, and its wait with it.
+    @Contract
+    private void forget(Held entry) {
+        if (held.remove(entry.attempt(), entry)) {
+            waits.remove(entry.attempt());
+        }
     }
 
     /// ACCEPT of `target` as the manager's drain of the attempt `attempt`; fails with the refusal that kept it from the ledger. The id is
@@ -144,6 +214,7 @@ final class TopologyDrains {
     @Contract
     private void handOver(NodeId target, AcceptId attempt) {
         held.remove(attempt);
+        waits.remove(attempt);
     }
 
     /// The attempt `entry.acceptId()` of an earlier leader opened `entry`, and the manager's activation found it in the committed ledger (G43): it is
@@ -176,7 +247,15 @@ final class TopologyDrains {
     }
 
     private Promise<Unit> settled(Held entry, Result<Unit> result) {
-        return result.fold(cause -> failedAccept(entry, cause), _ -> kept(entry));
+        return result.fold(cause -> failedAccept(entry, cause), _ -> committed(entry));
+    }
+
+    /// The entry may have ended between its commit and this answer, so its wait is judged here as well as at each projection.
+    private Promise<Unit> committed(Held entry) {
+        entry.commit();
+        endWaitIfEnded(entry);
+
+        return kept(entry);
     }
 
     private Promise<Unit> failedAccept(Held entry, Cause cause) {
@@ -186,7 +265,7 @@ final class TopologyDrains {
     }
 
     private Promise<Unit> forgotten(Held entry) {
-        held.remove(entry.attempt(), entry);
+        forget(entry);
 
         return Promise.unitPromise();
     }
@@ -229,8 +308,7 @@ final class TopologyDrains {
                           EndKind.CLEARED,
                           entry.attempt(),
                           entry.life())
-                     .onSuccess(_ -> held.remove(entry.attempt(),
-                                                 entry))
+                     .onSuccess(_ -> forget(entry))
                      .onFailure(cause -> afterFailedEnd(entry, cause));
     }
 
@@ -243,7 +321,7 @@ final class TopologyDrains {
             log.warn("END of the drain of {} was refused, the entry is left to its own end: {}",
                      entry.target(),
                      cause.message());
-            held.remove(entry.attempt(), entry);
+            forget(entry);
         }
     }
 

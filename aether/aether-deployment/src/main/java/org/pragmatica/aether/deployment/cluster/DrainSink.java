@@ -67,6 +67,11 @@ public interface DrainSink {
     @Contract
     default void activated(long stamp) {}
 
+    /// The wait of an accepted drain for its command (#4457). The sink that commands a drain as soon as it is requested keeps the default.
+    default DrainQueue queue() {
+        return DrainQueue.unqueued();
+    }
+
     /// A sink that runs the whole request on the calling thread: it reads [DrainGate#ownerMonitorHeld] at entry and fails with
     /// [FenceFailure.CalledUnderOwnerMonitor], logged at ERROR with the target, if it answers `true`. Otherwise it adds the target
     /// through `registryAdd` under [DrainGate#runIfOwned]; when the gate ran, it calls `fsmCall` and succeeds, else it fails with
@@ -158,6 +163,19 @@ public interface DrainSink {
                                    LongSupplier begun,
                                    LongConsumer rederived,
                                    Runnable cancelled) {
+        return acknowledging(accept, fsmCall, handedOver, adopted, begun, rederived, cancelled, DrainQueue.unqueued());
+    }
+
+    /// [#acknowledging(BiFunction, Consumer, BiConsumer, Consumer, LongSupplier, LongConsumer, Runnable)] whose [#queue] is `queue`: the ledger an
+    /// accepted drain waits in until it is the head.
+    static DrainSink acknowledging(BiFunction<NodeId, AcceptId, Promise<Unit>> accept,
+                                   Consumer<NodeId> fsmCall,
+                                   BiConsumer<NodeId, AcceptId> handedOver,
+                                   Consumer<OpenDrain> adopted,
+                                   LongSupplier begun,
+                                   LongConsumer rederived,
+                                   Runnable cancelled,
+                                   DrainQueue queue) {
         return new DrainSink() {
             @Override
             public Promise<Unit> request(NodeId target, DrainGate gate) {
@@ -193,6 +211,11 @@ public interface DrainSink {
             @Override
             public void deactivated() {
                 cancelled.run();
+            }
+
+            @Override
+            public DrainQueue queue() {
+                return queue;
             }
         };
     }

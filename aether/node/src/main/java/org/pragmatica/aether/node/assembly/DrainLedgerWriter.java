@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -94,7 +95,8 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                 BootTokens tokens,
                                 DrainCommandRegistry registry,
                                 Supplier<Option<MembershipFsm>> membership,
-                                Rederiving rederiving) {
+                                Rederiving rederiving,
+                                AtomicReference<Consumer<Option<OpenDrain>>> pinListener) {
     /// The writer is the authority of the node's leadership term (its tenure, [Rederiving]): it binds that term to the registry it projects into, so
     /// the ping dispatch compares a published projection's term with the tenure CURRENT then (round 3, I3).
     public DrainLedgerWriter {
@@ -301,7 +303,7 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                                       BootTokens tokens,
                                                       DrainCommandRegistry registry,
                                                       Supplier<Option<MembershipFsm>> membership) {
-        return new DrainLedgerWriter(ledger, authority, apply, tokens, registry, membership, Rederiving.rederiving());
+        return new DrainLedgerWriter(ledger, authority, apply, tokens, registry, membership, Rederiving.rederiving(), noPinListener());
     }
 
     /// As above, with the node's leadership identity (`leaderManager::leadershipGeneration`): the term the pins are stamped with is the tenure only while
@@ -319,7 +321,37 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                      tokens,
                                      registry,
                                      membership,
-                                     Rederiving.rederiving(SharedScheduler::schedule, leadership));
+                                     Rederiving.rederiving(SharedScheduler::schedule, leadership),
+                                     noPinListener());
+    }
+
+    /// The holder of no listener ([#onPinned] sets one).
+    static AtomicReference<Consumer<Option<OpenDrain>>> noPinListener() {
+        return new AtomicReference<>(_ -> {});
+    }
+
+    /// `listener` is called after every projection of the registry with the entry it pinned, the one drain commanded now, or none (#4457). It may run
+    /// under a membership guard, so it takes no monitor.
+    @Contract
+    void onPinned(Consumer<Option<OpenDrain>> listener) {
+        pinListener.set(listener);
+    }
+
+    /// Whether the committed ledger holds the entry the attempt `attempt` opened.
+    boolean holdsEntryOf(AcceptId attempt) {
+        return ledger.get()
+                     .map(DrainLedger::queue)
+                     .or(List.of())
+                     .stream()
+                     .anyMatch(entry -> entry.acceptId()
+                                             .equals(attempt));
+    }
+
+    /// Whether the committed ledger records that the life `life` of `target` ended.
+    boolean lifeEnded(NodeId target, long life) {
+        return ledger.get()
+                     .filter(held -> held.deadAt(target, life))
+                     .isPresent();
     }
 
     /// The targets with an open entry in the committed ledger: the drains commanded and not yet ended.
@@ -610,9 +642,11 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     @Contract
     private void projectAll() {
         var term = rederiving.leadershipTerm();
-        var projected = projection();
+        var pinned = pinnedEntry();
+        var projected = pinned.map(DrainLedgerWriter::pinOf);
 
         registry.projectExactly(projected, term);
+        pinListener.get().accept(pinned);
         if (!projected.equals(projection()) || term != rederiving.leadershipTerm()) {
             projectAll();
         }
@@ -622,12 +656,19 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     /// life (G44 F4: the pin of the entry of life L is of life L whatever life the node is at now), none when there is no head or membership
     /// currently holds its target Dead at a life of at least the entry's.
     private Option<DrainCommandRegistry.Head> projection() {
+        return pinnedEntry().map(DrainLedgerWriter::pinOf);
+    }
+
+    private Option<OpenDrain> pinnedEntry() {
         return headOf(ledger.get()).filter(head -> !heldDead(head.target(),
-                                                             head.incarnation()))
-                     .map(head -> DrainCommandRegistry.Head.head(head.target(),
-                                                                 requesterOf(head.origin()),
-                                                                 head.incarnation(),
-                                                                 head.processToken()));
+                                                             head.incarnation()));
+    }
+
+    private static DrainCommandRegistry.Head pinOf(OpenDrain head) {
+        return DrainCommandRegistry.Head.head(head.target(),
+                                              requesterOf(head.origin()),
+                                              head.incarnation(),
+                                              head.processToken());
     }
 
     /// Whether membership, read now, holds `target` Dead at a life of at least `life`. The one membership input of the projection, and the only one:

@@ -368,6 +368,12 @@ public final class MembershipFsm {
         this.joinGrace = joinGrace;
     }
 
+    /// The time a commanded node may still be draining (#4457): its drain grace plus [`#departureTimeout`], the margin in which the command
+    /// reaches the node (a drain the node has not acknowledged within it is withdrawn). The DEPARTING timeout of an acknowledged drain lasts this long.
+    public TimeSpan drainWindow() {
+        return drainGrace.plus(departureTimeout);
+    }
+
     /// Factory with the default no-op transition observer, the system wall clock, and NO hint decay
     /// (TTL = `Long.MAX_VALUE`) — byte-identical to the pre-#68 behaviour for every existing
     /// caller/fixture.
@@ -1742,7 +1748,7 @@ public final class MembershipFsm {
                                           this::reachabilityLatchedEdge,
                                           wallClockMs,
                                           departureTimeout,
-                                          drainGrace.plus(departureTimeout),
+                                          drainWindow(),
                                           joinGrace,
                                           node -> joinGraceReapEligibility.test(node),
                                           () -> onePlaneWorkerEviction,
