@@ -505,6 +505,12 @@
                 <configuration>
                     <forkCount>${aether.test.forks}</forkCount>
                     <reuseForks>true</reuseForks>
+                    <!-- A node without consensus partners activates only on its first sync retry, 5 s by default: every test that
+                         boots one node waited it out. ProtocolConfig.defaultConfig() reads this variable; a test that sets its
+                         own protocol configuration is not affected. -->
+                    <environmentVariables>
+                        <SYNC_RETRY_INTERVAL_MS>100</SYNC_RETRY_INTERVAL_MS>
+                    </environmentVariables>
                     <!-- `**/*$*` (@Nested classes are not test classes of their own) comes from the root's <excludes>: with forks they
                          ran twice (+26 BlueprintServiceTest, +0..5 AppHttpServerSecurityModeTest, #3664, #3688). -->
                 </configuration>

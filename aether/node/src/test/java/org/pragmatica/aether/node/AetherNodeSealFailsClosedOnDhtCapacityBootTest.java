@@ -276,8 +276,7 @@ class AetherNodeSealFailsClosedOnDhtCapacityBootTest {
                                .backupConfig(Option.none())
                                .membership(Option.none())
                                .streaming(StreamingConfig.streamingConfig().withDhtSegmentMaxBytes(CAP_BYTES))
-                               // A node without partners activates only on its first sync retry (default 5 s).
-                               .protocol(ProtocolConfig.consensusConfig(timeSpan(60).seconds(), timeSpan(100).millis()))
+                               .protocol(ProtocolConfig.defaultConfig())
                                .sliceAction(SliceActionConfig.sliceActionConfig())
                                .cache(DHTConfig.CACHE_DEFAULT)
                                .controllerConfig(ControllerConfig.DEFAULT)
