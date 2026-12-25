@@ -41,6 +41,17 @@ class AwaitFirstLookTest {
         assertThat(looks.get()).isLessThanOrEqualTo(8);
     }
 
+    @Test
+    void waitWithItsOwnPollInterval_looksFirstAfterThatInterval() {
+        var ownInterval = Duration.ofMillis(300);
+        var started = System.nanoTime();
+
+        await().pollInterval(ownInterval)
+             .atMost(Duration.ofSeconds(5))
+             .until(() -> true);
+        assertThat(Duration.ofNanos(System.nanoTime() - started)).isGreaterThanOrEqualTo(ownInterval);
+    }
+
     private static long fastestMillisToSucceedOnLook(int successfulLook) {
         return IntStream.range(0, ATTEMPTS)
                         .mapToLong(_ -> millisToSucceedOnLook(successfulLook))

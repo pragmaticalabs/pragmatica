@@ -11,10 +11,12 @@ import org.junit.platform.launcher.LauncherSessionListener;
 ///
 /// Awaitility's own default is a fixed 100 ms poll interval with no explicit poll delay, and an unset delay with a fixed
 /// interval means the delay equals the interval: the first look comes after 100 ms even when the condition already holds.
-/// Here the delay is zero and the pauses are 5, 10, 20, 40, 80 and then 100 ms, so an await is never slower than before
-/// and a condition that stays false is not evaluated more often than every 100 ms after the first five pauses.
+/// Here the pauses are 5, 10, 20, 40, 80 and then 100 ms, so an await is never slower than before and a condition that stays
+/// false is not evaluated more often than every 100 ms after the first five pauses. No default poll delay is set: Awaitility
+/// gives an interval that is not fixed, such as this one, no delay, so the first look comes at once.
 ///
-/// A test that sets its own poll delay or interval keeps it. Modules without Awaitility on the test class path are left alone.
+/// A test that sets its own poll delay or interval behaves as it did: a fixed interval of its own without a delay still looks
+/// first after that interval. Modules without Awaitility on the test class path are left alone.
 public final class AwaitFirstLook implements LauncherSessionListener {
     private static final String AWAITILITY = "org.awaitility.Awaitility";
     private static final long FIRST_PAUSE_MILLIS = 5;
@@ -44,7 +46,6 @@ public final class AwaitFirstLook implements LauncherSessionListener {
     private static final class Defaults {
         @SuppressWarnings("JBCT-RET-01")
         static void install() {
-            Awaitility.setDefaultPollDelay(Duration.ZERO);
             Awaitility.setDefaultPollInterval((pollCount, _) -> pause(pollCount));
         }
     }
