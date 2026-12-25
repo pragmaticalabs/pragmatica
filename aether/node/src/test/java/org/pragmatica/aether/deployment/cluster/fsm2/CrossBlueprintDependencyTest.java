@@ -1628,9 +1628,10 @@ class CrossBlueprintDependencyTest {
     /// The write of 3.0.0 is in flight while 1.0.0 deploys, and commits between the read and the write of the start of 2.1.0, which adds STOCK.
     /// 3.0.0 was read before its application owned a target, so the two share none. Red when: 3.0.0, which the rollout overtook, takes the
     /// target of a slice that is in the rolling update, or its deadline removes it.
-    @Test
-    void publishInFlight_whileARolloutOfAnotherVersionStarts_itsDeadlineRemovesNoTargetOfTheRollout() throws IOException {
-        var started = startOfShopWithStockBesideThePublishOfV3();
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void publishInFlight_whileARolloutOfAnotherVersionStarts_itsDeadlineRemovesNoTargetOfTheRollout(boolean publishStampedLast) throws IOException {
+        var started = startOfShopWithStockBesideThePublishOfV3(publishStampedLast);
 
         h.drain();
         h.advanceBySeconds(60);
@@ -1650,9 +1651,10 @@ class CrossBlueprintDependencyTest {
 
     /// As above, but the rollout of 2.1.0 completes before 3.0.0, whose slice no node loads, reaches its deadline. Red when: the completed
     /// version does not own both slices afterwards, or its row still says only registered.
-    @Test
-    void publishInFlight_whileARolloutOfAnotherVersionStarts_failsAfterTheCompletion_theRolledOutVersionKeepsBothSlices() throws IOException {
-        var started = startOfShopWithStockBesideThePublishOfV3();
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void publishInFlight_whileARolloutOfAnotherVersionStarts_failsAfterTheCompletion_theRolledOutVersionKeepsBothSlices(boolean publishStampedLast) throws IOException {
+        var started = startOfShopWithStockBesideThePublishOfV3(publishStampedLast);
 
         h.drain();
         loaded = List.of(ORDERS, ORDERS_V2, STOCK_V2);
@@ -1670,8 +1672,13 @@ class CrossBlueprintDependencyTest {
             .as(state).isEqualTo(Option.some(false));
     }
 
-    private Deployment startOfShopWithStockBesideThePublishOfV3() throws IOException {
+    /// `publishStampedLast`: 2.1.0 is registered before 3.0.0 is published, so 3.0.0 carries the later publish stamp.
+    private Deployment startOfShopWithStockBesideThePublishOfV3(boolean publishStampedLast) throws IOException {
         emptyCluster();
+        if (publishStampedLast) {
+            register(SHOP_WITH_STOCK);
+        }
+
         var write = Promise.<Runnable>promise();
 
         nextWriteInFlight = Option.some(write);
@@ -1680,7 +1687,10 @@ class CrossBlueprintDependencyTest {
 
         publish(SHOP, ORDERS);
         nodesFollowTheirGoals();
-        register(SHOP_WITH_STOCK);
+        if (!publishStampedLast) {
+            register(SHOP_WITH_STOCK);
+        }
+
         var manager = manager();
 
         beforeTheNextWrite = commit;
