@@ -301,7 +301,7 @@ public class DynamicConfigManager {
               .append(JsonText.escape(entry.getKey()))
               .append("\":\"")
               .append(JsonText.escape(redactIfSensitive(entry.getKey(),
-                                                   entry.getValue())))
+                                                        entry.getValue())))
               .append("\"");
             first = false;
         }

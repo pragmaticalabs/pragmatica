@@ -23,9 +23,7 @@ public record RequestOrigin(String actor, String requestId) {
     public enum SystemActor {
         NODE_REPLACEMENT("system:node-replacement"),
         RETENTION_WATCH("system:retention-watch");
-
         private final String actorName;
-
         SystemActor(String actorName) {
             this.actorName = actorName;
         }

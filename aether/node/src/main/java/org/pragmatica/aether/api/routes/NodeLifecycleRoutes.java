@@ -597,7 +597,8 @@ public final class NodeLifecycleRoutes implements RouteSource {
 
         return settled(RequestParse.asRequest(NodeId.nodeId(nodeIdStr)).flatMap(node -> admitOperatorDrain(node,
                                                                                                            true,
-                                                                                                           force, origin)));
+                                                                                                           force,
+                                                                                                           origin)));
     }
 
     /// The admission's own checks ran synchronously, under the monitor; what is left is the commit of the drain request.
@@ -610,8 +611,10 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// admission must serialise (#1720: two requests never pass against one snapshot) is the ledger writer's: its pure transition
     /// judges the disruption budget and the slice floor against the ledger's open entries, in ledger order, so this method holds no
     /// monitor. The request's refusal is the writer's answer ([#drainRefusal], [SliceFloorBreached]).
-    private Result<Promise<TransitionResult>> admitOperatorDrain(NodeId node, boolean requireReady, boolean force,
-                                                              RequestOrigin origin) {
+    private Result<Promise<TransitionResult>> admitOperatorDrain(NodeId node,
+                                                                 boolean requireReady,
+                                                                 boolean force,
+                                                                 RequestOrigin origin) {
         return refuseLeader(node, requireReady).flatMap(_ -> checkDrainReadiness(node, requireReady))
                            .map(_ -> enqueueOperatorDrain(node, requireReady, force, origin));
     }
@@ -1031,7 +1034,9 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// port's request succeeded, and a refusal is audited as "not queued" and answered as an [HttpError] of [#refusalAnswer]. A forced
     /// request asks the port's forced channel: the ledger's admission takes the floor as held and judges the budget all the same. The
     /// notice is built here, in the admission: it reads the request's security context, which the commit's continuation no longer has.
-    private Promise<TransitionResult> enqueueOperatorDrain(NodeId node, boolean requireReady, boolean force,
+    private Promise<TransitionResult> enqueueOperatorDrain(NodeId node,
+                                                           boolean requireReady,
+                                                           boolean force,
                                                            RequestOrigin origin) {
         return requestOf(node, force).map(_ -> initiatedResult(node, requireReady))
                         .onSuccess(result -> auditAndEmitLifecycleTransition(result,
@@ -1172,7 +1177,8 @@ public final class NodeLifecycleRoutes implements RouteSource {
 
         return settled(RequestParse.asRequest(NodeId.nodeId(nodeIdStr)).flatMap(node -> admitOperatorDrain(node,
                                                                                                            false,
-                                                                                                           force, origin)));
+                                                                                                           force,
+                                                                                                           origin)));
     }
 
     Promise<TransitionResult> shutdownNodeForTest(String nodeIdStr) {
