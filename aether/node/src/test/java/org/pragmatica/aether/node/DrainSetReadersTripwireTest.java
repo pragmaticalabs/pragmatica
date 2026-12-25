@@ -81,13 +81,15 @@ class DrainSetReadersTripwireTest {
     /// record component, factory parameter, the `requesterOf` return type, the two `Requester` constants of G37's projection); the pin read 6 and
     /// was stale from G37 (f0a78a8e97) on: the count was 8 to G39, and G44 F4 took 2 (the projection now carries the entry, so `mirrorAs` and the
     /// stored-entry `requesterOf` no longer name the type); #3980 D1 INV-P put it back at 8: `projection` names it twice (the `Head` return type and its factory);
-    /// round 3b made it 9: the factory overload that takes the leader manager's leadership generation names the registry parameter once more.
+    /// round 3b made it 9: the factory overload that takes the leader manager's leadership generation names the registry parameter once more;
+    /// #4457 made it 10: building the pin moved out of `projection` into `pinOf`, whose return type names it. It reads nothing more of the registry: the
+    /// listener told of each pin gets the ledger's entry.
     @Test
     void drainCommandRegistry_isNamedByItsOwnerTheLedgerWriterAndTheAssemblyUnitsOnly() {
         assertThat(occurrences("DrainCommandRegistry")).containsOnly(Map.entry("ClusterSyncAssembly.java", 3),
                                                                      Map.entry("DrainAssembly.java", 2),
                                                                      Map.entry("DrainCommandRegistry.java", 4),
-                                                                     Map.entry("DrainLedgerWriter.java", 9),
+                                                                     Map.entry("DrainLedgerWriter.java", 10),
                                                                      Map.entry("MembershipAssembly.java", 2));
     }
 
