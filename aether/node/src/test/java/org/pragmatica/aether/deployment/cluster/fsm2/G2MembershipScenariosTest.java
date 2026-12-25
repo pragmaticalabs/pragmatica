@@ -104,7 +104,9 @@ class G2MembershipScenariosTest {
         assertThat(stateOf(w)).as("the departure is re-derived").isEqualTo(Option.some(DepartureState.DEPARTED));
         w.h.loseKinds = Set.of();
         w.h.seedRemove(new ActivationDirectiveKey(W1));
-        w.h.advance(w.h.settings.workerStopBound().millis() + w.h.settings.timing().tick());
+        // The C17b lost before is derived again once its submission expired.
+        w.h.advance(w.h.settings.workerStopBound().millis() + w.h.settings.submissionExpiry() + w.h.settings.timing()
+                                                                                                            .tick());
         assertThat(w.present(new ActivationDirectiveKey(W1))).isFalse();
         assertThat(w.recordOf(W1).isEmpty()).as("no record of the terminated id").isTrue();
         assertThat(footprintPresent(w)).isFalse();
