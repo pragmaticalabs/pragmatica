@@ -32,10 +32,20 @@ class PrintedConfigErrorKeyTest {
         assertThat(errorsNaming("database.pool.size")).allSatisfy(error -> assertThat(error.message()).contains("database.pool.size"));
     }
 
+    @Test
+    void unknownKeyOfTheSection_isNamedMasked() {
+        assertThat(ConfigError.unknownKey("app-http.api-keys", List.of(SEGMENT), Map.of()).toString()).contains("<redacted>")
+                                                                                                    .doesNotContain(SEGMENT);
+        assertThat(ConfigError.unknownKey("server", List.of("prot"), Map.of("prot", "port")).message())
+            .contains("prot (did you mean 'port'?)");
+    }
+
     private static List<ConfigError> errorsNaming(String key) {
         return Stream.<ConfigError> of(ConfigError.sectionNotFound(key),
                                        ConfigError.missingField(key, "Owner.field"),
                                        ConfigError.typeMismatch(key, "integer", "abc"),
+                                       ConfigError.parseFailed(key, "unreadable"),
+                                       ConfigError.parseFailed(key, new IllegalStateException("unreadable")),
                                        ConfigError.secretResolutionFailed(key, "path", Causes.cause("unavailable")),
                                        ConfigError.unknownKey(key, List.of("extra"), Map.of()),
                                        ConfigError.unsupportedType(key, "Option<List>"))
