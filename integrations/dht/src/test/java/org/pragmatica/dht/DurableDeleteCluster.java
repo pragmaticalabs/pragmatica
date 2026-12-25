@@ -153,6 +153,10 @@ final class DurableDeleteCluster {
         return text.getBytes(StandardCharsets.UTF_8);
     }
 
+    int heldCount() {
+        return held.size();
+    }
+
     void deliverHeld() {
         var due = List.copyOf(held);
 
