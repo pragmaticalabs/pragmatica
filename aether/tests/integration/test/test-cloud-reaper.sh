@@ -133,9 +133,37 @@ if is 1 "" && [ ! -s "${WORK}/calls" ] && said "unknown argument: --strict-clust
     ok "R10 the removed --strict-cluster is refused before any API call"
 else fail "R10 rc=${RC} deleted=${DELETED}; $(shown)"; fi
 
+# An unset variable in a caller (`--cluster "$NAME"`) must not widen to the whole account.
+for bad in "--cluster=" "--cluster=a,aether-node-id"; do
+    reap "$TWO_CLUSTERS" "" "$bad" --destroy --force
+    if is 1 "" && [ ! -s "${WORK}/calls" ]; then ok "R11 '${bad}' is refused before any API call"
+    else fail "R11 '${bad}': rc=${RC} deleted=${DELETED}; $(shown)"; fi
+done
+reap "$TWO_CLUSTERS" "" --cluster "" --destroy --force
+if is 1 "" && [ ! -s "${WORK}/calls" ]; then ok "R12 an empty --cluster value is refused before any API call"
+else fail "R12 rc=${RC} deleted=${DELETED}; $(shown)"; fi
+
 reap "$TWO_CLUSTERS" "" --destroy --force
 if is 0 "1,2,3,4,5,"; then ok "R13 without --cluster every aether resource is still selected"
 else fail "R13 rc=${RC} deleted=${DELETED}; $(shown)"; fi
+
+# awk compares "1.0" and "1" as numbers unless told otherwise.
+reap '{"servers":[{"id":6,"name":"other","labels":{"aether-cluster":"1.0","aether-node-id":"n6"}},
+                  {"id":7,"name":"mine","labels":{"aether-cluster":"1","aether-node-id":"n7"}}]}' \
+     "" --cluster 1 --destroy --force
+if is 0 "7,"; then ok "R14 cluster names are compared as text: --cluster 1 leaves cluster 1.0 alone"
+else fail "R14 rc=${RC} deleted=${DELETED}; $(shown)"; fi
+
+export K_PAGE=1
+reap '{"servers":[
+   {"id":1,"name":"a-1","labels":{"aether-cluster":"a","aether-node-id":"n1"}},
+   {"id":2,"name":"a-2","labels":{"aether-cluster":"a","aether-node-id":"n2"}},
+   {"id":3,"name":"stray-1","labels":{"aether-node-id":"n3"}},
+   {"id":4,"name":"stray-2","labels":{"aether-node-id":"n4"}}]}' \
+     "" --cluster a --destroy --force
+unset K_PAGE
+if is 0 "1,2," && said "$NOTICE"; then ok "R15 every page of a listing is read: nothing is missed past the first"
+else fail "R15 rc=${RC} deleted=${DELETED}; $(shown)"; fi
 
 echo ""
 echo "  ----"

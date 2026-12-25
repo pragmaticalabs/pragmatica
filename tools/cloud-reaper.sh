@@ -125,15 +125,25 @@ INCLUDE_UNLABELLED=false
 PROTECTED_CLUSTERS=("test-pg")
 ALLOW_PROTECTED=false
 
+# set_cluster <name> — refuses anything that is not a label value. An empty name (an unset variable
+# in a caller) would otherwise read as "no --cluster" and select the whole account; a comma would
+# add a second term to the selector.
+set_cluster() {
+    case "$1" in
+        ''|*[!A-Za-z0-9._-]*) log_err "--cluster: not a cluster name: '$1'"; exit 1 ;;
+    esac
+    CLUSTER="$1"
+}
+
 while [ $# -gt 0 ]; do
     case "$1" in
         --cluster)
             [ $# -ge 2 ] || { log_err "--cluster requires a value"; exit 1; }
-            CLUSTER="$2"
+            set_cluster "$2"
             shift 2
             ;;
         --cluster=*)
-            CLUSTER="${1#*=}"
+            set_cluster "${1#*=}"
             shift
             ;;
         --include-unlabelled) INCLUDE_UNLABELLED=true; shift ;;
@@ -262,39 +272,44 @@ hcloud_post() {
 # ---------------------------------------------------------------------------
 # list_resource <plural-endpoint> <json-array-key>
 #
-# Queries Hetzner for every selector in $SELECTORS, unions the results
+# Queries Hetzner for every page of every selector in $SELECTORS, unions the results
 # client-side (deduped by id), and with `--cluster X` keeps only rows owned by X —
 # plus, with --include-unlabelled, rows owned by no cluster.
 list_resource() {
     local endpoint="$1" key="$2"
-    local body sel enc_selector raw="" filtered
+    local body sel enc_selector page raw="" filtered
     for sel in "${SELECTORS[@]}"; do
         enc_selector=$(printf '%s' "$sel" | sed 's/=/%3D/g')
-        if ! body=$(hcloud_get "/${endpoint}?label_selector=${enc_selector}&per_page=50"); then
-            return 1
-        fi
-        # Column 3 is the OWNING cluster: `aether-cluster`, or — for a partition-chaos firewall,
-        # which deliberately carries no `aether-cluster` (#1500) — `aether-chaos-cluster`. Every
-        # filter below (orphan scope, protected clusters) reads it, so a chaos firewall is scoped
-        # and protected exactly like the cluster it belongs to.
-        raw+=$(printf '%s\n' "$body" | jq -r --arg key "$key" '
-            .[$key][]?
-            | [ (.id | tostring),
-                (.name // ""),
-                (if ((.labels["aether-cluster"] // "") != "") then .labels["aether-cluster"]
-                 else (.labels["aether-chaos-cluster"] // "") end),
-                (.labels["aether-node-id"] // "") ]
-            | @tsv')
-        raw+=$'\n'
+        page=1
+        while [ -n "$page" ]; do
+            if ! body=$(hcloud_get "/${endpoint}?label_selector=${enc_selector}&per_page=50&page=${page}"); then
+                return 1
+            fi
+            # Column 3 is the OWNING cluster: `aether-cluster`, or — for a partition-chaos firewall,
+            # which deliberately carries no `aether-cluster` (#1500) — `aether-chaos-cluster`. Every
+            # filter below (orphan scope, protected clusters) reads it, so a chaos firewall is scoped
+            # and protected exactly like the cluster it belongs to.
+            raw+=$(printf '%s\n' "$body" | jq -r --arg key "$key" '
+                .[$key][]?
+                | [ (.id | tostring),
+                    (.name // ""),
+                    (if ((.labels["aether-cluster"] // "") != "") then .labels["aether-cluster"]
+                     else (.labels["aether-chaos-cluster"] // "") end),
+                    (.labels["aether-node-id"] // "") ]
+                | @tsv')
+            raw+=$'\n'
+            page=$(printf '%s\n' "$body" | jq -r '.meta.pagination.next_page // empty')
+        done
     done
 
-    # Ownership post-filter for --cluster X.
+    # Ownership post-filter for --cluster X. `$3 "" == c ""` compares as text: awk would
+    # otherwise take cluster "1.0" for cluster "1".
     if [ -n "$CLUSTER" ]; then
         printf '%s' "$raw" | awk -F'\t' -v kind="$endpoint" '
             $1 != "" && $3 == "" && !seen[$1]++ { printf "%s\t%s\t%s\n", kind, $1, $2 }' \
             >> "$UNLABELLED_FILE"
         filtered=$(printf '%s' "$raw" | awk -F'\t' -v c="$CLUSTER" -v unlabelled="$INCLUDE_UNLABELLED" '
-            $1 != "" && ($3 == c || ($3 == "" && unlabelled == "true"))')
+            $1 != "" && ($3 "" == c "" || ($3 == "" && unlabelled == "true"))')
     else
         filtered="$raw"
     fi
