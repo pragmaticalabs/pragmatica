@@ -156,7 +156,7 @@ class ResourceHealthRequirementTest {
                                                                    .isSuccess()).isTrue();
     }
 
-    /// Nobody else releases it: the unwind of a failed load does not reach the provider of the slice's own class loader.
+    /// The refused provide gives the pool back itself, before anyone releases the slice.
     @Test
     void provide_closesPool_whenItsOnlyHolderIsRefused() {
         var factory = new SharedStoreFactory();

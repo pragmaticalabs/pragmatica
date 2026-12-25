@@ -438,8 +438,8 @@ public final class SpiResourceProvider implements ResourceProvider {
                                                                option(sharedHoldings.put(holding, line))));
     }
 
-    /// A failed provide gives its slot back, because nobody else does: the unwind of a failed load does not reach the
-    /// provider of the slice's own class loader. The slot stays when the slice holds the pool through a provide that
+    /// A failed provide gives its slot back itself: the unwind of a failed load releases only for a load that registered
+    /// the slice, and a provide can fail outside one. The slot stays when the slice holds the pool through a provide that
     /// succeeded. The line goes first, so of several failed provides that share a slot the last one finds no line and
     /// releases it. After a failed provision the pool is gone already and the release does nothing.
     private <T> Promise<T> leaveFailed(SharedHolding holding, Option<WrittenLine> written, Cause cause) {

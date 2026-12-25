@@ -346,6 +346,7 @@ Components checked:
 - **resources** — Do the resources that slices on this node have open still answer (`#3943`)? The detail lists each one:
   section, type, `required` or `warn`, state (`PENDING`, `NOT_CHECKED`, `HEALTHY`, `UNHEALTHY`) and since when. A resource is
   UNHEALTHY after three failed checks in a row, 10 s apart, and HEALTHY again after one good answer.
+  A pool that several sections share is listed once, and keeps the section it was first seen with, here and in the warning.
   - `UP` — no resource is unhealthy.
   - `DEGRADED` — only resources marked `warn` (the default) are unhealthy. The overall status stays UP and the answer stays 200.
   - `DOWN` — a resource whose section says `health = "required"` is unhealthy. The overall status is DOWN (503) until it is
@@ -353,7 +354,7 @@ Components checked:
 
   The component changes this answer only: the node's cluster state, placement and `/health/live` do not depend on it. The
   cause of a failure is not shown here, because the probe needs no authentication and a cause can name hosts and users; the
-  node's log has it in full, and the `resource-unhealthy` event its client text (for an exception a fixed text). How to set the key, and why `required` is not the default:
+  node's log has it in full, and the `resource-unhealthy` event its client text (for a PostgreSQL server refusal the severity and SQLSTATE, for an exception a fixed text). How to set the key, and why `required` is not the default:
   [Health Check](../slice-developers/resource-reference.md#health-check-health).
 
 ### GET /health/ready/{id}
@@ -630,7 +631,7 @@ changes surface as `LEADER_ELECTED`/`LEADER_LOST`; the current epoch is read on 
 - `consensus-restore-recovered` (INFO — the recovery: the node restored a readable snapshot; published only after a published `consensus-restore-refused` for the same `subject`)
 - `consensus-quorum-incomplete` (WARNING — a node waits to start consensus because fewer core peers than a quorum have completed their handshake with it; it casts no ballot until a quorum has handshaken and agrees on every label the cluster requires to agree, and waits without a deadline; raised once per wait episode, after the join wait bound; `subject` is the waiting node, the message names the core peers not yet handshaken; issue #3525)
 - `consensus-quorum-complete` (INFO — the recovery, same subject: the wait ended because a quorum of the core has handshaken and agrees on every required label; published only after a published `consensus-quorum-incomplete` for the same `subject`)
-- `resource-unhealthy` (WARNING — a resource that slices on this node have open, for example a database, failed three checks in a row; the message names its type, its section, the slices that use it and the cause (for an exception a fixed text, the node's log has the full one); `subject` is the node and the section, `<node>/<section>`; `/health/ready` answers 503 only if the section says `health = "required"`)
+- `resource-unhealthy` (WARNING — a resource that slices on this node have open, for example a database, failed three checks in a row; the message names its type, its section, the slices that use it and the cause's client text (for a PostgreSQL server refusal the severity and SQLSTATE, for an exception a fixed text; the node's log has the full cause); `subject` is the node and the section, `<node>/<section>`; `/health/ready` answers 503 only if the section says `health = "required"`)
 - `resource-healthy` (INFO — the recovery, same subject: no resource of the section is unhealthy on this node any more; the last one answered a check or was released by the slices that used it, and the message says which)
 - `observer-consensus-lagging` (WARNING — an observer, a node outside the voter roster such as an auto-heal replacement still joining, stopped applying consensus decisions while it catches up or after it lost sight of the quorum; it is not a voter, so this is not a quorum loss and no `QUORUM_LOST` is raised; routing on that node is quiesced until it observes again; `subject` is the node, issue #2306)
 - `observer-consensus-resumed` (INFO — the recovery: the observer applies committed decisions again, or left the lagging state by being promoted to a voter, removed from the cluster or shut down (the message says which); published only after a published `observer-consensus-lagging` for the same `subject`, so an observer that never lagged shows none)
