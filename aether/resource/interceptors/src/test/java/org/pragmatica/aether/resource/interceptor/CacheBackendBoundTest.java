@@ -6,6 +6,7 @@ package org.pragmatica.aether.resource.interceptor;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
@@ -13,6 +14,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 
 import org.junit.jupiter.api.Test;
+import org.pragmatica.testing.ControlledTime;
 
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.lang.Option.option;
@@ -25,6 +27,9 @@ import static org.junit.jupiter.api.Assertions.fail;
 /// call is now bounded; these tests use a backend that stays silent on one operation at a time. The wait
 /// below is deliberately longer than the bound, so it fails only when the call is not bounded.
 class CacheBackendBoundTest {
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
+
     private static final Fn1<Object, ?> IDENTITY = Fn1.id();
 
     private enum Refused implements Cause {
