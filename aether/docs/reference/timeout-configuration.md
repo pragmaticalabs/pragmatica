@@ -394,7 +394,7 @@ max_retries = 5
 [timeouts.deployment]
 loading = "5m"
 activating = "3m"
-activation_chain = "5m"
+activation_chain = "4m"
 
 [timeouts.swim]
 period = "2s"
@@ -424,7 +424,7 @@ loading = "5m"
 activating = "3m"
 deactivating = "2m"
 unloading = "5m"
-activation_chain = "5m"
+activation_chain = "4m"
 transition_retry_delay = "5s"
 
 [timeouts.cluster]
@@ -456,7 +456,8 @@ Certain timeouts have ordering constraints. Violating these constraints may caus
 | `swim.suspect_timeout` > 2 x `swim.period` | Node needs at least two probe rounds before being declared dead |
 | `swim.period` > `swim.probe_timeout` | Probe must complete within a single round |
 | `swim.suspect_timeout` > `streaming.owner_lease` + the new owner's lease wait (`owner_lease * (1 + clock_drift_bound) / (1 - clock_drift_bound) + 50ms`) | Refused at load otherwise. With the `[streaming]` defaults `suspect_timeout` must exceed about 6.72s, so the lease wait stays inside the time a crash already takes to detect |
-| `deployment.activation_chain` >= `deployment.activating` | Chain covers one or more activations |
+| `deployment.activation_chain` >= `deployment.activating` | Refused at load otherwise, defaults included (`activating` = 60s, `activation_chain` = 90s). The chain bound covers the activation step, so a shorter chain would end it early |
+| `deployment.activating` and `deployment.activation_chain` <= 270s | Not checked at load. The cluster leader retracts a deployment goal whose instance has made no transition for 270s (three times a fixed 90s; no key changes it), so a longer bound is not reached |
 | `election.base_delay` > `election.retry_delay` | Initial election should take longer than retries |
 | `cluster.ping_interval` < `core_absence`, `community_absence` | Refused at load otherwise (see [Minimum Values](#minimum-values)) |
 

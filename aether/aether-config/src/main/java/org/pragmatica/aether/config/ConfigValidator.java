@@ -89,6 +89,8 @@ public final class ConfigValidator {
         clusterErrors(config.cluster(), errors);
         nodeErrors(config.node(), errors);
         zeroTimeoutErrors(config.timeouts(), errors);
+        activationChainErrors(config.timeouts().deployment(),
+                              errors);
         pingIntervalErrors(config.timeouts().cluster(),
                            errors);
         absenceWindowErrors(config.timeouts().cluster(),
@@ -204,6 +206,18 @@ public final class ConfigValidator {
         positiveTimeSpanError(deployment.activationChain(), "timeouts.deployment.activation_chain", errors);
         positiveTimeSpanError(deployment.transitionRetryDelay(), "timeouts.deployment.transition_retry_delay", errors);
         positiveTimeSpanError(deployment.reconciliationInterval(), "timeouts.deployment.reconciliation_interval", errors);
+    }
+
+    /// #4685: the chain bound runs over the activation step, so a chain shorter than `activating` cuts the step before its own timeout
+    /// is reached. Compares the effective values, so a default on either side counts. Equal values pass.
+    private static void activationChainErrors(TimeoutsConfig.DeploymentTimeouts deployment, List<String> errors) {
+        if (deployment.activationChain().nanos() < deployment.activating().nanos()) {
+            errors.add(("timeouts.deployment.activation_chain (%dms) must be at least timeouts.deployment.activating (%dms): "
+                       + "the chain bound would end an activation before its own timeout").formatted(deployment.activationChain()
+                                                                                                               .millis(),
+                                                                                                     deployment.activating()
+                                                                                                               .millis()));
+        }
     }
 
     private static void zeroClusterTimeoutErrors(TimeoutsConfig.ClusterTimeouts cluster,

@@ -11,3 +11,5 @@
 - **A `[timeouts]` duration below 1 ms is refused at load** (`apply_schema_pause_max = "0s"` stays legal), and so is a
   `ping_interval` that is not strictly less than `core_absence` and `community_absence`
   `[mechanism: checks of the loaded configuration]`.
+- **`[timeouts.deployment] activation_chain` below `activating` is refused at load**, defaults included: a file that sets only
+  `activating` above `90s` also has to set `activation_chain` `[mechanism: checks of the loaded configuration]`.

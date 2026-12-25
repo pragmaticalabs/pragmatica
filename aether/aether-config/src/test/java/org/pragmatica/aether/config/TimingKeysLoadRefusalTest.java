@@ -33,6 +33,26 @@ class TimingKeysLoadRefusalTest {
                                                                                .doesNotContain("hello");
     }
 
+    /// Red when: an `activating` longer than the default `activation_chain` loads; the chain bound would cut it at 90 s.
+    @Test
+    void activating_longerThanTheDefaultChain_isRefused_namingBothKeys() {
+        assertThat(load("timeouts.deployment", "activating = \"3m\"")).contains("timeouts.deployment.activation_chain (90000ms)")
+                                                                     .contains("timeouts.deployment.activating (180000ms)");
+    }
+
+    /// Red when: an `activation_chain` shorter than the default `activating` loads.
+    @Test
+    void activationChain_shorterThanTheDefaultActivating_isRefused_namingBothKeys() {
+        assertThat(load("timeouts.deployment", "activation_chain = \"30s\"")).contains("timeouts.deployment.activation_chain (30000ms)")
+                                                                             .contains("timeouts.deployment.activating (60000ms)");
+    }
+
+    /// Red when: a chain equal to `activating` is refused.
+    @Test
+    void activationChain_equalToActivating_loads() {
+        assertThat(load("timeouts.deployment", "activating = \"3m\"\nactivation_chain = \"3m\"")).isEqualTo("loaded");
+    }
+
     /// Red when: `max_lifecycle_retries` loads again (nothing reads it), or the refusal does not say what bounds the retries.
     @Test
     void maxLifecycleRetries_isRefused_namingTheRetryDelay() {
