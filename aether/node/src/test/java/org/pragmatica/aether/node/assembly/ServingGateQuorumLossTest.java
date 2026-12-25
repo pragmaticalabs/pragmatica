@@ -155,10 +155,10 @@ class ServingGateQuorumLossTest {
         fixture.close();
     }
 
-    /// d: the intent drains everywhere except on an armed core: an FSM2 core that never served, a LEGACY core and a worker (both
+    /// d: the intent drains everywhere except on an armed core: an FSM2 core that never served and a worker (both
     /// leave the gate unbound) drain as before. Red without the latch read at intent time.
     @Test
-    void quorumLossIntent_armedCoreDoesNotDrain_neverServedLegacyAndWorkerDrain() {
+    void quorumLossIntent_armedCoreDoesNotDrain_neverServedAndWorkerDrain() {
         var armed = Fixture.armed();
 
         armed.quorumLossIntent();
@@ -175,13 +175,13 @@ class ServingGateQuorumLossTest {
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(neverServed.exits.get()).isEqualTo(1));
         neverServed.close();
 
-        var legacyOrWorker = Fixture.unbound();
+        var unbound = Fixture.unbound();
 
-        legacyOrWorker.quorumLossIntent();
-        assertThat(legacyOrWorker.infrastructure.drainProcedure().state()).as("LEGACY core or worker (gate unbound): drains")
-                                                                         .isIn(DrainState.DRAINING, DrainState.EXITED);
-        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(legacyOrWorker.exits.get()).isEqualTo(1));
-        legacyOrWorker.close();
+        unbound.quorumLossIntent();
+        assertThat(unbound.infrastructure.drainProcedure().state()).as("worker (gate unbound): drains")
+                                                                   .isIn(DrainState.DRAINING, DrainState.EXITED);
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(unbound.exits.get()).isEqualTo(1));
+        unbound.close();
     }
 
     /// e: an FSM2 core with no committed record never arms, so quorum timeouts never refuse its slices. Red without the latch.

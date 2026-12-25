@@ -46,8 +46,8 @@ import static org.pragmatica.aether.ember.ServingGateRig.registerProbe;
 import static org.pragmatica.lang.Option.some;
 
 /// #1560, #4271: a single black-holed core of a five-core cluster must fence itself within a bounded interval, whether or not
-/// it is the leader. These are armed FSM2 cores, so the fence is the serving gate: the core refuses slice execution and stays
-/// up. It does not drain or exit; LEGACY cores, workers and never-armed cores still do.
+/// it is the leader. These are armed FSM2 cores, so the fence is the serving gate: the core refuses new slice invocations and stays
+/// up. It does not drain or exit; workers and never-armed cores still do.
 ///
 /// The gate is read where it acts: a probe slice registered on the node's own invocation handler, called through the admission
 /// every local slice call passes. The compute provider refuses to terminate instances, so the majority cannot reap the

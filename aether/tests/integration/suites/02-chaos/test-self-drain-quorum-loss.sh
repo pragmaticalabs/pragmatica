@@ -7,9 +7,9 @@
 #
 # Outcome by engine (SURVIVOR_OUTCOME, below). FSM2 is the default engine of every node: an ARMED
 # FSM2 core (its quorum monitor has returned serving at least once) that loses the majority does
-# NOT exit. It closes its serving gate: new slice execution is refused (503), management stays
-# answerable, the process stays up, and it resumes after a majority heartbeat and a voter's record read. Only a LEGACY
-# core, a worker or a never-armed FSM2 core keeps the QUORUM_LOSS drain and its exit code 2
+# NOT exit. It closes its serving gate: new slice invocations are refused (503), management stays
+# answerable, the process stays up, and it resumes after a majority heartbeat and a voter's record read. Only a
+# worker or a never-armed FSM2 core keeps the QUORUM_LOSS drain and its exit code 2
 # (AETHER_S19_SURVIVOR_OUTCOME=exit asserts that path, S19 text below). The default, "gate",
 # asserts the gate: both survivors refuse slice calls with 503 and are still up after the
 # window in which the drain would have exited them.
@@ -105,7 +105,7 @@ source "${SCRIPT_DIR}/../../lib/topology.sh"
 SURVIVOR_EXIT_BUDGET_S=45
 
 # What a survivor of the triple kill does: "gate" (an armed FSM2 core, the default engine: it stays up and
-# refuses slice execution) or "exit" (LEGACY engine, worker, or a never-armed core: QUORUM_LOSS drain, exit 2).
+# refuses slice invocations) or "exit" (worker, or a never-armed core: QUORUM_LOSS drain, exit 2).
 SURVIVOR_OUTCOME="${AETHER_S19_SURVIVOR_OUTCOME:-gate}"
 
 # Post-restart cluster-recovery budget. 5 fresh JVMs cold-boot, SWIM
@@ -1165,7 +1165,7 @@ _s19_assert_survivor_up_and_gated() {
     log_info "Survivor ${survivor} is up, management answers, slice calls refused with 503"
 }
 
-# The FSM2 outcome: both survivors close the gate (503 on slice calls) and are still up once the legacy exit budget has
+# The FSM2 outcome: both survivors close the gate (503 on slice calls) and are still up once the self-drain exit budget has
 # passed. The reopening on a majority heartbeat without a restart is pinned by the Java gate tests; the kill-three shape
 # has no live peers to heal it, and S20 restarts every container.
 test_survivors_gate_and_stay_up() {
@@ -1177,7 +1177,7 @@ test_survivors_gate_and_stay_up() {
         return 1
     fi
     # Cloud quorum-held verdict: auto-heal refilled the quorum, so no survivor lost the majority and neither gate nor drain
-    # is expected; the legacy test asserts availability for exactly that branch and returns before any drain assertion.
+    # is expected; the drain-and-exit test asserts availability for exactly that branch and returns before any drain assertion.
     if [ "${CLOUD_MODE:-false}" = "true" ] && [ "$(cat "$VERDICT_FILE" 2>/dev/null)" = "quorum-held" ]; then
         test_survivors_self_drain_and_exit
         return
@@ -1561,7 +1561,7 @@ else
 fi
 run_test "Arm D: auto-heal state during the quorum-loss window" test_arm_d_autoheal_state_in_window
 if [ "$SURVIVOR_OUTCOME" = "gate" ]; then
-    skip_test "Survivor exit codes are 2 (Runtime.halt(2))" "an armed FSM2 core does not exit; set AETHER_S19_SURVIVOR_OUTCOME=exit for the LEGACY/worker/never-armed path"
+    skip_test "Survivor exit codes are 2 (Runtime.halt(2))" "an armed FSM2 core does not exit; set AETHER_S19_SURVIVOR_OUTCOME=exit for the worker/never-armed path"
     skip_test "Drain-trigger log signature present on survivors" "an armed FSM2 core raises an operator warning on its closing edge, not SELF_DRAIN_INITIATED"
     skip_test "No KV-writes after drain trigger (negative assertion)" "no drain trigger fires on a gated core"
 else

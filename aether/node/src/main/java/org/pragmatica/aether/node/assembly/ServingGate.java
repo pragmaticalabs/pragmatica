@@ -31,16 +31,18 @@ import org.slf4j.LoggerFactory;
 
 
 /// The node's reversible serving gate (#4271): an armed FSM2 core whose committed quorum heartbeat stops arriving refuses new
-/// slice execution and stream delivery, and serves again after the next majority heartbeat, once a consensus read shows its own record
+/// slice invocations and stream delivery, and serves again after the next majority heartbeat, once a consensus read shows its own record
 /// ACTIVE or DRAINING while the node is a voter. Losing the quorum neither drains nor exits it. A closed gate does not reopen
 /// unless the node is a voter then: a core that is out of the voters after the heal stays closed and raises a warning until it is
 /// voted in again, which nothing ensures, and nothing stops it (known gap, #4502).
 ///
-/// Refused: slice execution, through the node's one shared admission ([#admission], used by both `InvocationAdmission.gated`
+/// Refused: slice invocations, through the node's one shared admission ([#admission], used by both `InvocationAdmission.gated`
 /// sites), and stream delivery ([#fence]: no consumer attaches or reads while the gate is closed).
-/// Not gated: management, DHT (including repair) and stream forwards; stream replica apply is never gated.
+/// Not gated: management, DHT (including repair) and stream forwards; stream replica apply is never gated. Some slice code
+/// runs outside the shared admission and is not gated either: durable-entity mutators (forwarded commands and timers),
+/// config-change notify, and an operator's projection rebuild (management).
 ///
-/// Each node has exactly one fence. Before [#bind] (LEGACY, a worker, or an FSM2 core before its wiring exists) the gate is
+/// Each node has exactly one fence. Before [#bind] (a worker, or an FSM2 core before its wiring exists) the gate is
 /// open and not armed, and the quorum-loss chain drains as before. A bound monitor arms on the first step that leaves the
 /// node serving; from then on the chain does not drain and this gate is the fence. An FSM2 core that never served keeps the
 /// drain. Refusal before the first majority heartbeat is a known gap: an unarmed core is never refused.

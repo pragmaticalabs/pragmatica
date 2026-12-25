@@ -3412,7 +3412,7 @@ public interface AetherNode extends ManageableNode {
                                                                  clusterNode::apply);
 
         sliceRowsRef.set(deploymentWiring.sliceRows());
-        // #4271: an FSM2 core's quorum monitor drives the node's reversible serving gate; LEGACY and workers leave it unbound.
+        // #4271: an FSM2 core's quorum monitor drives the node's reversible serving gate; workers leave it unbound.
         deploymentWiring.servingGateMonitor()
                         .onPresent(monitor -> servingGate.bind(monitor,
                                                                clusterNode::voterConfiguration,

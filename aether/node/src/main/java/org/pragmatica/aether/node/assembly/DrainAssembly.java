@@ -283,7 +283,7 @@ public sealed interface DrainAssembly {
         // stay separated.
         //
         // #4271: each node has exactly one fence. An armed FSM2 core is fenced by its reversible serving gate, so the intent
-        // starts no drain there; a LEGACY core, a worker and an FSM2 core that never served drain as before. `armed` is read
+        // starts no drain there; a worker and an FSM2 core that never served drain as before. `armed` is read
         // when the intent fires.
         var servingGate = in.servingGate();
         Consumer<QuorumLossIntent> quorumLossChain = ((Consumer<QuorumLossIntent>) leaderReconciler::onQuorumLossIntent).andThen(_ -> quorumLossFence(servingGate,
