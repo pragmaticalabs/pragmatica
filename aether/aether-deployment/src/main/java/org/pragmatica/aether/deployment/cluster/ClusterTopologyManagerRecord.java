@@ -1452,7 +1452,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                                   org.pragmatica.utility.warning.OperatorWarningCode.PROVISION_ADMISSION_DEFERRED,
                                                                   ADMISSION_SUBJECT,
                                                                   "Core replacement is deferred by capacity admission ({}); it is not asked again for the refusal backoff; it never counts toward the provisioning circuit",
-                                                                  cause.message());
+                                                                  cause);
         }
     }
 
@@ -1792,7 +1792,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                    OperatorWarningCode.CORE_REPLACEMENT_SOURCE_UNRESOLVED,
                                    SOURCE_SUBJECT,
                                    "Core replacement refused, nothing was provisioned: {}",
-                                   cause.message());
+                                   cause);
         }
     }
 
@@ -2875,7 +2875,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                           REAP_CHAIN,
                                                           node,
                                                           () -> confirmedUnlessJoined(node, carried)))
-                               .mapError(cause -> Causes.cause("instance of " + node.id() + ": " + cause.message()));
+                               .mapError(cause -> ReapFailed.reapFailed(node, cause));
     }
 
     /// Row 5 of the am1 facts (C-CTM4138-1.am2 (4), mechanism: REORDER). The departure from the membership IS the confirmation of an EXTERNAL node, so its
@@ -4176,6 +4176,24 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     private static final String EXTERNAL_STATE = "external node: no provider to check";
     private static final String UNKNOWN_INSTANCE = "unknown";
 
+    /// A reap failed. `message()` is the log's, with the origin's full text; the mark and the warnings keep `clientMessage()`, which derives from
+    /// the origin's (#4109).
+    private record ReapFailed(NodeId node, Cause origin) implements Cause {
+        static ReapFailed reapFailed(NodeId node, Cause origin) {
+            return new ReapFailed(node, origin);
+        }
+
+        @Override
+        public String message() {
+            return "instance of " + node.id() + ": " + origin.message();
+        }
+
+        @Override
+        public String clientMessage() {
+            return "instance of " + node.id() + ": " + origin.clientMessage();
+        }
+    }
+
     /// What the by-id read answered. `Skipped`: the operator attested `unknown`, there is no id to read.
     private sealed interface ByIdRead {
         record Skipped() implements ByIdRead {}
@@ -4540,7 +4558,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     private static String stateSeen(org.pragmatica.lang.Result<List<org.pragmatica.aether.environment.InstanceInfo>> labelled,
                                     ByIdRead byId) {
-        var byLabels = labelled.fold(cause -> "provider unreachable: " + cause.message(),
+        var byLabels = labelled.fold(cause -> "provider unreachable: " + OperatorWarnings.recordedText(cause),
                                      listed -> listed.isEmpty()
                                                ? "no instance listed"
                                                : describe(listed));
@@ -4549,7 +4567,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
             case ByIdRead.Skipped _ -> byLabels;
             case ByIdRead.NotFound(var id) -> byLabels + "; by id " + id + ": not found";
             case ByIdRead.Found(var info) -> byLabels + "; by id " + info.id().value() + ": " + statusName(info);
-            case ByIdRead.Failed(var id, var cause) -> byLabels + "; by id " + id + ": unreachable: " + cause.message();
+            case ByIdRead.Failed(var id, var cause) -> byLabels + "; by id " + id + ": unreachable: " + OperatorWarnings.recordedText(cause);
         };
     }
 
@@ -4991,7 +5009,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                               ? "External node {} joined again but its capacity reservation had been released meanwhile and cannot be admitted again ({}): the node is refused and is being drained; admit it again once capacity allows"
                                                               : "External node {} joined again but its capacity reservation could not be reconciled with the ledger ({}): check the reservation and the ledger",
                                                               nodeId.id(),
-                                                              cause.message());
+                                                              cause);
     }
 
     /// A node is known to be EXTERNAL (started by an operator, not provisioned or admitted by the cluster) only through what the cluster committed about it: an
@@ -5200,7 +5218,9 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                 int retriesLeft,
                                 org.pragmatica.lang.Cause cause) {
         var before = retriesLeft <= 0
-                     ? raiseMark(nodeId, carried, "after " + FAILED_REAP_RETRIES + " attempts: " + cause.message())
+                     ? raiseMark(nodeId,
+                                 carried,
+                                 "after " + FAILED_REAP_RETRIES + " attempts: " + OperatorWarnings.recordedText(cause))
                      : marks.answered(nodeId,
                                       carried,
                                       held -> held.withRetryDue(true))

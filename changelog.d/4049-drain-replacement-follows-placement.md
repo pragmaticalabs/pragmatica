@@ -1,0 +1,4 @@
+### Fixed (2026-12-24 — #4049: a drain placed a replacement where placement refuses one)
+- **A node drain could place a replacement instance where placement would not.** It placed an artifact marked permanently failed again at later drain steps, chose a node still inside its retry delay, and chose a node recorded as unresponsive for that artifact.
+- A drain now places a replacement only where placement would accept it: both use the same node filter (`Placement.accepts`), and nothing is placed while the artifact is marked permanently failed. `[verified: aether/node/src/test/java/org/pragmatica/aether/deployment/cluster/fsm2/GapDrainTest.java]`
+- **Operator:** while that mark is set, the original instance stays ACTIVE on the draining node and the drain does not complete, unless enough instances are ACTIVE elsewhere. `[mechanism: Drains.evict]`

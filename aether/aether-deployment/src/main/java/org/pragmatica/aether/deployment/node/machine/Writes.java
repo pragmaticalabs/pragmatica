@@ -266,14 +266,7 @@ sealed interface Writes {
                                    write);
 
         return switch (write.purpose()) {
-            case CHAIN -> cleared.instance(artifact).deferredFailure().fold(() -> Chains.failChain(fsm,
-                                                                                                   cleared,
-                                                                                                   artifact,
-                                                                                                   NodeFsmError.WriteExhausted.FACTORY.apply(artifact,
-                                                                                                                                             write.version(),
-                                                                                                                                             write.attempt()),
-                                                                                                   Unrecognised.RETRY),
-                                                                            _ -> settle(fsm, cleared, artifact));
+            case CHAIN -> chainExhausted(fsm, cleared, artifact, write);
             case FAILED -> failedExhausted(fsm, cleared, artifact, write);
             // FER (degrade and continue): a tombstone Remove that never confirmed is logged and dropped. The guarantee earned:
             // none beyond the log line; the tombstone is harmless (a vacant pair, R-1.6.3) and the next goal for the pair
@@ -283,6 +276,22 @@ sealed interface Writes {
                                                                                "Tombstone of " + artifact + " at version " + write.version() + " was not removed; it stays until the next goal")),
                                             artifact);
         };
+    }
+
+    /// The chain the write belongs to fails with it. With no chain left there is nothing to fail: the goal was removed while
+    /// the write was in flight (N17), or a failure already waits for the key.
+    private static Transition chainExhausted(NodeFsm fsm, Transition t, Artifact artifact, InFlight write) {
+        var rec = t.instance(artifact);
+
+        return rec.chain()
+                  .isPresent() && rec.deferredFailure()
+                                     .isEmpty()
+               ? Chains.failChain(fsm,
+                                  t,
+                                  artifact,
+                                  NodeFsmError.WriteExhausted.FACTORY.apply(artifact, write.version(), write.attempt()),
+                                  Unrecognised.RETRY)
+               : settle(fsm, t, artifact);
     }
 
     /// N19: a FAILED write nobody confirmed is retried every 2 s, up to the cycle bound, then logged CRITICAL.
@@ -332,7 +341,20 @@ sealed interface Writes {
                                                              .chain()
                                                              .isPresent()
                ? Chains.advance(fsm, t, artifact)
-               : settle(fsm, t, artifact);
+               : settle(fsm, grounded(t, artifact, write), artifact);
+    }
+
+    /// A chain write that lands after its chain was dropped (the goal was removed, N17) puts back the row of a slice that is
+    /// gone; a goal set meanwhile must not take it for the slice. A failure that waits keeps the row: it names the state the
+    /// pair failed at.
+    private static Transition grounded(Transition t, Artifact artifact, InFlight write) {
+        var rec = t.instance(artifact);
+
+        return write.purpose() == InFlight.Purpose.CHAIN && rec.chain()
+                                                               .isEmpty() && rec.deferredFailure()
+                                                                                .isEmpty()
+               ? Planner.forgetUnbacked(t, artifact)
+               : t;
     }
 
     /// Nothing is in flight: write the failure that waited, or re-evaluate a goal that changed meanwhile.

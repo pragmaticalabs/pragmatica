@@ -149,6 +149,17 @@ public sealed interface Failures {
         return Lifecycle.schedule(m, ctx, retryTimer(pair), delayMs);
     }
 
+    /// #4049: the retry delays that are over go when a reconcile timer fires; each delay arms one for its end. An elapsed delay reads as none
+    /// (`Placement.backedOff`), so nothing is lost; a running one stays, also when the pair's keys are gone.
+    static ClusterModel dropElapsedDelays(ClusterModel m, Ctx ctx) {
+        m.retryAt.entries()
+                 .stream()
+                 .filter(entry -> entry.getValue() <= ctx.monoNs())
+                 .forEach(entry -> m.retryAt = m.retryAt.remove(entry.getKey()));
+
+        return m;
+    }
+
     /// The count after this failure's predecessors: the committed count plus the transients already in this drain's intent.
     private static int retries(ClusterModel m, SlicePair pair) {
         var committed = m.judgments.get(pair.artifact())
