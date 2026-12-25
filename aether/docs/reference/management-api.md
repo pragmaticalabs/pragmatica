@@ -3762,21 +3762,53 @@ the definitive `RouteMismatch` and the transient "Current core leader required f
   "configVersion": 8,
   "clusterName": "production",
   "coreCount": 5,
-  "updatedAt": 1711468800000
+  "updatedAt": 1711468800000,
+  "outcome": "STORED"
 }
 ```
 
-**Response (dry-run / no actionable changes):**
+**Response (no actionable changes, nothing stored):**
 ```json
 {
   "clusterName": "production",
   "fromVersion": 7,
   "toVersion": 7,
-  "plannedChanges": ["[NOOP] core.count unchanged"],
+  "plannedChanges": [],
   "changeCount": 0,
-  "rejectedCount": 0
+  "rejectedCount": 0,
+  "outcome": "UNCHANGED"
 }
 ```
+
+`outcome` says what the server did: `STORED`, `UNCHANGED`, or `WOULD_STORE` (preview only).
+
+### POST /api/v1/cluster/config-preview
+
+Answer what `POST /api/v1/cluster/config` would do with the same request, storing nothing (#4480). The
+request body, the parsing and the planning refusals are those of the apply route, `expectedVersion` and `route`
+included. No path from this route writes the configuration store. [mechanism: the preview handler plans and
+describes; only the apply handler executes a plan]
+
+**RBAC:** ADMIN
+
+An apply can still be refused at commit time where its preview was not: the preview does not check that this
+node is the current leader, and another write, or a flip of the auto-heal record, can land in between.
+
+**Response (the apply would store a version):**
+```json
+{
+  "clusterName": "production",
+  "fromVersion": 7,
+  "toVersion": 8,
+  "plannedChanges": ["..."],
+  "changeCount": 1,
+  "rejectedCount": 0,
+  "outcome": "WOULD_STORE"
+}
+```
+
+With no stored configuration `fromVersion` is `0`. When there is nothing to change the answer is the
+`UNCHANGED` response of the apply route.
 
 ### POST /api/v1/cluster/scale
 
