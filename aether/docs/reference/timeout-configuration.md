@@ -93,7 +93,7 @@ cluster TOML under `[rollback] cooldown` (see the deploy guide).
 > A pair such as `core_absence = 40s`, `community_absence = 60s` was accepted before and is refused now. The 30 s is
 > not configurable.
 >
-> **Slices of a worker declared Dead are placed again after the stop bound**, counted from the moment the leader takes
+> **Slices of a worker declared Dead or found stale are placed again after the stop bound**, counted from the moment the leader takes
 > the departure: 17 s at the defaults, and a longer `core_absence` or `ping_interval` lengthens it. The cases this
 > does not cover are in [known limitations](known-limitations.md).
 >

@@ -146,7 +146,8 @@ We neither claim it works nor hide that it is the open frontier. Until #367 prod
   ordering is a timing margin, not a no-double-active guarantee.
 - **The slices of a crashed worker are placed again after 17 s at the defaults, not at once (#3374).** The Dead verdict
   says only that the core does not hear from the worker, so the leader keeps the slots of that worker empty until the
-  stop bound has passed since it took the departure. A new leader waits the full bound again. Other instances of the
+  stop bound has passed since it took the departure. A new leader waits the full bound again. The slots of a worker
+  found stale are filled again about 17 s later in the same way (#4678). Other instances of the
   slice keep serving; a slice whose only instance ran there is unavailable until then. Not held, or not covered:
   - **A paused worker process.** The bound holds for a process that runs. One paused for longer (a stopped VM, a long
     stop of the whole process) can continue its slices after they have been placed elsewhere, until its fence runs.
@@ -163,7 +164,10 @@ We neither claim it works nor hide that it is the open frontier. Until #367 prod
   - **A departed worker that reaches only a core cut off from the other cores.** A core stops contacting a departed worker
     once it has applied the departure record (#4678). A core without a majority does not receive that record and goes on
     contacting the worker, so its instances can run beside the replacements until that core halts on quorum loss or
-    applies the record, plus the stop bound.
+    applies the record, plus the stop bound. That holds only while the worker reaches no other core. If it reaches the
+    other cores again before its fence has fired, there is no fixed time limit: what stops it in the end is its own local
+    drain, once it reads the removal of its directive from a core that still tracks it as not DEAD. If every core it
+    reaches holds it DEAD, nothing stops it.
   - **A new leader that has no Dead verdict.** A core that joined after the worker died is not told of that death: the
     view a core sends to a joiner leaves dead members out, and what the joiner may still pick up from ordinary gossip is
     not guaranteed. If the leader changes to such a core before the departure is recorded, and the worker's community has
