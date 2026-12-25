@@ -75,7 +75,12 @@ class KafkaBridgeBrokerTest {
 
     private static Option<String> sendFailure(int index, Promise<SendReceipt> send) {
         return send.await()
-                   .fold(cause -> Option.some("send " + index + ": " + cause.message()), _ -> Option.none());
+                   .fold(cause -> Option.some("send " + index + ": " + withOrigin(cause)), _ -> Option.none());
+    }
+
+    /// The bridge's message names the class of failure only; the broker's or client's reason is in the source.
+    private static String withOrigin(Cause cause) {
+        return cause.message() + cause.source().map(origin -> ": " + origin.message()).or("");
     }
 
     private static List<InboundRecord> pollUntil(KafkaConsumerClient consumer, int expected) {
