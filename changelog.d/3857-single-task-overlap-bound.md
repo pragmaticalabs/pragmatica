@@ -1,0 +1,3 @@
+### Fixed (2026-12-25 — #3857: the manual said a single-node scheduled task only ever runs on one node at a time)
+- **A `single` scheduled task can run twice at the same time** once the node executing it is declared dead, or once a run on another node outlasts the completion bound: a started run cannot be cancelled. A task with effects must be idempotent or carry its own fence. The manual and the javadoc say so now; behaviour is unchanged `[verified: aether/aether-invoke/src/test/java/org/pragmatica/aether/invoke/ScheduledSingleModeNoOverlapTest.java]`.
+- The stream consumer overlap at quorum loss is stated with its computed bound, and tests pin that a node without majority starts no slice work once its serving gate has closed.
